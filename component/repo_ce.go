@@ -147,7 +147,7 @@ func (c *repoComponentImpl) CheckAccountAndResource(ctx context.Context, chkReq 
 }
 
 // authorizeVisibilityChange relies on the repository write check in UpdateRepo for CE.
-func (c *repoComponentImpl) authorizeVisibilityChange(_ database.User, _ types.RepositoryType) error {
+func (c *repoComponentImpl) authorizeVisibilityChange(_ types.RepositoryType) error {
 	return nil
 }
 

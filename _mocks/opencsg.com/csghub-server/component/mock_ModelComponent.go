@@ -758,6 +758,66 @@ func (_c *MockModelComponent_ListInferenceVersions_Call) RunAndReturn(run func(c
 	return _c
 }
 
+// ListLocalModelFilter provides a mock function with given fields: ctx, req, currentUser
+func (_m *MockModelComponent) ListLocalModelFilter(ctx context.Context, req *types.LocalModelFilterRequest, currentUser string) (*types.LocalModelFilterResponse, error) {
+	ret := _m.Called(ctx, req, currentUser)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListLocalModelFilter")
+	}
+
+	var r0 *types.LocalModelFilterResponse
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, *types.LocalModelFilterRequest, string) (*types.LocalModelFilterResponse, error)); ok {
+		return rf(ctx, req, currentUser)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, *types.LocalModelFilterRequest, string) *types.LocalModelFilterResponse); ok {
+		r0 = rf(ctx, req, currentUser)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*types.LocalModelFilterResponse)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, *types.LocalModelFilterRequest, string) error); ok {
+		r1 = rf(ctx, req, currentUser)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockModelComponent_ListLocalModelFilter_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ListLocalModelFilter'
+type MockModelComponent_ListLocalModelFilter_Call struct {
+	*mock.Call
+}
+
+// ListLocalModelFilter is a helper method to define mock.On call
+//   - ctx context.Context
+//   - req *types.LocalModelFilterRequest
+//   - currentUser string
+func (_e *MockModelComponent_Expecter) ListLocalModelFilter(ctx interface{}, req interface{}, currentUser interface{}) *MockModelComponent_ListLocalModelFilter_Call {
+	return &MockModelComponent_ListLocalModelFilter_Call{Call: _e.mock.On("ListLocalModelFilter", ctx, req, currentUser)}
+}
+
+func (_c *MockModelComponent_ListLocalModelFilter_Call) Run(run func(ctx context.Context, req *types.LocalModelFilterRequest, currentUser string)) *MockModelComponent_ListLocalModelFilter_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(*types.LocalModelFilterRequest), args[2].(string))
+	})
+	return _c
+}
+
+func (_c *MockModelComponent_ListLocalModelFilter_Call) Return(_a0 *types.LocalModelFilterResponse, _a1 error) *MockModelComponent_ListLocalModelFilter_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockModelComponent_ListLocalModelFilter_Call) RunAndReturn(run func(context.Context, *types.LocalModelFilterRequest, string) (*types.LocalModelFilterResponse, error)) *MockModelComponent_ListLocalModelFilter_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // ListModelsByRuntimeFrameworkID provides a mock function with given fields: ctx, currentUser, per, page, id, deployType
 func (_m *MockModelComponent) ListModelsByRuntimeFrameworkID(ctx context.Context, currentUser string, per int, page int, id int64, deployType int) ([]types.Model, int, error) {
 	ret := _m.Called(ctx, currentUser, per, page, id, deployType)

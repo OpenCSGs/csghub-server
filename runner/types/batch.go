@@ -4,14 +4,14 @@ import "opencsg.com/csghub-server/common/types"
 
 // BatchStatusRequest is the request for the batch status API.
 type BatchStatusRequest struct {
-	ClusterID string             `json:"cluster_id"`
-	Items     []BatchStatusItem  `json:"items"`
+	ClusterID string            `json:"cluster_id"`
+	Items     []BatchStatusItem `json:"items"`
 }
 
 // BatchStatusItem identifies a single resource to check.
 type BatchStatusItem struct {
 	Type ResourceType `json:"type"`
-	Name string       `json:"name"` // svc_name or sandbox_name
+	Name string       `json:"name"`         // svc_name or sandbox_name
 	ID   int64        `json:"id,omitempty"` // workflow ID
 }
 

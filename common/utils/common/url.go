@@ -65,9 +65,82 @@ var imageHTTPClient = &http.Client{
 
 // ValidateImageURL checks that the URL is a valid absolute HTTP/HTTPS URL on
 // port 80 or 443, does not resolve to a private/internal IP address, and that
-// the remote resource is a PNG or JPEG image by fetching its Content-Type.
+// the remote resource is a PNG or JPEG image using its Content-Type or content.
 // The HTTP transport validates the actual connected IP to prevent DNS rebinding.
 func ValidateImageURL(urlString string) error {
+	if err := ValidatePublicURL(urlString); err != nil {
+		return err
+	}
+
+	resp, err := imageHTTPClient.Head(urlString)
+	if err != nil {
+		return fmt.Errorf("failed to fetch image url: %w", err)
+	}
+	resp.Body.Close()
+	if err := validateImageResponseStatus(resp.StatusCode); err != nil {
+		return err
+	}
+
+	contentType := resp.Header.Get("Content-Type")
+	if contentType == "" {
+		return validateImageContent(urlString)
+	}
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		return fmt.Errorf("failed to parse content type: %w", err)
+	}
+
+	switch mediaType {
+	case "image/png", "image/jpeg":
+		return nil
+	case "application/octet-stream":
+		return validateImageContent(urlString)
+	default:
+		return fmt.Errorf("image url content type is %s, must be image/png or image/jpeg", mediaType)
+	}
+}
+
+func validateImageResponseStatus(statusCode int) error {
+	if statusCode >= 300 && statusCode < 400 {
+		return fmt.Errorf("image url returned redirect status %d, redirects are not allowed", statusCode)
+	}
+	if statusCode >= 400 {
+		return fmt.Errorf("image url returned status %d", statusCode)
+	}
+	return nil
+}
+
+func validateImageContent(urlString string) error {
+	req, err := http.NewRequest(http.MethodGet, urlString, nil)
+	if err != nil {
+		return fmt.Errorf("failed to create image request: %w", err)
+	}
+	req.Header.Set("Range", "bytes=0-511")
+	resp, err := imageHTTPClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("failed to fetch image url: %w", err)
+	}
+	defer resp.Body.Close()
+	if err := validateImageResponseStatus(resp.StatusCode); err != nil {
+		return err
+	}
+
+	var buf [512]byte
+	n, err := io.ReadFull(resp.Body, buf[:])
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return fmt.Errorf("failed to read image url: %w", err)
+	}
+	mediaType := http.DetectContentType(buf[:n])
+	if mediaType != "image/png" && mediaType != "image/jpeg" {
+		return fmt.Errorf("image url content type is %s, must be image/png or image/jpeg", mediaType)
+	}
+	return nil
+}
+
+// ValidatePublicURL checks that the URL is a valid absolute HTTP/HTTPS URL on
+// port 80 or 443 that does not resolve to a private/internal IP address. It
+// does not fetch the URL, so a later fetch can still be redirected or rebound.
+func ValidatePublicURL(urlString string) error {
 	if urlString == "" {
 		return fmt.Errorf("url is empty")
 	}
@@ -87,36 +160,7 @@ func ValidateImageURL(urlString string) error {
 	if err := imageHostValidator(u.Hostname()); err != nil {
 		return err
 	}
-	if err := imagePortValidator(u.Port()); err != nil {
-		return err
-	}
-
-	resp, err := imageHTTPClient.Head(urlString)
-	if err != nil {
-		return fmt.Errorf("failed to fetch image url: %w", err)
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, resp.Body)
-
-	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		return fmt.Errorf("image url returned redirect status %d, redirects are not allowed", resp.StatusCode)
-	}
-	if resp.StatusCode >= 400 {
-		return fmt.Errorf("image url returned status %d", resp.StatusCode)
-	}
-
-	contentType := resp.Header.Get("Content-Type")
-	mediaType, _, err := mime.ParseMediaType(contentType)
-	if err != nil {
-		return fmt.Errorf("failed to parse content type: %w", err)
-	}
-
-	switch mediaType {
-	case "image/png", "image/jpeg":
-		return nil
-	default:
-		return fmt.Errorf("image url content type is %s, must be image/png or image/jpeg", mediaType)
-	}
+	return imagePortValidator(u.Port())
 }
 
 // validateImageHost checks that the host does not resolve to a private,

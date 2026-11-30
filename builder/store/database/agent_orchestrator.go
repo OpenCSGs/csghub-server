@@ -41,43 +41,43 @@ var (
 )
 
 type AgentAllocation struct {
-	ID                 int64      `bun:",pk,autoincrement" json:"id"`
-	LogicalInstanceID  int64      `bun:",notnull" json:"logical_instance_id"`
-	ActorKind          string     `bun:",notnull" json:"actor_kind"`
-	ActorID            string     `bun:",notnull" json:"actor_id"`
-	RuntimePrincipal   *string    `bun:"runtime_principal" json:"runtime_principal,omitempty"`
-	BillingOwner       *string    `bun:"billing_owner" json:"billing_owner,omitempty"`
-	ResourceKey        string     `bun:",notnull" json:"resource_key"`
-	DeployID           *int64     `bun:"deploy_id" json:"deploy_id,omitempty"`
-	RuntimeGeneration  int64      `bun:",notnull" json:"runtime_generation"`
-	AcceptedGeneration *int64     `bun:"accepted_generation" json:"accepted_generation,omitempty"`
-	DesiredState       string     `bun:",notnull" json:"desired_state"`
-	ObservedState      string     `bun:",notnull" json:"observed_state"`
-	OperationSequence  int64      `bun:",notnull" json:"operation_sequence"`
-	LastError          *string    `bun:"last_error" json:"last_error,omitempty"`
-	IdleExpiresAt      *time.Time `bun:"idle_expires_at" json:"idle_expires_at,omitempty"`
-	AbsoluteExpiresAt  *time.Time `bun:"absolute_expires_at" json:"absolute_expires_at,omitempty"`
-	BindingEndedAt     *time.Time `bun:"binding_ended_at" json:"binding_ended_at,omitempty"`
-	ResourceReleasedAt *time.Time `bun:"resource_released_at" json:"resource_released_at,omitempty"`
+	ID                 int64                                    `bun:",pk,autoincrement" json:"id"`
+	LogicalInstanceID  int64                                    `bun:",notnull" json:"logical_instance_id"`
+	ActorKind          string                                   `bun:",notnull" json:"actor_kind"`
+	ActorID            string                                   `bun:",notnull" json:"actor_id"`
+	RuntimePrincipal   *string                                  `bun:"runtime_principal" json:"runtime_principal,omitempty"`
+	BillingOwner       *string                                  `bun:"billing_owner" json:"billing_owner,omitempty"`
+	ResourceKey        string                                   `bun:",notnull" json:"resource_key"`
+	DeployID           *int64                                   `bun:"deploy_id" json:"deploy_id,omitempty"`
+	RuntimeGeneration  int64                                    `bun:",notnull" json:"runtime_generation"`
+	AcceptedGeneration *int64                                   `bun:"accepted_generation" json:"accepted_generation,omitempty"`
+	DesiredState       commontypes.AgentAllocationDesiredState  `bun:",notnull" json:"desired_state"`
+	ObservedState      commontypes.AgentAllocationObservedState `bun:",notnull" json:"observed_state"`
+	OperationSequence  int64                                    `bun:",notnull" json:"operation_sequence"`
+	LastError          *string                                  `bun:"last_error" json:"last_error,omitempty"`
+	IdleExpiresAt      *time.Time                               `bun:"idle_expires_at" json:"idle_expires_at,omitempty"`
+	AbsoluteExpiresAt  *time.Time                               `bun:"absolute_expires_at" json:"absolute_expires_at,omitempty"`
+	BindingEndedAt     *time.Time                               `bun:"binding_ended_at" json:"binding_ended_at,omitempty"`
+	ResourceReleasedAt *time.Time                               `bun:"resource_released_at" json:"resource_released_at,omitempty"`
 	times
 }
 
 type AgentAllocationOperation struct {
-	ID                     int64          `bun:",pk,autoincrement" json:"id"`
-	AllocationID           int64          `bun:",notnull" json:"allocation_id"`
-	OperationSequence      int64          `bun:",notnull" json:"operation_sequence"`
-	OperationKey           string         `bun:",notnull" json:"operation_key"`
-	OperationType          string         `bun:",notnull" json:"operation_type"`
-	Status                 string         `bun:",notnull" json:"status"`
-	RuntimeGeneration      int64          `bun:",notnull" json:"runtime_generation"`
-	Payload                map[string]any `bun:",type:jsonb,notnull" json:"payload"`
-	WorkflowID             *string        `bun:"workflow_id" json:"workflow_id,omitempty"`
-	DispatchAttempts       int            `bun:",notnull" json:"dispatch_attempts"`
-	DispatchLeaseOwner     *string        `bun:"dispatch_lease_owner" json:"dispatch_lease_owner,omitempty"`
-	DispatchLeaseExpiresAt *time.Time     `bun:"dispatch_lease_expires_at" json:"dispatch_lease_expires_at,omitempty"`
-	DispatchedAt           *time.Time     `bun:"dispatched_at" json:"dispatched_at,omitempty"`
-	CompletedAt            *time.Time     `bun:"completed_at" json:"completed_at,omitempty"`
-	LastError              *string        `bun:"last_error" json:"last_error,omitempty"`
+	ID                     int64                                      `bun:",pk,autoincrement" json:"id"`
+	AllocationID           int64                                      `bun:",notnull" json:"allocation_id"`
+	OperationSequence      int64                                      `bun:",notnull" json:"operation_sequence"`
+	OperationKey           string                                     `bun:",notnull" json:"operation_key"`
+	OperationType          commontypes.AgentAllocationOperationType   `bun:",notnull" json:"operation_type"`
+	Status                 commontypes.AgentAllocationOperationStatus `bun:",notnull" json:"status"`
+	RuntimeGeneration      int64                                      `bun:",notnull" json:"runtime_generation"`
+	Payload                map[string]any                             `bun:",type:jsonb,notnull" json:"payload"`
+	WorkflowID             *string                                    `bun:"workflow_id" json:"workflow_id,omitempty"`
+	DispatchAttempts       int                                        `bun:",notnull" json:"dispatch_attempts"`
+	DispatchLeaseOwner     *string                                    `bun:"dispatch_lease_owner" json:"dispatch_lease_owner,omitempty"`
+	DispatchLeaseExpiresAt *time.Time                                 `bun:"dispatch_lease_expires_at" json:"dispatch_lease_expires_at,omitempty"`
+	DispatchedAt           *time.Time                                 `bun:"dispatched_at" json:"dispatched_at,omitempty"`
+	CompletedAt            *time.Time                                 `bun:"completed_at" json:"completed_at,omitempty"`
+	LastError              *string                                    `bun:"last_error" json:"last_error,omitempty"`
 	times
 }
 
@@ -116,18 +116,18 @@ type AgentAllocationSession struct {
 }
 
 type AgentExecutionAdmission struct {
-	ID                int64          `bun:",pk,autoincrement" json:"id"`
-	AllocationID      int64          `bun:",notnull" json:"allocation_id"`
-	SessionID         *int64         `bun:"session_id" json:"session_id,omitempty"`
-	ActorKind         string         `bun:",notnull" json:"actor_kind"`
-	ActorID           string         `bun:",notnull" json:"actor_id"`
-	LogicalInstanceID int64          `bun:",notnull" json:"logical_instance_id"`
-	RuntimeGeneration int64          `bun:",notnull" json:"runtime_generation"`
-	ExecutionID       *string        `bun:"execution_id" json:"execution_id,omitempty"`
-	UsageReservation  map[string]any `bun:",type:jsonb,notnull" json:"usage_reservation"`
-	Status            string         `bun:",notnull" json:"status"`
-	HeartbeatAt       *time.Time     `bun:"heartbeat_at" json:"heartbeat_at,omitempty"`
-	CompletedAt       *time.Time     `bun:"completed_at" json:"completed_at,omitempty"`
+	ID                int64                                     `bun:",pk,autoincrement" json:"id"`
+	AllocationID      int64                                     `bun:",notnull" json:"allocation_id"`
+	SessionID         *int64                                    `bun:"session_id" json:"session_id,omitempty"`
+	ActorKind         string                                    `bun:",notnull" json:"actor_kind"`
+	ActorID           string                                    `bun:",notnull" json:"actor_id"`
+	LogicalInstanceID int64                                     `bun:",notnull" json:"logical_instance_id"`
+	RuntimeGeneration int64                                     `bun:",notnull" json:"runtime_generation"`
+	ExecutionID       *string                                   `bun:"execution_id" json:"execution_id,omitempty"`
+	UsageReservation  map[string]any                            `bun:",type:jsonb,notnull" json:"usage_reservation"`
+	Status            commontypes.AgentExecutionAdmissionStatus `bun:",notnull" json:"status"`
+	HeartbeatAt       *time.Time                                `bun:"heartbeat_at" json:"heartbeat_at,omitempty"`
+	CompletedAt       *time.Time                                `bun:"completed_at" json:"completed_at,omitempty"`
 	times
 }
 
@@ -188,6 +188,8 @@ type AgentAllocationStore interface {
 	FindLiveAllocationByResourceKey(ctx context.Context, resourceKey string) (*AgentAllocation, error)
 }
 
+const agentRuntimeMissingError = "sandbox missing"
+
 type AgentAllocationLifecycleStore interface {
 	ClaimPendingOperations(ctx context.Context, input ClaimAgentAllocationOperationsInput) ([]AgentAllocationOperation, error)
 	MarkOperationDispatched(ctx context.Context, operationID int64, owner, workflowID string) error
@@ -203,6 +205,7 @@ type AgentAllocationLifecycleStore interface {
 	CompleteRestartOperation(ctx context.Context, operationID, deployID int64) error
 	FailRestartOperation(ctx context.Context, operationID int64, message string) error
 	RecordAllocationSuspended(ctx context.Context, deployID int64) error
+	MarkAllocationRuntimeMissing(ctx context.Context, allocationID, deployID, generation int64) (bool, error)
 	BeginAllocationSuspend(ctx context.Context, allocationID int64, actor commontypes.AgentActor) (*AgentAllocationOperation, error)
 	MarkSuspendOperationRunning(ctx context.Context, operationID int64) error
 	CompleteSuspendOperation(ctx context.Context, operationID int64) error
@@ -240,6 +243,7 @@ type AcquireAgentExecutionAdmissionInput struct {
 	HeartbeatTimeout           time.Duration
 	UnknownCapacityHold        time.Duration
 	GuestUsageMaxCount         *int64
+	ReleaseUnknownSessionLease bool
 }
 
 type AgentAllocationOperationContext struct {
@@ -263,7 +267,7 @@ func NewAgentOrchestratorStoreWithDB(db *DB) AgentOrchestratorStore {
 // ListRunningAgentOperations returns a bounded page ordered by operation ID.
 func ListRunningAgentOperations(ctx context.Context, afterID int64, olderThan time.Time, limit int) ([]AgentAllocationOperation, error) {
 	var operations []AgentAllocationOperation
-	err := defaultDB.Core.NewSelect().Model(&operations).Where("status = 'running' AND updated_at < ? AND id > ?", olderThan, afterID).OrderExpr("id ASC").Limit(limit).Scan(ctx)
+	err := defaultDB.Core.NewSelect().Model(&operations).Where("status = ? AND updated_at < ? AND id > ?", commontypes.AgentAllocationOperationStatusRunning, olderThan, afterID).OrderExpr("id ASC").Limit(limit).Scan(ctx)
 	return operations, err
 }
 
@@ -276,7 +280,7 @@ type AgentOperationBacklog struct {
 func AgentOperationBacklogSnapshot(ctx context.Context) ([]AgentOperationBacklog, error) {
 	var result []AgentOperationBacklog
 	err := defaultDB.Core.NewSelect().Model((*AgentAllocationOperation)(nil)).ColumnExpr("status, COUNT(*) AS count, MIN(created_at) AS oldest").
-		Where("status IN ('pending', 'dispatching', 'dispatched', 'running')").GroupExpr("status").Scan(ctx, &result)
+		Where("status IN (?)", bun.In(commontypes.AgentAllocationOperationActiveStatuses())).GroupExpr("status").Scan(ctx, &result)
 	return result, err
 }
 
@@ -363,34 +367,25 @@ func lockLogicalAllocations(ctx context.Context, tx bun.Tx, logicalInstanceID in
 	return allocations, err
 }
 
+// beginAllocationDelete cancels queued operations and records runtime deletion in the caller's transaction.
 func beginAllocationDelete(ctx context.Context, tx bun.Tx, allocation *AgentAllocation) (*AgentAllocationOperation, error) {
 	runtimeGeneration := allocation.RuntimeGeneration + 1
 	operationSequence := allocation.OperationSequence + 1
 	operation := &AgentAllocationOperation{
 		AllocationID: allocation.ID, OperationSequence: operationSequence,
 		OperationKey:  agentAllocationOperationKey(allocation.ResourceKey, operationSequence),
-		OperationType: "delete", Status: "pending", RuntimeGeneration: runtimeGeneration,
+		OperationType: commontypes.AgentAllocationOperationTypeDelete, Status: commontypes.AgentAllocationOperationStatusPending, RuntimeGeneration: runtimeGeneration,
 		Payload: map[string]any{},
 	}
-	if _, err := tx.NewUpdate().Model((*AgentAllocationOperation)(nil)).
-		Set("status = 'canceled'").Set("completed_at = CURRENT_TIMESTAMP").
-		Where("allocation_id = ? AND status IN ('pending', 'dispatching', 'dispatched')", allocation.ID).Exec(ctx); err != nil {
+	if err := cancelPendingAllocationOperations(ctx, tx, allocation.ID, nil); err != nil {
 		return nil, err
 	}
 	if _, err := tx.NewUpdate().Model(allocation).
-		Set("desired_state = 'released'").Set("observed_state = 'deleting'").
 		Set("operation_sequence = ?", operationSequence).Set("runtime_generation = ?", runtimeGeneration).
-		Set("last_error = NULL").WherePK().Exec(ctx); err != nil {
+		WherePK().Exec(ctx); err != nil {
 		return nil, err
 	}
-	if _, err := tx.NewUpdate().Model((*AgentExecutionAdmission)(nil)).
-		Set("status = 'canceled'").Set("completed_at = CURRENT_TIMESTAMP").
-		Where("allocation_id = ? AND status IN ('reserved', 'running', 'unknown')", allocation.ID).Exec(ctx); err != nil {
-		return nil, err
-	}
-	if _, err := tx.NewUpdate().Model((*AgentExecutionLease)(nil)).
-		Set("ended_at = CURRENT_TIMESTAMP").Set("end_reason = 'canceled'").Set("updated_at = CURRENT_TIMESTAMP").
-		Where("allocation_id = ? AND ended_at IS NULL", allocation.ID).Exec(ctx); err != nil {
+	if err := markAllocationReleasing(ctx, tx, allocation); err != nil {
 		return nil, err
 	}
 	if _, err := tx.NewInsert().Model(operation).Exec(ctx); err != nil {
@@ -399,11 +394,48 @@ func beginAllocationDelete(ctx context.Context, tx bun.Tx, allocation *AgentAllo
 	return operation, nil
 }
 
+// markAllocationReleasing fences runtime use and closes execution leases without releasing capacity.
+// The caller holds the allocation row lock and owns the surrounding transaction.
+func markAllocationReleasing(ctx context.Context, tx bun.Tx, allocation *AgentAllocation) error {
+	if allocation.ResourceReleasedAt != nil {
+		return nil
+	}
+	if _, err := tx.NewUpdate().Model(allocation).
+		Set("desired_state = ?", commontypes.AgentAllocationDesiredStateReleased).Set("observed_state = ?", commontypes.AgentAllocationObservedStateDeleting).
+		Set("last_error = NULL").WherePK().Exec(ctx); err != nil {
+		return err
+	}
+	if _, err := tx.NewUpdate().Model((*AgentExecutionAdmission)(nil)).
+		Set("status = ?", commontypes.AgentExecutionAdmissionStatusCanceled).Set("completed_at = CURRENT_TIMESTAMP").
+		Where("allocation_id = ? AND status IN (?)", allocation.ID, bun.In(commontypes.AgentExecutionAdmissionOpenStatuses())).Exec(ctx); err != nil {
+		return err
+	}
+	if _, err := tx.NewUpdate().Model((*AgentExecutionLease)(nil)).
+		Set("ended_at = CURRENT_TIMESTAMP").Set("end_reason = 'canceled'").Set("updated_at = CURRENT_TIMESTAMP").
+		Where("allocation_id = ? AND ended_at IS NULL", allocation.ID).Exec(ctx); err != nil {
+		return err
+	}
+	return nil
+}
+
+// cancelPendingAllocationOperations prevents queued operations from being dispatched again.
+// An empty operationTypes filter preserves the full cancellation used by logical deletion.
+func cancelPendingAllocationOperations(ctx context.Context, tx bun.Tx, allocationID int64, operationTypes []commontypes.AgentAllocationOperationType) error {
+	query := tx.NewUpdate().Model((*AgentAllocationOperation)(nil)).
+		Set("status = ?", commontypes.AgentAllocationOperationStatusCanceled).Set("completed_at = CURRENT_TIMESTAMP").
+		Where("allocation_id = ? AND status IN (?)", allocationID, bun.In(commontypes.AgentAllocationOperationQueuedStatuses()))
+	if len(operationTypes) > 0 {
+		query = query.Where("operation_type IN (?)", bun.In(operationTypes))
+	}
+	_, err := query.Exec(ctx)
+	return err
+}
+
 func loadLogicalDeleteOperations(ctx context.Context, tx bun.Tx, result *BeginLogicalAgentDeletionResult, logicalInstanceID int64) error {
 	if err := tx.NewSelect().Model(&result.Operations).
 		Join("JOIN agent_allocations AS allocation ON allocation.id = agent_allocation_operation.allocation_id").
 		Where("allocation.logical_instance_id = ? AND allocation.binding_ended_at IS NULL", logicalInstanceID).
-		Where("agent_allocation_operation.operation_type = 'delete'").Scan(ctx); err != nil {
+		Where("agent_allocation_operation.operation_type = ?", commontypes.AgentAllocationOperationTypeDelete).Scan(ctx); err != nil {
 		return err
 	}
 	result.Pending = len(result.Operations) != 0
@@ -481,6 +513,9 @@ func lockUsableLogicalAgent(ctx context.Context, tx bun.Tx, logicalInstanceID in
 	if logical.UserUUID != actorID && !logical.Public {
 		return nil, errorx.ErrForbidden
 	}
+	if logical.PublicationState == commontypes.AgentPublicationStateUndeployed || logical.PublicationState == commontypes.AgentPublicationStateDeleting {
+		return nil, errorx.AgentAllocationLifecycleConflict(fmt.Errorf("agent is not deployed"), nil)
+	}
 	return logical, nil
 }
 
@@ -496,7 +531,7 @@ func loadReservedAllocationResult(ctx context.Context, db bun.IDB, input Reserve
 	if err := validateReusableAllocation(allocation); err != nil {
 		return err
 	}
-	if allocation.ObservedState == "failed" {
+	if allocation.ObservedState == commontypes.AgentAllocationObservedStateFailed && (allocation.LastError == nil || *allocation.LastError != agentRuntimeMissingError) {
 		operation, err := insertProvisionRetryOperation(ctx, db, allocation)
 		if err != nil {
 			return err
@@ -514,7 +549,7 @@ func validateReusableAllocation(allocation *AgentAllocation) error {
 	if allocation == nil {
 		return errorx.AgentAllocationLifecycleConflict(fmt.Errorf("allocation is required"), nil)
 	}
-	if allocation.DesiredState != "running" || allocation.ObservedState == "deleting" {
+	if allocation.DesiredState != commontypes.AgentAllocationDesiredStateRunning || allocation.ObservedState == commontypes.AgentAllocationObservedStateDeleting {
 		return errorx.AgentAllocationLifecycleConflict(fmt.Errorf("allocation cannot be reused in state %s/%s", allocation.DesiredState, allocation.ObservedState), nil)
 	}
 	return nil
@@ -523,18 +558,18 @@ func validateReusableAllocation(allocation *AgentAllocation) error {
 func insertProvisionRetryOperation(ctx context.Context, db bun.IDB, allocation *AgentAllocation) (*AgentAllocationOperation, error) {
 	latest := new(AgentAllocationOperation)
 	if err := db.NewSelect().Model(latest).
-		Where("allocation_id = ? AND operation_type = 'provision'", allocation.ID).
+		Where("allocation_id = ? AND operation_type = ?", allocation.ID, commontypes.AgentAllocationOperationTypeProvision).
 		OrderExpr("operation_sequence DESC").Limit(1).Scan(ctx); err != nil {
 		return nil, err
 	}
-	if latest.Status != "failed" {
+	if latest.Status != commontypes.AgentAllocationOperationStatusFailed {
 		return nil, nil
 	}
 	sequence := allocation.OperationSequence + 1
 	operation := &AgentAllocationOperation{
 		AllocationID: allocation.ID, OperationSequence: sequence,
 		OperationKey:  agentAllocationOperationKey(allocation.ResourceKey, sequence),
-		OperationType: "provision", Status: "pending",
+		OperationType: commontypes.AgentAllocationOperationTypeProvision, Status: commontypes.AgentAllocationOperationStatusPending,
 		// Target the allocation's current generation: a restart may have
 		// advanced it past the last provision operation.
 		RuntimeGeneration: allocation.RuntimeGeneration, Payload: map[string]any{},
@@ -543,12 +578,12 @@ func insertProvisionRetryOperation(ctx context.Context, db bun.IDB, allocation *
 		return nil, errorx.HandleDBError(err, map[string]any{"operation": "retry_allocation_provision"})
 	}
 	if _, err := db.NewUpdate().Model(allocation).
-		Set("operation_sequence = ?", sequence).Set("observed_state = 'pending'").Set("last_error = NULL").
+		Set("operation_sequence = ?", sequence).Set("observed_state = ?", commontypes.AgentAllocationObservedStatePending).Set("last_error = NULL").
 		WherePK().Exec(ctx); err != nil {
 		return nil, err
 	}
 	allocation.OperationSequence = sequence
-	allocation.ObservedState = "pending"
+	allocation.ObservedState = commontypes.AgentAllocationObservedStatePending
 	allocation.LastError = nil
 	return operation, nil
 }
@@ -605,7 +640,7 @@ func insertReservedAllocation(ctx context.Context, tx bun.Tx, input ReserveAgent
 	allocation := AgentAllocation{
 		ID: allocationID, LogicalInstanceID: input.LogicalInstanceID, ActorKind: input.ActorKind, ActorID: input.ActorID,
 		RuntimePrincipal: &principal, BillingOwner: &billingOwner,
-		ResourceKey: resourceKey, DesiredState: "running", ObservedState: "pending", OperationSequence: 1,
+		ResourceKey: resourceKey, DesiredState: commontypes.AgentAllocationDesiredStateRunning, ObservedState: commontypes.AgentAllocationObservedStatePending, OperationSequence: 1,
 	}
 	if _, err := tx.NewInsert().Model(&allocation).Column(
 		"id", "logical_instance_id", "actor_kind", "actor_id", "runtime_principal", "billing_owner",
@@ -683,7 +718,7 @@ func insertInitialProvisionOperation(ctx context.Context, tx bun.Tx, counter *Ag
 	}
 	operation := &AgentAllocationOperation{
 		AllocationID: allocation.ID, OperationSequence: 1, OperationKey: operationKey,
-		OperationType: "provision", Status: "pending", RuntimeGeneration: allocation.RuntimeGeneration, Payload: map[string]any{},
+		OperationType: commontypes.AgentAllocationOperationTypeProvision, Status: commontypes.AgentAllocationOperationStatusPending, RuntimeGeneration: allocation.RuntimeGeneration, Payload: map[string]any{},
 	}
 	if _, err := tx.NewInsert().Model(operation).Exec(ctx); err != nil {
 		return nil, fmt.Errorf("create allocation operation: %w", err)
@@ -802,7 +837,7 @@ func tryRebindReleasedAllocationSession(
 		Where("session.session_uuid = ?", sessionUUID).
 		Where("allocation.actor_kind = ? AND allocation.actor_id = ?", allocation.ActorKind, allocation.ActorID).
 		Where("allocation.logical_instance_id = ?", allocation.LogicalInstanceID).
-		Where("allocation.observed_state = 'failed'").
+		Where("allocation.observed_state = ?", commontypes.AgentAllocationObservedStateFailed).
 		Where("allocation.binding_ended_at IS NOT NULL").
 		Where("allocation.resource_released_at IS NOT NULL").
 		OrderExpr("session.id DESC").
@@ -981,7 +1016,7 @@ func (s *agentOrchestratorStoreImpl) AcquireExecutionAdmission(ctx context.Conte
 		if err := reconcileStaleExecutionLeases(ctx, tx, allocation.ID, input, now); err != nil {
 			return err
 		}
-		if err := checkSessionExecutionLease(ctx, tx, allocation.ID, sessionID); err != nil {
+		if err := checkSessionExecutionLease(ctx, tx, allocation.ID, sessionID, input.ReleaseUnknownSessionLease); err != nil {
 			return err
 		}
 		if err := checkAllocationExecutionCapacity(ctx, tx, allocation.ID, input, now); err != nil {
@@ -995,7 +1030,7 @@ func (s *agentOrchestratorStoreImpl) AcquireExecutionAdmission(ctx context.Conte
 			AllocationID: allocation.ID, SessionID: &sessionID,
 			ActorKind: normalizedActorKind(input.ActorKind), ActorID: input.ActorID, LogicalInstanceID: allocation.LogicalInstanceID,
 			RuntimeGeneration: allocation.RuntimeGeneration, ExecutionID: &executionID,
-			UsageReservation: map[string]any{}, Status: "reserved",
+			UsageReservation: map[string]any{}, Status: commontypes.AgentExecutionAdmissionStatusReserved,
 		}
 		if _, err := tx.NewInsert().Model(admission).Exec(ctx); err != nil {
 			return err
@@ -1032,7 +1067,7 @@ func reconcileStaleExecutionLeases(ctx context.Context, tx bun.Tx, allocationID 
 	for i := range openLeases {
 		admissionIDs[i] = openLeases[i].AdmissionID
 	}
-	admissions := make(map[int64]string, len(openLeases))
+	admissions := make(map[int64]commontypes.AgentExecutionAdmissionStatus, len(openLeases))
 	var rows []AgentExecutionAdmission
 	if err := tx.NewSelect().Model(&rows).Where("id IN (?)", bun.In(admissionIDs)).Scan(ctx); err != nil {
 		return err
@@ -1043,8 +1078,9 @@ func reconcileStaleExecutionLeases(ctx context.Context, tx bun.Tx, allocationID 
 	for i := range openLeases {
 		lease := &openLeases[i]
 		status := admissions[lease.AdmissionID]
-		if status == "unknown" || (status == "reserved" && now.Sub(lease.CreatedAt) <= input.ReservedTimeout) ||
-			(status == "running" && now.Sub(lease.HeartbeatAt) <= input.HeartbeatTimeout) {
+		if status == commontypes.AgentExecutionAdmissionStatusUnknown ||
+			(status == commontypes.AgentExecutionAdmissionStatusReserved && now.Sub(lease.CreatedAt) <= input.ReservedTimeout) ||
+			(status == commontypes.AgentExecutionAdmissionStatusRunning && now.Sub(lease.HeartbeatAt) <= input.HeartbeatTimeout) {
 			continue
 		}
 		if err := reconcileStaleExecutionLease(ctx, tx, lease, input, now); err != nil {
@@ -1075,30 +1111,31 @@ func reconcileStaleExecutionLease(ctx context.Context, tx bun.Tx, candidate *Age
 	}
 
 	switch admission.Status {
-	case "reserved":
+	case commontypes.AgentExecutionAdmissionStatusReserved:
 		if now.Sub(lease.CreatedAt) <= input.ReservedTimeout {
 			return nil
 		}
 		if _, err := tx.NewUpdate().Model(admission).
-			Set("status = 'canceled'").Set("completed_at = CURRENT_TIMESTAMP").Set("updated_at = CURRENT_TIMESTAMP").
+			Set("status = ?", commontypes.AgentExecutionAdmissionStatusCanceled).Set("completed_at = CURRENT_TIMESTAMP").Set("updated_at = CURRENT_TIMESTAMP").
 			WherePK().Exec(ctx); err != nil {
 			return err
 		}
 		return closeExecutionLease(ctx, tx, lease.ID, "canceled")
-	case "running":
+	case commontypes.AgentExecutionAdmissionStatusRunning:
 		if now.Sub(lease.HeartbeatAt) <= input.HeartbeatTimeout {
 			return nil
 		}
 		if _, err := tx.NewUpdate().Model(admission).
-			Set("status = 'unknown'").Set("updated_at = CURRENT_TIMESTAMP").WherePK().Exec(ctx); err != nil {
+			Set("status = ?", commontypes.AgentExecutionAdmissionStatusUnknown).Set("updated_at = CURRENT_TIMESTAMP").WherePK().Exec(ctx); err != nil {
 			return err
 		}
 		_, err := tx.NewUpdate().Model(lease).
 			Set("capacity_hold_until = ?", now.Add(input.UnknownCapacityHold)).
 			Set("updated_at = CURRENT_TIMESTAMP").WherePK().Exec(ctx)
 		return err
-	case "completed", "failed", "canceled", "interrupted":
-		return closeExecutionLease(ctx, tx, lease.ID, admission.Status)
+	case commontypes.AgentExecutionAdmissionStatusCompleted, commontypes.AgentExecutionAdmissionStatusFailed,
+		commontypes.AgentExecutionAdmissionStatusCanceled, commontypes.AgentExecutionAdmissionStatusInterrupted:
+		return closeExecutionLease(ctx, tx, lease.ID, string(admission.Status))
 	default:
 		return nil
 	}
@@ -1111,7 +1148,7 @@ func closeExecutionLease(ctx context.Context, tx bun.Tx, leaseID int64, reason s
 	return err
 }
 
-func checkSessionExecutionLease(ctx context.Context, tx bun.Tx, allocationID, sessionID int64) error {
+func checkSessionExecutionLease(ctx context.Context, tx bun.Tx, allocationID, sessionID int64, releaseUnknown bool) error {
 	lease := new(AgentExecutionLease)
 	err := tx.NewSelect().Model(lease).
 		Where("allocation_id = ? AND session_id = ? AND ended_at IS NULL", allocationID, sessionID).Scan(ctx)
@@ -1125,7 +1162,10 @@ func checkSessionExecutionLease(ctx context.Context, tx bun.Tx, allocationID, se
 	if err := tx.NewSelect().Model(admission).Where("id = ?", lease.AdmissionID).Scan(ctx); err != nil {
 		return err
 	}
-	if admission.Status == "unknown" {
+	if admission.Status == commontypes.AgentExecutionAdmissionStatusUnknown {
+		if releaseUnknown {
+			return closeExecutionLease(ctx, tx, lease.ID, string(commontypes.AgentExecutionAdmissionStatusUnknown))
+		}
 		return ErrAgentExecutionRecoveryRequired
 	}
 	return errorx.AgentExecutionSessionBusy(nil, nil)
@@ -1138,10 +1178,12 @@ func checkAllocationExecutionCapacity(ctx context.Context, tx bun.Tx, allocation
 		Join("JOIN agent_execution_admissions AS admission ON admission.id = agent_execution_lease.admission_id").
 		Where("agent_execution_lease.allocation_id = ? AND agent_execution_lease.ended_at IS NULL", allocationID).
 		Where(
-			"(admission.status = 'reserved' AND agent_execution_lease.created_at >= ?) OR "+
-				"(admission.status = 'running' AND agent_execution_lease.heartbeat_at >= ?) OR "+
-				"(admission.status = 'unknown' AND agent_execution_lease.capacity_hold_until IS NOT NULL AND agent_execution_lease.capacity_hold_until > ?)",
-			now.Add(-input.ReservedTimeout), now.Add(-input.HeartbeatTimeout), now,
+			"(admission.status = ? AND agent_execution_lease.created_at >= ?) OR "+
+				"(admission.status = ? AND agent_execution_lease.heartbeat_at >= ?) OR "+
+				"(admission.status = ? AND agent_execution_lease.capacity_hold_until IS NOT NULL AND agent_execution_lease.capacity_hold_until > ?)",
+			commontypes.AgentExecutionAdmissionStatusReserved, now.Add(-input.ReservedTimeout),
+			commontypes.AgentExecutionAdmissionStatusRunning, now.Add(-input.HeartbeatTimeout),
+			commontypes.AgentExecutionAdmissionStatusUnknown, now,
 		).
 		Count(ctx)
 	if err != nil {
@@ -1172,7 +1214,7 @@ func loadExecutionAdmissionContext(ctx context.Context, tx bun.Tx, input Acquire
 	if allocation.BindingEndedAt != nil {
 		return nil, 0, errorx.AgentAllocationLifecycleConflict(fmt.Errorf("allocation binding has ended"), nil)
 	}
-	if allocation.DesiredState != "running" || allocation.ObservedState != "ready" || allocation.AcceptedGeneration == nil {
+	if allocation.DesiredState != commontypes.AgentAllocationDesiredStateRunning || allocation.ObservedState != commontypes.AgentAllocationObservedStateReady || allocation.AcceptedGeneration == nil {
 		return nil, 0, errorx.AgentAllocationLifecycleConflict(fmt.Errorf("allocation is not ready for execution"), nil)
 	}
 	if allocation.RuntimeGeneration != *allocation.AcceptedGeneration {
@@ -1188,8 +1230,8 @@ func loadExecutionAdmissionContext(ctx context.Context, tx bun.Tx, input Acquire
 func (s *agentOrchestratorStoreImpl) MarkExecutionAdmissionRunning(ctx context.Context, admissionID int64) error {
 	return s.db.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		res, err := tx.NewUpdate().Model((*AgentExecutionAdmission)(nil)).
-			Set("status = 'running'").Set("heartbeat_at = CURRENT_TIMESTAMP").Set("updated_at = CURRENT_TIMESTAMP").
-			Where("id = ? AND status = 'reserved'", admissionID).Exec(ctx)
+			Set("status = ?", commontypes.AgentExecutionAdmissionStatusRunning).Set("heartbeat_at = CURRENT_TIMESTAMP").Set("updated_at = CURRENT_TIMESTAMP").
+			Where("id = ? AND status = ?", admissionID, commontypes.AgentExecutionAdmissionStatusReserved).Exec(ctx)
 		if err := assertAffectedOneRow(res, err); err != nil {
 			return err
 		}
@@ -1201,15 +1243,19 @@ func (s *agentOrchestratorStoreImpl) MarkExecutionAdmissionRunning(ctx context.C
 }
 
 func (s *agentOrchestratorStoreImpl) CompleteExecutionAdmission(ctx context.Context, admissionID int64, status string, unknownCapacityHold time.Duration) error {
-	if status != "completed" && status != "failed" && status != "canceled" && status != "unknown" {
+	admissionStatus := commontypes.AgentExecutionAdmissionStatus(status)
+	switch admissionStatus {
+	case commontypes.AgentExecutionAdmissionStatusCompleted, commontypes.AgentExecutionAdmissionStatusFailed,
+		commontypes.AgentExecutionAdmissionStatusCanceled, commontypes.AgentExecutionAdmissionStatusUnknown:
+	default:
 		return errorx.BadRequest(fmt.Errorf("invalid execution admission terminal status"), nil)
 	}
 	return s.db.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		res, err := tx.NewUpdate().Model((*AgentExecutionAdmission)(nil)).
 			Set("status = ?", status).Set("heartbeat_at = CURRENT_TIMESTAMP").
-			Set("completed_at = CASE WHEN ? = 'unknown' THEN completed_at ELSE CURRENT_TIMESTAMP END", status).
+			Set("completed_at = CASE WHEN ? = ? THEN completed_at ELSE CURRENT_TIMESTAMP END", admissionStatus, commontypes.AgentExecutionAdmissionStatusUnknown).
 			Set("updated_at = CURRENT_TIMESTAMP").
-			Where("id = ? AND status IN ('reserved', 'running')", admissionID).Exec(ctx)
+			Where("id = ? AND status IN (?)", admissionID, bun.In([]commontypes.AgentExecutionAdmissionStatus{commontypes.AgentExecutionAdmissionStatusReserved, commontypes.AgentExecutionAdmissionStatusRunning})).Exec(ctx)
 		if err != nil {
 			return err
 		}
@@ -1217,14 +1263,14 @@ func (s *agentOrchestratorStoreImpl) CompleteExecutionAdmission(ctx context.Cont
 		if err != nil {
 			return err
 		}
-		if affected == 0 && (status == "completed" || status == "failed") {
+		if affected == 0 && (admissionStatus == commontypes.AgentExecutionAdmissionStatusCompleted || admissionStatus == commontypes.AgentExecutionAdmissionStatusFailed) {
 			// Late completion of an admission that lazy reconciliation already
 			// moved to unknown: resolve it only while its lease is still open
 			// and the allocation still accepts the admission's generation.
 			res, err = tx.NewUpdate().Model((*AgentExecutionAdmission)(nil)).
 				Set("status = ?", status).Set("heartbeat_at = CURRENT_TIMESTAMP").
 				Set("completed_at = CURRENT_TIMESTAMP").Set("updated_at = CURRENT_TIMESTAMP").
-				Where("id = ? AND status = 'unknown'", admissionID).
+				Where("id = ? AND status = ?", admissionID, commontypes.AgentExecutionAdmissionStatusUnknown).
 				Where("EXISTS (SELECT 1 FROM agent_execution_leases l WHERE l.admission_id = agent_execution_admission.id AND l.ended_at IS NULL)").
 				Where("EXISTS (SELECT 1 FROM agent_allocations al WHERE al.id = agent_execution_admission.allocation_id AND al.accepted_generation IS NOT NULL AND al.runtime_generation = al.accepted_generation AND al.runtime_generation = agent_execution_admission.runtime_generation)").
 				Exec(ctx)
@@ -1239,7 +1285,7 @@ func (s *agentOrchestratorStoreImpl) CompleteExecutionAdmission(ctx context.Cont
 		if affected != 1 {
 			return fmt.Errorf("execution admission %d is not active", admissionID)
 		}
-		if status == "unknown" {
+		if admissionStatus == commontypes.AgentExecutionAdmissionStatusUnknown {
 			// The lease keeps fencing its session; the bounded hold limits how
 			// long the execution counts against allocation capacity.
 			res, err = tx.NewUpdate().Model((*AgentExecutionLease)(nil)).
@@ -1264,7 +1310,7 @@ func (s *agentOrchestratorStoreImpl) HeartbeatExecutionAdmission(ctx context.Con
 		if err := tx.NewSelect().Model(admission).Where("id = ?", admissionID).For("UPDATE").Scan(ctx); err != nil {
 			return err
 		}
-		if admission.Status != "running" {
+		if admission.Status != commontypes.AgentExecutionAdmissionStatusRunning {
 			return ErrAgentExecutionLeaseLost
 		}
 		res, err := tx.NewUpdate().Model((*AgentExecutionLease)(nil)).
@@ -1291,8 +1337,8 @@ func (s *agentOrchestratorStoreImpl) ClaimPendingOperations(ctx context.Context,
 	var operations []AgentAllocationOperation
 	err := s.db.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		query := tx.NewSelect().Model(&operations).
-			Where("(agent_allocation_operation.status = 'pending' OR (agent_allocation_operation.status IN ('dispatching', 'dispatched') AND agent_allocation_operation.dispatch_lease_expires_at < CURRENT_TIMESTAMP))").
-			Where("NOT EXISTS (SELECT 1 FROM agent_allocation_operations AS previous WHERE previous.allocation_id = agent_allocation_operation.allocation_id AND previous.operation_sequence < agent_allocation_operation.operation_sequence AND previous.status IN ('pending', 'dispatching', 'dispatched', 'running'))")
+			Where("(agent_allocation_operation.status = ? OR (agent_allocation_operation.status IN (?) AND agent_allocation_operation.dispatch_lease_expires_at < CURRENT_TIMESTAMP))", commontypes.AgentAllocationOperationStatusPending, bun.In([]commontypes.AgentAllocationOperationStatus{commontypes.AgentAllocationOperationStatusDispatching, commontypes.AgentAllocationOperationStatusDispatched})).
+			Where("NOT EXISTS (SELECT 1 FROM agent_allocation_operations AS previous WHERE previous.allocation_id = agent_allocation_operation.allocation_id AND previous.operation_sequence < agent_allocation_operation.operation_sequence AND previous.status IN (?))", bun.In(commontypes.AgentAllocationOperationActiveStatuses()))
 		if input.OperationID > 0 {
 			query = query.Where("id = ?", input.OperationID)
 		}
@@ -1306,13 +1352,13 @@ func (s *agentOrchestratorStoreImpl) ClaimPendingOperations(ctx context.Context,
 		expiresAt := time.Now().Add(input.Lease)
 		for i := range operations {
 			ids[i] = operations[i].ID
-			operations[i].Status = "dispatching"
+			operations[i].Status = commontypes.AgentAllocationOperationStatusDispatching
 			operations[i].DispatchLeaseOwner = &input.Owner
 			operations[i].DispatchLeaseExpiresAt = &expiresAt
 			operations[i].DispatchAttempts++
 		}
 		_, err := tx.NewUpdate().Model((*AgentAllocationOperation)(nil)).
-			Set("status = 'dispatching'").Set("dispatch_lease_owner = ?", input.Owner).
+			Set("status = ?", commontypes.AgentAllocationOperationStatusDispatching).Set("dispatch_lease_owner = ?", input.Owner).
 			Set("dispatch_lease_expires_at = ?", expiresAt).Set("dispatch_attempts = dispatch_attempts + 1").
 			Where("id IN (?)", bun.In(ids)).Exec(ctx)
 		return err
@@ -1322,9 +1368,9 @@ func (s *agentOrchestratorStoreImpl) ClaimPendingOperations(ctx context.Context,
 
 func (s *agentOrchestratorStoreImpl) MarkOperationDispatched(ctx context.Context, operationID int64, owner, workflowID string) error {
 	res, err := s.db.Core.NewUpdate().Model((*AgentAllocationOperation)(nil)).
-		Set("status = 'dispatched'").Set("workflow_id = ?", workflowID).Set("dispatched_at = CURRENT_TIMESTAMP").
+		Set("status = ?", commontypes.AgentAllocationOperationStatusDispatched).Set("workflow_id = ?", workflowID).Set("dispatched_at = CURRENT_TIMESTAMP").
 		Set("dispatch_lease_owner = NULL").
-		Where("id = ? AND status = 'dispatching' AND dispatch_lease_owner = ?", operationID, owner).Exec(ctx)
+		Where("id = ? AND status = ? AND dispatch_lease_owner = ?", operationID, commontypes.AgentAllocationOperationStatusDispatching, owner).Exec(ctx)
 	return assertAffectedOneRow(res, err)
 }
 
@@ -1348,20 +1394,20 @@ func (s *agentOrchestratorStoreImpl) MarkProvisionOperationRunning(ctx context.C
 		if err != nil {
 			return err
 		}
-		if operation.Status == "running" || operation.Status == "completed" {
+		if operation.Status == commontypes.AgentAllocationOperationStatusRunning || operation.Status == commontypes.AgentAllocationOperationStatusCompleted {
 			return nil
 		}
-		if operation.Status != "dispatched" {
+		if operation.Status != commontypes.AgentAllocationOperationStatusDispatched {
 			return fmt.Errorf("provision operation %d cannot run from status %s", operationID, operation.Status)
 		}
-		if allocation.DesiredState != "running" || operation.RuntimeGeneration != allocation.RuntimeGeneration {
+		if allocation.DesiredState != commontypes.AgentAllocationDesiredStateRunning || operation.RuntimeGeneration != allocation.RuntimeGeneration {
 			return fmt.Errorf("provision operation %d is stale", operationID)
 		}
-		if _, err := tx.NewUpdate().Model(operation).Set("status = 'running'").
+		if _, err := tx.NewUpdate().Model(operation).Set("status = ?", commontypes.AgentAllocationOperationStatusRunning).
 			Set("dispatch_lease_owner = NULL").Set("dispatch_lease_expires_at = NULL").WherePK().Exec(ctx); err != nil {
 			return err
 		}
-		_, err = tx.NewUpdate().Model(allocation).Set("observed_state = 'provisioning'").Set("last_error = NULL").WherePK().Exec(ctx)
+		_, err = tx.NewUpdate().Model(allocation).Set("observed_state = ?", commontypes.AgentAllocationObservedStateProvisioning).Set("last_error = NULL").WherePK().Exec(ctx)
 		return err
 	})
 }
@@ -1375,27 +1421,27 @@ func (s *agentOrchestratorStoreImpl) CompleteProvisionOperation(ctx context.Cont
 		if err != nil {
 			return err
 		}
-		if operation.Status == "completed" {
+		if operation.Status == commontypes.AgentAllocationOperationStatusCompleted {
 			if allocation.DeployID != nil && *allocation.DeployID == deployID {
 				return nil
 			}
 			return fmt.Errorf("completed provision operation %d has another deploy", operationID)
 		}
-		if operation.Status != "running" {
+		if operation.Status != commontypes.AgentAllocationOperationStatusRunning {
 			return fmt.Errorf("provision operation %d cannot complete from status %s", operationID, operation.Status)
 		}
-		if allocation.DesiredState != "running" || operation.RuntimeGeneration != allocation.RuntimeGeneration {
+		if allocation.DesiredState != commontypes.AgentAllocationDesiredStateRunning || operation.RuntimeGeneration != allocation.RuntimeGeneration {
 			return fmt.Errorf("provision operation %d is stale", operationID)
 		}
 		if err := consumeAgentRuntimeReservation(ctx, tx, allocation.ID); err != nil {
 			return err
 		}
 		now := time.Now()
-		if _, err := tx.NewUpdate().Model(operation).Set("status = 'completed'").Set("completed_at = ?", now).WherePK().Exec(ctx); err != nil {
+		if _, err := tx.NewUpdate().Model(operation).Set("status = ?", commontypes.AgentAllocationOperationStatusCompleted).Set("completed_at = ?", now).WherePK().Exec(ctx); err != nil {
 			return err
 		}
 		if _, err := tx.NewUpdate().Model(allocation).
-			Set("observed_state = 'ready'").Set("deploy_id = ?", deployID).
+			Set("observed_state = ?", commontypes.AgentAllocationObservedStateReady).Set("deploy_id = ?", deployID).
 			Set("accepted_generation = ?", operation.RuntimeGeneration).Set("last_error = NULL").WherePK().Exec(ctx); err != nil {
 			return err
 		}
@@ -1420,15 +1466,15 @@ func (s *agentOrchestratorStoreImpl) FailProvisionOperation(ctx context.Context,
 			return nil
 		}
 		now := time.Now()
-		if _, err := tx.NewUpdate().Model(operation).Set("status = 'failed'").Set("last_error = ?", message).Set("completed_at = ?", now).WherePK().Exec(ctx); err != nil {
+		if _, err := tx.NewUpdate().Model(operation).Set("status = ?", commontypes.AgentAllocationOperationStatusFailed).Set("last_error = ?", message).Set("completed_at = ?", now).WherePK().Exec(ctx); err != nil {
 			return err
 		}
 		query := tx.NewUpdate().Model(allocation)
-		if allocation.DesiredState == "released" {
+		if allocation.DesiredState == commontypes.AgentAllocationDesiredStateReleased {
 			_, err = query.Set("last_error = ?", message).WherePK().Exec(ctx)
 			return err
 		}
-		query = query.Set("observed_state = 'failed'").Set("last_error = ?", message)
+		query = query.Set("observed_state = ?", commontypes.AgentAllocationObservedStateFailed).Set("last_error = ?", message)
 		if releaseReservation {
 			if err := releaseAgentRuntimeReservation(ctx, tx, allocation.ID); err != nil {
 				return err
@@ -1462,12 +1508,12 @@ func (s *agentOrchestratorStoreImpl) BeginAllocationRecovery(ctx context.Context
 		if allocation.ActorKind != actorKind || allocation.ActorID != actor.ID {
 			return errorx.ErrForbidden
 		}
-		if allocation.BindingEndedAt != nil || allocation.DesiredState != "running" {
+		if allocation.BindingEndedAt != nil || allocation.DesiredState != commontypes.AgentAllocationDesiredStateRunning {
 			return errorx.AgentAllocationLifecycleConflict(fmt.Errorf("allocation cannot recover in its current lifecycle state"), nil)
 		}
 		existing := new(AgentAllocationOperation)
 		err := tx.NewSelect().Model(existing).
-			Where("allocation_id = ? AND operation_type = 'restart' AND status IN ('pending', 'dispatching', 'dispatched', 'running')", allocation.ID).
+			Where("allocation_id = ? AND operation_type = ? AND status IN (?)", allocation.ID, commontypes.AgentAllocationOperationTypeRestart, bun.In(commontypes.AgentAllocationOperationActiveStatuses())).
 			Scan(ctx)
 		if err == nil {
 			*operation = *existing
@@ -1476,10 +1522,10 @@ func (s *agentOrchestratorStoreImpl) BeginAllocationRecovery(ctx context.Context
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if allocation.ObservedState != "ready" && allocation.ObservedState != "failed" && allocation.ObservedState != "suspended" {
+		if allocation.ObservedState != commontypes.AgentAllocationObservedStateReady && allocation.ObservedState != commontypes.AgentAllocationObservedStateFailed && allocation.ObservedState != commontypes.AgentAllocationObservedStateSuspended {
 			return errorx.AgentAllocationLifecycleConflict(fmt.Errorf("allocation has a lifecycle operation in progress"), nil)
 		}
-		suspending, err := tx.NewSelect().Model((*AgentAllocationOperation)(nil)).Where("allocation_id = ? AND operation_type = 'suspend' AND status IN ('pending', 'dispatching', 'dispatched', 'running')", allocation.ID).Exists(ctx)
+		suspending, err := tx.NewSelect().Model((*AgentAllocationOperation)(nil)).Where("allocation_id = ? AND operation_type = ? AND status IN (?)", allocation.ID, commontypes.AgentAllocationOperationTypeSuspend, bun.In(commontypes.AgentAllocationOperationActiveStatuses())).Exists(ctx)
 		if err != nil {
 			return err
 		}
@@ -1489,18 +1535,18 @@ func (s *agentOrchestratorStoreImpl) BeginAllocationRecovery(ctx context.Context
 		runtimeGeneration := allocation.RuntimeGeneration + 1
 		operationSequence := allocation.OperationSequence + 1
 		if _, err := tx.NewUpdate().Model((*AgentAllocationOperation)(nil)).
-			Set("status = 'canceled'").Set("completed_at = CURRENT_TIMESTAMP").
-			Where("allocation_id = ? AND status IN ('pending', 'dispatching', 'dispatched')", allocation.ID).Exec(ctx); err != nil {
+			Set("status = ?", commontypes.AgentAllocationOperationStatusCanceled).Set("completed_at = CURRENT_TIMESTAMP").
+			Where("allocation_id = ? AND status IN (?)", allocation.ID, bun.In(commontypes.AgentAllocationOperationQueuedStatuses())).Exec(ctx); err != nil {
 			return err
 		}
 		if _, err := tx.NewUpdate().Model(allocation).
-			Set("observed_state = 'pending'").Set("operation_sequence = ?", operationSequence).
+			Set("observed_state = ?", commontypes.AgentAllocationObservedStatePending).Set("operation_sequence = ?", operationSequence).
 			Set("runtime_generation = ?", runtimeGeneration).Set("last_error = NULL").WherePK().Exec(ctx); err != nil {
 			return err
 		}
 		if _, err := tx.NewUpdate().Model((*AgentExecutionAdmission)(nil)).
-			Set("status = 'interrupted'").Set("completed_at = CURRENT_TIMESTAMP").Set("updated_at = CURRENT_TIMESTAMP").
-			Where("allocation_id = ? AND status IN ('reserved', 'running', 'unknown')", allocation.ID).Exec(ctx); err != nil {
+			Set("status = ?", commontypes.AgentExecutionAdmissionStatusInterrupted).Set("completed_at = CURRENT_TIMESTAMP").Set("updated_at = CURRENT_TIMESTAMP").
+			Where("allocation_id = ? AND status IN (?)", allocation.ID, bun.In(commontypes.AgentExecutionAdmissionOpenStatuses())).Exec(ctx); err != nil {
 			return err
 		}
 		if _, err := tx.NewUpdate().Model((*AgentExecutionLease)(nil)).
@@ -1511,7 +1557,7 @@ func (s *agentOrchestratorStoreImpl) BeginAllocationRecovery(ctx context.Context
 		*operation = AgentAllocationOperation{
 			AllocationID: allocation.ID, OperationSequence: operationSequence,
 			OperationKey:  agentAllocationOperationKey(allocation.ResourceKey, operationSequence),
-			OperationType: "restart", Status: "pending", RuntimeGeneration: runtimeGeneration,
+			OperationType: commontypes.AgentAllocationOperationTypeRestart, Status: commontypes.AgentAllocationOperationStatusPending, RuntimeGeneration: runtimeGeneration,
 			Payload: map[string]any{},
 		}
 		_, err = tx.NewInsert().Model(operation).Exec(ctx)
@@ -1537,12 +1583,12 @@ func (s *agentOrchestratorStoreImpl) BeginAllocationSuspend(ctx context.Context,
 		if allocation.ActorKind != normalizedActorKind(string(actor.Kind)) || allocation.ActorID != actor.ID {
 			return errorx.ErrForbidden
 		}
-		if allocation.BindingEndedAt != nil || allocation.DesiredState != "running" {
+		if allocation.BindingEndedAt != nil || allocation.DesiredState != commontypes.AgentAllocationDesiredStateRunning {
 			return errorx.AgentAllocationLifecycleConflict(fmt.Errorf("allocation cannot suspend in its current lifecycle state"), nil)
 		}
-		if allocation.ObservedState == "suspended" || allocation.ObservedState == "suspending" {
+		if allocation.ObservedState == commontypes.AgentAllocationObservedStateSuspended || allocation.ObservedState == commontypes.AgentAllocationObservedStateSuspending {
 			existing := new(AgentAllocationOperation)
-			err := tx.NewSelect().Model(existing).Where("allocation_id = ? AND operation_type = 'suspend' AND status IN ('pending', 'dispatching', 'dispatched', 'running')", allocation.ID).Scan(ctx)
+			err := tx.NewSelect().Model(existing).Where("allocation_id = ? AND operation_type = ? AND status IN (?)", allocation.ID, commontypes.AgentAllocationOperationTypeSuspend, bun.In(commontypes.AgentAllocationOperationActiveStatuses())).Scan(ctx)
 			if err == nil {
 				operation = existing
 				return nil
@@ -1551,16 +1597,16 @@ func (s *agentOrchestratorStoreImpl) BeginAllocationSuspend(ctx context.Context,
 				return err
 			}
 		}
-		if allocation.ObservedState == "suspended" {
+		if allocation.ObservedState == commontypes.AgentAllocationObservedStateSuspended {
 			return nil
 		}
-		if allocation.ObservedState == "suspending" {
+		if allocation.ObservedState == commontypes.AgentAllocationObservedStateSuspending {
 			return errorx.AgentAllocationLifecycleConflict(fmt.Errorf("allocation suspension has no active operation"), nil)
 		}
-		if allocation.ObservedState != "ready" || allocation.AcceptedGeneration == nil || *allocation.AcceptedGeneration != allocation.RuntimeGeneration {
+		if allocation.ObservedState != commontypes.AgentAllocationObservedStateReady || allocation.AcceptedGeneration == nil || *allocation.AcceptedGeneration != allocation.RuntimeGeneration {
 			return errorx.AgentAllocationLifecycleConflict(fmt.Errorf("allocation is not ready to suspend"), nil)
 		}
-		active, err := tx.NewSelect().Model((*AgentExecutionAdmission)(nil)).Where("allocation_id = ? AND status IN ('reserved', 'running', 'unknown')", allocation.ID).Exists(ctx)
+		active, err := tx.NewSelect().Model((*AgentExecutionAdmission)(nil)).Where("allocation_id = ? AND status IN (?)", allocation.ID, bun.In(commontypes.AgentExecutionAdmissionOpenStatuses())).Exists(ctx)
 		if err != nil {
 			return err
 		}
@@ -1568,8 +1614,8 @@ func (s *agentOrchestratorStoreImpl) BeginAllocationSuspend(ctx context.Context,
 			return errorx.AgentAllocationLifecycleConflict(fmt.Errorf("allocation has an active or uncertain execution"), nil)
 		}
 		sequence := allocation.OperationSequence + 1
-		operation = &AgentAllocationOperation{AllocationID: allocation.ID, OperationSequence: sequence, OperationKey: agentAllocationOperationKey(allocation.ResourceKey, sequence), OperationType: "suspend", Status: "pending", RuntimeGeneration: allocation.RuntimeGeneration, Payload: map[string]any{}}
-		if _, err := tx.NewUpdate().Model(allocation).Set("observed_state = 'suspending'").Set("operation_sequence = ?", sequence).WherePK().Exec(ctx); err != nil {
+		operation = &AgentAllocationOperation{AllocationID: allocation.ID, OperationSequence: sequence, OperationKey: agentAllocationOperationKey(allocation.ResourceKey, sequence), OperationType: commontypes.AgentAllocationOperationTypeSuspend, Status: commontypes.AgentAllocationOperationStatusPending, RuntimeGeneration: allocation.RuntimeGeneration, Payload: map[string]any{}}
+		if _, err := tx.NewUpdate().Model(allocation).Set("observed_state = ?", commontypes.AgentAllocationObservedStateSuspending).Set("operation_sequence = ?", sequence).WherePK().Exec(ctx); err != nil {
 			return err
 		}
 		_, err = tx.NewInsert().Model(operation).Exec(ctx)
@@ -1581,25 +1627,25 @@ func (s *agentOrchestratorStoreImpl) BeginAllocationSuspend(ctx context.Context,
 func (s *agentOrchestratorStoreImpl) MarkSuspendOperationRunning(ctx context.Context, operationID int64) error {
 	superseded := false
 	err := s.db.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		operation, allocation, err := lockAllocationOperation(ctx, tx, operationID, "suspend")
+		operation, allocation, err := lockAllocationOperation(ctx, tx, operationID, commontypes.AgentAllocationOperationTypeSuspend)
 		if err != nil {
 			return err
 		}
-		if operation.Status == "completed" {
+		if operation.Status == commontypes.AgentAllocationOperationStatusCompleted {
 			return nil
 		}
-		if (operation.Status != "dispatched" && operation.Status != "running") || (allocation.ObservedState != "suspending" && allocation.ObservedState != "suspended") || allocation.BindingEndedAt != nil || allocation.DesiredState != "running" || allocation.RuntimeGeneration != operation.RuntimeGeneration {
+		if (operation.Status != commontypes.AgentAllocationOperationStatusDispatched && operation.Status != commontypes.AgentAllocationOperationStatusRunning) || (allocation.ObservedState != commontypes.AgentAllocationObservedStateSuspending && allocation.ObservedState != commontypes.AgentAllocationObservedStateSuspended) || allocation.BindingEndedAt != nil || allocation.DesiredState != commontypes.AgentAllocationDesiredStateRunning || allocation.RuntimeGeneration != operation.RuntimeGeneration {
 			superseded = true
-			if operation.Status == "dispatched" || operation.Status == "running" {
-				_, err = tx.NewUpdate().Model(operation).Set("status = 'canceled'").Set("completed_at = CURRENT_TIMESTAMP").WherePK().Exec(ctx)
+			if operation.Status == commontypes.AgentAllocationOperationStatusDispatched || operation.Status == commontypes.AgentAllocationOperationStatusRunning {
+				_, err = tx.NewUpdate().Model(operation).Set("status = ?", commontypes.AgentAllocationOperationStatusCanceled).Set("completed_at = CURRENT_TIMESTAMP").WherePK().Exec(ctx)
 				return err
 			}
 			return nil
 		}
-		if operation.Status == "running" {
+		if operation.Status == commontypes.AgentAllocationOperationStatusRunning {
 			return nil
 		}
-		_, err = tx.NewUpdate().Model(operation).Set("status = 'running'").Set("dispatch_lease_owner = NULL").Set("dispatch_lease_expires_at = NULL").WherePK().Exec(ctx)
+		_, err = tx.NewUpdate().Model(operation).Set("status = ?", commontypes.AgentAllocationOperationStatusRunning).Set("dispatch_lease_owner = NULL").Set("dispatch_lease_expires_at = NULL").WherePK().Exec(ctx)
 		return err
 	})
 	if err != nil {
@@ -1613,41 +1659,41 @@ func (s *agentOrchestratorStoreImpl) MarkSuspendOperationRunning(ctx context.Con
 
 func (s *agentOrchestratorStoreImpl) CompleteSuspendOperation(ctx context.Context, operationID int64) error {
 	return s.db.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		operation, allocation, err := lockAllocationOperation(ctx, tx, operationID, "suspend")
+		operation, allocation, err := lockAllocationOperation(ctx, tx, operationID, commontypes.AgentAllocationOperationTypeSuspend)
 		if err != nil {
 			return err
 		}
-		if operation.Status == "completed" {
+		if operation.Status == commontypes.AgentAllocationOperationStatusCompleted {
 			return nil
 		}
-		if operation.Status != "running" || allocation.ObservedState != "suspended" || allocation.DesiredState != "running" || allocation.RuntimeGeneration != operation.RuntimeGeneration {
+		if operation.Status != commontypes.AgentAllocationOperationStatusRunning || allocation.ObservedState != commontypes.AgentAllocationObservedStateSuspended || allocation.DesiredState != commontypes.AgentAllocationDesiredStateRunning || allocation.RuntimeGeneration != operation.RuntimeGeneration {
 			return errorx.AgentAllocationLifecycleConflict(fmt.Errorf("suspend operation is not ready to complete"), nil)
 		}
-		_, err = tx.NewUpdate().Model(operation).Set("status = 'completed'").Set("completed_at = CURRENT_TIMESTAMP").WherePK().Exec(ctx)
+		_, err = tx.NewUpdate().Model(operation).Set("status = ?", commontypes.AgentAllocationOperationStatusCompleted).Set("completed_at = CURRENT_TIMESTAMP").WherePK().Exec(ctx)
 		return err
 	})
 }
 
 func (s *agentOrchestratorStoreImpl) MarkRestartOperationRunning(ctx context.Context, operationID int64) error {
 	return s.db.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		operation, allocation, err := lockAllocationOperation(ctx, tx, operationID, "restart")
+		operation, allocation, err := lockAllocationOperation(ctx, tx, operationID, commontypes.AgentAllocationOperationTypeRestart)
 		if err != nil {
 			return err
 		}
-		if operation.Status == "running" || operation.Status == "completed" {
+		if operation.Status == commontypes.AgentAllocationOperationStatusRunning || operation.Status == commontypes.AgentAllocationOperationStatusCompleted {
 			return nil
 		}
-		if operation.Status != "dispatched" {
+		if operation.Status != commontypes.AgentAllocationOperationStatusDispatched {
 			return fmt.Errorf("restart operation %d cannot run from status %s", operationID, operation.Status)
 		}
-		if allocation.DesiredState != "running" || operation.RuntimeGeneration != allocation.RuntimeGeneration {
+		if allocation.DesiredState != commontypes.AgentAllocationDesiredStateRunning || operation.RuntimeGeneration != allocation.RuntimeGeneration {
 			return fmt.Errorf("restart operation %d is stale", operationID)
 		}
-		if _, err := tx.NewUpdate().Model(operation).Set("status = 'running'").
+		if _, err := tx.NewUpdate().Model(operation).Set("status = ?", commontypes.AgentAllocationOperationStatusRunning).
 			Set("dispatch_lease_owner = NULL").Set("dispatch_lease_expires_at = NULL").WherePK().Exec(ctx); err != nil {
 			return err
 		}
-		_, err = tx.NewUpdate().Model(allocation).Set("observed_state = 'provisioning'").Set("last_error = NULL").WherePK().Exec(ctx)
+		_, err = tx.NewUpdate().Model(allocation).Set("observed_state = ?", commontypes.AgentAllocationObservedStateProvisioning).Set("last_error = NULL").WherePK().Exec(ctx)
 		return err
 	})
 }
@@ -1657,28 +1703,28 @@ func (s *agentOrchestratorStoreImpl) CompleteRestartOperation(ctx context.Contex
 		return errorx.BadRequest(fmt.Errorf("deploy id is required"), nil)
 	}
 	return s.db.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		operation, allocation, err := lockAllocationOperation(ctx, tx, operationID, "restart")
+		operation, allocation, err := lockAllocationOperation(ctx, tx, operationID, commontypes.AgentAllocationOperationTypeRestart)
 		if err != nil {
 			return err
 		}
-		if operation.Status == "completed" {
+		if operation.Status == commontypes.AgentAllocationOperationStatusCompleted {
 			if allocation.DeployID != nil && *allocation.DeployID == deployID {
 				return nil
 			}
 			return fmt.Errorf("completed restart operation %d has another deploy", operationID)
 		}
-		if operation.Status != "running" {
+		if operation.Status != commontypes.AgentAllocationOperationStatusRunning {
 			return fmt.Errorf("restart operation %d cannot complete from status %s", operationID, operation.Status)
 		}
-		if allocation.DesiredState != "running" || operation.RuntimeGeneration != allocation.RuntimeGeneration {
+		if allocation.DesiredState != commontypes.AgentAllocationDesiredStateRunning || operation.RuntimeGeneration != allocation.RuntimeGeneration {
 			return fmt.Errorf("restart operation %d is stale", operationID)
 		}
 		now := time.Now()
-		if _, err := tx.NewUpdate().Model(operation).Set("status = 'completed'").Set("completed_at = ?", now).WherePK().Exec(ctx); err != nil {
+		if _, err := tx.NewUpdate().Model(operation).Set("status = ?", commontypes.AgentAllocationOperationStatusCompleted).Set("completed_at = ?", now).WherePK().Exec(ctx); err != nil {
 			return err
 		}
 		_, err = tx.NewUpdate().Model(allocation).
-			Set("observed_state = 'ready'").Set("deploy_id = ?", deployID).
+			Set("observed_state = ?", commontypes.AgentAllocationObservedStateReady).Set("deploy_id = ?", deployID).
 			Set("accepted_generation = ?", operation.RuntimeGeneration).Set("last_error = NULL").WherePK().Exec(ctx)
 		return err
 	})
@@ -1689,7 +1735,7 @@ func (s *agentOrchestratorStoreImpl) FailRestartOperation(ctx context.Context, o
 		message = "runtime recovery failed"
 	}
 	return s.db.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		operation, allocation, err := lockAllocationOperation(ctx, tx, operationID, "restart")
+		operation, allocation, err := lockAllocationOperation(ctx, tx, operationID, commontypes.AgentAllocationOperationTypeRestart)
 		if err != nil {
 			return err
 		}
@@ -1701,16 +1747,43 @@ func (s *agentOrchestratorStoreImpl) FailRestartOperation(ctx context.Context, o
 			return nil
 		}
 		now := time.Now()
-		if _, err := tx.NewUpdate().Model(operation).Set("status = 'failed'").Set("last_error = ?", message).Set("completed_at = ?", now).WherePK().Exec(ctx); err != nil {
+		if _, err := tx.NewUpdate().Model(operation).Set("status = ?", commontypes.AgentAllocationOperationStatusFailed).Set("last_error = ?", message).Set("completed_at = ?", now).WherePK().Exec(ctx); err != nil {
 			return err
 		}
-		if allocation.DesiredState == "released" {
+		if allocation.DesiredState == commontypes.AgentAllocationDesiredStateReleased {
 			_, err = tx.NewUpdate().Model(allocation).Set("last_error = ?", message).WherePK().Exec(ctx)
 			return err
 		}
-		_, err = tx.NewUpdate().Model(allocation).Set("observed_state = 'failed'").Set("last_error = ?", message).WherePK().Exec(ctx)
+		_, err = tx.NewUpdate().Model(allocation).Set("observed_state = ?", commontypes.AgentAllocationObservedStateFailed).Set("last_error = ?", message).WherePK().Exec(ctx)
 		return err
 	})
+}
+
+// MarkAllocationRuntimeMissing invalidates only the unchanged ready generation.
+func (s *agentOrchestratorStoreImpl) MarkAllocationRuntimeMissing(ctx context.Context, allocationID, deployID, generation int64) (bool, error) {
+	marked := false
+	err := s.db.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		allocation := new(AgentAllocation)
+		err := tx.NewSelect().Model(allocation).Where("id = ?", allocationID).For("UPDATE").Scan(ctx)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if allocation.DeployID == nil || *allocation.DeployID != deployID || allocation.RuntimeGeneration != generation || allocation.AcceptedGeneration == nil || *allocation.AcceptedGeneration != generation || allocation.BindingEndedAt != nil || allocation.DesiredState != "running" || allocation.ObservedState != "ready" {
+			return nil
+		}
+		active, err := tx.NewSelect().Model((*AgentAllocationOperation)(nil)).
+			Where("allocation_id = ? AND status IN ('pending', 'dispatching', 'dispatched', 'running')", allocation.ID).Exists(ctx)
+		if err != nil || active {
+			return err
+		}
+		_, err = tx.NewUpdate().Model(allocation).Set("observed_state = 'failed'").Set("last_error = ?", agentRuntimeMissingError).WherePK().Exec(ctx)
+		marked = err == nil
+		return err
+	})
+	return marked, err
 }
 
 // RecordAllocationSuspended applies a confirmed sandbox suspension: the
@@ -1733,18 +1806,18 @@ func (s *agentOrchestratorStoreImpl) RecordAllocationSuspended(ctx context.Conte
 		}
 		// Only a ready runtime can be suspended; provisioning, recovery, and
 		// deletion states own the row and must not be overwritten.
-		if allocation.DesiredState != "running" || (allocation.ObservedState != "ready" && allocation.ObservedState != "suspending") {
+		if allocation.DesiredState != commontypes.AgentAllocationDesiredStateRunning || (allocation.ObservedState != commontypes.AgentAllocationObservedStateReady && allocation.ObservedState != commontypes.AgentAllocationObservedStateSuspending) {
 			return nil
 		}
 		// Admissions first, then leases: every writer follows this lock order.
 		if _, err := tx.NewUpdate().Model((*AgentExecutionAdmission)(nil)).
-			Set("status = 'canceled'").Set("completed_at = CURRENT_TIMESTAMP").Set("updated_at = CURRENT_TIMESTAMP").
-			Where("allocation_id = ? AND status = 'reserved'", allocation.ID).Exec(ctx); err != nil {
+			Set("status = ?", commontypes.AgentExecutionAdmissionStatusCanceled).Set("completed_at = CURRENT_TIMESTAMP").Set("updated_at = CURRENT_TIMESTAMP").
+			Where("allocation_id = ? AND status = ?", allocation.ID, commontypes.AgentExecutionAdmissionStatusReserved).Exec(ctx); err != nil {
 			return err
 		}
 		if _, err := tx.NewUpdate().Model((*AgentExecutionAdmission)(nil)).
-			Set("status = 'interrupted'").Set("completed_at = CURRENT_TIMESTAMP").Set("updated_at = CURRENT_TIMESTAMP").
-			Where("allocation_id = ? AND status IN ('running', 'unknown')", allocation.ID).Exec(ctx); err != nil {
+			Set("status = ?", commontypes.AgentExecutionAdmissionStatusInterrupted).Set("completed_at = CURRENT_TIMESTAMP").Set("updated_at = CURRENT_TIMESTAMP").
+			Where("allocation_id = ? AND status IN (?)", allocation.ID, bun.In([]commontypes.AgentExecutionAdmissionStatus{commontypes.AgentExecutionAdmissionStatusRunning, commontypes.AgentExecutionAdmissionStatusUnknown})).Exec(ctx); err != nil {
 			return err
 		}
 		if _, err := tx.NewUpdate().Model((*AgentExecutionLease)(nil)).
@@ -1752,12 +1825,12 @@ func (s *agentOrchestratorStoreImpl) RecordAllocationSuspended(ctx context.Conte
 			Set("end_reason = (SELECT a.status FROM agent_execution_admissions a WHERE a.id = agent_execution_lease.admission_id)").
 			Set("updated_at = CURRENT_TIMESTAMP").
 			Where("agent_execution_lease.allocation_id = ? AND agent_execution_lease.ended_at IS NULL", allocation.ID).
-			Where("EXISTS (SELECT 1 FROM agent_execution_admissions a WHERE a.id = agent_execution_lease.admission_id AND a.status IN ('completed', 'failed', 'canceled', 'interrupted'))").
+			Where("EXISTS (SELECT 1 FROM agent_execution_admissions a WHERE a.id = agent_execution_lease.admission_id AND a.status IN (?))", bun.In(commontypes.AgentExecutionAdmissionTerminalStatuses())).
 			Exec(ctx); err != nil {
 			return err
 		}
 		_, err = tx.NewUpdate().Model(allocation).
-			Set("observed_state = 'suspended'").Set("updated_at = CURRENT_TIMESTAMP").WherePK().Exec(ctx)
+			Set("observed_state = ?", commontypes.AgentAllocationObservedStateSuspended).Set("updated_at = CURRENT_TIMESTAMP").WherePK().Exec(ctx)
 		return err
 	})
 }
@@ -1780,10 +1853,10 @@ func (s *agentOrchestratorStoreImpl) BeginAllocationResume(ctx context.Context, 
 		if allocation.ActorKind != actorKind || allocation.ActorID != actor.ID {
 			return errorx.ErrForbidden
 		}
-		if allocation.BindingEndedAt != nil || allocation.DesiredState != "running" {
+		if allocation.BindingEndedAt != nil || allocation.DesiredState != commontypes.AgentAllocationDesiredStateRunning {
 			return errorx.AgentAllocationLifecycleConflict(fmt.Errorf("allocation cannot resume in its current lifecycle state"), nil)
 		}
-		suspending, err := tx.NewSelect().Model((*AgentAllocationOperation)(nil)).Where("allocation_id = ? AND operation_type = 'suspend' AND status IN ('pending', 'dispatching', 'dispatched', 'running')", allocation.ID).Exists(ctx)
+		suspending, err := tx.NewSelect().Model((*AgentAllocationOperation)(nil)).Where("allocation_id = ? AND operation_type = ? AND status IN (?)", allocation.ID, commontypes.AgentAllocationOperationTypeSuspend, bun.In(commontypes.AgentAllocationOperationActiveStatuses())).Exists(ctx)
 		if err != nil {
 			return err
 		}
@@ -1792,7 +1865,7 @@ func (s *agentOrchestratorStoreImpl) BeginAllocationResume(ctx context.Context, 
 		}
 		existing := new(AgentAllocationOperation)
 		err = tx.NewSelect().Model(existing).
-			Where("allocation_id = ? AND operation_type = 'resume' AND status IN ('pending', 'dispatching', 'dispatched', 'running')", allocation.ID).
+			Where("allocation_id = ? AND operation_type = ? AND status IN (?)", allocation.ID, commontypes.AgentAllocationOperationTypeResume, bun.In(commontypes.AgentAllocationOperationActiveStatuses())).
 			Scan(ctx)
 		if err == nil {
 			operation = existing
@@ -1801,21 +1874,21 @@ func (s *agentOrchestratorStoreImpl) BeginAllocationResume(ctx context.Context, 
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if allocation.ObservedState == "ready" {
+		if allocation.ObservedState == commontypes.AgentAllocationObservedStateReady {
 			return nil
 		}
-		if allocation.ObservedState != "suspended" {
+		if allocation.ObservedState != commontypes.AgentAllocationObservedStateSuspended {
 			return errorx.AgentAllocationLifecycleConflict(fmt.Errorf("allocation is not suspended"), nil)
 		}
 		operationSequence := allocation.OperationSequence + 1
 		operation = &AgentAllocationOperation{
 			AllocationID: allocation.ID, OperationSequence: operationSequence,
 			OperationKey:  agentAllocationOperationKey(allocation.ResourceKey, operationSequence),
-			OperationType: "resume", Status: "pending",
+			OperationType: commontypes.AgentAllocationOperationTypeResume, Status: commontypes.AgentAllocationOperationStatusPending,
 			RuntimeGeneration: allocation.RuntimeGeneration, Payload: map[string]any{},
 		}
 		if _, err := tx.NewUpdate().Model(allocation).
-			Set("observed_state = 'resuming'").Set("operation_sequence = ?", operationSequence).
+			Set("observed_state = ?", commontypes.AgentAllocationObservedStateResuming).Set("operation_sequence = ?", operationSequence).
 			Set("last_error = NULL").WherePK().Exec(ctx); err != nil {
 			return err
 		}
@@ -1830,20 +1903,20 @@ func (s *agentOrchestratorStoreImpl) BeginAllocationResume(ctx context.Context, 
 
 func (s *agentOrchestratorStoreImpl) MarkResumeOperationRunning(ctx context.Context, operationID int64) error {
 	return s.db.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		operation, allocation, err := lockAllocationOperation(ctx, tx, operationID, "resume")
+		operation, allocation, err := lockAllocationOperation(ctx, tx, operationID, commontypes.AgentAllocationOperationTypeResume)
 		if err != nil {
 			return err
 		}
-		if operation.Status == "running" || operation.Status == "completed" {
+		if operation.Status == commontypes.AgentAllocationOperationStatusRunning || operation.Status == commontypes.AgentAllocationOperationStatusCompleted {
 			return nil
 		}
-		if operation.Status != "dispatched" {
+		if operation.Status != commontypes.AgentAllocationOperationStatusDispatched {
 			return fmt.Errorf("resume operation %d cannot run from status %s", operationID, operation.Status)
 		}
-		if allocation.DesiredState != "running" || operation.RuntimeGeneration != allocation.RuntimeGeneration {
+		if allocation.DesiredState != commontypes.AgentAllocationDesiredStateRunning || operation.RuntimeGeneration != allocation.RuntimeGeneration {
 			return fmt.Errorf("resume operation %d is stale", operationID)
 		}
-		_, err = tx.NewUpdate().Model(operation).Set("status = 'running'").
+		_, err = tx.NewUpdate().Model(operation).Set("status = ?", commontypes.AgentAllocationOperationStatusRunning).
 			Set("dispatch_lease_owner = NULL").Set("dispatch_lease_expires_at = NULL").WherePK().Exec(ctx)
 		return err
 	})
@@ -1854,26 +1927,26 @@ func (s *agentOrchestratorStoreImpl) CompleteResumeOperation(ctx context.Context
 		return errorx.BadRequest(fmt.Errorf("deploy id is required"), nil)
 	}
 	return s.db.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		operation, allocation, err := lockAllocationOperation(ctx, tx, operationID, "resume")
+		operation, allocation, err := lockAllocationOperation(ctx, tx, operationID, commontypes.AgentAllocationOperationTypeResume)
 		if err != nil {
 			return err
 		}
-		if operation.Status == "completed" {
+		if operation.Status == commontypes.AgentAllocationOperationStatusCompleted {
 			return nil
 		}
-		if operation.Status != "running" {
+		if operation.Status != commontypes.AgentAllocationOperationStatusRunning {
 			return fmt.Errorf("resume operation %d cannot complete from status %s", operationID, operation.Status)
 		}
-		if allocation.DesiredState != "running" || operation.RuntimeGeneration != allocation.RuntimeGeneration ||
+		if allocation.DesiredState != commontypes.AgentAllocationDesiredStateRunning || operation.RuntimeGeneration != allocation.RuntimeGeneration ||
 			allocation.DeployID == nil || *allocation.DeployID != deployID {
 			return fmt.Errorf("resume operation %d is stale", operationID)
 		}
 		now := time.Now()
-		if _, err := tx.NewUpdate().Model(operation).Set("status = 'completed'").Set("completed_at = ?", now).WherePK().Exec(ctx); err != nil {
+		if _, err := tx.NewUpdate().Model(operation).Set("status = ?", commontypes.AgentAllocationOperationStatusCompleted).Set("completed_at = ?", now).WherePK().Exec(ctx); err != nil {
 			return err
 		}
 		_, err = tx.NewUpdate().Model(allocation).
-			Set("observed_state = 'ready'").Set("last_error = NULL").WherePK().Exec(ctx)
+			Set("observed_state = ?", commontypes.AgentAllocationObservedStateReady).Set("last_error = NULL").WherePK().Exec(ctx)
 		return err
 	})
 }
@@ -1883,7 +1956,7 @@ func (s *agentOrchestratorStoreImpl) FailResumeOperation(ctx context.Context, op
 		message = "runtime resume failed"
 	}
 	return s.db.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		operation, allocation, err := lockAllocationOperation(ctx, tx, operationID, "resume")
+		operation, allocation, err := lockAllocationOperation(ctx, tx, operationID, commontypes.AgentAllocationOperationTypeResume)
 		if err != nil {
 			return err
 		}
@@ -1895,80 +1968,99 @@ func (s *agentOrchestratorStoreImpl) FailResumeOperation(ctx context.Context, op
 			return nil
 		}
 		now := time.Now()
-		if _, err := tx.NewUpdate().Model(operation).Set("status = 'failed'").Set("last_error = ?", message).Set("completed_at = ?", now).WherePK().Exec(ctx); err != nil {
+		if _, err := tx.NewUpdate().Model(operation).Set("status = ?", commontypes.AgentAllocationOperationStatusFailed).Set("last_error = ?", message).Set("completed_at = ?", now).WherePK().Exec(ctx); err != nil {
 			return err
 		}
-		if allocation.DesiredState == "released" {
+		if allocation.DesiredState == commontypes.AgentAllocationDesiredStateReleased {
 			_, err = tx.NewUpdate().Model(allocation).Set("last_error = ?", message).WherePK().Exec(ctx)
 			return err
 		}
 		// Back to suspended so the next chat retries the resume.
-		_, err = tx.NewUpdate().Model(allocation).Set("observed_state = 'suspended'").Set("last_error = ?", message).WherePK().Exec(ctx)
+		_, err = tx.NewUpdate().Model(allocation).Set("observed_state = ?", commontypes.AgentAllocationObservedStateSuspended).Set("last_error = ?", message).WherePK().Exec(ctx)
 		return err
 	})
 }
 
+// MarkDeleteOperationRunning starts deletion without reverting an already released allocation's state.
 func (s *agentOrchestratorStoreImpl) MarkDeleteOperationRunning(ctx context.Context, operationID int64) error {
 	return s.db.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		operation, allocation, err := lockDeleteOperation(ctx, tx, operationID)
 		if err != nil {
 			return err
 		}
-		if operation.Status == "running" || operation.Status == "completed" {
+		if operation.Status == commontypes.AgentAllocationOperationStatusRunning || operation.Status == commontypes.AgentAllocationOperationStatusCompleted {
 			return nil
 		}
-		if operation.Status != "dispatched" || allocation.DesiredState != "released" ||
+		if operation.Status != commontypes.AgentAllocationOperationStatusDispatched || allocation.DesiredState != commontypes.AgentAllocationDesiredStateReleased ||
 			operation.RuntimeGeneration != allocation.RuntimeGeneration {
 			return fmt.Errorf("delete operation %d is not current", operationID)
 		}
-		if _, err := tx.NewUpdate().Model(operation).Set("status = 'running'").
+		if _, err := tx.NewUpdate().Model(operation).Set("status = ?", commontypes.AgentAllocationOperationStatusRunning).
 			Set("dispatch_lease_owner = NULL").Set("dispatch_lease_expires_at = NULL").WherePK().Exec(ctx); err != nil {
 			return err
 		}
-		_, err = tx.NewUpdate().Model(allocation).Set("observed_state = 'deleting'").Set("last_error = NULL").WherePK().Exec(ctx)
+		// A consumer's ban may finish runtime cleanup before this retained delete operation starts.
+		if allocation.ResourceReleasedAt != nil {
+			return nil
+		}
+		_, err = tx.NewUpdate().Model(allocation).Set("observed_state = ?", commontypes.AgentAllocationObservedStateDeleting).Set("last_error = NULL").WherePK().Exec(ctx)
 		return err
 	})
 }
 
+// CompleteDeleteOperation finalizes a deletion operation using the shared runtime release steps.
 func (s *agentOrchestratorStoreImpl) CompleteDeleteOperation(ctx context.Context, operationID, deployID int64) error {
 	return s.db.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		operation, allocation, err := lockDeleteOperation(ctx, tx, operationID)
 		if err != nil {
 			return err
 		}
-		if operation.Status == "completed" {
+		if operation.Status == commontypes.AgentAllocationOperationStatusCompleted {
 			return nil
 		}
-		if operation.Status != "running" || allocation.DesiredState != "released" ||
+		if operation.Status != commontypes.AgentAllocationOperationStatusRunning || allocation.DesiredState != commontypes.AgentAllocationDesiredStateReleased ||
 			operation.RuntimeGeneration != allocation.RuntimeGeneration {
 			return fmt.Errorf("delete operation %d is not current", operationID)
 		}
-		if err := cleanupAllocationSessions(ctx, tx, allocation.ID); err != nil {
-			return err
-		}
-		if err := releaseAgentRuntimeReservation(ctx, tx, allocation.ID); err != nil {
+		if err := completeAllocationRelease(ctx, tx, allocation, deployID); err != nil {
 			return err
 		}
 		now := time.Now()
-		if deployID == 0 && allocation.DeployID != nil {
-			deployID = *allocation.DeployID
-		}
-		if deployID > 0 {
-			if _, err := tx.NewUpdate().Model((*Deploy)(nil)).Set("env = ''").Set("secret = ''").
-				Set("updated_at = ?", now).Where("id = ?", deployID).Exec(ctx); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.NewUpdate().Model(operation).Set("status = 'completed'").Set("completed_at = ?", now).WherePK().Exec(ctx); err != nil {
-			return err
-		}
-		if _, err := tx.NewUpdate().Model(allocation).
-			Set("observed_state = 'released'").Set("binding_ended_at = ?", now).
-			Set("resource_released_at = ?", now).Set("last_error = NULL").WherePK().Exec(ctx); err != nil {
+		if _, err := tx.NewUpdate().Model(operation).Set("status = ?", commontypes.AgentAllocationOperationStatusCompleted).Set("completed_at = ?", now).WherePK().Exec(ctx); err != nil {
 			return err
 		}
 		return finalizeLogicalDeletion(ctx, tx, allocation.LogicalInstanceID, now)
 	})
+}
+
+// completeAllocationRelease finishes a confirmed runtime deletion exactly once under the allocation lock.
+// It preserves the logical Agent definition; the normal deletion caller owns definition cleanup.
+func completeAllocationRelease(ctx context.Context, tx bun.Tx, allocation *AgentAllocation, deployID int64) error {
+	if allocation.ResourceReleasedAt != nil {
+		return nil
+	}
+	if err := cleanupAllocationSessions(ctx, tx, allocation.ID); err != nil {
+		return err
+	}
+	if err := releaseAgentRuntimeReservation(ctx, tx, allocation.ID); err != nil {
+		return err
+	}
+	now := time.Now()
+	if deployID == 0 && allocation.DeployID != nil {
+		deployID = *allocation.DeployID
+	}
+	if deployID > 0 {
+		if _, err := tx.NewUpdate().Model((*Deploy)(nil)).Set("env = ''").Set("secret = ''").
+			Set("updated_at = ?", now).Where("id = ?", deployID).Exec(ctx); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.NewUpdate().Model(allocation).
+		Set("observed_state = ?", commontypes.AgentAllocationObservedStateReleased).Set("binding_ended_at = ?", now).
+		Set("resource_released_at = ?", now).Set("last_error = NULL").WherePK().Exec(ctx); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (s *agentOrchestratorStoreImpl) FailDeleteOperation(ctx context.Context, operationID int64, message string) error {
@@ -1988,7 +2080,7 @@ func (s *agentOrchestratorStoreImpl) FailDeleteOperation(ctx context.Context, op
 			return nil
 		}
 		now := time.Now()
-		if _, err := tx.NewUpdate().Model(operation).Set("status = 'failed'").Set("last_error = ?", message).
+		if _, err := tx.NewUpdate().Model(operation).Set("status = ?", commontypes.AgentAllocationOperationStatusFailed).Set("last_error = ?", message).
 			Set("completed_at = ?", now).WherePK().Exec(ctx); err != nil {
 			return err
 		}
@@ -1998,12 +2090,12 @@ func (s *agentOrchestratorStoreImpl) FailDeleteOperation(ctx context.Context, op
 }
 
 func lockDeleteOperation(ctx context.Context, tx bun.Tx, operationID int64) (*AgentAllocationOperation, *AgentAllocation, error) {
-	return lockAllocationOperation(ctx, tx, operationID, "delete")
+	return lockAllocationOperation(ctx, tx, operationID, commontypes.AgentAllocationOperationTypeDelete)
 }
 
 func validateAllocationOperationFailure(operation *AgentAllocationOperation, allocation *AgentAllocation) (bool, error) {
 	switch operation.Status {
-	case "completed", "failed", "canceled":
+	case commontypes.AgentAllocationOperationStatusCompleted, commontypes.AgentAllocationOperationStatusFailed, commontypes.AgentAllocationOperationStatusCanceled:
 		return true, nil
 	}
 	if operation.RuntimeGeneration != allocation.RuntimeGeneration {
@@ -2012,17 +2104,21 @@ func validateAllocationOperationFailure(operation *AgentAllocationOperation, all
 	return false, nil
 }
 
-func lockAllocationOperation(ctx context.Context, tx bun.Tx, operationID int64, operationType string) (*AgentAllocationOperation, *AgentAllocation, error) {
+// lockAllocationOperation locks the immutable parent allocation before rereading and locking its operation.
+func lockAllocationOperation(ctx context.Context, tx bun.Tx, operationID int64, operationType commontypes.AgentAllocationOperationType) (*AgentAllocationOperation, *AgentAllocation, error) {
 	operation := new(AgentAllocationOperation)
+	if err := tx.NewSelect().Model(operation).Column("allocation_id").Where("id = ?", operationID).Scan(ctx); err != nil {
+		return nil, nil, err
+	}
+	allocation := new(AgentAllocation)
+	if err := tx.NewSelect().Model(allocation).Where("id = ?", operation.AllocationID).For("UPDATE").Scan(ctx); err != nil {
+		return nil, nil, err
+	}
 	if err := tx.NewSelect().Model(operation).Where("id = ?", operationID).For("UPDATE").Scan(ctx); err != nil {
 		return nil, nil, err
 	}
 	if operation.OperationType != operationType {
 		return nil, nil, fmt.Errorf("operation %d is not %s", operationID, operationType)
-	}
-	allocation := new(AgentAllocation)
-	if err := tx.NewSelect().Model(allocation).Where("id = ?", operation.AllocationID).For("UPDATE").Scan(ctx); err != nil {
-		return nil, nil, err
 	}
 	return operation, allocation, nil
 }
@@ -2070,7 +2166,7 @@ func finalizeLogicalDeletion(ctx context.Context, tx bun.Tx, logicalInstanceID i
 }
 
 func lockProvisionOperation(ctx context.Context, tx bun.Tx, operationID int64) (*AgentAllocationOperation, *AgentAllocation, error) {
-	return lockAllocationOperation(ctx, tx, operationID, "provision")
+	return lockAllocationOperation(ctx, tx, operationID, commontypes.AgentAllocationOperationTypeProvision)
 }
 
 func consumeAgentRuntimeReservation(ctx context.Context, tx bun.Tx, allocationID int64) error {

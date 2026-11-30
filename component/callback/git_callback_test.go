@@ -406,6 +406,17 @@ func TestContainsLicenseComplianceChange(t *testing.T) {
 	require.False(t, containsRootReadmeChange([]types.GiteaCallbackPushReq_Commit{{Modified: []string{"docs/README.md"}}}))
 }
 
+func TestSyncPublishedPackageResolvesCurrentPathByID(t *testing.T) {
+	ctx := context.Background()
+	gc := initializeTestGitCallbackComponent(ctx, t)
+	syncer := mockcomponent.NewMockRepositoryPackageSyncer(t)
+	gc.repositoryPackageSyncer = syncer
+	pub := types.PublishedPackage{RepoID: 7, Branch: "release", BaseSHA: "base", CommitSHA: "published"}
+	gc.mocks.stores.RepoMock().EXPECT().FindById(ctx, pub.RepoID).Return(&database.Repository{ID: 7, RepositoryType: types.CodeRepo, Path: "renamed/repo"}, nil).Once()
+	syncer.EXPECT().SyncPublishedCommit(ctx, types.CodeRepo, "renamed/repo", pub).Return(nil).Once()
+	require.NoError(t, gc.SyncPublishedPackage(ctx, pub))
+}
+
 func TestGitCallbackComponentImpl_SyncRepositoryPackage(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
@@ -442,6 +453,17 @@ func TestGitCallbackComponentImpl_SyncRepositoryPackage(t *testing.T) {
 			require.NoError(t, err)
 		})
 	}
+
+	t.Run("finalize owns the published package", func(t *testing.T) {
+		gc := initializeTestGitCallbackComponent(context.Background(), t)
+		gc.repositoryPackageSyncer = mockcomponent.NewMockRepositoryPackageSyncer(t)
+		require.NoError(t, gc.SyncRepositoryPackage(context.Background(), &types.GiteaCallbackPushReq{
+			Publication: &types.PublishedPackage{},
+			Ref:         "refs/heads/main",
+			HeadCommit:  types.GiteaCallbackPushReq_HeadCommit{Id: "published"},
+			Repository:  types.GiteaCallbackPushReq_Repository{FullName: "skills_namespace/repo"},
+		}))
+	})
 
 	t.Run("skips branch delete callback", func(t *testing.T) {
 		gc := initializeTestGitCallbackComponent(context.Background(), t)

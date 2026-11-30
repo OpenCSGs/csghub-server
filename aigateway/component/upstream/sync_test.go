@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	mockupstream "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/aigateway/component/upstream"
 	mockdb "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/store/database"
+	"opencsg.com/csghub-server/aigateway/component/router"
 	aigatewaytypes "opencsg.com/csghub-server/aigateway/types"
 	"opencsg.com/csghub-server/builder/store/database"
 	commontypes "opencsg.com/csghub-server/common/types"
@@ -207,6 +208,7 @@ func TestSyncRunningDeploy_NoExistingUpstream_CreateNewLLMConfigAndUpstream(t *t
 	mockLLMConfig.EXPECT().Create(ctx, mock.MatchedBy(func(c database.LLMConfig) bool {
 		return c.ModelName == info.LegacyModelID &&
 			c.Type == database.LLMTypeAigatewayExternal &&
+			c.RoutingPolicy == router.DefaultRoutingPolicy(commontypes.RoutingPolicy{}) &&
 			!c.NeedSensitiveCheck
 	})).Return(&database.LLMConfig{ID: 42}, nil)
 
@@ -786,6 +788,33 @@ func TestSyncRunningDeploy_LayaDeploy_SetsSystemOneProtocol(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// A vllm decision deploy on a capable image must reach the upstream table with
+// the SystemOne protocol, otherwise the decision task is advertised but the
+// gateway routes the request to the chat endpoint.
+func TestSyncRunningDeploy_VLLMDecisionModel_SetsSystemOneProtocol(t *testing.T) {
+	comp, _, mockUpstream, mockLLMConfig, _ := newSyncComponent(t)
+	ctx := context.TODO()
+	info := testInfo(901, "ns/jev", "svc-901")
+	info.RuntimeFramework = string(commontypes.VLLM)
+	info.Task = string(commontypes.TypedDecisions)
+	info.ImageID = "opencsghq/vllm:v0.32.0"
+
+	mockUpstream.EXPECT().GetBySourceID(ctx, commontypes.UpstreamSourceCSGHubDeploy, int64(901)).Return(nil, nil)
+	mockLLMConfig.EXPECT().GetByModelName(ctx, info.LegacyModelID).Return(nil, nil)
+	mockLLMConfig.EXPECT().Create(ctx, mock.MatchedBy(func(c database.LLMConfig) bool {
+		return c.ModelName == info.LegacyModelID
+	})).Return(&database.LLMConfig{ID: 91}, nil)
+
+	mockUpstream.EXPECT().UpsertInternalDeployTarget(ctx, mock.MatchedBy(func(u *database.Upstream) bool {
+		return u.SourceID == 901 &&
+			u.Metadata != nil &&
+			u.Metadata.Protocol == "systemone"
+	})).Return(nil)
+
+	err := comp.SyncRunningDeploy(ctx, info)
+	require.NoError(t, err)
+}
+
 func TestSyncRunningDeploy_NonLayaDeploy_LeavesProtocolEmpty(t *testing.T) {
 	comp, _, mockUpstream, mockLLMConfig, _ := newSyncComponent(t)
 	ctx := context.TODO()
@@ -845,23 +874,48 @@ func TestEngineForcedProtocol(t *testing.T) {
 		name      string
 		framework string
 		task      string
+		imageID   string
 		want      string
 	}{
-		{"laya engine pins systemone", string(commontypes.Laya), "", systemone},
-		{"laya engine pins systemone regardless of task", string(commontypes.Laya), string(commontypes.TypedDecisions), systemone},
-		{"llama.cpp decision model pins systemone", string(commontypes.LlamaCpp), string(commontypes.TypedDecisions), systemone},
-		{"amd llama.cpp decision model pins systemone", string(commontypes.AMDLlamaCpp), string(commontypes.TypedDecisions), systemone},
-		{"llama.cpp chat model keeps default protocol", string(commontypes.LlamaCpp), string(commontypes.TextGeneration), ""},
-		{"vllm decision model has no systemone endpoint", "vllm", string(commontypes.TypedDecisions), ""},
-		{"unknown engine keeps default protocol", "sglang", string(commontypes.TypedDecisions), ""},
+		{"laya engine pins systemone", string(commontypes.Laya), "", "", systemone},
+		{"laya engine pins systemone regardless of task", string(commontypes.Laya), string(commontypes.TypedDecisions), "", systemone},
+		{"llama.cpp decision model pins systemone", string(commontypes.LlamaCpp), string(commontypes.TypedDecisions), "opencsghq/llama.cpp:b11785", systemone},
+		{"amd llama.cpp decision model pins systemone", string(commontypes.AMDLlamaCpp), string(commontypes.TypedDecisions), "opencsghq/amd-llama.cpp:rocm6.3.1", systemone},
+		{"llama.cpp chat model keeps default protocol", string(commontypes.LlamaCpp), string(commontypes.TextGeneration), "", ""},
+		{"vllm decision model pins systemone", string(commontypes.VLLM), string(commontypes.TypedDecisions), "opencsghq/vllm:v0.32.0", systemone},
+		{"vllm decision model on an old image keeps default protocol", string(commontypes.VLLM), string(commontypes.TypedDecisions), "opencsghq/vllm:v0.24.0", ""},
+		{"vllm decision model without an image tag stays locked", string(commontypes.VLLM), string(commontypes.TypedDecisions), "", systemone},
+		{"vllm decision model on a moving tag stays locked", string(commontypes.VLLM), string(commontypes.TypedDecisions), "opencsghq/vllm:latest", systemone},
+		{"vllm chat model keeps default protocol", string(commontypes.VLLM), string(commontypes.TextGeneration), "opencsghq/vllm:v0.32.0", ""},
+		{"unknown engine keeps default protocol", "sglang", string(commontypes.TypedDecisions), "", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := engineForcedProtocol(&commontypes.DeployUpstreamInfo{
 				RuntimeFramework: tt.framework,
 				Task:             tt.task,
+				ImageID:          tt.imageID,
 			})
 			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestImageTag(t *testing.T) {
+	tests := []struct {
+		imageID string
+		want    string
+	}{
+		{"opencsghq/vllm:v0.32.0", "v0.32.0"},
+		{"opencsghq/vllm:v0.32.0@sha256:abcdef", "v0.32.0"},
+		{"registry.example.com:5000/opencsghq/vllm:v0.32.0", "v0.32.0"},
+		{"opencsghq/vllm", ""},
+		{"opencsghq/vllm@sha256:abcdef", ""},
+		{"", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.imageID, func(t *testing.T) {
+			assert.Equal(t, tt.want, imageTag(tt.imageID))
 		})
 	}
 }
@@ -883,6 +937,186 @@ func TestSyncRunningDeploy_LlamaCppDecisionModel_SetsSystemOneProtocol(t *testin
 		return u.SourceID == 900 &&
 			u.Metadata != nil &&
 			u.Metadata.Protocol == "systemone"
+	})).Return(nil)
+
+	err := comp.SyncRunningDeploy(ctx, info)
+	require.NoError(t, err)
+}
+
+// A deploy that stops being a typed-decisions model must drop the systemone
+// lock the previous sync wrote. The adapter matrix has no systemone<->chat
+// adapter, so keeping it would reject every chat request for this model.
+func TestSyncRunningDeploy_LeavesTypedDecisions_DropsStaleProtocol(t *testing.T) {
+	comp, _, mockUpstream, mockLLMConfig, _ := newSyncComponent(t)
+	ctx := context.TODO()
+	info := testInfo(902, "ns/jev", "svc-902")
+	info.RuntimeFramework = "sglang"
+	info.Task = string(commontypes.TextGeneration)
+	info.ImageID = "opencsghq/sglang:v0.5.22"
+
+	existing := &database.Upstream{
+		ID:          9020,
+		LLMConfigID: 92,
+		Source:      commontypes.UpstreamSourceCSGHubDeploy,
+		SourceID:    902,
+		Enabled:     true,
+		Metadata: &commontypes.UpstreamMetadata{
+			Protocol: "systemone",
+			InternalModelInfo: &commontypes.InternalModelInfo{
+				Task: string(commontypes.TypedDecisions),
+			},
+		},
+	}
+	mockUpstream.EXPECT().GetBySourceID(ctx, commontypes.UpstreamSourceCSGHubDeploy, int64(902)).Return(existing, nil)
+	mockLLMConfig.EXPECT().GetByID(ctx, int64(92)).Return(&database.LLMConfig{ID: 92, ModelName: info.LegacyModelID}, nil)
+
+	mockUpstream.EXPECT().Update(ctx, mock.MatchedBy(func(u *database.Upstream) bool {
+		return u.Metadata != nil &&
+			u.Metadata.Protocol == "" &&
+			u.Metadata.InternalModelInfo != nil &&
+			u.Metadata.InternalModelInfo.Task == string(commontypes.TextGeneration)
+	})).Return(nil)
+
+	err := comp.SyncRunningDeploy(ctx, info)
+	require.NoError(t, err)
+}
+
+// A decision deploy whose image is downgraded to a vllm release without
+// /v1/systemone keeps its typed-decisions label when the update was served by a
+// server that predates the image check. The sync must drop the lock anyway: a
+// fresh sync of the same info writes none, and keeping it rejects every request
+// for a protocol the pod cannot serve.
+func TestSyncRunningDeploy_OldVLLMImage_DropsStaleProtocol(t *testing.T) {
+	comp, _, mockUpstream, mockLLMConfig, _ := newSyncComponent(t)
+	ctx := context.TODO()
+	info := testInfo(905, "ns/jev", "svc-905")
+	info.RuntimeFramework = "vllm"
+	info.Task = string(commontypes.TypedDecisions)
+	info.ImageID = "opencsghq/vllm:v0.24.0"
+
+	existing := &database.Upstream{
+		ID:          9050,
+		LLMConfigID: 95,
+		Source:      commontypes.UpstreamSourceCSGHubDeploy,
+		SourceID:    905,
+		Enabled:     true,
+		Metadata: &commontypes.UpstreamMetadata{
+			Protocol: "systemone",
+			InternalModelInfo: &commontypes.InternalModelInfo{
+				Task: string(commontypes.TypedDecisions),
+			},
+		},
+	}
+	mockUpstream.EXPECT().GetBySourceID(ctx, commontypes.UpstreamSourceCSGHubDeploy, int64(905)).Return(existing, nil)
+	mockLLMConfig.EXPECT().GetByID(ctx, int64(95)).Return(&database.LLMConfig{ID: 95, ModelName: info.LegacyModelID}, nil)
+
+	mockUpstream.EXPECT().Update(ctx, mock.MatchedBy(func(u *database.Upstream) bool {
+		return u.Metadata != nil &&
+			u.Metadata.Protocol == "" &&
+			u.Metadata.InternalModelInfo != nil &&
+			u.Metadata.InternalModelInfo.Task == string(commontypes.TypedDecisions)
+	})).Return(nil)
+
+	err := comp.SyncRunningDeploy(ctx, info)
+	require.NoError(t, err)
+}
+
+// An image whose tag cannot be dated is not known to be old, so the lock stays:
+// the sync must not guess a version for a moving tag.
+func TestSyncRunningDeploy_UndatableVLLMImage_KeepsProtocol(t *testing.T) {
+	comp, _, mockUpstream, mockLLMConfig, _ := newSyncComponent(t)
+	ctx := context.TODO()
+	info := testInfo(906, "ns/jev", "svc-906")
+	info.RuntimeFramework = "vllm"
+	info.Task = string(commontypes.TypedDecisions)
+	info.ImageID = "opencsghq/vllm:latest"
+
+	existing := &database.Upstream{
+		ID:          9060,
+		LLMConfigID: 96,
+		Source:      commontypes.UpstreamSourceCSGHubDeploy,
+		SourceID:    906,
+		Enabled:     true,
+		Metadata: &commontypes.UpstreamMetadata{
+			Protocol: "systemone",
+			InternalModelInfo: &commontypes.InternalModelInfo{
+				Task: string(commontypes.TypedDecisions),
+			},
+		},
+	}
+	mockUpstream.EXPECT().GetBySourceID(ctx, commontypes.UpstreamSourceCSGHubDeploy, int64(906)).Return(existing, nil)
+	mockLLMConfig.EXPECT().GetByID(ctx, int64(96)).Return(&database.LLMConfig{ID: 96, ModelName: info.LegacyModelID}, nil)
+
+	mockUpstream.EXPECT().Update(ctx, mock.MatchedBy(func(u *database.Upstream) bool {
+		return u.Metadata != nil && u.Metadata.Protocol == "systemone"
+	})).Return(nil)
+
+	err := comp.SyncRunningDeploy(ctx, info)
+	require.NoError(t, err)
+}
+
+// The clearing above must not touch an admin-configured protocol on a model
+// that was never a typed-decisions deploy.
+func TestSyncRunningDeploy_NonDecisionModel_KeepsAdminProtocol(t *testing.T) {
+	comp, _, mockUpstream, mockLLMConfig, _ := newSyncComponent(t)
+	ctx := context.TODO()
+	info := testInfo(903, "ns/chat-model", "svc-903")
+	info.RuntimeFramework = "sglang"
+	info.Task = string(commontypes.TextGeneration)
+	info.ImageID = "opencsghq/sglang:v0.5.22"
+
+	existing := &database.Upstream{
+		ID:          9030,
+		LLMConfigID: 93,
+		Source:      commontypes.UpstreamSourceCSGHubDeploy,
+		SourceID:    903,
+		Enabled:     true,
+		Metadata: &commontypes.UpstreamMetadata{
+			Protocol: "responses",
+			InternalModelInfo: &commontypes.InternalModelInfo{
+				Task: string(commontypes.TextGeneration),
+			},
+		},
+	}
+	mockUpstream.EXPECT().GetBySourceID(ctx, commontypes.UpstreamSourceCSGHubDeploy, int64(903)).Return(existing, nil)
+	mockLLMConfig.EXPECT().GetByID(ctx, int64(93)).Return(&database.LLMConfig{ID: 93, ModelName: info.LegacyModelID}, nil)
+
+	mockUpstream.EXPECT().Update(ctx, mock.MatchedBy(func(u *database.Upstream) bool {
+		return u.Metadata != nil && u.Metadata.Protocol == "responses"
+	})).Return(nil)
+
+	err := comp.SyncRunningDeploy(ctx, info)
+	require.NoError(t, err)
+}
+
+// The cleanup targets the lock the sync itself wrote; an admin override set
+// after the last sync must survive.
+func TestSyncRunningDeploy_LeavesTypedDecisions_KeepsAdminProtocol(t *testing.T) {
+	comp, _, mockUpstream, mockLLMConfig, _ := newSyncComponent(t)
+	ctx := context.TODO()
+	info := testInfo(904, "ns/jev", "svc-904")
+	info.RuntimeFramework = "sglang"
+	info.Task = string(commontypes.TextGeneration)
+	info.ImageID = "opencsghq/sglang:v0.5.22"
+
+	existing := &database.Upstream{
+		ID:          9040,
+		LLMConfigID: 94,
+		Source:      commontypes.UpstreamSourceCSGHubDeploy,
+		SourceID:    904,
+		Enabled:     true,
+		Metadata: &commontypes.UpstreamMetadata{
+			Protocol: "responses",
+			InternalModelInfo: &commontypes.InternalModelInfo{
+				Task: string(commontypes.TypedDecisions),
+			},
+		},
+	}
+	mockUpstream.EXPECT().GetBySourceID(ctx, commontypes.UpstreamSourceCSGHubDeploy, int64(904)).Return(existing, nil)
+	mockLLMConfig.EXPECT().GetByID(ctx, int64(94)).Return(&database.LLMConfig{ID: 94, ModelName: info.LegacyModelID}, nil)
+
+	mockUpstream.EXPECT().Update(ctx, mock.MatchedBy(func(u *database.Upstream) bool {
+		return u.Metadata != nil && u.Metadata.Protocol == "responses"
 	})).Return(nil)
 
 	err := comp.SyncRunningDeploy(ctx, info)

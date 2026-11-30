@@ -193,8 +193,9 @@ func TestResponseWriterWrapper_StreamWrite_FallbackReasoningModeration(t *testin
 		_, err := wrapper.Write(event(`{"reasoning_content":"harmless","reasoning":"LEAKED-FALLBACK"}`))
 
 		assert.ErrorIs(t, err, ErrSensitiveContent)
-		assert.Len(t, seen, 1)
-		assert.Contains(t, seen[0], "LEAKED-FALLBACK")
+		// Each visible field is checked as its own continuous stream, so the
+		// hit on the fallback field blocks even though the primary field passed.
+		assert.Equal(t, []string{"harmless", "LEAKED-FALLBACK"}, seen)
 		body := w.Body.String()
 		assert.NotContains(t, body, "LEAKED-FALLBACK")
 		assert.NotContains(t, body, "harmless")

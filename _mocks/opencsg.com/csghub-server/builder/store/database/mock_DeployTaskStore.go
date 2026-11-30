@@ -2816,6 +2816,65 @@ func (_c *MockDeployTaskStore_UpdateDeployStatusCAS_Call) RunAndReturn(run func(
 	return _c
 }
 
+// UpdateDeployStatusIf provides a mock function with given fields: ctx, deployID, expectedStatus, status
+func (_m *MockDeployTaskStore) UpdateDeployStatusIf(ctx context.Context, deployID int64, expectedStatus int, status int) (bool, error) {
+	ret := _m.Called(ctx, deployID, expectedStatus, status)
+
+	if len(ret) == 0 {
+		panic("no return value specified for UpdateDeployStatusIf")
+	}
+
+	var r0 bool
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, int64, int, int) (bool, error)); ok {
+		return rf(ctx, deployID, expectedStatus, status)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, int64, int, int) bool); ok {
+		r0 = rf(ctx, deployID, expectedStatus, status)
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, int64, int, int) error); ok {
+		r1 = rf(ctx, deployID, expectedStatus, status)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockDeployTaskStore_UpdateDeployStatusIf_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'UpdateDeployStatusIf'
+type MockDeployTaskStore_UpdateDeployStatusIf_Call struct {
+	*mock.Call
+}
+
+// UpdateDeployStatusIf is a helper method to define mock.On call
+//   - ctx context.Context
+//   - deployID int64
+//   - expectedStatus int
+//   - status int
+func (_e *MockDeployTaskStore_Expecter) UpdateDeployStatusIf(ctx interface{}, deployID interface{}, expectedStatus interface{}, status interface{}) *MockDeployTaskStore_UpdateDeployStatusIf_Call {
+	return &MockDeployTaskStore_UpdateDeployStatusIf_Call{Call: _e.mock.On("UpdateDeployStatusIf", ctx, deployID, expectedStatus, status)}
+}
+
+func (_c *MockDeployTaskStore_UpdateDeployStatusIf_Call) Run(run func(ctx context.Context, deployID int64, expectedStatus int, status int)) *MockDeployTaskStore_UpdateDeployStatusIf_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(int64), args[2].(int), args[3].(int))
+	})
+	return _c
+}
+
+func (_c *MockDeployTaskStore_UpdateDeployStatusIf_Call) Return(_a0 bool, _a1 error) *MockDeployTaskStore_UpdateDeployStatusIf_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockDeployTaskStore_UpdateDeployStatusIf_Call) RunAndReturn(run func(context.Context, int64, int, int) (bool, error)) *MockDeployTaskStore_UpdateDeployStatusIf_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // UpdateDeployTask provides a mock function with given fields: ctx, deployTask
 func (_m *MockDeployTaskStore) UpdateDeployTask(ctx context.Context, deployTask *database.DeployTask) error {
 	ret := _m.Called(ctx, deployTask)

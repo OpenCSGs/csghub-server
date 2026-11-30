@@ -250,13 +250,14 @@ func TestAccessTokenHandler_CreateAPIKey(t *testing.T) {
 		tester.ResponseEqCode(t, 400)
 	})
 
-	t.Run("multiple quotas are passed to component", func(t *testing.T) {
+	t.Run("member association and quotas are passed to component", func(t *testing.T) {
 		tester := NewAccessTokenTester(t).WithHandleFunc(func(h *AccessTokenHandler) gin.HandlerFunc {
 			return h.CreateAPIKey
 		})
 
 		body := types.CreateAPIKeyRequest{
-			KeyName: "my-key",
+			KeyName:       "my-key",
+			BoundUserUUID: " member-uuid ",
 			Quotas: []types.UpdateAPIKeyQuotaItem{
 				{QuotaType: types.AccountingQuotaTypeMonthly, ValueType: types.AccountingQuotaValueTypeFee, Quota: 100},
 				{QuotaType: types.AccountingQuotaTypeDaily, ValueType: types.AccountingQuotaValueTypeToken, Quota: 50},
@@ -264,12 +265,13 @@ func TestAccessTokenHandler_CreateAPIKey(t *testing.T) {
 		}
 
 		expectedReq := types.CreateUserTokenRequest{
-			Username:    "u",
-			OpUUID:      "user-uuid",
-			NSUUID:      "namespace-uuid",
-			TokenName:   "my-key",
-			Application: types.AccessTokenAppAIGateway,
-			Quotas:      body.Quotas,
+			Username:      "u",
+			OpUUID:        "user-uuid",
+			NSUUID:        "namespace-uuid",
+			TokenName:     "my-key",
+			BoundUserUUID: "member-uuid",
+			Application:   types.AccessTokenAppAIGateway,
+			Quotas:        body.Quotas,
 		}
 
 		tester.mocks.token.EXPECT().Create(tester.Gctx(), &expectedReq).
@@ -300,6 +302,31 @@ func TestAccessTokenHandler_CreateAPIKey(t *testing.T) {
 			WithBody(t, body).
 			Execute()
 
+		tester.ResponseEqCode(t, 400)
+	})
+
+	t.Run("whitespace association does not create an unbound key", func(t *testing.T) {
+		tester := NewAccessTokenTester(t).WithHandleFunc(func(h *AccessTokenHandler) gin.HandlerFunc {
+			return h.CreateAPIKey
+		})
+		body := types.CreateAPIKeyRequest{
+			KeyName: "my-key", BoundUserUUID: " ",
+			Quotas: []types.UpdateAPIKeyQuotaItem{{QuotaType: types.AccountingQuotaTypeUnlimited, ValueType: types.AccountingQuotaValueTypeFee}},
+		}
+		tester.WithUserAndUUID().WithParam("uuid", "namespace-uuid").WithBody(t, body).Execute()
+		tester.ResponseEqCode(t, 400)
+	})
+
+	t.Run("unsupported or invalid association returns bad request", func(t *testing.T) {
+		tester := NewAccessTokenTester(t).WithHandleFunc(func(h *AccessTokenHandler) gin.HandlerFunc { return h.CreateAPIKey })
+		body := types.CreateAPIKeyRequest{
+			KeyName: "my-key", BoundUserUUID: "member",
+			Quotas: []types.UpdateAPIKeyQuotaItem{{QuotaType: types.AccountingQuotaTypeUnlimited, ValueType: types.AccountingQuotaValueTypeFee}},
+		}
+		tester.mocks.token.EXPECT().Create(mock.Anything, mock.MatchedBy(func(req *types.CreateUserTokenRequest) bool {
+			return req.BoundUserUUID == "member"
+		})).Return(nil, errorx.ReqParamInvalid(fmt.Errorf("binding is unsupported or invalid"), nil)).Once()
+		tester.WithUserAndUUID().WithParam("uuid", "namespace-uuid").WithBody(t, body).Execute()
 		tester.ResponseEqCode(t, 400)
 	})
 
@@ -484,6 +511,56 @@ func TestAccessTokenHandler_DeleteAPIKey(t *testing.T) {
 	})
 }
 
+// TestAccessTokenHandler_MutationConflicts verifies the public error responses
+// for duplicate names and stale or revoked API keys.
+func TestAccessTokenHandler_MutationConflicts(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+	}{
+		{"create duplicate", errorx.ErrAPIKeyNameConflict, 409},
+		{"rename duplicate", errorx.ErrAPIKeyNameConflict, 409},
+		{"edit skipped", errorx.ErrAPIKeyEditConflict, 409},
+		{"edit revoked", errorx.ErrNotFound, 404},
+		{"enable revoked", errorx.ErrNotFound, 404},
+		{"refresh builtin conflict", errorx.ErrAPIKeyEditConflict, 409},
+		{"refresh builtin missing", errorx.ErrNotFound, 404},
+		{"refresh builtin forbidden", errorx.ErrForbidden, 403},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tester := NewAccessTokenTester(t).WithUserAndUUID()
+			tester.WithParam("uuid", "namespace-uuid").WithParam("id", "42")
+			err := fmt.Errorf("key operation: %w", tc.err)
+			switch tc.name {
+			case "create duplicate":
+				tester.WithHandleFunc(func(h *AccessTokenHandler) gin.HandlerFunc { return h.CreateAPIKey })
+				tester.mocks.token.EXPECT().Create(mock.Anything, mock.Anything).Return(nil, err).Once()
+				tester.WithBody(t, types.CreateAPIKeyRequest{
+					KeyName: "duplicate",
+					Quotas:  []types.UpdateAPIKeyQuotaItem{{QuotaType: types.AccountingQuotaTypeUnlimited, ValueType: types.AccountingQuotaValueTypeFee}},
+				})
+			case "enable revoked":
+				tester.WithHandleFunc(func(h *AccessTokenHandler) gin.HandlerFunc { return h.UpdateAPIKeyStatus })
+				tester.mocks.token.EXPECT().SetActive(mock.Anything, mock.Anything).Return(nil, err).Once()
+				active := true
+				tester.WithBody(t, types.UpdateAPIKeyStatusRequest{IsActive: &active})
+			case "refresh builtin conflict", "refresh builtin missing", "refresh builtin forbidden":
+				tester.WithHandleFunc(func(h *AccessTokenHandler) gin.HandlerFunc { return h.RefreshBuiltinKey })
+				tester.mocks.token.EXPECT().RefreshToken(mock.Anything, mock.Anything).Return(types.CheckAccessTokenResp{}, err).Once()
+			default:
+				tester.WithHandleFunc(func(h *AccessTokenHandler) gin.HandlerFunc { return h.UpdateAPIKey })
+				tester.mocks.token.EXPECT().Update(mock.Anything, mock.Anything).Return(nil, err).Once()
+				tester.WithBody(t, types.UpdateAPIKeyRequest{})
+			}
+			tester.Execute()
+			tester.ResponseEqCode(t, tc.status)
+			require.Contains(t, tester.Response().Body.String(), tc.err.Error())
+		})
+	}
+}
+
 // TestAccessTokenHandlerListNeverDisclosesStoredValues checks the display boundary
 // independently from runtime credential resolution and existing create/refresh tests.
 func TestAccessTokenHandlerListNeverDisclosesStoredValues(t *testing.T) {
@@ -501,6 +578,14 @@ func TestAccessTokenRuntimeResolverKeepsOriginalBearer(t *testing.T) {
 	tester.mocks.token.EXPECT().GetOrCreateFirstAvaiToken(tester.Gctx(), "u", "git", "runtime").Return("original-secret-value", nil)
 	tester.WithUser().WithQuery("app", "git").WithQuery("token_name", "runtime").Execute()
 	tester.ResponseEq(t, 200, "OK", "original-secret-value")
+}
+
+// TestAccessTokenRuntimeLimit returns the same business error as manual token creation.
+func TestAccessTokenRuntimeLimit(t *testing.T) {
+	tester := NewAccessTokenTester(t).WithHandleFunc(func(h *AccessTokenHandler) gin.HandlerFunc { return h.GetOrCreateFirstAvaiTokens })
+	tester.mocks.token.EXPECT().GetOrCreateFirstAvaiToken(tester.Gctx(), "u", "git", "dataflow").Return("", errorx.ErrAccessTokenLimitReached)
+	tester.WithUser().WithQuery("app", "git").WithQuery("token_name", "dataflow").Execute()
+	tester.ResponseEqSimple(t, 400, httpbase.R{Code: "USER-ERR-32", Msg: "USER-ERR-32"})
 }
 
 // TestAccessTokenListCompatibility checks that display projection does not change
@@ -626,4 +711,56 @@ func TestCreateLegacyAPIKeyLimitReached(t *testing.T) {
 			require.Contains(t, tester.Response().Body.String(), `"code":"USER-ERR-31"`)
 		})
 	}
+}
+
+func TestAccessTokenHandler_GetPlaygroundBuiltinKey(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	expectedReq := &types.GetAccessTokenRequest{
+		Username:      "u",
+		OpUUID:        "user-uuid",
+		NamespaceType: "organization",
+		NSUUID:        "org-ns-uuid",
+		Application:   types.AccessTokenAppAIGateway,
+	}
+
+	t.Run("non-member is forbidden", func(t *testing.T) {
+		tester := NewAccessTokenTester(t).WithHandleFunc(func(h *AccessTokenHandler) gin.HandlerFunc {
+			return h.GetPlaygroundBuiltinKey
+		}).WithUserAndUUID()
+
+		tester.mocks.token.EXPECT().GetPlaygroundBuiltinKey(mock.Anything, expectedReq).
+			Return(nil, errorx.ErrForbiddenMsg("current user cannot use the selected namespace"))
+
+		tester.WithQuery("namespace_type", "organization").
+			WithQuery("namespace_uuid", "org-ns-uuid").
+			Execute()
+
+		tester.ResponseEqCode(t, 403)
+	})
+
+	t.Run("internal error is a server error", func(t *testing.T) {
+		tester := NewAccessTokenTester(t).WithHandleFunc(func(h *AccessTokenHandler) gin.HandlerFunc {
+			return h.GetPlaygroundBuiltinKey
+		}).WithUserAndUUID()
+
+		tester.mocks.token.EXPECT().GetPlaygroundBuiltinKey(mock.Anything, expectedReq).
+			Return(nil, errorx.NewCustomError("DB-ERR", 1, nil, nil))
+
+		tester.WithQuery("namespace_type", "organization").
+			WithQuery("namespace_uuid", "org-ns-uuid").
+			Execute()
+
+		tester.ResponseEqCode(t, 500)
+	})
+
+	t.Run("missing current user is unauthorized", func(t *testing.T) {
+		tester := NewAccessTokenTester(t).WithHandleFunc(func(h *AccessTokenHandler) gin.HandlerFunc {
+			return h.GetPlaygroundBuiltinKey
+		})
+
+		tester.Execute()
+
+		tester.ResponseEqCode(t, 401)
+	})
 }

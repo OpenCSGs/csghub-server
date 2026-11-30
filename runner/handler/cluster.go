@@ -5,7 +5,6 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
-	"opencsg.com/csghub-server/builder/deploy/cluster"
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/types"
 	"opencsg.com/csghub-server/runner/component"
@@ -17,8 +16,9 @@ type ClusterHandler struct {
 	clusterComponent   component.ClusterComponent
 }
 
-func NewClusterHandler(config *config.Config, clusterPool cluster.Pool) (*ClusterHandler, error) {
-	clusterComponent := component.NewClusterComponent(config, clusterPool)
+// NewClusterHandler takes the shared cluster component so its heartbeat loop
+// and fast resource reports stay single-instance across handlers.
+func NewClusterHandler(config *config.Config, clusterComponent component.ClusterComponent) (*ClusterHandler, error) {
 	return &ClusterHandler{
 		k8sNameSpace:       config.Cluster.SpaceNamespace,
 		clusterComponent:   clusterComponent,

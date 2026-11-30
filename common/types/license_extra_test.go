@@ -56,19 +56,19 @@ func TestValidateLicenseExtra_TypeMismatch(t *testing.T) {
 }
 
 func TestValidateLicenseExtraForIssue_RejectsUnknownFeature(t *testing.T) {
-	err := ValidateLicenseExtraForIssue(`{"features":{"feature.audti_log":false}}`)
+	err := ValidateLicenseExtraForIssue("CSGHub", `{"features":{"feature.audti_log":false}}`)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "feature.audti_log")
 }
 
 func TestValidateLicenseExtraForIssue_RejectsUnknownTopLevelField(t *testing.T) {
-	err := ValidateLicenseExtraForIssue(`{"feature":{"feature.audit_log":false}}`)
+	err := ValidateLicenseExtraForIssue("CSGHub", `{"feature":{"feature.audit_log":false}}`)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "feature")
 }
 
 func TestValidateLicenseExtraForIssue_RejectsUnknownLimit(t *testing.T) {
-	err := ValidateLicenseExtraForIssue(`{"limits":{"quota.max_models":50}}`)
+	err := ValidateLicenseExtraForIssue("CSGHub", `{"limits":{"quota.max_models":50}}`)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "quota.max_models")
 }
@@ -124,7 +124,7 @@ func TestParseLicenseExtra_KnownKeyInWrongSectionErrors(t *testing.T) {
 
 func TestValidateLicenseExtraForIssue_AcceptsCSGLiteKeys(t *testing.T) {
 	extra := `{"features": {"feature.lite.observability": false, "feature.lite.ai_apps": true}, "limits": {"quota.lite.max_provider_pools": 3}}`
-	require.NoError(t, ValidateLicenseExtraForIssue(extra))
+	require.NoError(t, ValidateLicenseExtraForIssue("CSGLite", extra))
 
 	parsed, err := ParseLicenseExtra(extra)
 	require.NoError(t, err)
@@ -137,7 +137,7 @@ func TestValidateLicenseExtraForIssue_AcceptsUnregisteredCSGLiteKeys(t *testing.
 	// CSGLite's catalog is the source of truth for the "lite." segment, so a
 	// key added there can be signed before this registry learns about it.
 	extra := `{"features": {"feature.lite.brand_new": true}, "limits": {"quota.lite.brand_new_limit": 5}}`
-	require.NoError(t, ValidateLicenseExtraForIssue(extra))
+	require.NoError(t, ValidateLicenseExtraForIssue("CSGLite", extra))
 
 	warnings, err := ValidateLicenseExtraForImport(extra)
 	require.NoError(t, err)
@@ -145,15 +145,24 @@ func TestValidateLicenseExtraForIssue_AcceptsUnregisteredCSGLiteKeys(t *testing.
 }
 
 func TestValidateLicenseExtraForIssue_TypeChecksUnregisteredCSGLiteKeys(t *testing.T) {
-	require.Error(t, ValidateLicenseExtraForIssue(`{"features": {"feature.lite.brand_new": "yes"}}`))
-	require.Error(t, ValidateLicenseExtraForIssue(`{"limits": {"quota.lite.brand_new": true}}`))
+	require.Error(t, ValidateLicenseExtraForIssue("CSGLite", `{"features": {"feature.lite.brand_new": "yes"}}`))
+	require.Error(t, ValidateLicenseExtraForIssue("CSGLite", `{"limits": {"quota.lite.brand_new": true}}`))
 	// Wrong section for the prefix is rejected even on import.
 	_, err := ValidateLicenseExtraForImport(`{"limits": {"feature.lite.brand_new": 1}}`)
 	require.Error(t, err)
 	_, err = ValidateLicenseExtraForImport(`{"features": {"quota.lite.brand_new": true}}`)
 	require.Error(t, err)
 	// A bare prefix is not a key.
-	require.Error(t, ValidateLicenseExtraForIssue(`{"features": {"feature.lite.": true}}`))
+	require.Error(t, ValidateLicenseExtraForIssue("CSGLite", `{"features": {"feature.lite.": true}}`))
 	// Other products' unknown keys are still rejected by the issuer.
-	require.Error(t, ValidateLicenseExtraForIssue(`{"features": {"feature.hub.brand_new": true}}`))
+	require.Error(t, ValidateLicenseExtraForIssue("CSGLite", `{"features": {"feature.hub.brand_new": true}}`))
+}
+
+func TestValidateLicenseExtraForIssue_RejectsOtherProductKeys(t *testing.T) {
+	require.Error(t, ValidateLicenseExtraForIssue("CSGHub", `{"features":{"feature.lite.observability":true}}`))
+	require.Error(t, ValidateLicenseExtraForIssue("CSGHub", `{"features":{"feature.lite.brand_new":true}}`))
+	require.Error(t, ValidateLicenseExtraForIssue("CSGHub", `{"limits":{"quota.lite.max_devices":3}}`))
+	require.Error(t, ValidateLicenseExtraForIssue("CSGLite", `{"features":{"feature.asset.mirror":false}}`))
+	// Products without a catalog keep accepting every registered key.
+	require.NoError(t, ValidateLicenseExtraForIssue("Other", `{"features":{"feature.asset.mirror":false,"feature.lite.ai_apps":true}}`))
 }

@@ -10,6 +10,39 @@ import (
 	"testing"
 )
 
+// TestMirrorLFSRoutes checks that retired URLs bypass authentication and internal cancellation still requires an API key.
+func TestMirrorLFSRoutes(t *testing.T) {
+	engine := gin.New()
+	authenticate := func(ctx *gin.Context) { ctx.Header("X-Test-Authenticated", "true") }
+	needAPIKey := func(ctx *gin.Context) {
+		if ctx.GetHeader("X-Test-Key") != "internal" {
+			ctx.AbortWithStatus(http.StatusUnauthorized)
+		}
+	}
+	registerMirrorRoutes(engine.Group("/api/v1"), authenticate, needAPIKey, &handler.ManagerHandler{})
+	for _, tc := range []struct {
+		path          string
+		key           string
+		status        int
+		authenticated bool
+	}{
+		{"/lfs_sync/stop_worker_by_id", "", http.StatusGone, false},
+		{"/lfs_sync/cancel", "", http.StatusGone, false},
+		{"/lfs_sync_internal/cancel", "", http.StatusUnauthorized, true},
+		// An authenticated request reaches Cancel and fails its missing task ID check.
+		{"/lfs_sync_internal/cancel", "internal", http.StatusBadRequest, true},
+	} {
+		t.Run(tc.path+"/"+tc.key, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, "/api/v1"+tc.path, nil)
+			request.Header.Set("X-Test-Key", tc.key)
+			response := httptest.NewRecorder()
+			engine.ServeHTTP(response, request)
+			require.Equal(t, tc.status, response.Code)
+			require.Equal(t, tc.authenticated, response.Header().Get("X-Test-Authenticated") == "true")
+		})
+	}
+}
+
 // TestDownstreamAdminCancelRoutesAuthorization keeps mirror and multi-source synchronization grants separate.
 func TestDownstreamAdminCancelRoutesAuthorization(t *testing.T) {
 	gin.SetMode(gin.TestMode)

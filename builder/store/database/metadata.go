@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/uptrace/bun"
 	"opencsg.com/csghub-server/common/types"
 )
 
@@ -13,6 +14,8 @@ type metadataStoreImpl struct {
 
 type MetadataStore interface {
 	FindByRepoID(ctx context.Context, repoID int64) (*Metadata, error)
+	// FindByRepoIDs loads metadata rows for the given repositories in one query.
+	FindByRepoIDs(ctx context.Context, repoIDs []int64) ([]Metadata, error)
 	Upsert(ctx context.Context, metadata *Metadata) error
 	// UpdatePDRecommendation sets the PD recommendation for a repository's metadata,
 	// overwriting any existing value.
@@ -46,7 +49,7 @@ type Metadata struct {
 	Architecture      string                  `bun:"," json:"architecture"`
 	ModelType         string                  `bun:"," json:"model_type"`
 	ClassName         string                  `bun:"," json:"class_name"`
-	Quantizations     []types.Quantization    `bun:"type:jsonb" json:"quantizations,omitempty"`
+	Quantizations     types.Quantizations     `bun:"type:jsonb" json:"quantizations,omitempty"`
 	ModelArchType     types.ModelArchType     `bun:"," json:"model_arch_type"`
 	PDRecommendation  *types.PDRecommendation `bun:"type:jsonb,nullzero" json:"pd_recommendation,omitempty"`
 	// Multi-token prediction detection results (see types.HasMTPWeights).
@@ -71,6 +74,21 @@ func (m *metadataStoreImpl) FindByRepoID(ctx context.Context, repoID int64) (*Me
 	}
 	return &metadata, nil
 }
+func (m *metadataStoreImpl) FindByRepoIDs(ctx context.Context, repoIDs []int64) ([]Metadata, error) {
+	if len(repoIDs) == 0 {
+		return nil, nil
+	}
+	var rows []Metadata
+	err := m.db.Operator.Core.NewSelect().
+		Model(&rows).
+		Where("repository_id IN (?)", bun.In(repoIDs)).
+		Scan(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
 func (m *metadataStoreImpl) Upsert(ctx context.Context, metadata *Metadata) error {
 	_, err := m.db.Operator.Core.NewInsert().
 		Model(metadata).

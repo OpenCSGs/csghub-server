@@ -24,7 +24,7 @@ func TestPaddleXVLAdapter_CanHandleAndFileTypes(t *testing.T) {
 
 func TestPaddleXVLAdapter_BuildUpstreamRequest(t *testing.T) {
 	a := NewPaddleXVLAdapter()
-	body, err := a.BuildUpstreamRequest(&UpstreamInput{
+	body, contentType, err := a.BuildUpstreamRequest(&UpstreamInput{
 		FileBytes:                 []byte("pdf-bytes"),
 		FileType:                  FileTypePDF,
 		UseDocOrientationClassify: boolPtr(true),
@@ -32,6 +32,7 @@ func TestPaddleXVLAdapter_BuildUpstreamRequest(t *testing.T) {
 		ReturnMarkdownImages:      true,
 	})
 	require.NoError(t, err)
+	assert.Equal(t, "application/json", contentType)
 
 	var got map[string]any
 	require.NoError(t, json.Unmarshal(body, &got))
@@ -58,7 +59,7 @@ func TestPaddleXVLAdapter_PreprocessingDefaultsAndOptIn(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			body, err := NewPaddleXVLAdapter().BuildUpstreamRequest(&UpstreamInput{
+			body, _, err := NewPaddleXVLAdapter().BuildUpstreamRequest(&UpstreamInput{
 				FileBytes:                 []byte("image"),
 				FileType:                  FileTypeImage,
 				UseDocOrientationClassify: tt.orientation,
@@ -75,12 +76,28 @@ func TestPaddleXVLAdapter_PreprocessingDefaultsAndOptIn(t *testing.T) {
 }
 
 func TestPaddleXVLAdapter_RejectsClassicTextlineOption(t *testing.T) {
-	_, err := NewPaddleXVLAdapter().BuildUpstreamRequest(&UpstreamInput{
+	_, _, err := NewPaddleXVLAdapter().BuildUpstreamRequest(&UpstreamInput{
 		FileBytes:              []byte("image"),
 		FileType:               FileTypeImage,
 		UseTextlineOrientation: boolPtr(true),
 	})
 	require.ErrorIs(t, err, ErrUnsupportedOption)
+}
+
+func TestPaddleXVLAdapter_IgnoresLang(t *testing.T) {
+	a := NewPaddleXVLAdapter()
+	input := &UpstreamInput{
+		FileBytes: []byte("pdf-bytes"),
+		FileType:  FileTypePDF,
+	}
+
+	withoutLang, _, err := a.BuildUpstreamRequest(input)
+	require.NoError(t, err)
+	input.Lang = "ch_sim,en"
+	withLang, _, err := a.BuildUpstreamRequest(input)
+	require.NoError(t, err)
+
+	assert.Equal(t, withoutLang, withLang)
 }
 
 const paddleXVLSuccessBody = `{

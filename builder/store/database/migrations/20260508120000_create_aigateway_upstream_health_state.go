@@ -106,11 +106,15 @@ func init() {
 		},
 		func(ctx context.Context, db *bun.DB) error {
 			_, _ = db.NewDropTable().
-				Model((*struct{ bun.BaseModel `bun:"table:ai_gateway_upstream_circuit_states"` })(nil)).
+				Model((*struct {
+					bun.BaseModel `bun:"table:ai_gateway_upstream_circuit_states"`
+				})(nil)).
 				IfExists().
 				Exec(ctx)
 			_, _ = db.NewDropTable().
-				Model((*struct{ bun.BaseModel `bun:"table:ai_gateway_upstream_health_states"` })(nil)).
+				Model((*struct {
+					bun.BaseModel `bun:"table:ai_gateway_upstream_health_states"`
+				})(nil)).
 				IfExists().
 				Exec(ctx)
 			return nil

@@ -13,7 +13,7 @@ const (
 	AgentCurationEntityTypeAgentMCPServer     AgentCurationEntityType = "agent_mcp_server"
 	AgentCurationEntityTypeAgentKnowledgeBase AgentCurationEntityType = "agent_knowledge_base"
 	AgentCurationEntityTypeAgentPrompt        AgentCurationEntityType = "agent_prompt"
-	// Reserved: agent_quickstart_template.
+	AgentCurationEntityTypeQuickstartTemplate AgentCurationEntityType = "agent_quickstart_template"
 )
 
 // AgentCurationOrderItem is the minimal per-resource state the move/position
@@ -57,6 +57,13 @@ type SetAgentResourceUnlistRequest struct {
 // ResetAgentCurationRequest deletes curation rows; empty entity type resets all.
 type ResetAgentCurationRequest struct {
 	EntityType string `json:"entity_type"`
+}
+
+// AgentCurationListFilter narrows an admin curation list. Types matches the
+// resource's own type exactly; an empty slice applies no type restriction.
+type AgentCurationListFilter struct {
+	Search string
+	Types  []string
 }
 
 // AdminAgentResourceCurationItem is the admin-list view of a public agent

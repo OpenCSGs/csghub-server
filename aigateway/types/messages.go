@@ -4,12 +4,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	commonweights "opencsg.com/csghub-server/common/types"
 )
 
 // AnthropicMessagesRequest represents a POST /v1/messages request
 // following the Anthropic Messages API specification.
 // Unknown fields are preserved in ExtraFields for native passthrough.
 type AnthropicMessagesRequest struct {
+	RoutingWeights *commonweights.RoutingWeights `json:"-"`
 	// RetainRoutingBody controls routing-only snapshots; nil preserves direct decode compatibility.
 	RetainRoutingBody func(string) bool          `json:"-"`
 	RawBody           json.RawMessage            `json:"-"`
@@ -136,6 +139,11 @@ func (r *AnthropicMessagesRequest) Validate() error {
 
 // UnmarshalJSON preserves unknown fields in ExtraFields.
 func (r *AnthropicMessagesRequest) UnmarshalJSON(data []byte) error {
+	clean, weights, weightsErr := extractRoutingWeights(data)
+	if weightsErr != nil {
+		return weightsErr
+	}
+	data = clean
 	type alias AnthropicMessagesRequest
 	var tmp alias
 	if err := json.Unmarshal(data, &tmp); err != nil {
@@ -159,6 +167,7 @@ func (r *AnthropicMessagesRequest) UnmarshalJSON(data []byte) error {
 		tmp.RawBody = append(json.RawMessage(nil), data...)
 	}
 	*r = AnthropicMessagesRequest(tmp)
+	r.RoutingWeights = weights
 	return nil
 }
 

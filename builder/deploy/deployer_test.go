@@ -1499,3 +1499,12 @@ func TestDeployer_dedicatedDeploy_PD(t *testing.T) {
 	require.Equal(t, 1, capturedDeploy.PD.DecodeReplicas)
 	require.Same(t, pdConfig, capturedDeploy.PD)
 }
+
+// TestDeployerStopPreservesRunnerFailure keeps an unsuccessful shutdown retryable.
+func TestDeployerStopPreservesRunnerFailure(t *testing.T) {
+	runner := mockrunner.NewMockRunner(t)
+	failure := errors.New("runner unavailable")
+	runner.EXPECT().Stop(mock.Anything, mock.Anything).Return(nil, failure).Once()
+	d := &deployer{imageRunner: runner}
+	require.ErrorIs(t, d.Stop(context.Background(), types.DeployRequest{DeployID: 3, OrderDetailID: 9}), failure)
+}

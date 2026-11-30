@@ -7,8 +7,8 @@ import (
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
-	mockdb "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/store/database"
 	mockrunner "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/deploy/imagerunner"
+	mockdb "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/builder/deploy/common"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/types"
@@ -90,8 +90,8 @@ func TestDeployer_CreateDataflowWorkflow(t *testing.T) {
 		)
 
 		d := &deployer{
-			imageRunner:   mockRunner,
-			clusterStore:  mockClusterStore,
+			imageRunner:  mockRunner,
+			clusterStore: mockClusterStore,
 		}
 
 		resp, err := d.CreateDataflowJob(ctx, req)
@@ -118,8 +118,8 @@ func TestDeployer_CreateDataflowWorkflow(t *testing.T) {
 		mockRunner.EXPECT().CreateDataflowWorkflow(ctx, mock.Anything).Return(nil, errors.New("runner error"))
 
 		d := &deployer{
-			imageRunner:   mockRunner,
-			clusterStore:  mockClusterStore,
+			imageRunner:  mockRunner,
+			clusterStore: mockClusterStore,
 		}
 
 		resp, err := d.CreateDataflowJob(ctx, req)
@@ -172,8 +172,8 @@ func TestDeployer_CreateDataflowWorkflow(t *testing.T) {
 		)
 
 		d := &deployer{
-			imageRunner:   mockRunner,
-			clusterStore:  mockClusterStore,
+			imageRunner:  mockRunner,
+			clusterStore: mockClusterStore,
 		}
 
 		resp, err := d.CreateDataflowJob(ctx, req)

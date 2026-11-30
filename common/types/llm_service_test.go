@@ -1,6 +1,7 @@
 package types
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -160,6 +161,79 @@ func TestInternalModelSyncTasks(t *testing.T) {
 	}
 }
 
+func TestEngineServesSystemOne(t *testing.T) {
+	tests := []struct {
+		name      string
+		framework string
+		want      bool
+	}{
+		{"laya serves SystemOne", string(Laya), true},
+		{"llama.cpp serves SystemOne", string(LlamaCpp), true},
+		{"amd llama.cpp serves SystemOne", string(AMDLlamaCpp), true},
+		{"vllm serves SystemOne", string(VLLM), true},
+		{"engine name is case and space insensitive", " VLLM ", true},
+		{"nvidia vllm is not enabled", "nvidia-vllm", false},
+		{"amd vllm is not enabled", "amd-vllm", false},
+		{"ascend vllm is not enabled", "ascend-vllm", false},
+		{"sglang is not enabled", "sglang", false},
+		{"empty engine is not enabled", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, EngineServesSystemOne(tt.framework))
+		})
+	}
+}
+
+func TestEngineVersionServesSystemOne(t *testing.T) {
+	tests := []struct {
+		name      string
+		framework string
+		version   string
+		want      bool
+	}{
+		{"vllm on the minimum version", string(VLLM), "v0.32.0", true},
+		{"vllm on a newer version", string(VLLM), "v0.33.0", true},
+		{"vllm on a prerelease of the minimum version", string(VLLM), "v0.32.0-rc1", false},
+		{"vllm version without the v prefix", string(VLLM), "0.32.0", true},
+		{"vllm before the minimum", string(VLLM), "v0.24.0", false},
+		{"vllm with an unparsable version", string(VLLM), "latest", false},
+		{"vllm with an empty version", string(VLLM), "", false},
+		{"laya ignores the version", string(Laya), "0.3.22", true},
+		{"llama.cpp ignores the version", string(LlamaCpp), "b6123", true},
+		{"amd llama.cpp ignores the version", string(AMDLlamaCpp), "rocm6.3.1", true},
+		{"engine outside the SystemOne set stays unsupported", "sglang", "v0.32.0", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, EngineVersionServesSystemOne(tt.framework, tt.version))
+		})
+	}
+}
+
+func TestEngineVersionComparable(t *testing.T) {
+	tests := []struct {
+		name      string
+		framework string
+		version   string
+		want      bool
+	}{
+		{"vllm with a release version", string(VLLM), "v0.32.0", true},
+		{"vllm with a prerelease version", string(VLLM), "v0.32.0-rc1", true},
+		{"vllm with a vendor suffix", string(VLLM), "v0.9.2-cu118", true},
+		{"vllm with a moving tag", string(VLLM), "latest", false},
+		{"vllm with an empty version", string(VLLM), "", false},
+		{"laya is not version gated", string(Laya), "0.3.22", true},
+		{"llama.cpp is not version gated", string(LlamaCpp), "b6123", true},
+		{"engine outside the SystemOne set", "sglang", "v0.32.0", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, EngineVersionComparable(tt.framework, tt.version))
+		})
+	}
+}
+
 func TestInternalModelInfo_TaskLabels(t *testing.T) {
 	t.Run("sync-owned tasks list wins", func(t *testing.T) {
 		info := &InternalModelInfo{Task: "image-text-to-text", Tasks: []string{"image-text-to-text", "text-generation"}}
@@ -176,4 +250,16 @@ func TestInternalModelInfo_TaskLabels(t *testing.T) {
 		var info *InternalModelInfo
 		require.Nil(t, info.TaskLabels())
 	})
+}
+
+func TestUpstreamMetadata_SeedanceReferenceProfileRoundTrip(t *testing.T) {
+	input := []byte(`{"seedance_reference_profile":"2.5","protocol":"chat","responses":{"chat_adapter":{}}}`)
+	var metadata UpstreamMetadata
+	require.NoError(t, json.Unmarshal(input, &metadata))
+	require.Equal(t, "2.5", metadata.SeedanceReferenceProfile)
+	require.NotNil(t, metadata.ResponsesChatAdapter)
+
+	encoded, err := json.Marshal(metadata)
+	require.NoError(t, err)
+	require.JSONEq(t, string(input), string(encoded))
 }

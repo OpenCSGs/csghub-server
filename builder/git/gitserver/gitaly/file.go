@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	"opencsg.com/csghub-server/builder/git/gitserver"
+	"opencsg.com/csghub-server/common/commitsession"
 	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 )
@@ -657,6 +658,26 @@ func (c *Client) GetRepoFileTree(ctx context.Context, req gitserver.GetRepoInfoB
 			if err == io.EOF {
 				break
 			}
+			errCtx := errorx.Ctx().
+				Set("branch", req.Ref).Set("path", req.Path)
+			// gitaly reports a repository missing from storage as NotFound, and an invalid
+			// repository or revision as InvalidArgument, so those keep their not-found
+			// meaning. Internal covers both an unknown revision and a genuine infrastructure
+			// failure, so it needs a probe to tell them apart. Every other code is an
+			// infrastructure failure and must stay a server error: reporting it as a missing
+			// path would make clients silently fall back to another directory or data-file
+			// pattern.
+			switch status.Code(err) {
+			case codes.NotFound, codes.InvalidArgument:
+				return nil, errorx.ErrGitCommitNotFound
+			case codes.Internal:
+				if isMissingRevision(ctx, c.commitClient, repository, req.Ref) {
+					return nil, errorx.ErrGitCommitNotFound
+				}
+				return nil, errorx.ErrGitListLastCommitsForTreeFailed(err, errCtx)
+			default:
+				return nil, errorx.ErrGitListLastCommitsForTreeFailed(err, errCtx)
+			}
 		}
 		if commitResp == nil {
 			return nil, errorx.ErrGitCommitNotFound
@@ -671,6 +692,14 @@ func (c *Client) GetRepoFileTree(ctx context.Context, req gitserver.GetRepoInfoB
 				})
 			}
 		}
+	}
+
+	// gitaly rejects an empty RevisionPaths list with InvalidArgument, but relying on
+	// that would make the missing path/revision outcome depend on gitaly internals.
+	if len(revision_paths) == 0 {
+		errCtx := errorx.Ctx().
+			Set("branch", req.Ref).Set("path", req.Path)
+		return nil, errorx.GitFileNotFound(errors.New("no tree entries for the requested path"), errCtx)
 	}
 
 	// Get blobs with file size
@@ -759,6 +788,23 @@ func (c *Client) GetRepoFileTree(ctx context.Context, req gitserver.GetRepoInfoB
 	}
 
 	return files, nil
+}
+
+// isMissingRevision reports whether ref does not exist in repository. gitaly wraps a
+// failed revision lookup in codes.Internal, the same code it uses for storage and
+// repository failures, so the error alone cannot tell them apart. FindCommit answers an
+// unknown revision with an empty response and returns an error for infrastructure
+// failures. Any probe failure is therefore treated as an infrastructure failure: keeping
+// the original request a server error is safer than a misleading 404.
+func isMissingRevision(ctx context.Context, client gitalypb.CommitServiceClient, repository *gitalypb.Repository, ref string) bool {
+	resp, err := client.FindCommit(ctx, &gitalypb.FindCommitRequest{
+		Repository: repository,
+		Revision:   []byte(ref),
+	})
+	if err != nil {
+		return false
+	}
+	return resp.GetCommit() == nil
 }
 
 func (c *Client) GetTree(ctx context.Context, req types.GetTreeRequest) (*types.GetRepoFileTreeResp, error) {
@@ -1118,17 +1164,22 @@ func (c *Client) GetRepoFiles(ctx context.Context, req gitserver.GetRepoFilesReq
 }
 
 func (c *Client) CommitFiles(ctx context.Context, req gitserver.CommitFilesReq) error {
+	_, err := c.CommitFilesWithResult(ctx, req)
+	return err
+}
+
+func (c *Client) CommitFilesWithResult(ctx context.Context, req gitserver.CommitFilesReq) (string, error) {
 	repoType := fmt.Sprintf("%ss", req.RepoType)
 
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	userCommitFilesClient, err := c.operationClient.UserCommitFiles(ctx)
 	if err != nil {
-		return errorx.ErrGitCommitFilesFailed(err, errorx.Ctx())
+		return "", errorx.ErrGitCommitFilesFailed(err, errorx.Ctx())
 	}
 	relativePath, err := c.BuildRelativePath(ctx, req.RepoType, req.Namespace, req.Name)
 	if err != nil {
-		return err
+		return "", err
 	}
 	repository := &gitalypb.Repository{
 		StorageName:  c.config.GitalyServer.Storage,
@@ -1138,10 +1189,15 @@ func (c *Client) CommitFiles(ctx context.Context, req gitserver.CommitFilesReq) 
 
 	startRepo := repository
 
+	glID := "user-1"
+	if req.CommitSession {
+		glID = "user-" + commitsession.HookUserID
+	}
+
 	header := &gitalypb.UserCommitFilesRequestHeader{
 		Repository: repository,
 		User: &gitalypb.User{
-			GlId:       "user-1",
+			GlId:       glID,
 			Name:       []byte(req.Username),
 			GlUsername: req.Username,
 			Email:      []byte(req.Email),
@@ -1152,7 +1208,9 @@ func (c *Client) CommitFiles(ctx context.Context, req gitserver.CommitFilesReq) 
 		CommitAuthorEmail: []byte(req.Email),
 		Timestamp:         timestamppb.New(time.Now()),
 		StartRepository:   startRepo,
-		Force:             true,
+		StartSha:          req.StartSha,
+		ExpectedOldOid:    req.StartSha,
+		Force:             req.Force,
 	}
 
 	allFileActions := []*gitalypb.UserCommitFilesRequest{
@@ -1184,7 +1242,7 @@ func (c *Client) CommitFiles(ctx context.Context, req gitserver.CommitFilesReq) 
 		} else if file.Action == "delete" {
 			action = gitalypb.UserCommitFilesActionHeader_DELETE
 		} else {
-			return fmt.Errorf("unknown action: %s", file.Action)
+			return "", fmt.Errorf("unknown action: %s", file.Action)
 		}
 
 		fileAction := []*gitalypb.UserCommitFilesRequest{
@@ -1208,15 +1266,22 @@ func (c *Client) CommitFiles(ctx context.Context, req gitserver.CommitFilesReq) 
 	for _, action := range allFileActions {
 		err = userCommitFilesClient.Send(action)
 		if err != nil {
-			return errorx.ErrGitCommitFilesFailed(err, errorx.Ctx())
+			return "", errorx.ErrGitCommitFilesFailed(err, errorx.Ctx())
 		}
 	}
-	_, err = userCommitFilesClient.CloseAndRecv()
+	resp, err := userCommitFilesClient.CloseAndRecv()
 	if err != nil {
-		return errorx.ErrGitCommitFilesFailed(err, errorx.Ctx())
+		if status.Code(err) == codes.FailedPrecondition && req.StartSha != "" {
+			return "", fmt.Errorf("%w: %v", gitserver.ErrBranchUpdateConflict, err)
+		}
+		return "", errorx.ErrGitCommitFilesFailed(err, errorx.Ctx())
 	}
 
-	return nil
+	sha := resp.GetBranchUpdate().GetCommitId()
+	if sha == "" && req.StartSha != "" {
+		return "", errors.New("Gitaly returned no commit ID")
+	}
+	return sha, nil
 }
 
 func (c *Client) GetFilesByRevisionAndPaths(ctx context.Context, req gitserver.GetFilesByRevisionAndPathsReq) ([]*types.File, error) {
@@ -1262,6 +1327,12 @@ func (c *Client) GetFilesByRevisionAndPaths(ctx context.Context, req gitserver.G
 			return nil, errorx.ErrGitGetBlobsFailed(err, errorx.Ctx())
 		}
 		if blobResp != nil && blobResp.Oid != "" {
+			if req.PathsOnly {
+				if blobResp.Type == gitalypb.ObjectType_BLOB {
+					files = append(files, &types.File{Path: string(blobResp.Path)})
+				}
+				continue
+			}
 			file := &types.File{
 				Path:    string(blobResp.Path),
 				Name:    filepath.Base(string(blobResp.Path)),

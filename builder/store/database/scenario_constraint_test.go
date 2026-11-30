@@ -6,13 +6,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"opencsg.com/csghub-server/builder/store/database"
-	"opencsg.com/csghub-server/common/tests"
+	"opencsg.com/csghub-server/common/testutil"
 	"opencsg.com/csghub-server/common/types"
 )
 
 func TestScenarioConstraintStore_CRUD(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+	db := newFixtureStoreDB(t, sqlFixturesScenarioConstraint)
 	ctx := context.TODO()
 
 	store := database.NewScenarioConstraintStoreWithDB(db)
@@ -100,3 +99,45 @@ func TestScenarioConstraintStore_CRUD(t *testing.T) {
 	require.Nil(t, err)
 	require.Nil(t, gone)
 }
+
+// sqlFixturesScenarioConstraint shares exact SQL and columns and decodes only the selected test.
+var sqlFixturesScenarioConstraint = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitions{
+	Queries: map[string]string{
+		"selectSpaceResourceScenarioConstraints_cab9dd3": `SELECT "scenario_constraint"."id", "scenario_constraint"."scenario", "scenario_constraint"."code", "scenario_constraint"."category", "scenario_constraint"."i18n_key", "scenario_constraint"."required_hardware", "scenario_constraint"."exclude_hardware", "scenario_constraint"."max_replica", "scenario_constraint"."created_at", "scenario_constraint"."updated_at" FROM "space_resource_scenario_constraints" AS "scenario_constraint" WHERE (scenario = 'finetune')`,
+		"selectSpaceResourceScenarioConstraints_9bc90f1": `SELECT "scenario_constraint"."id", "scenario_constraint"."scenario", "scenario_constraint"."code", "scenario_constraint"."category", "scenario_constraint"."i18n_key", "scenario_constraint"."required_hardware", "scenario_constraint"."exclude_hardware", "scenario_constraint"."max_replica", "scenario_constraint"."created_at", "scenario_constraint"."updated_at" FROM "space_resource_scenario_constraints" AS "scenario_constraint" WHERE (scenario = 'custom_scenario')`,
+	},
+	Columns: map[string][]string{
+		"spaceResourceScenarioConstraintsFields_1dfefb4": {"id", "scenario", "code", "category", "i18n_key", "required_hardware", "exclude_hardware", "max_replica", "created_at", "updated_at"},
+	},
+	Tests: map[string]map[string]string{
+		"TestScenarioConstraintStore_CRUD": {
+			"default": `[
+{"rows":[[3,"finetune",2,"deploy","scenario.finetune",254,0,1,{"time":"2026-11-04T17:18:36.006141Z"},{"time":"2026-11-04T17:18:36.006141Z"}]],"sql_ref":"selectSpaceResourceScenarioConstraints_cab9dd3","columns_ref":"spaceResourceScenarioConstraintsFields_1dfefb4"},
+{"sql":"SELECT \"scenario_constraint\".\"id\", \"scenario_constraint\".\"scenario\", \"scenario_constraint\".\"code\", \"scenario_constraint\".\"category\", \"scenario_constraint\".\"i18n_key\", \"scenario_constraint\".\"required_hardware\", \"scenario_constraint\".\"exclude_hardware\", \"scenario_constraint\".\"max_replica\", \"scenario_constraint\".\"created_at\", \"scenario_constraint\".\"updated_at\" FROM \"space_resource_scenario_constraints\" AS \"scenario_constraint\" WHERE (scenario = 'sandbox')","rows":[[6,"sandbox",7,"deploy","scenario.sandbox",0,254,1,{"time":"2026-11-04T17:18:36.006141Z"},{"time":"2026-11-04T17:18:36.006141Z"}]],"columns_ref":"spaceResourceScenarioConstraintsFields_1dfefb4"},
+{"sql":"SELECT \"scenario_constraint\".\"id\", \"scenario_constraint\".\"scenario\", \"scenario_constraint\".\"code\", \"scenario_constraint\".\"category\", \"scenario_constraint\".\"i18n_key\", \"scenario_constraint\".\"required_hardware\", \"scenario_constraint\".\"exclude_hardware\", \"scenario_constraint\".\"max_replica\", \"scenario_constraint\".\"created_at\", \"scenario_constraint\".\"updated_at\" FROM \"space_resource_scenario_constraints\" AS \"scenario_constraint\" WHERE (code = 2)","rows":[[3,"finetune",2,"deploy","scenario.finetune",254,0,1,{"time":"2026-11-04T17:18:36.006141Z"},{"time":"2026-11-04T17:18:36.006141Z"}]],"columns_ref":"spaceResourceScenarioConstraintsFields_1dfefb4"},
+{"sql":"SELECT \"scenario_constraint\".\"id\", \"scenario_constraint\".\"scenario\", \"scenario_constraint\".\"code\", \"scenario_constraint\".\"category\", \"scenario_constraint\".\"i18n_key\", \"scenario_constraint\".\"required_hardware\", \"scenario_constraint\".\"exclude_hardware\", \"scenario_constraint\".\"max_replica\", \"scenario_constraint\".\"created_at\", \"scenario_constraint\".\"updated_at\" FROM \"space_resource_scenario_constraints\" AS \"scenario_constraint\" WHERE (scenario = 'wf_dataflow_llmlog')","rows":[[11,"wf_dataflow_llmlog",39,"workflow","scenario.wf_dataflow_llmlog",0,0,1,{"time":"2026-11-04T17:18:36.010005Z"},{"time":"2026-11-04T17:18:36.010005Z"}]],"columns_ref":"spaceResourceScenarioConstraintsFields_1dfefb4"},
+{"sql":"SELECT \"scenario_constraint\".\"id\", \"scenario_constraint\".\"scenario\", \"scenario_constraint\".\"code\", \"scenario_constraint\".\"category\", \"scenario_constraint\".\"i18n_key\", \"scenario_constraint\".\"required_hardware\", \"scenario_constraint\".\"exclude_hardware\", \"scenario_constraint\".\"max_replica\", \"scenario_constraint\".\"created_at\", \"scenario_constraint\".\"updated_at\" FROM \"space_resource_scenario_constraints\" AS \"scenario_constraint\" WHERE (code = 999)","columns_ref":"spaceResourceScenarioConstraintsFields_1dfefb4"},
+{"sql":"INSERT INTO \"space_resource_scenario_constraints\" AS \"scenario_constraint\" (\"id\", \"scenario\", \"code\", \"category\", \"i18n_key\", \"required_hardware\", \"exclude_hardware\", \"max_replica\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'finetune', 2, 'deploy', 'scenario.finetune', 2, 1, 4, DEFAULT, DEFAULT) ON CONFLICT (scenario) DO UPDATE SET code = EXCLUDED.code, category = EXCLUDED.category, i18n_key = EXCLUDED.i18n_key, required_hardware = EXCLUDED.required_hardware, exclude_hardware = EXCLUDED.exclude_hardware, max_replica = EXCLUDED.max_replica, updated_at = CURRENT_TIMESTAMP RETURNING \"id\", \"created_at\", \"updated_at\"","columns":["id","created_at","updated_at"],"rows":[[3,{"time":"2026-11-04T17:18:36.006141Z"},{"time":"2026-11-04T17:18:46.629389Z"}]]},
+{"rows":[[3,"finetune",2,"deploy","scenario.finetune",2,1,4,{"time":"2026-11-04T17:18:36.006141Z"},{"time":"2026-11-04T17:18:46.629389Z"}]],"sql_ref":"selectSpaceResourceScenarioConstraints_cab9dd3","columns_ref":"spaceResourceScenarioConstraintsFields_1dfefb4"},
+{"sql":"INSERT INTO \"space_resource_scenario_constraints\" AS \"scenario_constraint\" (\"id\", \"scenario\", \"code\", \"category\", \"i18n_key\", \"required_hardware\", \"exclude_hardware\", \"max_replica\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'custom_scenario', 10, 'deploy', 'scenario.custom', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (scenario) DO UPDATE SET code = EXCLUDED.code, category = EXCLUDED.category, i18n_key = EXCLUDED.i18n_key, required_hardware = EXCLUDED.required_hardware, exclude_hardware = EXCLUDED.exclude_hardware, max_replica = EXCLUDED.max_replica, updated_at = CURRENT_TIMESTAMP RETURNING \"id\", \"required_hardware\", \"exclude_hardware\", \"max_replica\", \"created_at\", \"updated_at\"","columns":["id","required_hardware","exclude_hardware","max_replica","created_at","updated_at"],"rows":[[13,0,0,0,{"time":"2026-11-04T17:18:46.629389Z"},{"time":"2026-11-04T17:18:46.629389Z"}]]},
+{"rows":[[13,"custom_scenario",10,"deploy","scenario.custom",0,0,0,{"time":"2026-11-04T17:18:46.629389Z"},{"time":"2026-11-04T17:18:46.629389Z"}]],"sql_ref":"selectSpaceResourceScenarioConstraints_9bc90f1","columns_ref":"spaceResourceScenarioConstraintsFields_1dfefb4"},
+{"sql":"SELECT \"scenario_constraint\".\"id\", \"scenario_constraint\".\"scenario\", \"scenario_constraint\".\"code\", \"scenario_constraint\".\"category\", \"scenario_constraint\".\"i18n_key\", \"scenario_constraint\".\"required_hardware\", \"scenario_constraint\".\"exclude_hardware\", \"scenario_constraint\".\"max_replica\", \"scenario_constraint\".\"created_at\", \"scenario_constraint\".\"updated_at\" FROM \"space_resource_scenario_constraints\" AS \"scenario_constraint\" ORDER BY \"code\" ASC","columns_ref":"spaceResourceScenarioConstraintsFields_1dfefb4","rows":[
+  [1,"space",0,"deploy","scenario.space",0,0,1,{"time":"2026-11-04T17:18:36.006141Z"},{"time":"2026-11-04T17:18:36.006141Z"}],
+  [2,"inference",1,"deploy","scenario.inference",254,0,0,{"time":"2026-11-04T17:18:36.006141Z"},{"time":"2026-11-04T17:18:36.006141Z"}],
+  [3,"finetune",2,"deploy","scenario.finetune",2,1,4,{"time":"2026-11-04T17:18:36.006141Z"},{"time":"2026-11-04T17:18:46.629389Z"}],
+  [4,"serverless",3,"deploy","scenario.serverless",0,0,1,{"time":"2026-11-04T17:18:36.006141Z"},{"time":"2026-11-04T17:18:36.006141Z"}],
+  [5,"notebook",5,"deploy","scenario.notebook",0,0,1,{"time":"2026-11-04T17:18:36.006141Z"},{"time":"2026-11-04T17:18:36.006141Z"}],
+  [6,"sandbox",7,"deploy","scenario.sandbox",0,254,1,{"time":"2026-11-04T17:18:36.006141Z"},{"time":"2026-11-04T17:18:36.006141Z"}],
+  [13,"custom_scenario",10,"deploy","scenario.custom",0,0,0,{"time":"2026-11-04T17:18:46.629389Z"},{"time":"2026-11-04T17:18:46.629389Z"}],
+  [7,"wf_evaluation",32,"workflow","scenario.wf_evaluation",0,0,1,{"time":"2026-11-04T17:18:36.006141Z"},{"time":"2026-11-04T17:18:36.006141Z"}],
+  [8,"wf_claw_eval",33,"workflow","scenario.wf_claw_eval",0,0,1,{"time":"2026-11-04T17:18:36.006141Z"},{"time":"2026-11-04T17:18:36.006141Z"}],
+  [9,"wf_finetune",37,"workflow","scenario.wf_finetune",0,0,1,{"time":"2026-11-04T17:18:36.006141Z"},{"time":"2026-11-04T17:18:36.006141Z"}],
+  [10,"wf_dataflow",38,"workflow","scenario.wf_dataflow",0,0,1,{"time":"2026-11-04T17:18:36.006141Z"},{"time":"2026-11-04T17:18:36.006141Z"}],
+  [11,"wf_dataflow_llmlog",39,"workflow","scenario.wf_dataflow_llmlog",0,0,1,{"time":"2026-11-04T17:18:36.010005Z"},{"time":"2026-11-04T17:18:36.010005Z"}]
+]},
+{"sql":"DELETE FROM \"space_resource_scenario_constraints\" AS \"scenario_constraint\" WHERE (scenario = 'custom_scenario')","affected":1},
+{"sql_ref":"selectSpaceResourceScenarioConstraints_9bc90f1","columns_ref":"spaceResourceScenarioConstraintsFields_1dfefb4"}
+]`,
+		},
+	},
+})

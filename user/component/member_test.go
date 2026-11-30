@@ -8,16 +8,95 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	mockrebac "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/rebac"
 	mockrpc "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/rpc"
 	mockdb "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/store/database"
+	"opencsg.com/csghub-server/builder/rebac"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 )
+
+// TestMemberComponent_ListDirectMembers uses the direct ReBAC relation without platform or membership-store bypasses.
+func TestMemberComponent_ListDirectMembers(t *testing.T) {
+	cases := []struct {
+		name          string
+		allowed       bool
+		checkErr      error
+		platformAdmin bool
+		wantErr       error
+	}{
+		{name: "organization admin", allowed: true},
+		{name: "no direct admin relation", wantErr: errorx.ErrOrganizationAccessForbidden},
+		{name: "parent admin only", wantErr: errorx.ErrOrganizationAccessForbidden},
+		{name: "platform admin only", platformAdmin: true, wantErr: errorx.ErrOrganizationAccessForbidden},
+		{name: "platform admin with direct relation", platformAdmin: true, allowed: true},
+		{name: "ReBAC failure", checkErr: context.DeadlineExceeded, wantErr: context.DeadlineExceeded},
+		{name: "ReBAC failure with allowed decision", allowed: true, checkErr: context.DeadlineExceeded, wantErr: context.DeadlineExceeded},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			orgs := mockdb.NewMockOrgStore(t)
+			users := mockdb.NewMockUserStore(t)
+			authorizer := mockrebac.NewMockAuthorizer(t)
+			directMembers := mockdb.NewMockOrganizationUnitMemberStore(t)
+			c := &memberComponentImpl{orgStore: orgs, userStore: users, rebac: authorizer, directMemberStore: directMembers}
+			orgUUID := uuid.MustParse("123e4567-e89b-12d3-a456-426614174000")
+			req := types.ListOrganizationMembersReq{OrganizationUUID: orgUUID.String(), CurrentUser: "caller", Search: "alice@example.com", Per: 20, Page: 1}
+			orgs.EXPECT().FindByUUID(ctx, orgUUID.String()).Return(&database.Organization{ID: 3, UUID: orgUUID}, nil).Once()
+			user := database.User{ID: 7, UUID: "caller-uuid"}
+			if tc.platformAdmin {
+				user.RoleAssignments = superAdminRoleAssignments()
+				require.True(t, user.HasSuperAdminPermission())
+			}
+			users.EXPECT().FindByUsername(ctx, "caller").Return(user, nil).Once()
+			authorizer.EXPECT().Check(ctx, rebac.CheckRequest{
+				Subject: rebac.UserSubject(user.UUID), Relation: rebac.RelationAdmin,
+				Object: rebac.OrganizationObject(orgUUID.String()), Consistency: rebac.ConsistencyHigher,
+			}).Return(rebac.Decision{Allowed: tc.allowed}, tc.checkErr).Once()
+			if tc.wantErr != nil {
+				result, err := c.ListDirectMembers(ctx, req)
+				require.ErrorIs(t, err, tc.wantErr)
+				require.Nil(t, result)
+				return
+			}
+			directMembers.EXPECT().ListMembers(ctx, database.ListOrganizationMembersInput{
+				OrganizationID: 3, Search: req.Search, Per: 20, Page: 1,
+			}).Return([]types.OrganizationMember{{UserUUID: "alice-uuid", Email: req.Search}}, 1, nil).Once()
+			result, err := c.ListDirectMembers(ctx, req)
+			require.NoError(t, err)
+			require.Equal(t, &types.OrganizationMemberListResp{
+				Data: []types.OrganizationMember{{UserUUID: "alice-uuid"}}, Total: 1,
+			}, result)
+		})
+	}
+}
+
+// TestMemberComponent_MissingOrganization maps the store's nil result to not found for both lookups.
+func TestMemberComponent_MissingOrganization(t *testing.T) {
+	for _, endpoint := range []string{"list", "role"} {
+		t.Run(endpoint, func(t *testing.T) {
+			const orgUUID = "123e4567-e89b-12d3-a456-426614174000"
+			orgs := mockdb.NewMockOrgStore(t)
+			orgs.EXPECT().FindByUUID(mock.Anything, orgUUID).Return(nil, nil).Once()
+			c := &memberComponentImpl{orgStore: orgs}
+			if endpoint == "list" {
+				result, err := c.ListDirectMembers(context.Background(), types.ListOrganizationMembersReq{OrganizationUUID: orgUUID})
+				require.Nil(t, result)
+				require.ErrorIs(t, err, errorx.ErrDatabaseNoRows)
+			} else {
+				role, err := c.GetMemberRoleByUUID(context.Background(), orgUUID, "user1")
+				require.Empty(t, role)
+				require.ErrorIs(t, err, errorx.ErrDatabaseNoRows)
+			}
+		})
+	}
+}
 
 func TestMemberComponent_GetMemberRole(t *testing.T) {
 	t.Run("get member role for exsisting member", func(t *testing.T) {

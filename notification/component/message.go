@@ -495,6 +495,9 @@ func (c *notificationComponentImpl) GetNotificationSetting(ctx context.Context, 
 }
 
 func (c *notificationComponentImpl) PublishMessage(ctx context.Context, message types.ScenarioMessage) error {
+	if handled, err := c.publishEditionMessage(ctx, message); handled {
+		return err
+	}
 	isDuplicate, err := c.deDuplicateMessage(ctx, message)
 	if err != nil {
 		return fmt.Errorf("failed to check message deduplication: %w", err)

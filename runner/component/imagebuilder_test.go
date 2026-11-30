@@ -2,6 +2,9 @@ package component
 
 import (
 	"context"
+	"errors"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	k8stesting "k8s.io/client-go/testing"
 	"testing"
 
 	mockCluster "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/deploy/cluster"
@@ -120,4 +123,11 @@ func TestImagebuilderComponent_Stop(t *testing.T) {
 		TaskId:    "test-task-id",
 	})
 	require.Nil(t, err)
+	// Retrying the same request after deletion must succeed.
+	req := types.ImageBuildStopReq{ClusterID: "config", OrgName: "test-org", SpaceName: "test-space", DeployId: "test-build-id", TaskId: "test-task-id"}
+	require.NoError(t, ibc.Stop(context.Background(), req))
+	failure := errors.New("Argo unavailable")
+	testCluster.ArgoClient.(*argofake.Clientset).PrependReactor("delete", "workflows", func(k8stesting.Action) (bool, k8sruntime.Object, error) { return true, nil, failure })
+	require.ErrorIs(t, ibc.Stop(context.Background(), req), failure)
+
 }

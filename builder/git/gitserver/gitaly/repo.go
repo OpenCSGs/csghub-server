@@ -147,7 +147,7 @@ func (c *Client) GetArchive(ctx context.Context, req gitserver.GetArchiveReq) ([
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 
-	relativePath, err := c.BuildRelativePath(ctx, req.RepoType, req.Namespace, req.Name)
+	relativePath, err := c.branchRepositoryPath(ctx, req.RepoType, req.Namespace, req.Name, req.ExpectedRepoID)
 	if err != nil {
 		return nil, err
 	}

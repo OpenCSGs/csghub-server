@@ -24,6 +24,7 @@ type MeteringResource struct {
 
 // BaseModel represents the base model fields
 type BaseModel struct {
+	DisplayName         string `json:"display_name,omitempty"`
 	ID                  string `json:"id"`
 	Object              string `json:"object"`
 	Created             int64  `json:"created"` // organization-owner (e.g. openai)
@@ -227,6 +228,7 @@ func (m *Model) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
 	}
+	m.DisplayName = aux.DisplayName
 	m.ID = aux.ID
 	m.Object = aux.Object
 	m.Created = aux.Created
@@ -266,6 +268,12 @@ func (m *Model) ForExternalResponse() *Model {
 }
 
 // SkipBalance set the model for skip balance mode
+// ServedByEdgeNode reports whether the model is served by CSGLite edge
+// nodes, whose callers' content must not be captured by the gateway.
+func (m *Model) ServedByEdgeNode() bool {
+	return m != nil && m.Provider == commontypes.EdgeServingProvider
+}
+
 func (m *Model) SkipBalance() bool {
 	// MetaTaskKey values is array of strings, check if MetaTaskValGuard is in it
 	if tasks, ok := m.Metadata[MetaTaskKey].([]interface{}); ok {
@@ -360,10 +368,37 @@ type ModelModalPrice struct {
 }
 
 // ModelScenePrice is Metadata["pricing"]: serverless and external_llm use token and modal generation prices.
+// The top-level prices are the base prices; TimePrices lists the prices that
+// replace them inside a time window (e.g. off-peak).
 type ModelScenePrice struct {
 	InputTokenPrice  *ModelTokenPrice   `json:"input_token_price,omitempty"`
 	OutputTokenPrice *ModelTokenPrice   `json:"output_token_price,omitempty"`
 	TokenPrice       *ModelTokenPrice   `json:"token_price,omitempty"`
+	ModalPrices      []*ModelModalPrice `json:"modal_prices,omitempty"`
+	TimePrices       []*ModelTimePrice  `json:"time_prices,omitempty"`
+	// ActiveTimeRule names the highest-priority time rule whose window
+	// contains the response time (the higher rule ID on equal priority, as
+	// charging does); empty means the base prices apply.
+	ActiveTimeRule string `json:"active_time_rule,omitempty"`
+}
+
+// ModelTimePrice is the set of prices bound to one time rule. Charging uses
+// a time price instead of the base price of the same tier while the window
+// contains the request time; a tier without a time price keeps its base price.
+type ModelTimePrice struct {
+	RuleName string `json:"rule_name"`
+	// Timezone is the IANA zone the window is evaluated in.
+	Timezone string `json:"timezone"`
+	// Weekdays are the days the window starts on, 0 = Sunday.
+	Weekdays []int `json:"weekdays"`
+	// Start and End are local "HH:MM" times; End before Start means the
+	// window ends the next day, "24:00" means midnight.
+	Start            string             `json:"start"`
+	End              string             `json:"end"`
+	Priority         int                `json:"priority"`
+	Active           bool               `json:"active"`
+	InputTokenPrice  *ModelTokenPrice   `json:"input_token_price,omitempty"`
+	OutputTokenPrice *ModelTokenPrice   `json:"output_token_price,omitempty"`
 	ModalPrices      []*ModelModalPrice `json:"modal_prices,omitempty"`
 }
 

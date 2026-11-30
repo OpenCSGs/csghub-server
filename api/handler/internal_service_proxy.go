@@ -1,14 +1,24 @@
 package handler
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
 
 	"github.com/gin-gonic/gin"
+	"github.com/gin-gonic/gin/binding"
+	"opencsg.com/csghub-server/api/httpbase"
 	"opencsg.com/csghub-server/builder/proxy"
 	commonlog "opencsg.com/csghub-server/common/log"
+	"opencsg.com/csghub-server/common/types"
 	"opencsg.com/csghub-server/common/utils/trace"
 )
+
+// oauthExchangeMaxBodyBytes bounds the JSON body buffered before OAuth validation.
+const oauthExchangeMaxBodyBytes = 64 << 10
 
 type InternalServiceProxyHandler struct {
 	rp proxy.ReverseProxy
@@ -60,4 +70,48 @@ func (h *InternalServiceProxyHandler) ProxyToApi(api string, originParams ...str
 
 func sanitizedHeaders(headers map[string][]string) map[string][]string {
 	return commonlog.SafeHeaders(headers)
+}
+
+// ProxyOAuthExchange forwards an explicit public exchange request to the existing internal User endpoint.
+// The public shape cannot invoke legacy login issuance by omitting type or purpose.
+// @Summary Exchange an OAuth access token for a purpose-scoped user credential
+// @Description OAuth is supplied in access_token. User allows only type=jwt and purpose=repo_read, with a repository and fixed 72-hour validity. The API supplies the internal service key. The request body is limited to 64 KiB.
+// @Tags OAuth
+// @Accept json
+// @Produce json
+// @Param body body types.OAuthTokenExchangeRequest true "OAuth credential, token type, purpose and repository"
+// @Success 200 {object} types.Response{data=types.OAuthExchangeTokenResp}
+// @Failure 400 {object} types.APIBadRequest
+// @Failure 401 {object} types.APIUnauthorized
+// @Failure 403 {object} types.APIForbidden
+// @Failure 413 {object} httpbase.R "Request body too large"
+// @Failure 500 {object} types.APIInternalServerError
+// @Router /oauth/exchange [post]
+func (h *InternalServiceProxyHandler) ProxyOAuthExchange(apiKey string) gin.HandlerFunc {
+	forward := h.ProxyToApi("/api/v1/internal/oauth/exchange")
+	return func(ctx *gin.Context) {
+		if apiKey == "" {
+			httpbase.ServerError(ctx, fmt.Errorf("internal OAuth exchange credentials are not configured"))
+			return
+		}
+		ctx.Request.Body = http.MaxBytesReader(ctx.Writer, ctx.Request.Body, oauthExchangeMaxBodyBytes)
+		var req types.OAuthTokenExchangeRequest
+		if err := ctx.ShouldBindBodyWith(&req, binding.JSON); err != nil {
+			if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+				ctx.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, httpbase.R{Msg: "OAuth exchange request body exceeds 64 KiB"})
+				return
+			}
+			httpbase.BadRequest(ctx, "access_token, type, purpose and repository are required")
+			return
+		}
+		// Restore the original body rather than converting the exchange into another RPC contract.
+		body := ctx.MustGet(gin.BodyBytesKey).([]byte)
+		ctx.Request.Body = io.NopCloser(bytes.NewReader(body))
+		ctx.Request.Header.Set("Authorization", "Bearer "+apiKey)
+		ctx.Request.Header.Set("Content-Type", "application/json")
+		// External session cookies and impersonation query parameters must not reach an internal-key request.
+		ctx.Request.Header.Del("Cookie")
+		ctx.Request.URL.RawQuery = ""
+		forward(ctx)
+	}
 }

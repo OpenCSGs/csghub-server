@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -13,6 +14,7 @@ import (
 	"opencsg.com/csghub-server/builder/proxy"
 	"opencsg.com/csghub-server/builder/rpc"
 	"opencsg.com/csghub-server/common/config"
+	"opencsg.com/csghub-server/common/errorx"
 	commonlog "opencsg.com/csghub-server/common/log"
 	"opencsg.com/csghub-server/common/types"
 	"opencsg.com/csghub-server/component"
@@ -118,7 +120,11 @@ func (h *DataflowProxyHandler) forward(ctx *gin.Context, api string) {
 		token, err := h.usc.GetOrCreateFirstAvaiTokens(ctx.Request.Context(), currentUser, currentUser,
 			string(types.AccessTokenAppGit), "dataflow")
 		if err != nil {
-			httpbase.ServerError(ctx, err)
+			if errors.Is(err, errorx.ErrAccessTokenLimitReached) {
+				httpbase.BadRequestWithExt(ctx, errorx.ErrAccessTokenLimitReached)
+			} else {
+				httpbase.ServerError(ctx, err)
+			}
 			ctx.Abort()
 			return
 		}
@@ -135,8 +141,8 @@ func (h *DataflowProxyHandler) forward(ctx *gin.Context, api string) {
 		ctx.Request.Header.Set("User-Email", u.Email)
 		if h.forwardType == ForwardTypeAcademy {
 			ctx.Request.Header.Set("X-Academy-User-Uuid", u.UUID)
+			ctx.Request.Header.Set("isadmin", strconv.FormatBool(types.IsAdminAuthorized(ctx.Request.Context())))
 		}
-		ctx.Request.Header.Set("isadmin", fmt.Sprintf("%t", u.CanAdmin() || (h.forwardType == ForwardTypeAcademy && types.IsAdminAuthorized(ctx.Request.Context()))))
 	}
 	slog.DebugContext(ctx.Request.Context(), "proxy service request", slog.Any("service", h.forwardType), slog.Any("request", commonlog.SafeURL(ctx.Request.URL)), slog.Any("header", commonlog.SafeHeaders(ctx.Request.Header)))
 	h.rp.ServeHTTP(ctx.Writer, ctx.Request, api, "")

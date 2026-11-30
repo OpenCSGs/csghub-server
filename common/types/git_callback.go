@@ -3,10 +3,11 @@ package types
 import "time"
 
 type GiteaCallbackPushReq struct {
-	Ref        string                          `json:"ref"`
-	Commits    []GiteaCallbackPushReq_Commit   `json:"commits"`
-	Repository GiteaCallbackPushReq_Repository `json:"repository"`
-	HeadCommit GiteaCallbackPushReq_HeadCommit `json:"head_commit"`
+	Publication *PublishedPackage               `json:"publication,omitempty"`
+	Ref         string                          `json:"ref"`
+	Commits     []GiteaCallbackPushReq_Commit   `json:"commits"`
+	Repository  GiteaCallbackPushReq_Repository `json:"repository"`
+	HeadCommit  GiteaCallbackPushReq_HeadCommit `json:"head_commit"`
 }
 
 type GiteaCallbackPushReq_Commit struct {

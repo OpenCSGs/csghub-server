@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"opencsg.com/csghub-server/builder/moderationpolicy"
 
 	utils "opencsg.com/csghub-server/common/utils/common"
 
@@ -27,6 +28,7 @@ type CommentMediaPolicy interface {
 var ErrInvalidCommentMedia = errors.New("invalid comment media")
 
 type commentMediaPolicyImpl struct {
+	config         *config.Config
 	imagesEnabled  bool
 	mediaEnabled   bool
 	publicBucket   string
@@ -61,7 +63,7 @@ func newCommentMediaPolicy(
 	maxAVRefs, maxImageRefs, maxTotalRefs int,
 	images SensitiveComponent,
 	media MediaModerationComponent,
-) CommentMediaPolicy {
+) *commentMediaPolicyImpl {
 	maxAVRefs = positiveOrDefault(maxAVRefs, defaultCommentMediaMaxAVRefs)
 	maxImageRefs = positiveOrDefault(maxImageRefs, defaultCommentMediaMaxImageRefs)
 	maxTotalRefs = positiveOrDefault(maxTotalRefs, defaultCommentMediaMaxTotalRefs)
@@ -83,9 +85,9 @@ func positiveOrDefault(value, fallback int) int {
 // NewCommentMediaPolicyFromConfig composes independent synchronous image and
 // asynchronous audio/video checks under the overall sensitive-check switch.
 func NewCommentMediaPolicyFromConfig(cfg *config.Config, images SensitiveComponent, media MediaModerationComponent) CommentMediaPolicy {
-	imagesEnabled := cfg.SensitiveCheck.Enable && cfg.SensitiveCheck.ImageCheckEnable
-	mediaEnabled := cfg.SensitiveCheck.Enable && cfg.SensitiveCheck.MediaModerationEnable
-	return newCommentMediaPolicy(
+	imagesEnabled := cfg.SensitiveCheck.ImageCheckEnable
+	mediaEnabled := cfg.SensitiveCheck.MediaModerationEnable
+	p := newCommentMediaPolicy(
 		imagesEnabled,
 		mediaEnabled,
 		cfg.S3.PublicBucket, cfg.S3.Endpoint, cfg.S3.Region,
@@ -94,10 +96,12 @@ func NewCommentMediaPolicyFromConfig(cfg *config.Config, images SensitiveCompone
 		cfg.SensitiveCheck.CommentMediaMaxRefsPerComment,
 		images, media,
 	)
+	p.config = cfg
+	return p
 }
 
 func (p *commentMediaPolicyImpl) Check(ctx context.Context, content string) (types.CommentMediaDecision, error) {
-	if !p.imagesEnabled && !p.mediaEnabled {
+	if !moderationpolicy.Enabled(p.config) || (!p.imagesEnabled && !p.mediaEnabled) {
 		return types.CommentMediaDecision{Decision: types.MediaModerationDecisionPass}, nil
 	}
 	imageRefs, avRefs, err := p.parseAndValidate(content)
@@ -120,7 +124,7 @@ func (p *commentMediaPolicyImpl) Check(ctx context.Context, content string) (typ
 }
 
 func (p *commentMediaPolicyImpl) CheckUpdate(ctx context.Context, content string) (types.CommentMediaDecision, error) {
-	if !p.imagesEnabled && !p.mediaEnabled {
+	if !moderationpolicy.Enabled(p.config) || (!p.imagesEnabled && !p.mediaEnabled) {
 		return types.CommentMediaDecision{Decision: types.MediaModerationDecisionPass}, nil
 	}
 	imageRefs, avRefs, err := p.parseAndValidate(content)

@@ -35,6 +35,7 @@ type repositoryPackageSyncer struct {
 type repositoryPackageWriteFunc func(ctx context.Context, repoType types.RepositoryType, repoID int64, commitID string, archive []byte) error
 
 type RepositoryPackageSyncer interface {
+	SyncPublishedCommit(ctx context.Context, repoType types.RepositoryType, repoPath string, publication types.PublishedPackage) error
 	SyncBranch(ctx context.Context, repoType types.RepositoryType, namespace, name, branch string) error
 	SyncRepoBranch(ctx context.Context, repo *database.Repository, namespace, name, branch string) error
 	RemoveRepoPackages(ctx context.Context, repoType types.RepositoryType, repoID int64) error
@@ -205,19 +206,38 @@ func (s *repositoryPackageSyncer) SyncRepoBranch(ctx context.Context, repo *data
 		return err
 	}
 
-	archive, err := s.git.GetArchive(syncCtx, gitserver.GetArchiveReq{
-		Namespace: namespace,
-		Name:      name,
-		Revision:  commitID,
-		RepoType:  repo.RepositoryType,
+	return s.archiveCommit(syncCtx, repo.ID, gitserver.GetArchiveReq{
+		Namespace: namespace, Name: name, Revision: commitID, RepoType: repo.RepositoryType,
 	})
+}
+
+// SyncPublishedCommit archives the receipt SHA even if the target branch has moved.
+func (s *repositoryPackageSyncer) SyncPublishedCommit(ctx context.Context, repoType types.RepositoryType, repoPath string, publication types.PublishedPackage) error {
+	supported, err := s.supportedRepositoryPackageType(ctx, repoType, repoPath)
+	if err != nil || !supported {
+		return err
+	}
+	key := repositoryPackageCommitObjectKey(repoType, publication.RepoID, publication.CommitSHA)
+	if _, err := s.s3Client.StatObject(ctx, s.config.S3.Bucket, key, minio.StatObjectOptions{}); err == nil {
+		return nil
+	} else if !noSuchKey(err) {
+		return fmt.Errorf("check published package: %w", err)
+	}
+	namespace, name, ok := strings.Cut(repoPath, "/")
+	if !ok {
+		return fmt.Errorf("invalid repository path %q", repoPath)
+	}
+	return s.archiveCommit(ctx, publication.RepoID, gitserver.GetArchiveReq{
+		Namespace: namespace, Name: name, Revision: publication.CommitSHA, RepoType: repoType, ExpectedRepoID: publication.RepoID,
+	})
+}
+
+func (s *repositoryPackageSyncer) archiveCommit(ctx context.Context, repoID int64, req gitserver.GetArchiveReq) error {
+	archive, err := s.git.GetArchive(ctx, req)
 	if err != nil {
 		return fmt.Errorf("failed to archive repository package: %w", err)
 	}
-	if err := writeRepositoryPackageToS3(syncCtx, s.config, s.s3Client, repo.RepositoryType, repo.ID, commitID, archive); err != nil {
-		return err
-	}
-	return nil
+	return writeRepositoryPackageToS3(ctx, s.config, s.s3Client, req.RepoType, repoID, req.Revision, archive)
 }
 
 func (s *repositoryPackageSyncer) WriteArchive(ctx context.Context, repoType types.RepositoryType, repoID int64, commitID string, archive []byte) error {

@@ -78,6 +78,7 @@ func TestEvaluationComponent_CreateEvaluation(t *testing.T) {
 	}
 	t.Run("create evaluation without resource id", func(t *testing.T) {
 		c := initializeTestEvaluationComponent(ctx, t)
+		c.mocks.components.repo.EXPECT().CheckCurrentUserPermission(ctx, "test", "test", rebac.NamespaceCanWrite).Return(true, nil).Once()
 		expectEvaluationCommitLookups(c, ctx)
 		c.config.Argo.QuotaGPUNumber = "1"
 		c.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, req.Username, types.UserWithAdminPermissions).Return(database.User{
@@ -115,6 +116,7 @@ func TestEvaluationComponent_CreateEvaluation(t *testing.T) {
 		req.ResourceId = 1
 		req2.ResourceId = 1
 		c := initializeTestEvaluationComponent(ctx, t)
+		c.mocks.components.repo.EXPECT().CheckCurrentUserPermission(ctx, "test", "test", rebac.NamespaceCanWrite).Return(true, nil).Once()
 		expectEvaluationCommitLookups(c, ctx)
 		c.config.Argo.QuotaGPUNumber = "1"
 		c.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, req.Username, types.UserWithAdminPermissions).Return(database.User{
@@ -175,6 +177,7 @@ func TestEvaluationComponent_CreateEvaluation(t *testing.T) {
 
 	t.Run("create evaluation with invalid model id", func(t *testing.T) {
 		c := initializeTestEvaluationComponent(ctx, t)
+		c.mocks.components.repo.EXPECT().CheckCurrentUserPermission(ctx, "test", "test", rebac.NamespaceCanWrite).Return(true, nil).Once()
 		expectEvaluationCommitLookups(c, ctx)
 		invalidReq := types.EvaluationReq{
 			TaskName:           "test",
@@ -200,6 +203,7 @@ func TestEvaluationComponent_CreateEvaluation(t *testing.T) {
 
 	t.Run("create evaluation with invalid dataset", func(t *testing.T) {
 		c := initializeTestEvaluationComponent(ctx, t)
+		c.mocks.components.repo.EXPECT().CheckCurrentUserPermission(ctx, "test", "test", rebac.NamespaceCanWrite).Return(true, nil).Once()
 		expectEvaluationCommitLookups(c, ctx)
 		invalidReq := types.EvaluationReq{
 			TaskName:           "test",
@@ -234,6 +238,7 @@ func TestEvaluationComponent_CreateEvaluation(t *testing.T) {
 
 	t.Run("create evaluation with invalid custom dataset", func(t *testing.T) {
 		c := initializeTestEvaluationComponent(ctx, t)
+		c.mocks.components.repo.EXPECT().CheckCurrentUserPermission(ctx, "test", "test", rebac.NamespaceCanWrite).Return(true, nil).Once()
 		expectEvaluationCommitLookups(c, ctx)
 		invalidReq := types.EvaluationReq{
 			TaskName:           "test",

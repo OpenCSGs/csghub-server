@@ -91,5 +91,11 @@
     },
     "error.USER-ERR-31": {
         "other": "API key limit reached. Delete an unused key and try again."
+    },
+    "error.USER-ERR-32": {
+        "other": "Access token limit reached. Delete an unused token and try again."
+    },
+    "error.USER-ERR-33": {
+        "other": "An access token with this name already exists."
     }
 }

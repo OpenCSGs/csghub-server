@@ -37,9 +37,14 @@ func Log() gin.HandlerFunc {
 		defer func() {
 			latency := time.Since(startTime).Milliseconds()
 
-			// If the client disconnected (timeout or explicit cancel),
-			// override the logged status to 499.
-			if ctx.Request.Context().Err() == context.Canceled {
+			// A hijacked (WebSocket) connection reports its own outcome: the
+			// peer closing the socket is the normal end of the session, not a
+			// client-aborted HTTP request.
+			if upgradedStatus, ok := httpbase.GetUpgradedHTTPStatus(ctx); ok {
+				status = upgradedStatus
+			} else if ctx.Request.Context().Err() == context.Canceled {
+				// If the client disconnected (timeout or explicit cancel),
+				// override the logged status to 499.
 				status = commonutils.StatusClientClosedRequest
 			}
 
@@ -71,4 +76,10 @@ func Log() gin.HandlerFunc {
 		// Overwrite the default 500 with the actual response status.
 		status = ctx.Writer.Status()
 	}
+}
+
+// DeprecatedRoute logs the matched route template and returns 410 Gone (RFC 9110 §15.5.11).
+func DeprecatedRoute(ctx *gin.Context) {
+	slog.InfoContext(ctx.Request.Context(), "deprecated API requested", "method", ctx.Request.Method, "route", ctx.FullPath())
+	ctx.AbortWithStatus(http.StatusGone)
 }

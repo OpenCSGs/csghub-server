@@ -248,6 +248,9 @@ type CreateMirrorRepoReq struct {
 	// MirrorSourceID selects a configured source and is required for non-OpenCSG MCP and skill metadata APIs.
 	MirrorSourceID int64 `json:"mirror_source_id"`
 
+	// ResolveMirrorSource identifies the registered importer whose source row is resolved in the batch transaction.
+	ResolveMirrorSource string `json:"-"`
+
 	// repo basic info
 	RepoType RepositoryType `json:"repo_type" binding:"required"`
 	// Private selects target visibility; request ingress defaults to public and internal callers may omit it for privacy.
@@ -258,6 +261,8 @@ type CreateMirrorRepoReq struct {
 	// CreateTargetRepo controls target repository creation. Nil selects automatically,
 	// true requires a new target, and false requires an existing target.
 	CreateTargetRepo *bool `json:"create_target_repo,omitempty"`
+	// RejectUnmirroredTarget prevents imports from attaching a mirror to an existing ordinary repository.
+	RejectUnmirroredTarget bool `json:"-"`
 
 	DefaultBranch string `json:"branch"`
 

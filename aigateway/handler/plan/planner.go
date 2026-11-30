@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+
 	"opencsg.com/csghub-server/aigateway/handler/protocol"
 	"opencsg.com/csghub-server/aigateway/types"
 	"opencsg.com/csghub-server/api/httpbase"
@@ -112,6 +113,11 @@ func (p *plannerImpl) Plan(c *gin.Context, meta *types.RequestMetadata) (*types.
 	if p.metricsEnricher != nil {
 		p.metricsEnricher.SetRequestModel(c, meta.RequestModel)
 	}
+	// Publish the requested model on the request context so the metering event
+	// built after the response is attributed to the model the client named
+	// (e.g. the virtual "auto" model) while the serving model stays in the
+	// event's customer/model dimension.
+	c.Request = c.Request.WithContext(types.WithRequestModel(c.Request.Context(), meta.RequestModel))
 	// User-tag queue priority: the user-tags middleware resolved the caller's
 	// upstream channel priority into the request context; carry it onto the
 	// metadata so the admission checker can merge it with the API key's
@@ -126,6 +132,7 @@ func (p *plannerImpl) Plan(c *gin.Context, meta *types.RequestMetadata) (*types.
 	}
 
 	for attempt := 0; ; attempt++ {
+		attachUpstreamRoutingFacts(c, meta)
 		pl, err, reroute := p.planOnce(c, meta, attempt)
 		// planOnce builds a fresh plan each time, so the decision taken
 		// above is carried onto whichever plan is returned.
@@ -425,7 +432,8 @@ func shouldAdmitCapacity(task string) bool {
 	switch task {
 	case "chat", "responses", "messages", "text-to-image",
 		"embedding", "rerank", "speech",
-		"audio", "ocr", "text-to-video", "systemone", "decisions":
+		"audio", "ocr", "text-to-video", "systemone", "decisions",
+		"zero-shot-object-detection", "mask-generation":
 		return true
 	default:
 		return false
@@ -483,20 +491,31 @@ var _ Planner = (*plannerImpl)(nil)
 // A failure here is reported as a model resolution failure: the caller
 // asked for a model the gateway could not turn into a concrete one.
 func (p *plannerImpl) applyAutoModel(c *gin.Context, meta *types.RequestMetadata, pl *types.RequestPlan) error {
+	stripRoutingWeightsHeader(c)
 	ctx := c.Request.Context()
-	if p.autoModelSelector == nil {
+	matches := false
+	if p.autoModelSelector != nil {
+		autoID := p.autoModelSelector.AutoModelID()
+		matches = autoID != "" && strings.TrimSpace(meta.Model) == autoID
+	}
+	requestedProfile, err := prepareAutoProfileHeader(c, meta, matches)
+	if err != nil {
+		pl.ErrorCode = categorizePlanError(err)
+		return err
+	}
+	if !matches {
 		return nil
 	}
-	// The virtual ID is matched exactly, like every other model ID, so
-	// that the listing, this step and the catalogue lookup all agree on
-	// which requests are for the virtual model.
-	autoID := p.autoModelSelector.AutoModelID()
-	if autoID == "" || strings.TrimSpace(meta.Model) != autoID {
-		return nil
+	input := meta.AutoRouteContext()
+	input.RequestedProfile = requestedProfile
+	input.ResolveUpstreamProtocol = func(model types.Model, upstream commontypes.UpstreamConfig) (string, bool) {
+		route, err := protocol.ResolveRouting(types.Protocol(meta.Protocol), protocol.RoutingTarget{ModelID: model.ID, Target: upstream.URL, CSGHubHosted: model.SvcName != "", RuntimeFramework: model.RuntimeFramework, ImageID: model.ImageID, ProtocolOverride: upstream.MetadataProtocol(), SupportedEndpoints: upstream.SupportedEndpoints, IsFullURL: upstream.IsFullURL})
+		return string(route.WireProtocol()), err == nil && route.Mode != protocol.ModeDisabled
 	}
 	decision, err := p.autoModelSelector.ResolveAutoModel(ctx, types.AutoRouteRequest{
+		RequestedModel:     meta.Model,
 		TenantID:           meta.TenantID,
-		Input:              meta.AutoRouteContext(),
+		Input:              input,
 		RequiredUpstreamID: meta.RequiredUpstreamID,
 		ModelScope:         types.ParseModelScope(httpbase.GetAPIKeyModelScope(c)),
 		Caller:             ModelCallerFromGin(c),
@@ -536,6 +555,7 @@ func (p *plannerImpl) applyAutoModel(c *gin.Context, meta *types.RequestMetadata
 		return nil
 	}
 	pl.AutoRoute = decision
+	slog.InfoContext(ctx, "automatic model routing resolved", slog.String("request_model", meta.RequestModel), slog.String("model", decision.ModelID), slog.String("routing_profile", decision.RoutingProfile))
 	// Echo the router-assigned identity back to the client on the response
 	// headers so it can send the same IDs back on later turns of this
 	// session.  Empty for a pinned decision, where the router was not called.

@@ -11,6 +11,8 @@
 | STARHUB_DATABASE_DRIVER | pg | Database type |
 | STARHUB_DATABASE_DSN | postgresql://postgres:postgres@localhost:5432/STARHUB_SERVER?sslmode=disable | Database DSN |
 | STARHUB_SERVER_TIMEZONE | Asia/Shanghai | Application-wide timezone (used for formatting Loki log timestamps) |
+| STARHUB_SERVER_GIT_COMMIT_SESSION_SIGNING_KEY | none | Required for batched commit sessions. Generate a random secret of at least 32 bytes (for example, with `openssl rand -hex 32`). Configure the same value on all API replicas and the staging cleanup job. Remove outstanding staging refs and publication receipts using the old key before rotation. To preserve the retry window, let existing sessions expire and then run staging cleanup. |
+| STARHUB_SERVER_GIT_COMMIT_SESSION_TTL | 86400 | Lifetime of a batched commit session in seconds. Until the session expires, retrying finalize returns the SHA of the first successful publication, even if the target has moved. The cleanup command removes expired staging branches and publication receipts. Also the default age threshold for `trigger clean-staging-branches`. A 503 after Git publication means callback scheduling needs a retry. Call finalize again with the same session ID. |
 | STARHUB_SERVER_GITSERVER_URL | http://localhost:3000 | Git server address |
 | STARHUB_SERVER_GITSERVER_TYPE | gitea | Git server type, currently only supports gitea |
 | STARHUB_SERVER_GITSERVER_HOST | http://localhost:3000 | Git server host |

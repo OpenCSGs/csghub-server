@@ -1,0 +1,1018 @@
+diff --git a/python/sglang/multimodal_gen/configs/pipeline_configs/minimax_h3.py b/python/sglang/multimodal_gen/configs/pipeline_configs/minimax_h3.py
+index 26024254a115..833b50de94e2 100644
+--- a/python/sglang/multimodal_gen/configs/pipeline_configs/minimax_h3.py
++++ b/python/sglang/multimodal_gen/configs/pipeline_configs/minimax_h3.py
+@@ -60,8 +60,12 @@ class MiniMaxH3PipelineConfig(PipelineConfig):
+     vae_precision: str = "fp32"
+     vae_decode_precision: str = "fp16"
+     audio_vae_precision: str = "fp32"
+-    # Default VSA-H3 sparsity; --attention-backend-config VSA_sparsity overrides.
++    # Default VSA-H3 sparsity, tile size and reference-video keep rate;
++    # --attention-backend-config VSA_sparsity / vsa_tile_size /
++    # vsa_ref_keep_rate override them.
+     vsa_sparsity: float = 0.9
++    vsa_tile_size: int = 64
++    vsa_ref_keep_rate: float | None = None
+     text_encoder_configs: tuple[MiniMaxH3Qwen3VLConfig, ...] = field(
+         default_factory=lambda: (MiniMaxH3Qwen3VLConfig(),)
+     )
+@@ -396,11 +400,41 @@ def _default_to_trained_sparse_attention(self, server_args) -> None:
+         )
+ 
+ 
+-__all__ = ["FastH3PipelineConfig", "MiniMaxH3PipelineConfig"]
++@dataclass
++class FastH3OmniPipelineConfig(FastH3PipelineConfig):
++    """FastH3 Omni 8-Step V1: PDD + VSA-distilled MiniMax-H3, ref2va only."""
++
++    # The checkpoint's trained VSA (fastvideo_inference.json).
++    vsa_sparsity: float = 0.9
++    vsa_tile_size: int = 128
++    vsa_ref_keep_rate: float | None = 0.1
++
++    def __post_init__(self) -> None:
++        self.dit_config.arch_config.has_gate_compress = True
++        # Stack tiling batches every VAE tile in one forward; FastH3 only
++        # decodes, but Omni also encodes reference videos, which runs out of
++        # memory stacked.
++
++    def validate_server_args(self, server_args) -> None:
++        if server_args.model_variant is not None:
++            raise ValueError(
++                "FastH3 Omni ships one ref2va-distilled weight partition; "
++                "--model-variant does not apply."
++            )
++        self._default_to_trained_sparse_attention(server_args)
++        MiniMaxH3PipelineConfig.validate_server_args(self, server_args)
++
++
++__all__ = [
++    "FastH3OmniPipelineConfig",
++    "FastH3PipelineConfig",
++    "MiniMaxH3PipelineConfig",
++]
+ 
+ 
+ def register():
+     from sglang.multimodal_gen.configs.sample.minimax_h3 import (
++        FastH3OmniSamplingParams,
+         FastH3SamplingParams,
+         MiniMaxH3SamplingParams,
+     )
+@@ -429,6 +463,19 @@ def register():
+         model_detectors=[
+             lambda model_id: (
+                 "fasth3" in model_id.lower().replace("-", "").replace("_", "")
++                and "omni" not in model_id.lower()
++            )
++        ],
++    )
++    register_configs(
++        sampling_param_cls=FastH3OmniSamplingParams,
++        pipeline_config_cls=FastH3OmniPipelineConfig,
++        hf_model_paths=[
++            "FastVideo/FastVideo-FastH3-Omni-8-Step-V1",
++        ],
++        model_detectors=[
++            lambda model_id: (
++                "fasth3omni" in model_id.lower().replace("-", "").replace("_", "")
+             )
+         ],
+     )
+diff --git a/python/sglang/multimodal_gen/configs/sample/minimax_h3.py b/python/sglang/multimodal_gen/configs/sample/minimax_h3.py
+index 1f6dd5dfdef5..ff6931c2949c 100644
+--- a/python/sglang/multimodal_gen/configs/sample/minimax_h3.py
++++ b/python/sglang/multimodal_gen/configs/sample/minimax_h3.py
+@@ -29,6 +29,9 @@ def _optional_unit_float(value: Any, field_name: str) -> float | None:
+ @dataclass
+ class MiniMaxH3SamplingParams(SamplingParams):
+     min_num_inference_steps: ClassVar[int] = 1
++    # Single-partition releases name their partition; None infers it from
++    # --model-variant or the model path.
++    release_partition: ClassVar[str | None] = None
+ 
+     height: int = 512
+     width: int = 896
+@@ -110,7 +113,9 @@ def prepare_synthetic_warmup_request_for_queue(
+         file delivery, while the public H3 contract correctly requires it.
+         """
+         selected_variant = getattr(server_args, "model_variant", None)
+-        if selected_variant is not None:
++        if self.release_partition is not None:
++            selected_partition = self.release_partition
++        elif selected_variant is not None:
+             selected_partition = str(selected_variant).strip().lower()
+         else:
+             selected_path = server_args.model_subfolder or server_args.model_path
+@@ -378,4 +383,33 @@ def _validate(self) -> None:
+             )
+ 
+ 
+-__all__ = ["FastH3SamplingParams", "MiniMaxH3SamplingParams"]
++@dataclass
++class FastH3OmniSamplingParams(MiniMaxH3SamplingParams):
++    """FastH3 Omni 8-Step V1: eight PDD forwards over ordered references."""
++
++    release_partition: ClassVar[str | None] = "ref2va"
++    num_inference_steps: int = 8
++    task: str | None = "ref2va"
++    quality: str = "lossless"
++    # Trained with target-only flow: references stay clean.
++    imgvid_cond_noise_aug_for_inference: float | None = 1.0
++    audio_cond_noise_aug_for_inference: float | None = 1.0
++
++    def _validate(self) -> None:
++        super()._validate()
++        if self.num_inference_steps != 8:
++            raise ValueError(
++                "FastH3 Omni is distilled for exactly eight PDD forwards; got "
++                f"num_inference_steps={self.num_inference_steps}."
++            )
++        if self.task is not None and self.task.strip().lower() != "ref2va":
++            raise ValueError(
++                f"FastH3 Omni is distilled for ref2va only (got task={self.task!r})."
++            )
++
++
++__all__ = [
++    "FastH3OmniSamplingParams",
++    "FastH3SamplingParams",
++    "MiniMaxH3SamplingParams",
++]
+diff --git a/python/sglang/multimodal_gen/registry.py b/python/sglang/multimodal_gen/registry.py
+index 8115ff88c3b1..65c4d0a896f8 100644
+--- a/python/sglang/multimodal_gen/registry.py
++++ b/python/sglang/multimodal_gen/registry.py
+@@ -189,6 +189,7 @@ class ConfigInfo:
+     "minimaxai/minimax-h3": "MiniMaxH3Pipeline",
+     "minimax/minimax-h3": "MiniMaxH3Pipeline",
+     "fastvideo/fastvideo-fasth3-8-step-v2": "FastH3Pipeline",
++    "fastvideo/fastvideo-fasth3-omni-8-step-v1": "FastH3Pipeline",
+     "openvdn/vdn-minimax-h3": "VDNH3Pipeline",
+     "lerobot/pi05": "Pi05Pipeline",
+     "pi05": "Pi05Pipeline",
+diff --git a/python/sglang/multimodal_gen/runtime/layers/attention/backends/video_sparse_attn.py b/python/sglang/multimodal_gen/runtime/layers/attention/backends/video_sparse_attn.py
+index 6ae93233e2af..b88d894cc386 100644
+--- a/python/sglang/multimodal_gen/runtime/layers/attention/backends/video_sparse_attn.py
++++ b/python/sglang/multimodal_gen/runtime/layers/attention/backends/video_sparse_attn.py
+@@ -66,6 +66,7 @@ def construct_variable_block_sizes(
+     dit_seq_shape: tuple[int, int, int],
+     num_tiles: tuple[int, int, int],
+     device: torch.device,
++    tile_size: tuple[int, int, int] = VSA_TILE_SIZE,
+ ) -> torch.LongTensor:
+     """
+     Compute the number of valid (non‑padded) tokens inside every
+@@ -78,7 +79,7 @@ def construct_variable_block_sizes(
+     """
+     # unpack
+     t, h, w = dit_seq_shape
+-    ts_t, ts_h, ts_w = VSA_TILE_SIZE
++    ts_t, ts_h, ts_w = tile_size
+     n_t, n_h, n_w = num_tiles
+ 
+     def _sizes(dim_len: int, tile: int, n_tiles: int) -> torch.LongTensor:
+diff --git a/python/sglang/multimodal_gen/runtime/layers/attention/backends/video_sparse_attn_h3.py b/python/sglang/multimodal_gen/runtime/layers/attention/backends/video_sparse_attn_h3.py
+index 332c1d04a8a5..b7e57d1e8285 100644
+--- a/python/sglang/multimodal_gen/runtime/layers/attention/backends/video_sparse_attn_h3.py
++++ b/python/sglang/multimodal_gen/runtime/layers/attention/backends/video_sparse_attn_h3.py
+@@ -19,6 +19,14 @@
+ ``to_gate_compress``: base H3 has no such weights and the gate loads as
+ zeros (pure sparse); VSA-distilled students (FastH3) ship trained gates
+ that activate the branch.
++
++Ref2VA interleaves reference videos with dense rows. Each reference video is
++its own 3-D tiled region; every video query keeps its own top-k of EACH
++region (references at ``ref_keep_rate``, the generated video at the step
++sparsity), FastVideo's "p2_multi_region" policy. Checkpoints trained on
++128-token (4, 4, 8) tiles select and compress at that logical granularity;
++each logical tile runs as two contiguous 64-token kernel tiles, so the
++selected key set is unchanged.
+ """
+ 
+ import functools
+@@ -50,85 +58,123 @@
+ )
+ from sglang.multimodal_gen.runtime.platforms import AttentionBackendEnum
+ 
+-# The FastH3 checkpoints are trained and served at the 64-token (4, 4, 4)
+-# tile geometry; the kernel block size matches it exactly.
++# The kernels run 64-token blocks. FastH3 is trained on (4, 4, 4) tiles;
++# FastH3 Omni on 128-token (4, 4, 8) tiles, each served as two kernel blocks.
+ VSA_H3_TILE_SHAPE = (4, 4, 4)
+ VSA_H3_TILE_ELEMS = math.prod(VSA_H3_TILE_SHAPE)
++VSA_H3_TILE_SHAPES = {64: VSA_H3_TILE_SHAPE, 128: (4, 4, 8)}
+ 
+ _DIT_BLOCK_PREFIX = re.compile(r"^blocks\.(\d+)\.")
+ 
++PackedSegment = int | tuple[int, int, int]
++
+ 
+ @functools.lru_cache(maxsize=8)
+-def _h3_tile_geometry(
+-    prefix_segments: tuple[int, ...],
+-    dit_seq_shape: tuple[int, int, int],
++def _h3_segment_tile_geometry(
++    segments: tuple[PackedSegment, ...],
++    tile_shape: tuple[int, int, int],
+     device: torch.device,
+-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, int, int]:
+-    """Segment-pure prefix chunks, then video tiles.
+-
+-    Returns (variable_block_sizes int32 [n_tiles], pack_index int32 [S_pad]:
+-    padded position -> packed row or -1, unpack_index int32 [used]: packed row
+-    -> padded position, num_prefix_tiles, num_video_tiles).
++) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, int, tuple[tuple[int, int], ...]]:
++    """Tile a packed sequence of interleaved dense segments and video regions.
++
++    ``segments`` lists the packed order: an ``int`` is a dense segment's row
++    count, a ``(t, h, w)`` triple one video region's token grid. Dense
++    segments are chunked into the leading prefix tiles (never straddling a
++    segment boundary); each region follows as a contiguous run of 3-D tiles.
++
++    Returns, at kernel (64-token block) granularity, (variable_block_sizes
++    int32 [n_blocks], pack_index int32 [S_pad]: padded position -> packed row
++    or -1, unpack_index int32 [used]: packed row -> padded position), then
++    num_prefix_tiles and the per-region [start, end) spans in logical tiles.
++    A 128-token logical tile is two consecutive kernel blocks; its upper half
++    is empty when the tile holds at most 64 rows.
+     """
+-    prefix_len = sum(prefix_segments)
++    tile_elems = math.prod(tile_shape)
++    split = tile_elems // VSA_H3_TILE_ELEMS
+ 
+     prefix_sizes: list[int] = []
+-    for segment in prefix_segments:
+-        full, remainder = divmod(segment, VSA_H3_TILE_ELEMS)
+-        prefix_sizes.extend([VSA_H3_TILE_ELEMS] * full)
++    prefix_rows: list[torch.Tensor] = []
++    video_entries: list[tuple[int, tuple[int, int, int]]] = []
++    cursor = 0
++    for segment in segments:
++        if isinstance(segment, tuple):
++            video_entries.append((cursor, segment))
++            cursor += math.prod(segment)
++            continue
++        full, remainder = divmod(segment, tile_elems)
++        prefix_sizes.extend([tile_elems] * full)
+         if remainder:
+             prefix_sizes.append(remainder)
++        prefix_rows.append(
++            torch.arange(cursor, cursor + segment, device=device, dtype=torch.long)
++        )
++        cursor += segment
+     num_prefix_tiles = len(prefix_sizes)
+ 
+-    num_tiles = (
+-        math.ceil(dit_seq_shape[0] / VSA_H3_TILE_SHAPE[0]),
+-        math.ceil(dit_seq_shape[1] / VSA_H3_TILE_SHAPE[1]),
+-        math.ceil(dit_seq_shape[2] / VSA_H3_TILE_SHAPE[2]),
+-    )
+-    video_sizes = construct_variable_block_sizes(dit_seq_shape, num_tiles, device)
+-    num_video_tiles = int(video_sizes.numel())
+-
+-    video_indices = (
+-        get_tile_partition_indices(dit_seq_shape, VSA_H3_TILE_SHAPE, device)
+-        + prefix_len
+-    )
+-    tile_partition_indices = torch.cat(
+-        [
+-            torch.arange(prefix_len, device=device, dtype=torch.long),
+-            video_indices,
+-        ]
+-    )
+-    variable_block_sizes = torch.cat(
+-        [
+-            torch.tensor(prefix_sizes, dtype=torch.long, device=device),
+-            video_sizes.to(torch.long),
+-        ]
+-    )
+-    non_pad_index = get_non_pad_index(variable_block_sizes, VSA_H3_TILE_ELEMS)
+-
+-    total = prefix_len + math.prod(dit_seq_shape)
+-    sizes_sum = int(variable_block_sizes.sum())
+-    if sizes_sum != total or non_pad_index.numel() != total:
++    video_rows: list[torch.Tensor] = []
++    size_parts = [torch.tensor(prefix_sizes, dtype=torch.long, device=device)]
++    spans: list[tuple[int, int]] = []
++    tile_cursor = num_prefix_tiles
++    for start, grid in video_entries:
++        num_tiles = tuple(math.ceil(n / t) for n, t in zip(grid, tile_shape))
++        sizes = construct_variable_block_sizes(grid, num_tiles, device, tile_shape)
++        video_rows.append(get_tile_partition_indices(grid, tile_shape, device) + start)
++        size_parts.append(sizes.to(torch.long))
++        spans.append((tile_cursor, tile_cursor + int(sizes.numel())))
++        tile_cursor += int(sizes.numel())
++
++    tile_partition_indices = torch.cat(prefix_rows + video_rows)
++    logical_sizes = torch.cat(size_parts)
++    non_pad_index = get_non_pad_index(logical_sizes, tile_elems)
++    if (
++        int(logical_sizes.sum()) != cursor
++        or non_pad_index.numel() != cursor
++        or tile_partition_indices.numel() != cursor
++    ):
+         raise ValueError(
+-            f"VSA-H3 tile geometry mismatch for prefix={prefix_segments}, "
+-            f"video={dit_seq_shape}: sizes sum {sizes_sum}, non-pad "
+-            f"{non_pad_index.numel()}, expected {total}."
++            f"VSA-H3 tile geometry mismatch for segments={segments}, "
++            f"tile={tile_shape}: sizes sum {int(logical_sizes.sum())}, non-pad "
++            f"{non_pad_index.numel()}, expected {cursor}."
+         )
+ 
+-    seq_pad = variable_block_sizes.numel() * VSA_H3_TILE_ELEMS
++    # A logical tile's padded slots are its kernel blocks' slots in order,
++    # so the pack/unpack maps are shared; only the per-block sizes split.
++    seq_pad = logical_sizes.numel() * tile_elems
+     pack_index = torch.full((seq_pad,), -1, dtype=torch.int32, device=device)
+     pack_index[non_pad_index] = tile_partition_indices.to(torch.int32)
+-    unpack_index = torch.empty(total, dtype=torch.int32, device=device)
++    unpack_index = torch.empty(cursor, dtype=torch.int32, device=device)
+     unpack_index[tile_partition_indices] = non_pad_index.to(torch.int32)
++    offsets = torch.arange(split, device=device) * VSA_H3_TILE_ELEMS
++    block_sizes = (
++        (logical_sizes[:, None] - offsets).clamp(0, VSA_H3_TILE_ELEMS).flatten()
++    )
+     return (
+-        variable_block_sizes.to(torch.int32),
++        block_sizes.to(torch.int32),
+         pack_index,
+         unpack_index,
+         num_prefix_tiles,
+-        num_video_tiles,
++        tuple(spans),
+     )
+ 
+ 
++def _h3_tile_geometry(
++    prefix_segments: tuple[int, ...],
++    dit_seq_shape: tuple[int, int, int],
++    device: torch.device,
++) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, int, int]:
++    """Segment-pure prefix chunks, then the generated video's 64-token tiles.
++
++    Returns (variable_block_sizes, pack_index, unpack_index,
++    num_prefix_tiles, num_video_tiles).
++    """
++    sizes, pack_index, unpack_index, num_prefix_tiles, spans = (
++        _h3_segment_tile_geometry(
++            (*prefix_segments, tuple(dit_seq_shape)), VSA_H3_TILE_SHAPE, device
++        )
++    )
++    return sizes, pack_index, unpack_index, num_prefix_tiles, spans[0][1] - spans[0][0]
++
++
+ class VideoSparseAttentionH3Backend(AttentionBackend):
+     accept_output_buffer: bool = True
+ 
+@@ -160,16 +206,32 @@ class VideoSparseAttentionH3Metadata(AttentionMetadata):
+     num_prefix_tiles: int
+     num_video_tiles: int
+     exempt: bool
++    # Kernel (64-token block) granularity; a 128-token logical tile is two
++    # consecutive blocks. Tile counts above are logical.
+     variable_block_sizes: torch.Tensor
+     pack_index: torch.Tensor
+     unpack_index: torch.Tensor
+     dense_layers: tuple[int, ...] = ()
+     workspace_cache: dict = field(default_factory=dict)
++    tile_elems: int = VSA_H3_TILE_ELEMS
++    # Logical-tile [start, end) per video region, the generated video last,
++    # with each region's sparsity. None: the generated video alone, at
++    # VSA_sparsity.
++    video_tile_spans: tuple[tuple[int, int], ...] | None = None
++    span_sparsities: tuple[float, ...] | None = None
+ 
+     @property
+     def num_tiles(self) -> int:
+         return self.num_prefix_tiles + self.num_video_tiles
+ 
++    @property
++    def blocks_per_tile(self) -> int:
++        return self.tile_elems // VSA_H3_TILE_ELEMS
++
++    @property
++    def uses_regions(self) -> bool:
++        return self.video_tile_spans is not None
++
+ 
+ class VideoSparseAttentionH3MetadataBuilder(AttentionMetadataBuilder):
+     def __init__(self) -> None:
+@@ -186,14 +248,50 @@ def build(  # type: ignore[override]
+         exempt: bool = True,
+         dense_layers: tuple[int, ...] = (),
+         dense_first_n_steps: int = 0,
++        packed_segments: tuple[PackedSegment, ...] | None = None,
++        tile_size: int = VSA_H3_TILE_ELEMS,
++        ref_keep_rate: float | None = None,
+         **kwargs: dict[str, Any],
+     ) -> VideoSparseAttentionH3Metadata:
++        """``packed_segments`` replaces ``prefix_segments`` for layouts with
++        reference videos: the packed order of dense row counts and video
++        token grids, ending with the generated video's grid. Every earlier
++        grid is a reference region kept at ``ref_keep_rate``."""
+         dit_seq_shape = (
+             raw_latent_shape[0] // patch_size[0],
+             raw_latent_shape[1] // patch_size[1],
+             raw_latent_shape[2] // patch_size[2],
+         )
+-        prefix_segments = tuple(int(s) for s in prefix_segments if s > 0)
++        tile_shape = VSA_H3_TILE_SHAPES.get(int(tile_size))
++        if tile_shape is None:
++            raise ValueError(
++                f"VSA-H3 tile_size must be one of {sorted(VSA_H3_TILE_SHAPES)}, "
++                f"got {tile_size!r}"
++            )
++        if packed_segments is None:
++            packed_segments = (*prefix_segments, dit_seq_shape)
++        segments = tuple(
++            tuple(int(v) for v in s) if isinstance(s, tuple) else int(s)
++            for s in packed_segments
++            if isinstance(s, tuple) or s > 0
++        )
++        if not segments or segments[-1] != dit_seq_shape:
++            raise ValueError(
++                f"VSA-H3 packed segments must end with the generated video "
++                f"{dit_seq_shape}, got {segments}"
++            )
++        num_references = sum(isinstance(s, tuple) for s in segments) - 1
++        if num_references:
++            if ref_keep_rate is None or not 0.0 < float(ref_keep_rate) <= 1.0:
++                raise ValueError(
++                    f"VSA-H3 with {num_references} reference-video region(s) "
++                    f"needs vsa_ref_keep_rate in (0, 1], got {ref_keep_rate!r}"
++                )
++            if not exempt:
++                raise ValueError(
++                    "vsa_mode='compete' supports only the generated-video "
++                    "region; use vsa_mode='exempt' with reference videos"
++                )
+         if current_timestep < dense_first_n_steps:
+             VSA_sparsity = 0.0
+ 
+@@ -202,21 +300,31 @@ def build(  # type: ignore[override]
+             pack_index,
+             unpack_index,
+             num_prefix_tiles,
+-            num_video_tiles,
+-        ) = _h3_tile_geometry(prefix_segments, dit_seq_shape, device)
+-
++            spans,
++        ) = _h3_segment_tile_geometry(segments, tile_shape, device)
++
++        regional = num_references > 0 or tile_shape != VSA_H3_TILE_SHAPE
++        span_sparsities = None
++        if regional:
++            span_sparsities = (1.0 - float(ref_keep_rate or 1.0),) * num_references
++            span_sparsities += (float(VSA_sparsity),)
+         return VideoSparseAttentionH3Metadata(
+             current_timestep=current_timestep,
+             VSA_sparsity=float(VSA_sparsity),
+-            total_seq_length=sum(prefix_segments) + math.prod(dit_seq_shape),
++            total_seq_length=sum(
++                math.prod(s) if isinstance(s, tuple) else s for s in segments
++            ),
+             num_prefix_tiles=num_prefix_tiles,
+-            num_video_tiles=num_video_tiles,
++            num_video_tiles=spans[-1][1] - num_prefix_tiles,
+             exempt=exempt,
+             variable_block_sizes=variable_block_sizes,
+             pack_index=pack_index,
+             unpack_index=unpack_index,
+             dense_layers=tuple(int(layer) for layer in dense_layers),
+             workspace_cache=self._workspace_cache,
++            tile_elems=math.prod(tile_shape),
++            video_tile_spans=spans if regional else None,
++            span_sparsities=span_sparsities,
+         )
+ 
+ 
+@@ -225,6 +333,50 @@ def _compute_topk(sparsity: float, num_video_tiles: int) -> int:
+     return max(1, min(keep, num_video_tiles))
+ 
+ 
++def _region_tile_lists(
++    scores: torch.Tensor,
++    num_prefix_tiles: int,
++    spans: tuple[tuple[int, int], ...],
++    sparsities: tuple[float, ...],
++) -> torch.Tensor:
++    """scores [H, n_tiles, n_tiles] -> ascending int32 logical kv-tile lists
++    [H, num_video_tiles, width]: every prefix tile, then each region's own
++    top-k (the whole region when its budget covers it)."""
++    prefix = num_prefix_tiles
++    video_rows = scores[:, prefix:, :]
++    parts = [
++        torch.arange(prefix, device=scores.device).expand(
++            *video_rows.shape[:-1], prefix
++        )
++    ]
++    for (start, end), sparsity in zip(spans, sparsities):
++        keep = _compute_topk(sparsity, end - start)
++        if keep == end - start:
++            parts.append(
++                torch.arange(start, end, device=scores.device).expand(
++                    *video_rows.shape[:-1], keep
++                )
++            )
++            continue
++        picked = video_rows[..., start:end].topk(keep, dim=-1).indices
++        parts.append(picked.sort(dim=-1).values + start)
++    return torch.cat(parts, dim=-1).to(torch.int32)
++
++
++def _pool_logical_tiles(
++    pooled: torch.Tensor, meta: VideoSparseAttentionH3Metadata
++) -> torch.Tensor:
++    """Kernel-block means [3, H, n_blocks, D] -> logical-tile means."""
++    split = meta.blocks_per_tile
++    if split == 1:
++        return pooled
++    sizes = meta.variable_block_sizes.view(-1, split).to(torch.float32)
++    blocks = pooled.unflatten(2, (-1, split))
++    # Empty upper halves pool to 0/0; they carry no weight.
++    weighted = torch.where(sizes[..., None] > 0, blocks * sizes[..., None], 0.0)
++    return weighted.sum(3) / sizes.sum(-1)[:, None]
++
++
+ def _topk_tile_lists(
+     scores: torch.Tensor,
+     num_prefix_tiles: int,
+@@ -266,6 +418,8 @@ def _workspace_key(
+         meta.num_tiles,
+         meta.num_prefix_tiles,
+         meta.exempt,
++        meta.tile_elems,
++        meta.uses_regions,
+         heads,
+         head_dim,
+         has_gate,
+@@ -276,10 +430,11 @@ def _workspace_key(
+ 
+ class _Workspace:
+     """Per-geometry scratch: tiled q/k/v(/gate) [3|4, H, S_pad, D], pooled fp32
+-    tile means [3, H, n_tiles, D], and the kernel index lists (prefix rows and
+-    prefix columns are static; only the top-k video columns change per layer).
+-    The native kernel pairs query tiles, so the tile axis is padded to an even
+-    count with one empty tile.
++    block means [3, H, n_blocks, D], and the kernel index lists (prefix rows
++    and prefix columns are static; only the top-k video columns change per
++    layer). All of it is at kernel-block granularity. The native kernel pairs
++    query blocks, so the block axis is padded to an even count with one empty
++    block.
+     """
+ 
+     def __init__(
+@@ -291,7 +446,7 @@ def __init__(
+         dtype: torch.dtype,
+         device: torch.device,
+     ) -> None:
+-        n_tiles = meta.num_tiles
++        n_tiles = int(meta.variable_block_sizes.numel())
+         self.n_tiles = n_tiles
+         self.use_sm100_kernel = can_use_vsa_block_sparse_sm100(
+             device.index, dtype, head_dim
+@@ -321,7 +476,7 @@ def __init__(
+         self.dense_num[:, :n_tiles] = n_tiles
+         self.q2k_index = self.dense_index.clone()
+         self.q2k_num = self.dense_num.clone()
+-        num_video_tiles = meta.num_video_tiles
++        num_video_tiles = 0 if meta.uses_regions else meta.num_video_tiles
+         # Zeroed scratch for the exempt top-k compaction; kept zero between uses.
+         self.topk_mask = torch.zeros(
+             (heads, num_video_tiles, num_video_tiles), dtype=torch.int8, device=device
+@@ -339,7 +494,7 @@ def sparse_lists(
+ def _gate_tile_index(
+     meta: VideoSparseAttentionH3Metadata, row_start: int, num_rows: int
+ ) -> torch.Tensor:
+-    """Tile of each packed row in the shard, -1 for pad rows."""
++    """Kernel block of each packed row in the shard, -1 for pad rows."""
+     key = ("gate_tile_index", row_start, num_rows)
+     tile_index = meta.workspace_cache.get(key)
+     if tile_index is None:
+@@ -390,6 +545,8 @@ def _select_kv_lists(
+     sparsity: float,
+ ) -> tuple[torch.Tensor, torch.Tensor]:
+     """Kernel index lists for this layer: dense, or top-k video columns."""
++    if meta.uses_regions:
++        return _select_region_kv_lists(ws, meta, scores, sparsity)
+     keep = _compute_topk(sparsity, meta.num_video_tiles)
+     if sparsity <= 0.0 or keep >= meta.num_video_tiles:
+         return ws.dense_index, ws.dense_num
+@@ -414,6 +571,36 @@ def _select_kv_lists(
+     )
+ 
+ 
++def _select_region_kv_lists(
++    ws: _Workspace,
++    meta: VideoSparseAttentionH3Metadata,
++    scores: torch.Tensor | None,
++    sparsity: float,
++) -> tuple[torch.Tensor, torch.Tensor]:
++    """Per-region top-k over logical tiles, expanded to kernel blocks."""
++    spans = meta.video_tile_spans
++    sparsities = meta.span_sparsities
++    # Dense steps and layers keep every region dense.
++    if sparsity <= 0.0:
++        return ws.dense_index, ws.dense_num
++    if all(
++        _compute_topk(s, end - start) == end - start
++        for (start, end), s in zip(spans, sparsities)
++    ):
++        return ws.dense_index, ws.dense_num
++    lists = _region_tile_lists(scores, meta.num_prefix_tiles, spans, sparsities)
++    split = meta.blocks_per_tile
++    if split > 1:
++        offsets = torch.arange(split, device=lists.device, dtype=lists.dtype)
++        lists = (lists[..., None] * split + offsets).flatten(-2)
++        lists = lists.repeat_interleave(split, dim=1)
++    prefix_blocks = meta.num_prefix_tiles * split
++    width = lists.shape[-1]
++    ws.q2k_index[:, prefix_blocks : ws.n_tiles, :width] = lists
++    ws.q2k_num[:, prefix_blocks : ws.n_tiles] = width
++    return ws.q2k_index, ws.q2k_num
++
++
+ class VideoSparseAttentionH3Impl(AttentionImpl):
+     def __init__(
+         self,
+@@ -524,7 +711,7 @@ def forward_varlen(
+             ws.tiled,
+             ws.pooled,
+         )
+-        q_pooled, k_pooled, v_pooled = ws.pooled
++        q_pooled, k_pooled, v_pooled = _pool_logical_tiles(ws.pooled, meta)
+ 
+         scores = None
+         if sparsity > 0.0 or needs_compress:
+@@ -547,6 +734,12 @@ def forward_varlen(
+         out_compress = None
+         if needs_compress:
+             out_compress = torch.matmul(torch.softmax(scores, dim=-1), v_pooled)
++            if meta.blocks_per_tile > 1:
++                # The gate folds per kernel block; both halves of a logical
++                # tile share its compressed row.
++                out_compress = out_compress.repeat_interleave(
++                    meta.blocks_per_tile, dim=1
++                )
+ 
+         result = torch.empty(query.shape, dtype=query.dtype, device=query.device)
+         vsa_h3_untile(
+diff --git a/python/sglang/multimodal_gen/runtime/pipelines/minimax_h3_pipeline.py b/python/sglang/multimodal_gen/runtime/pipelines/minimax_h3_pipeline.py
+index d8f80d785316..6b697ccae2b4 100644
+--- a/python/sglang/multimodal_gen/runtime/pipelines/minimax_h3_pipeline.py
++++ b/python/sglang/multimodal_gen/runtime/pipelines/minimax_h3_pipeline.py
+@@ -1,9 +1,11 @@
+ # SPDX-License-Identifier: Apache-2.0
+ from __future__ import annotations
+ 
++import os
+ import shutil
+ from dataclasses import replace
+ 
++from sglang.multimodal_gen import envs
+ from sglang.multimodal_gen.configs.pipeline_configs.minimax_h3 import (
+     MiniMaxH3PipelineConfig,
+ )
+@@ -140,6 +142,25 @@ def validate_disagg_role(self, role: RoleType) -> None:
+                 f"disaggregation role {role.value!r} is not supported"
+             )
+ 
++    def initialize_pipeline(self, server_args: ServerArgs) -> None:
++        self.pdd_heads = self._resolve_pdd_heads()
++        transformer = self.get_module("transformer")
++        if (
++            self.pdd_heads
++            and transformer is not None
++            and transformer.final_layer._pdd_heads is None
++        ):
++            transformer.final_layer.load_pdd_fused_heads(self.pdd_heads)
++
++    def _resolve_pdd_heads(self) -> str | None:
++        """The env override, else a PDD release's own fused heads."""
++        if envs.SGLANG_DIFFUSION_MINIMAX_H3_PDD_HEADS:
++            return envs.SGLANG_DIFFUSION_MINIMAX_H3_PDD_HEADS
++        release_metadata = getattr(self, "release_metadata", None)
++        if release_metadata is None or release_metadata.pdd_fused_heads is None:
++            return None
++        return os.path.join(self.model_path, release_metadata.pdd_fused_heads)
++
+     def create_pipeline_stages(self, server_args: ServerArgs) -> None:
+         # Per-model sigma override from model_index.json; contract tests
+         # construct the pipeline without model_path, hence the guard.
+@@ -180,6 +201,7 @@ def create_pipeline_stages(self, server_args: ServerArgs) -> None:
+                     if release_metadata is not None
+                     else None
+                 ),
++                pdd_heads=getattr(self, "pdd_heads", None),
+             )
+         )
+         self.add_stage(
+diff --git a/python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/release_metadata.py b/python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/release_metadata.py
+index af41661a0146..81768aab81bf 100644
+--- a/python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/release_metadata.py
++++ b/python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/release_metadata.py
+@@ -4,6 +4,7 @@
+ from __future__ import annotations
+ 
+ import math
++import os
+ from dataclasses import dataclass
+ from typing import Any, Mapping
+ 
+@@ -54,6 +55,9 @@ class MiniMaxH3ReleaseMetadata:
+     audio_sigma_shift: float
+     # trained DMD rungs of a distilled release, unshifted; None keeps the uniform grid
+     dmd_denoising_steps: tuple[int, ...] | None = None
++    # PDD release: fused per-step output heads, relative to the model dir,
++    # with pdd_config.json beside them
++    pdd_fused_heads: str | None = None
+ 
+     @classmethod
+     def from_model_index(
+@@ -109,6 +113,17 @@ def from_model_index(
+                     "strictly decreasing integers in (0, 1000]"
+                 )
+             dmd_steps = tuple(dmd_steps)
++        pdd_fused_heads = raw.get("pdd_fused_heads")
++        if pdd_fused_heads is not None and (
++            not isinstance(pdd_fused_heads, str)
++            or not pdd_fused_heads.endswith(".safetensors")
++            or os.path.isabs(pdd_fused_heads)
++            or ".." in pdd_fused_heads.split("/")
++        ):
++            raise ValueError(
++                "model_index.json._minimax_h3.pdd_fused_heads must be a relative "
++                ".safetensors path inside the model directory"
++            )
+         metadata = cls(
+             schema_version=1,
+             partition=partition,
+@@ -117,6 +132,7 @@ def from_model_index(
+             video_sigma_shift=video_sigma,
+             audio_sigma_shift=audio_sigma,
+             dmd_denoising_steps=dmd_steps,
++            pdd_fused_heads=pdd_fused_heads,
+         )
+         for task in metadata.tasks:
+             if canonical_minimax_h3_task(task) != task:
+diff --git a/python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/stages/comfyui_step.py b/python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/stages/comfyui_step.py
+index e22cec2525cf..a44c6f6c8d7f 100644
+--- a/python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/stages/comfyui_step.py
++++ b/python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/stages/comfyui_step.py
+@@ -552,6 +552,7 @@ def comfyui_payload_to_branch_inputs(
+         "orig_video_shape": orig_shape,
+         "padded_video_shape": tuple(video.shape),
+         "is_ref2va": bool(refs),
++        "native_layout": layout is None,
+         "sample_sigmas": sample_sigmas,
+         "sigma_v": float(sigma_v),
+         "shift_v": shift_v,
+@@ -669,6 +670,7 @@ def _step_attn_metadata(
+         latent_shape=latent_shape,
+         server_args=server_args,
+         device=device,
++        native_layout=inputs["native_layout"],
+     )
+     if build is not None:
+         return build
+diff --git a/python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/stages/denoising.py b/python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/stages/denoising.py
+index d4c9e3d71fd6..33402f56f408 100644
+--- a/python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/stages/denoising.py
++++ b/python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/stages/denoising.py
+@@ -5,6 +5,7 @@
+ 
+ from __future__ import annotations
+ 
++import math
+ from collections.abc import Callable, Mapping
+ from contextlib import contextmanager
+ from functools import partial
+@@ -778,6 +779,10 @@ def _run_full_loop(self, batch: Req, server_args: ServerArgs) -> None:
+                 device=device,
+             )
+             initial_video, initial_audio = _expand_initial_rows(ctx, positive)
++            if model.final_layer._pdd_heads is not None:
++                initial_video, initial_audio = _scale_pdd_initial_noise(
++                    ctx, positive, initial_video, initial_audio
++                )
+             rollout_ctx = None
+             if getattr(batch, "rollout", False):
+                 from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.minimax_h3_rollout import (
+@@ -1049,30 +1054,31 @@ def _maybe_prepare_vsa_h3_step_metadata(
+     latent_shape: tuple[int, int, int],
+     server_args: ServerArgs,
+     device: torch.device,
++    native_layout: bool = True,
+ ) -> Callable[[int], Any] | None:
+     """Per-step VSA-H3 metadata builder over the request-static packed layout,
+-    or None off the VSA path."""
++    or None off the VSA path.
++
++    Ref2VA regions are read from the native packed layout's stream_layout;
++    ``native_layout=False`` marks a layout serialized by ComfyUI, whose
++    stream_layout does not tell reference images from reference videos."""
+     model._resolve_attention_backend_once()
+     if (
+         model._resolved_attention_backend
+         is not AttentionBackendEnum.VIDEO_SPARSE_ATTN_H3
+     ):
+         return None
+-    if is_ref2va:
++    if is_ref2va and not native_layout:
+         raise NotImplementedError(
+-            "VSA-H3 supports the t2va/fl2va packed layout; the ref2va "
+-            "reference-block layout is not tiled yet. Use --attention-backend "
+-            "fa for ref2va."
++            "VSA-H3 tiles Ref2VA references on SGLang's native packed layout; "
++            "a ComfyUI-serialized Ref2VA layout is not tiled. Use "
++            "--attention-backend fa for it."
+         )
+-
+     config = server_args.attention_backend_config or {}
+-    tile_size = int(config.get("vsa_tile_size", 64))
+-    if tile_size != 64:
+-        raise ValueError(
+-            "VSA-H3 in SGLang serves the trained 64-token (4, 4, 4) tile "
+-            f"geometry; got vsa_tile_size={tile_size}."
+-        )
+-    default_sparsity = server_args.pipeline_config.vsa_sparsity
++    pipeline_config = server_args.pipeline_config
++    tile_size = int(config.get("vsa_tile_size", pipeline_config.vsa_tile_size))
++    ref_keep_rate = config.get("vsa_ref_keep_rate", pipeline_config.vsa_ref_keep_rate)
++    default_sparsity = pipeline_config.vsa_sparsity
+     sparsity = float(
+         config.get("VSA_sparsity", config.get("sparsity", default_sparsity))
+     )
+@@ -1089,6 +1095,9 @@ def _maybe_prepare_vsa_h3_step_metadata(
+     cond_rows = int(packed["img_pos"].numel()) - video_rows
+     audio_rows = int(packed["audio_pos"].numel())
+     patch_size = server_args.pipeline_config.dit_config.arch_config.patch_size
++    packed_segments = (
++        _ref2va_vsa_segments(packed, latent_shape, patch_size) if is_ref2va else None
++    )
+ 
+     from sglang.multimodal_gen.runtime.layers.attention.backends.video_sparse_attn_h3 import (
+         VideoSparseAttentionH3MetadataBuilder,
+@@ -1107,11 +1116,44 @@ def build(step_index: int):
+             exempt=mode == "exempt",
+             dense_layers=dense_layers,
+             dense_first_n_steps=dense_first_n_steps,
++            packed_segments=packed_segments,
++            tile_size=tile_size,
++            ref_keep_rate=None if ref_keep_rate is None else float(ref_keep_rate),
+         )
+ 
+     return build
+ 
+ 
++def _ref2va_vsa_segments(
++    packed: Mapping[str, Any],
++    latent_shape: tuple[int, int, int],
++    patch_size: tuple[int, int, int],
++) -> tuple[int | tuple[int, int, int], ...]:
++    """Ref2VA packed order as VSA-H3 segments: text, keyframes, then each
++    reference (images and audio dense, videos as their own token-grid
++    regions), target audio, and the generated video's token grid last."""
++    layout = packed["stream_layout"]
++    shapes = layout["cond_image_shapes"]
++    roles = layout["cond_image_roles"]
++    audio_lens = layout["cond_audio_stream_lens"]
++    reference_visual_rows = sum(math.prod(shape) for shape in shapes)
++    cond_rows = int(packed["img_pos"].numel()) - int(packed["update_mask"].sum())
++    segments: list[int | tuple[int, int, int]] = [
++        int(packed["text_pos"].numel()),
++        cond_rows - reference_visual_rows,
++    ]
++    for kind, index in layout["cond_event_orders"]:
++        if kind == "audio":
++            segments.append(int(audio_lens[index]))
++        elif roles[index] == "independent_cube":
++            segments.append(tuple(int(v) for v in shapes[index]))
++        else:
++            segments.append(math.prod(shapes[index]))
++    segments.append(int(packed["audio_pos"].numel()) - sum(audio_lens))
++    segments.append(tuple(int(n) // int(p) for n, p in zip(latent_shape, patch_size)))
++    return tuple(segments)
++
++
+ def _build_packed_layout(
+     ctx: _FullLoopContext,
+     emb: Mapping[str, Any],
+@@ -1267,6 +1309,22 @@ def _expand_initial_rows(
+     return initial_video, initial_audio
+ 
+ 
++def _scale_pdd_initial_noise(
++    ctx: _FullLoopContext,
++    positive: Any,
++    initial_video: torch.Tensor,
++    initial_audio: torch.Tensor,
++) -> tuple[torch.Tensor, torch.Tensor]:
++    """Start PDD targets at the first node's noise level, as the students are
++    trained (``sigma_0 * eps``); condition rows stay as they are. A no-op on
++    grids that start at sigma 1."""
++    initial_video = initial_video.clone()
++    initial_audio = initial_audio.clone()
++    initial_video[positive.video_target_slice] *= float(ctx.sigmas["video"][0])
++    initial_audio[positive.audio_target_slice] *= float(ctx.sigmas["audio"][0])
++    return initial_video, initial_audio
++
++
+ def _publish_full_loop_outputs(
+     ctx: _FullLoopContext,
+     *,
+diff --git a/python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/stages/timestep_preparation.py b/python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/stages/timestep_preparation.py
+index fc027eea4bee..d7391acba217 100644
+--- a/python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/stages/timestep_preparation.py
++++ b/python/sglang/multimodal_gen/runtime/pipelines_core/stages/model_specific_stages/minimax_h3/stages/timestep_preparation.py
+@@ -30,6 +30,7 @@ def __init__(
+         self,
+         sigma_shift_scales=None,
+         dmd_denoising_steps: tuple[int, ...] | None = None,
++        pdd_heads: str | None = None,
+     ) -> None:
+         super().__init__()
+         # Per-model sigma shift override (model_index.json "_minimax_h3" release
+@@ -38,7 +39,9 @@ def __init__(
+         self.sigma_shift_scales = sigma_shift_scales
+         self.dmd_denoising_steps = dmd_denoising_steps
+         self._pdd_config = None
+-        pdd_heads = envs.SGLANG_DIFFUSION_MINIMAX_H3_PDD_HEADS
++        # The pipeline resolves the release's fused heads; the env var serves
++        # stages built without a pipeline.
++        pdd_heads = pdd_heads or envs.SGLANG_DIFFUSION_MINIMAX_H3_PDD_HEADS
+         if pdd_heads:
+             from safetensors import safe_open
+ 
+@@ -49,6 +52,9 @@ def __init__(
+                 steps = f.get_slice("video_out.weight").get_shape()[0]
+             if self._pdd_config["num_inference_steps"] != steps:
+                 raise ValueError("MiniMax-H3 PDD config does not match the fused heads")
++            sigma_max = float(self._pdd_config.get("sigma_max", 1.0))
++            if not 0.0 < sigma_max <= 1.0:
++                raise ValueError("MiniMax-H3 PDD sigma_max must be in (0, 1]")
+ 
+     def forward(self, batch: Req, server_args: ServerArgs) -> Req:
+         from sglang.multimodal_gen.runtime.pipelines_core.stages.model_specific_stages.minimax_h3.resolved_plan import (
+@@ -95,6 +101,10 @@ def _apply_pdd_schedule(self, batch: Req) -> None:
+         )
+ 
+         config = self._pdd_config
++        # Students trained on a grid ending at sigma_max < 1 (FastGen's
++        # max_t) sample the [1, 0] grid scaled by it. The scale is shared by
++        # every interval, so the fused heads' in-block weights are unchanged.
++        sigma_max = float(config.get("sigma_max", 1.0))
+         sigmas = batch.extra[MINIMAX_H3_SIGMAS_EXTRA_KEY]
+         for modality in ("video", "audio"):
+             expected = minimax_h3_time_shift_sigmas(
+@@ -104,18 +114,20 @@ def _apply_pdd_schedule(self, batch: Req) -> None:
+             if batch.is_warmup:
+                 # Warmup may run fewer steps, but must use the same intervals
+                 # as serving rather than rescaling a shorter grid to [1, 0].
+-                sigmas[modality] = expected[: batch.num_inference_steps + 1]
+-                continue
+-            actual = sigmas[modality]
+-            if len(actual) != len(expected) or any(
+-                not math.isclose(a, b, rel_tol=1e-6, abs_tol=1e-7)
+-                for a, b in zip(actual, expected)
+-            ):
+-                raise ValueError(
+-                    f"MiniMax-H3 PDD requires num_inference_steps="
+-                    f"{config['num_inference_steps']} and {modality} shift="
+-                    f"{config[f'{modality}_shift']} to match the fused heads"
+-                )
++                expected = expected[: batch.num_inference_steps + 1]
++            else:
++                actual = sigmas[modality]
++                if len(actual) != len(expected) or any(
++                    not math.isclose(a, b, rel_tol=1e-6, abs_tol=1e-7)
++                    for a, b in zip(actual, expected)
++                ):
++                    raise ValueError(
++                        f"MiniMax-H3 PDD requires num_inference_steps="
++                        f"{config['num_inference_steps']} and {modality} shift="
++                        f"{config[f'{modality}_shift']} to match the fused heads"
++                    )
++            if batch.is_warmup or sigma_max != 1.0:
++                sigmas[modality] = [sigma * sigma_max for sigma in expected]
+ 
+     @staticmethod
+     def _publish_native_timestep_state(batch: Req) -> None:
+diff --git a/python/sglang/multimodal_gen/runtime/utils/model_overlay.py b/python/sglang/multimodal_gen/runtime/utils/model_overlay.py
+index f72775b02580..9835b020e05d 100644
+--- a/python/sglang/multimodal_gen/runtime/utils/model_overlay.py
++++ b/python/sglang/multimodal_gen/runtime/utils/model_overlay.py
+@@ -53,6 +53,11 @@
+         "overlay_repo_id": "kevin-mi/VDN-H3-overlay",
+         "overlay_revision": "7de18275dddfe59da36a234e222bcdd274963bc3",
+     },
++    "FastVideo/FastVideo-FastH3-Omni-8-Step-V1": {
++        "overlay_repo_id": "Niehen6174/FastH3-Omni-overlay",
++        "overlay_revision": "953ede55daf20a70cc6f0b59464293e2f408608c",
++        "source_revision": "53e0d26a1691aa473b6262d8196a8feb2c297df0",
++    },
+ }
+ 
+ 

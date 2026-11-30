@@ -14,9 +14,27 @@ import (
 	"github.com/stretchr/testify/require"
 	"opencsg.com/csghub-server/api/httpbase"
 	"opencsg.com/csghub-server/api/middleware"
+	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/types"
 	"opencsg.com/csghub-server/user/handler"
 )
+
+// TestDeprecatedUserEmails verifies the retired static route takes precedence over username lookup.
+func TestDeprecatedUserEmails(t *testing.T) {
+	engine := gin.New()
+	registerDeprecatedUserRoutes(engine.Group("/api/v1"))
+	engine.GET("/api/v1/user/:username", func(ctx *gin.Context) {
+		ctx.Status(http.StatusOK)
+	})
+	for _, authorization := range []string{"", "Bearer expired"} {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/user/emails?page=invalid", nil)
+		req.Header.Set("Authorization", authorization)
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, req)
+		require.Equal(t, http.StatusGone, w.Code)
+		require.Empty(t, w.Body.String())
+	}
+}
 
 // downstreamTestGate records route requirements and stops requests before production dependencies.
 // PlatformAdmin's database matching and edition policy are covered by middleware tests.
@@ -93,13 +111,37 @@ func newDownstreamAdminTestRouter() *gin.Engine {
 	return engine
 }
 
+// TestDirectOrganizationMemberRoute verifies edition registration and the inherited login requirement.
+func TestDirectOrganizationMemberRoute(t *testing.T) {
+	engine := newDownstreamAdminTestRouter()
+	group := engine.Group("/api/v1")
+	group.Use(mustLogin())
+	addDirectOrganizationMemberRoute(group, func(ctx *gin.Context) {
+		ctx.String(http.StatusOK, ctx.Param("organization_uuid"))
+	})
+	for _, username := range []string{"", "member"} {
+		request := httptest.NewRequest(http.MethodGet, "/api/v1/organizations/org-uuid/members?search=alice", nil)
+		request.Header.Set("X-Test-User", username)
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, request)
+		if !(&config.Config{}).SupportsOrganizationKeyBinding() {
+			require.Equal(t, http.StatusNotFound, response.Code)
+		} else if username == "" {
+			require.Equal(t, http.StatusUnauthorized, response.Code)
+		} else {
+			require.Equal(t, http.StatusOK, response.Code)
+			require.Equal(t, "org-uuid", response.Body.String())
+		}
+	}
+}
+
 // TestDownstreamAdminUserRoutesAuthorization checks each shared operation uses its own calling module.
 func TestDownstreamAdminUserRoutesAuthorization(t *testing.T) {
 	engine := newDownstreamAdminTestRouter()
 	var mc middleware.MiddlewareCollection
 	mc.Auth.PlatformAdmin = downstreamTestGate(t)
 	group := engine.Group("/api/v1")
-	createAdminUserRoutes(group, mc, &handler.UserHandler{})
+	createAdminUserRoutes(group, mc, &handler.UserHandler{}, true)
 	createAdminOrganizationVerificationRoutes(group, mc, &handler.OrganizationHandler{})
 	createAdminOrganizationCreateRoute(group, mc, func(*gin.Context) { t.Fatal("test gate must stop before creation") })
 	for _, tc := range []struct {
@@ -107,19 +149,19 @@ func TestDownstreamAdminUserRoutesAuthorization(t *testing.T) {
 		permission   types.AdminPermission
 	}{
 
-		{http.MethodDelete, "/user/alice", types.AdminAccountUser},
-		{http.MethodPut, "/user/labels", types.AdminAccountUser},
+		{http.MethodDelete, "/user/alice", types.AdminAccountUserDelete},
+		{http.MethodPut, "/user/labels", types.AdminAccountUserSetTags},
 		{http.MethodGet, "/users/stream-export", types.AdminAccountUser},
 		{http.MethodPut, "/user/verify/42", types.AdminAccountUser},
-		{http.MethodGet, "/admin/account/user/users", types.AdminAccountUser},
-		{http.MethodGet, "/admin/account/admin/users/search", types.AdminAccountAdmin},
+		{http.MethodGet, "/admin/account/user/users", types.AdminAccountUserRead},
+		{http.MethodGet, "/admin/account/admin/users/search", types.AdminAccountAdminSetUser},
 		{http.MethodGet, "/admin/account/user/user/verify/alice-uuid", types.AdminAccountUser},
 		{http.MethodPut, "/organization/verify/42", types.AdminAccountOrganization},
 		{http.MethodGet, "/admin/account/organization/organization/verify/org", types.AdminAccountOrganization},
-		{http.MethodGet, "/admin/account/user/user/alice", types.AdminAccountUser},
+		{http.MethodGet, "/admin/account/user/user/alice", types.AdminAccountUserRead},
 		{http.MethodPut, "/admin/account/user/user/alice-uuid", types.AdminAccountUser},
-		{http.MethodGet, "/admin/account/user/user/alice-uuid/tags", types.AdminAccountUser},
-		{http.MethodPut, "/admin/account/user/user/alice-uuid/tags", types.AdminAccountUser},
+		{http.MethodGet, "/admin/account/user/user/alice-uuid/tags", types.AdminAccountUserRead},
+		{http.MethodPut, "/admin/account/user/user/alice-uuid/tags", types.AdminAccountUserSetTags},
 		{http.MethodGet, "/admin/account/organization/users", types.AdminAccountOrganization},
 		{http.MethodGet, "/admin/compute/node/users", types.AdminComputeNode},
 		{http.MethodGet, "/admin/asset/model/users", types.AdminAssetModel},
@@ -133,7 +175,7 @@ func TestDownstreamAdminUserRoutesAuthorization(t *testing.T) {
 
 // TestDownstreamAdminUserWrappersPreserveRequest verifies aliases retain identity, request context and profile identifiers.
 func TestDownstreamAdminUserWrappersPreserveRequest(t *testing.T) {
-	for _, method := range []string{"AccountUsers", "AdminCandidateUsers", "OrganizationUsers", "NodeUsers", "ModelUsers", "DatasetUsers", "AcademyUsers", "AccountUser", "UpdateAccountUser", "CreateOrganization"} {
+	for _, method := range []string{"AccountUsers", "OrganizationUsers", "NodeUsers", "ModelUsers", "DatasetUsers", "AcademyUsers", "AccountUser", "UpdateAccountUser", "CreateOrganization"} {
 		t.Run(method, func(t *testing.T) {
 			engine := newDownstreamAdminTestRouter()
 			called := false
@@ -153,7 +195,7 @@ func TestDownstreamAdminUserWrappersPreserveRequest(t *testing.T) {
 				}
 				ctx.Status(http.StatusNoContent)
 			}}
-			methods := map[string]gin.HandlerFunc{"AccountUsers": h.AccountUsers, "AdminCandidateUsers": h.AdminCandidateUsers, "OrganizationUsers": h.OrganizationUsers, "NodeUsers": h.NodeUsers, "ModelUsers": h.ModelUsers, "DatasetUsers": h.DatasetUsers, "AcademyUsers": h.AcademyUsers, "AccountUser": h.AccountUser, "UpdateAccountUser": h.UpdateAccountUser, "CreateOrganization": h.CreateOrganization}
+			methods := map[string]gin.HandlerFunc{"AccountUsers": h.AccountUsers, "OrganizationUsers": h.OrganizationUsers, "NodeUsers": h.NodeUsers, "ModelUsers": h.ModelUsers, "DatasetUsers": h.DatasetUsers, "AcademyUsers": h.AcademyUsers, "AccountUser": h.AccountUser, "UpdateAccountUser": h.UpdateAccountUser, "CreateOrganization": h.CreateOrganization}
 			engine.PUT("/user/:identifier", func(ctx *gin.Context) {
 				ctx.Request = ctx.Request.WithContext(types.WithAdminAuthorization(ctx.Request.Context()))
 				ctx.Next()
@@ -173,17 +215,17 @@ func TestDownstreamAdminUserSearchUsesSubmodulePermission(t *testing.T) {
 	engine := newDownstreamAdminTestRouter()
 	var mc middleware.MiddlewareCollection
 	mc.Auth.PlatformAdmin = downstreamTestGate(t)
-	createAdminUserRoutes(engine.Group("/api/v1"), mc, &handler.UserHandler{})
+	createAdminUserRoutes(engine.Group("/api/v1"), mc, &handler.UserHandler{}, true)
 	for _, route := range []struct {
 		path       string
 		permission types.AdminPermission
 	}{
-		{"/admin/account/user/users", types.AdminAccountUser},
-		{"/admin/account/admin/users/search", types.AdminAccountAdmin},
+		{"/admin/account/user/users", types.AdminAccountUserRead},
+		{"/admin/account/admin/users/search", types.AdminAccountAdminSetUser},
 	} {
 		assertDownstreamAdminGate(t, engine, http.MethodGet, "/api/v1"+route.path+"?search=alice&page=1&per=20", route.permission)
-		otherPermission := types.AdminAccountAdmin
-		if route.permission == types.AdminAccountAdmin {
+		otherPermission := types.AdminAccountAdminSetUser
+		if route.permission == types.AdminAccountAdminSetUser {
 			otherPermission = types.AdminAccountUser
 		}
 		t.Run(route.path+" rejects the other account grant", func(t *testing.T) {
@@ -436,7 +478,6 @@ func TestDownstreamNamespaceLookupGate(t *testing.T) {
 	engine := newDownstreamAdminTestRouter()
 	var mc middleware.MiddlewareCollection
 	mc.Auth.PlatformAdmin = downstreamTestGate(t)
-	mc.Auth.NeedAdmin = func(ctx *gin.Context) { t.Fatal("lookup must not require legacy global authorization") }
 	createAdminNamespaceLookupRoute(engine.Group("/api/v1/admin"), mc, func(ctx *gin.Context) { t.Fatal("gate stops before lookup") })
 	assertDownstreamAdminGate(t, engine, http.MethodPost, "/api/v1/admin/namespaces/lookup", types.AdminAPIGatewayTokenPlan)
 }

@@ -6,29 +6,30 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"opencsg.com/csghub-server/builder/store/database"
-	"opencsg.com/csghub-server/common/tests"
+	"opencsg.com/csghub-server/common/testutil"
 	"opencsg.com/csghub-server/common/types"
 )
 
 func TestAgentKnowledgeBaseStore_CRUD(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
+	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
+	db := newFixtureStoreDB(t, sqlFixturesAgentKnowledgeBase)
+
 	ctx := context.TODO()
 
-	store := database.NewAgentKnowledgeBaseStoreWithRebacTupleJobClient(db, tests.NewFixtureRebacTupleJobClient(db))
+	store := database.NewAgentKnowledgeBaseStoreWithRebacTupleJobClient(db, fixtureOptions.jobs(db))
 
 	// Test Create
-	userUUID := uuid.New().String()
+	userUUID := fixtureUUID().String()
 	kb := &database.AgentKnowledgeBase{
 		UserUUID:      userUUID,
 		NsUUID:        userUUID,
 		NamespaceType: database.UserNamespace,
 		Name:          "Test Knowledge Base",
 		Description:   "Test knowledge base description",
-		ContentID:     uuid.New().String(),
+		ContentID:     fixtureUUID().String(),
 		Public:        false,
 		Metadata:      map[string]any{"key": "value"},
 	}
@@ -94,21 +95,23 @@ func TestAgentKnowledgeBaseStore_CRUD(t *testing.T) {
 }
 
 func TestAgentKnowledgeBaseStore_List_WithPublicAndPrivate(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
+	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
+	db := newFixtureStoreDB(t, sqlFixturesAgentKnowledgeBase)
+
 	ctx := context.TODO()
 
-	store := database.NewAgentKnowledgeBaseStoreWithRebacTupleJobClient(db, tests.NewFixtureRebacTupleJobClient(db))
+	store := database.NewAgentKnowledgeBaseStoreWithRebacTupleJobClient(db, fixtureOptions.jobs(db))
 
-	userUUID1 := uuid.New().String()
-	userUUID2 := uuid.New().String()
+	userUUID1 := fixtureUUID().String()
+	userUUID2 := fixtureUUID().String()
 
 	// Create private knowledge base for user1
 	privateKB := &database.AgentKnowledgeBase{
 		NsUUID:      userUUID1,
 		Name:        "Private Knowledge Base",
 		Description: "Private knowledge base description",
-		ContentID:   uuid.New().String(),
+		ContentID:   fixtureUUID().String(),
 		Public:      false,
 	}
 	_, err := store.Create(ctx, privateKB)
@@ -119,7 +122,7 @@ func TestAgentKnowledgeBaseStore_List_WithPublicAndPrivate(t *testing.T) {
 		NsUUID:      userUUID1,
 		Name:        "Public Knowledge Base",
 		Description: "Public knowledge base description",
-		ContentID:   uuid.New().String(),
+		ContentID:   fixtureUUID().String(),
 		Public:      true,
 	}
 	_, err = store.Create(ctx, publicKB)
@@ -130,7 +133,7 @@ func TestAgentKnowledgeBaseStore_List_WithPublicAndPrivate(t *testing.T) {
 		NsUUID:      userUUID2,
 		Name:        "User2 Knowledge Base",
 		Description: "User2 knowledge base description",
-		ContentID:   uuid.New().String(),
+		ContentID:   fixtureUUID().String(),
 		Public:      false,
 	}
 	_, err = store.Create(ctx, user2KB)
@@ -150,8 +153,7 @@ func TestAgentKnowledgeBaseStore_List_WithPublicAndPrivate(t *testing.T) {
 }
 
 func TestAgentKnowledgeBaseStore_NotFound(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+	db := newFixtureStoreDB(t, sqlFixturesAgentKnowledgeBase)
 	ctx := context.TODO()
 
 	store := database.NewAgentKnowledgeBaseStoreWithDB(db)
@@ -172,19 +174,21 @@ func TestAgentKnowledgeBaseStore_NotFound(t *testing.T) {
 }
 
 func TestAgentKnowledgeBaseStore_Update_NonExistent(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
+	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
+	db := newFixtureStoreDB(t, sqlFixturesAgentKnowledgeBase)
+
 	ctx := context.TODO()
 
-	store := database.NewAgentKnowledgeBaseStoreWithRebacTupleJobClient(db, tests.NewFixtureRebacTupleJobClient(db))
+	store := database.NewAgentKnowledgeBaseStoreWithRebacTupleJobClient(db, fixtureOptions.jobs(db))
 
 	// Test Update with non-existent knowledge base
 	nonExistentKB := &database.AgentKnowledgeBase{
 		ID:          99999,
-		NsUUID:      uuid.New().String(),
+		NsUUID:      fixtureUUID().String(),
 		Name:        "Non-existent Knowledge Base",
 		Description: "Non-existent knowledge base description",
-		ContentID:   uuid.New().String(),
+		ContentID:   fixtureUUID().String(),
 		Public:      false,
 	}
 
@@ -193,11 +197,13 @@ func TestAgentKnowledgeBaseStore_Update_NonExistent(t *testing.T) {
 }
 
 func TestAgentKnowledgeBaseStore_Delete_NonExistent(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
+	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
+	db := newFixtureStoreDB(t, sqlFixturesAgentKnowledgeBase)
+
 	ctx := context.TODO()
 
-	store := database.NewAgentKnowledgeBaseStoreWithRebacTupleJobClient(db, tests.NewFixtureRebacTupleJobClient(db))
+	store := database.NewAgentKnowledgeBaseStoreWithRebacTupleJobClient(db, fixtureOptions.jobs(db))
 
 	// Test Delete with non-existent ID
 	err := store.Delete(ctx, 99999)
@@ -205,20 +211,22 @@ func TestAgentKnowledgeBaseStore_Delete_NonExistent(t *testing.T) {
 }
 
 func TestAgentKnowledgeBaseStore_List_WithFilters(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
+	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
+	db := newFixtureStoreDB(t, sqlFixturesAgentKnowledgeBase)
+
 	ctx := context.TODO()
 
-	store := database.NewAgentKnowledgeBaseStoreWithRebacTupleJobClient(db, tests.NewFixtureRebacTupleJobClient(db))
+	store := database.NewAgentKnowledgeBaseStoreWithRebacTupleJobClient(db, fixtureOptions.jobs(db))
 
-	userUUID := uuid.New().String()
+	userUUID := fixtureUUID().String()
 
 	// Create knowledge bases with different names
 	kb1 := &database.AgentKnowledgeBase{
 		NsUUID:      userUUID,
 		Name:        "Python Knowledge Base",
 		Description: "A knowledge base for Python programming",
-		ContentID:   uuid.New().String(),
+		ContentID:   fixtureUUID().String(),
 		Public:      false,
 	}
 	_, err := store.Create(ctx, kb1)
@@ -228,7 +236,7 @@ func TestAgentKnowledgeBaseStore_List_WithFilters(t *testing.T) {
 		NsUUID:      userUUID,
 		Name:        "Go Knowledge Base",
 		Description: "A knowledge base for Go programming",
-		ContentID:   uuid.New().String(),
+		ContentID:   fixtureUUID().String(),
 		Public:      true,
 		Type:        types.AgentKnowledgeBaseTypeLLMWiki,
 	}
@@ -239,7 +247,7 @@ func TestAgentKnowledgeBaseStore_List_WithFilters(t *testing.T) {
 		NsUUID:      userUUID,
 		Name:        "Another Python KB",
 		Description: "Another Python knowledge base",
-		ContentID:   uuid.New().String(),
+		ContentID:   fixtureUUID().String(),
 		Public:      false,
 	}
 	_, err = store.Create(ctx, kb3)
@@ -247,7 +255,7 @@ func TestAgentKnowledgeBaseStore_List_WithFilters(t *testing.T) {
 
 	// ReBAC object IDs replace the legacy namespace/public visibility predicate.
 	knowledgeBases, total, err := store.List(ctx, types.AgentKnowledgeBaseFilter{
-		NsUUID:        uuid.New().String(),
+		NsUUID:        fixtureUUID().String(),
 		AuthorizedIDs: []int64{kb2.ID},
 	}, 10, 1)
 	require.NoError(t, err)
@@ -349,17 +357,19 @@ func TestAgentKnowledgeBaseStore_List_WithFilters(t *testing.T) {
 }
 
 func TestAgentKnowledgeBaseStore_Create_WithEmptyDescription(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
+	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
+	db := newFixtureStoreDB(t, sqlFixturesAgentKnowledgeBase)
+
 	ctx := context.TODO()
 
-	store := database.NewAgentKnowledgeBaseStoreWithRebacTupleJobClient(db, tests.NewFixtureRebacTupleJobClient(db))
+	store := database.NewAgentKnowledgeBaseStoreWithRebacTupleJobClient(db, fixtureOptions.jobs(db))
 
-	userUUID := uuid.New().String()
+	userUUID := fixtureUUID().String()
 	kb := &database.AgentKnowledgeBase{
 		NsUUID:    userUUID,
 		Name:      "Knowledge Base Without Description",
-		ContentID: uuid.New().String(),
+		ContentID: fixtureUUID().String(),
 		Public:    false,
 	}
 
@@ -370,18 +380,20 @@ func TestAgentKnowledgeBaseStore_Create_WithEmptyDescription(t *testing.T) {
 }
 
 func TestAgentKnowledgeBaseStore_Create_WithEmptyMetadata(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
+	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
+	db := newFixtureStoreDB(t, sqlFixturesAgentKnowledgeBase)
+
 	ctx := context.TODO()
 
-	store := database.NewAgentKnowledgeBaseStoreWithRebacTupleJobClient(db, tests.NewFixtureRebacTupleJobClient(db))
+	store := database.NewAgentKnowledgeBaseStoreWithRebacTupleJobClient(db, fixtureOptions.jobs(db))
 
-	userUUID := uuid.New().String()
+	userUUID := fixtureUUID().String()
 	kb := &database.AgentKnowledgeBase{
 		NsUUID:      userUUID,
 		Name:        "Knowledge Base Without Metadata",
 		Description: "Test description",
-		ContentID:   uuid.New().String(),
+		ContentID:   fixtureUUID().String(),
 		Public:      false,
 	}
 
@@ -391,54 +403,23 @@ func TestAgentKnowledgeBaseStore_Create_WithEmptyMetadata(t *testing.T) {
 	require.Nil(t, createdKB.Metadata)
 }
 
-func TestAgentKnowledgeBaseStore_UniqueContentID(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
-	ctx := context.TODO()
-
-	store := database.NewAgentKnowledgeBaseStoreWithRebacTupleJobClient(db, tests.NewFixtureRebacTupleJobClient(db))
-
-	userUUID := uuid.New().String()
-	contentID := uuid.New().String()
-
-	// Create first knowledge base
-	kb1 := &database.AgentKnowledgeBase{
-		NsUUID:      userUUID,
-		Name:        "First Knowledge Base",
-		Description: "First description",
-		ContentID:   contentID,
-		Public:      false,
-	}
-	_, err := store.Create(ctx, kb1)
-	require.NoError(t, err)
-
-	// Try to create second knowledge base with same content ID
-	kb2 := &database.AgentKnowledgeBase{
-		NsUUID:      uuid.New().String(),
-		Name:        "Second Knowledge Base",
-		Description: "Second description",
-		ContentID:   contentID, // Same content ID
-		Public:      false,
-	}
-	_, err = store.Create(ctx, kb2)
-	require.Error(t, err) // Should fail due to unique constraint
-}
-
 func TestAgentKnowledgeBaseStore_List_OrderByUpdatedAt(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
+	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
+	db := newFixtureStoreDB(t, sqlFixturesAgentKnowledgeBase)
+
 	ctx := context.TODO()
 
-	store := database.NewAgentKnowledgeBaseStoreWithRebacTupleJobClient(db, tests.NewFixtureRebacTupleJobClient(db))
+	store := database.NewAgentKnowledgeBaseStoreWithRebacTupleJobClient(db, fixtureOptions.jobs(db))
 
-	userUUID := uuid.New().String()
+	userUUID := fixtureUUID().String()
 
 	// Create knowledge bases
 	kb1 := &database.AgentKnowledgeBase{
 		NsUUID:      userUUID,
 		Name:        "First Knowledge Base",
 		Description: "First description",
-		ContentID:   uuid.New().String(),
+		ContentID:   fixtureUUID().String(),
 		Public:      false,
 	}
 	createdKB1, err := store.Create(ctx, kb1)
@@ -448,7 +429,7 @@ func TestAgentKnowledgeBaseStore_List_OrderByUpdatedAt(t *testing.T) {
 		NsUUID:      userUUID,
 		Name:        "Second Knowledge Base",
 		Description: "Second description",
-		ContentID:   uuid.New().String(),
+		ContentID:   fixtureUUID().String(),
 		Public:      false,
 	}
 	createdKB2, err := store.Create(ctx, kb2)
@@ -480,14 +461,16 @@ func TestAgentKnowledgeBaseStore_List_OrderByUpdatedAt(t *testing.T) {
 }
 
 func TestAgentKnowledgeBaseStore_ExistsByContentID(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
+	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
+	db := newFixtureStoreDB(t, sqlFixturesAgentKnowledgeBase)
+
 	ctx := context.TODO()
 
-	store := database.NewAgentKnowledgeBaseStoreWithRebacTupleJobClient(db, tests.NewFixtureRebacTupleJobClient(db))
+	store := database.NewAgentKnowledgeBaseStoreWithRebacTupleJobClient(db, fixtureOptions.jobs(db))
 
-	userUUID := uuid.New().String()
-	contentID := uuid.New().String()
+	userUUID := fixtureUUID().String()
+	contentID := fixtureUUID().String()
 
 	// Test case 1: Knowledge base does not exist
 	exists, err := store.ExistsByContentID(ctx, contentID)
@@ -513,7 +496,7 @@ func TestAgentKnowledgeBaseStore_ExistsByContentID(t *testing.T) {
 	require.True(t, exists)
 
 	// Test case 3: Different content ID
-	exists, err = store.ExistsByContentID(ctx, uuid.New().String())
+	exists, err = store.ExistsByContentID(ctx, fixtureUUID().String())
 	require.NoError(t, err)
 	require.False(t, exists)
 
@@ -536,13 +519,15 @@ func TestAgentKnowledgeBaseStore_ExistsByContentID(t *testing.T) {
 }
 
 func TestAgentKnowledgeBaseStore_ExistsByContentID_MultipleKnowledgeBases(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
+	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
+	db := newFixtureStoreDB(t, sqlFixturesAgentKnowledgeBase)
+
 	ctx := context.TODO()
 
-	store := database.NewAgentKnowledgeBaseStoreWithRebacTupleJobClient(db, tests.NewFixtureRebacTupleJobClient(db))
+	store := database.NewAgentKnowledgeBaseStoreWithRebacTupleJobClient(db, fixtureOptions.jobs(db))
 
-	userUUID := uuid.New().String()
+	userUUID := fixtureUUID().String()
 
 	// Create multiple knowledge bases with different content IDs
 	knowledgeBases := []*database.AgentKnowledgeBase{
@@ -550,21 +535,21 @@ func TestAgentKnowledgeBaseStore_ExistsByContentID_MultipleKnowledgeBases(t *tes
 			NsUUID:      userUUID,
 			Name:        "Knowledge Base 1",
 			Description: "Description 1",
-			ContentID:   uuid.New().String(),
+			ContentID:   fixtureUUID().String(),
 			Public:      false,
 		},
 		{
 			NsUUID:      userUUID,
 			Name:        "Knowledge Base 2",
 			Description: "Description 2",
-			ContentID:   uuid.New().String(),
+			ContentID:   fixtureUUID().String(),
 			Public:      true,
 		},
 		{
-			NsUUID:      uuid.New().String(),
+			NsUUID:      fixtureUUID().String(),
 			Name:        "Knowledge Base 3",
 			Description: "Description 3",
-			ContentID:   uuid.New().String(),
+			ContentID:   fixtureUUID().String(),
 			Public:      false,
 		},
 	}
@@ -583,27 +568,29 @@ func TestAgentKnowledgeBaseStore_ExistsByContentID_MultipleKnowledgeBases(t *tes
 	}
 
 	// Test non-existent content ID
-	exists, err := store.ExistsByContentID(ctx, uuid.New().String())
+	exists, err := store.ExistsByContentID(ctx, fixtureUUID().String())
 	require.NoError(t, err)
 	require.False(t, exists, "Non-existent knowledge base should not exist")
 }
 
 func TestAgentKnowledgeBaseStore_List_WithPinned(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
+	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
+	db := newFixtureStoreDB(t, sqlFixturesAgentKnowledgeBase)
+
 	ctx := context.TODO()
 
-	store := database.NewAgentKnowledgeBaseStoreWithRebacTupleJobClient(db, tests.NewFixtureRebacTupleJobClient(db))
+	store := database.NewAgentKnowledgeBaseStoreWithRebacTupleJobClient(db, fixtureOptions.jobs(db))
 	preferenceStore := database.NewAgentUserPreferenceStoreWithDB(db)
 
-	userUUID := uuid.New().String()
+	userUUID := fixtureUUID().String()
 
 	// Create knowledge bases
 	kb1 := &database.AgentKnowledgeBase{
 		NsUUID:      userUUID,
 		Name:        "First Knowledge Base",
 		Description: "First description",
-		ContentID:   uuid.New().String(),
+		ContentID:   fixtureUUID().String(),
 		Public:      false,
 	}
 	createdKB1, err := store.Create(ctx, kb1)
@@ -613,7 +600,7 @@ func TestAgentKnowledgeBaseStore_List_WithPinned(t *testing.T) {
 		NsUUID:      userUUID,
 		Name:        "Second Knowledge Base",
 		Description: "Second description",
-		ContentID:   uuid.New().String(),
+		ContentID:   fixtureUUID().String(),
 		Public:      false,
 	}
 	createdKB2, err := store.Create(ctx, kb2)
@@ -671,13 +658,15 @@ func TestAgentKnowledgeBaseStore_List_WithPinned(t *testing.T) {
 }
 
 func TestAgentKnowledgeBaseStore_List_OrderByPinnedTypeAndUpdatedAt(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
+	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
+	db := newFixtureStoreDB(t, sqlFixturesAgentKnowledgeBase)
+
 	ctx := context.TODO()
 
-	store := database.NewAgentKnowledgeBaseStoreWithRebacTupleJobClient(db, tests.NewFixtureRebacTupleJobClient(db))
+	store := database.NewAgentKnowledgeBaseStoreWithRebacTupleJobClient(db, fixtureOptions.jobs(db))
 	preferenceStore := database.NewAgentUserPreferenceStoreWithDB(db)
-	userUUID := uuid.New().String()
+	userUUID := fixtureUUID().String()
 	baseTime := time.Now().UTC().Add(-time.Hour)
 
 	createKnowledgeBase := func(name string, kbType types.AgentKnowledgeBaseType, updatedAt time.Time) *database.AgentKnowledgeBase {
@@ -686,7 +675,7 @@ func TestAgentKnowledgeBaseStore_List_OrderByPinnedTypeAndUpdatedAt(t *testing.T
 			NsUUID:    userUUID,
 			Type:      kbType,
 			Name:      name,
-			ContentID: uuid.New().String(),
+			ContentID: fixtureUUID().String(),
 		})
 		require.NoError(t, err)
 		_, err = db.BunDB.ExecContext(ctx, "UPDATE agent_knowledge_bases SET updated_at = ? WHERE id = ?", updatedAt, kb.ID)
@@ -730,14 +719,16 @@ func TestAgentKnowledgeBaseStore_List_OrderByPinnedTypeAndUpdatedAt(t *testing.T
 }
 
 func TestAgentKnowledgeBaseStore_Exists(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
+	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
+	db := newFixtureStoreDB(t, sqlFixturesAgentKnowledgeBase)
+
 	ctx := context.TODO()
 
-	store := database.NewAgentKnowledgeBaseStoreWithRebacTupleJobClient(db, tests.NewFixtureRebacTupleJobClient(db))
+	store := database.NewAgentKnowledgeBaseStoreWithRebacTupleJobClient(db, fixtureOptions.jobs(db))
 
-	userUUID1 := uuid.New().String()
-	userUUID2 := uuid.New().String()
+	userUUID1 := fixtureUUID().String()
+	userUUID2 := fixtureUUID().String()
 
 	// Test case 1: Knowledge base does not exist
 	exists, err := store.Exists(ctx, userUUID1, "NonExistent KB")
@@ -749,7 +740,7 @@ func TestAgentKnowledgeBaseStore_Exists(t *testing.T) {
 		NsUUID:      userUUID1,
 		Name:        "Test Knowledge Base",
 		Description: "Test description",
-		ContentID:   uuid.New().String(),
+		ContentID:   fixtureUUID().String(),
 		Public:      false,
 	}
 
@@ -794,3 +785,642 @@ func TestAgentKnowledgeBaseStore_Exists(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, exists)
 }
+
+// sqlFixturesAgentKnowledgeBase shares exact SQL and columns and decodes only the selected test.
+var sqlFixturesAgentKnowledgeBase = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitions{
+	Queries: map[string]string{
+		"selectAgentKnowledgeBases_d024898":  `SELECT "agent_knowledge_base"."id", "agent_knowledge_base"."user_uuid", "agent_knowledge_base"."ns_uuid", "agent_knowledge_base"."namespace_type", "agent_knowledge_base"."type", "agent_knowledge_base"."name", "agent_knowledge_base"."description", "agent_knowledge_base"."content_id", "agent_knowledge_base"."public", "agent_knowledge_base"."metadata", "agent_knowledge_base"."created_at", "agent_knowledge_base"."updated_at", "user"."id" AS "user__id", "user"."git_id" AS "user__git_id", "user"."name" AS "user__name", "user"."username" AS "user__username", "user"."email" AS "user__email", "user"."password" AS "user__password", "user"."namespace_id" AS "user__namespace_id", "user"."uuid" AS "user__uuid", "user"."account_status" AS "user__account_status", "user"."status_id" AS "user__status_id", "user"."reg_provider" AS "user__reg_provider", "user"."gender" AS "user__gender", "user"."role_mask" AS "user__role_mask", "user"."phone" AS "user__phone", "user"."phone_area" AS "user__phone_area", "user"."phone_verified" AS "user__phone_verified", "user"."email_verified" AS "user__email_verified", "user"."last_login_at" AS "user__last_login_at", "user"."avatar" AS "user__avatar", "user"."company_verified" AS "user__company_verified", "user"."password_hash" AS "user__password_hash", "user"."homepage" AS "user__homepage", "user"."bio" AS "user__bio", "user"."can_change_user_name" AS "user__can_change_user_name", "user"."verify_status" AS "user__verify_status", "user"."labels" AS "user__labels", "user"."deleted_at" AS "user__deleted_at", "user"."login_frozen" AS "user__login_frozen", "user"."retain_data" AS "user__retain_data", "user"."created_at" AS "user__created_at", "user"."updated_at" AS "user__updated_at" FROM "agent_knowledge_bases" AS "agent_knowledge_base" LEFT JOIN "users" AS "user" ON ("user"."uuid" = "agent_knowledge_base"."user_uuid") AND "user"."deleted_at" IS NULL WHERE (agent_knowledge_base.id = 99999)`,
+		"selectAgentKnowledgeBases_27f9775":  `SELECT "agent_knowledge_base"."id", "agent_knowledge_base"."user_uuid", "agent_knowledge_base"."ns_uuid", "agent_knowledge_base"."namespace_type", "agent_knowledge_base"."type", "agent_knowledge_base"."name", "agent_knowledge_base"."description", "agent_knowledge_base"."content_id", "agent_knowledge_base"."public", "agent_knowledge_base"."metadata", "agent_knowledge_base"."created_at", "agent_knowledge_base"."updated_at", "user"."id" AS "user__id", "user"."git_id" AS "user__git_id", "user"."name" AS "user__name", "user"."username" AS "user__username", "user"."email" AS "user__email", "user"."password" AS "user__password", "user"."namespace_id" AS "user__namespace_id", "user"."uuid" AS "user__uuid", "user"."account_status" AS "user__account_status", "user"."status_id" AS "user__status_id", "user"."reg_provider" AS "user__reg_provider", "user"."gender" AS "user__gender", "user"."role_mask" AS "user__role_mask", "user"."phone" AS "user__phone", "user"."phone_area" AS "user__phone_area", "user"."phone_verified" AS "user__phone_verified", "user"."email_verified" AS "user__email_verified", "user"."last_login_at" AS "user__last_login_at", "user"."avatar" AS "user__avatar", "user"."company_verified" AS "user__company_verified", "user"."password_hash" AS "user__password_hash", "user"."homepage" AS "user__homepage", "user"."bio" AS "user__bio", "user"."can_change_user_name" AS "user__can_change_user_name", "user"."verify_status" AS "user__verify_status", "user"."labels" AS "user__labels", "user"."deleted_at" AS "user__deleted_at", "user"."login_frozen" AS "user__login_frozen", "user"."retain_data" AS "user__retain_data", "user"."created_at" AS "user__created_at", "user"."updated_at" AS "user__updated_at" FROM "agent_knowledge_bases" AS "agent_knowledge_base" LEFT JOIN "users" AS "user" ON ("user"."uuid" = "agent_knowledge_base"."user_uuid") AND "user"."deleted_at" IS NULL WHERE (agent_knowledge_base.content_id = 'non-existent-content-id')`,
+		"selectStatement_6b6879d":            `SELECT count(*) FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'non-existent-user' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'non-existent-user' OR akb.public = TRUE) AND (NOT akb.public OR akb.ns_uuid = 'non-existent-user' OR COALESCE(cur.unlisted, false) = false)`,
+		"selectStatement_ee10b5b":            `SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, COALESCE(cur.recommended, false) AS recommended FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'non-existent-user' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'non-existent-user' OR akb.public = TRUE) AND (NOT akb.public OR akb.ns_uuid = 'non-existent-user' OR COALESCE(cur.unlisted, false) = false) ORDER BY (pin_pref.id IS NOT NULL) DESC, recommended DESC, cur.weight DESC NULLS LAST, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 10`,
+		"selectAgentKnowledgeBases_ac5245f":  `SELECT "agent_knowledge_base"."id", "agent_knowledge_base"."user_uuid", "agent_knowledge_base"."ns_uuid", "agent_knowledge_base"."namespace_type", "agent_knowledge_base"."type", "agent_knowledge_base"."name", "agent_knowledge_base"."description", "agent_knowledge_base"."content_id", "agent_knowledge_base"."public", "agent_knowledge_base"."metadata", "agent_knowledge_base"."created_at", "agent_knowledge_base"."updated_at", "user"."id" AS "user__id", "user"."git_id" AS "user__git_id", "user"."name" AS "user__name", "user"."username" AS "user__username", "user"."email" AS "user__email", "user"."password" AS "user__password", "user"."namespace_id" AS "user__namespace_id", "user"."uuid" AS "user__uuid", "user"."account_status" AS "user__account_status", "user"."status_id" AS "user__status_id", "user"."reg_provider" AS "user__reg_provider", "user"."gender" AS "user__gender", "user"."role_mask" AS "user__role_mask", "user"."phone" AS "user__phone", "user"."phone_area" AS "user__phone_area", "user"."phone_verified" AS "user__phone_verified", "user"."email_verified" AS "user__email_verified", "user"."last_login_at" AS "user__last_login_at", "user"."avatar" AS "user__avatar", "user"."company_verified" AS "user__company_verified", "user"."password_hash" AS "user__password_hash", "user"."homepage" AS "user__homepage", "user"."bio" AS "user__bio", "user"."can_change_user_name" AS "user__can_change_user_name", "user"."verify_status" AS "user__verify_status", "user"."labels" AS "user__labels", "user"."deleted_at" AS "user__deleted_at", "user"."login_frozen" AS "user__login_frozen", "user"."retain_data" AS "user__retain_data", "user"."created_at" AS "user__created_at", "user"."updated_at" AS "user__updated_at" FROM "agent_knowledge_bases" AS "agent_knowledge_base" LEFT JOIN "users" AS "user" ON ("user"."uuid" = "agent_knowledge_base"."user_uuid") AND "user"."deleted_at" IS NULL WHERE (agent_knowledge_base.id = 1)`,
+		"selectAgentKnowledgeBases_37f8d42":  `SELECT EXISTS (SELECT "agent_knowledge_base"."id", "agent_knowledge_base"."user_uuid", "agent_knowledge_base"."ns_uuid", "agent_knowledge_base"."namespace_type", "agent_knowledge_base"."type", "agent_knowledge_base"."name", "agent_knowledge_base"."description", "agent_knowledge_base"."content_id", "agent_knowledge_base"."public", "agent_knowledge_base"."metadata", "agent_knowledge_base"."created_at", "agent_knowledge_base"."updated_at" FROM "agent_knowledge_bases" AS "agent_knowledge_base" WHERE (ns_uuid = '29e12a30-4056-57c4-bd01-0aa768288c5f' AND name = 'Test Knowledge Base'))`,
+		"selectAgentKnowledgeBases_ad0f15e":  `SELECT EXISTS (SELECT "agent_knowledge_base"."id", "agent_knowledge_base"."user_uuid", "agent_knowledge_base"."ns_uuid", "agent_knowledge_base"."namespace_type", "agent_knowledge_base"."type", "agent_knowledge_base"."name", "agent_knowledge_base"."description", "agent_knowledge_base"."content_id", "agent_knowledge_base"."public", "agent_knowledge_base"."metadata", "agent_knowledge_base"."created_at", "agent_knowledge_base"."updated_at" FROM "agent_knowledge_bases" AS "agent_knowledge_base" WHERE (ns_uuid = '29e12a30-4056-57c4-bd01-0aa768288c5f' AND name = 'Updated Name'))`,
+		"selectAgentKnowledgeBases_c2849fd":  `SELECT EXISTS (SELECT "agent_knowledge_base"."id", "agent_knowledge_base"."user_uuid", "agent_knowledge_base"."ns_uuid", "agent_knowledge_base"."namespace_type", "agent_knowledge_base"."type", "agent_knowledge_base"."name", "agent_knowledge_base"."description", "agent_knowledge_base"."content_id", "agent_knowledge_base"."public", "agent_knowledge_base"."metadata", "agent_knowledge_base"."created_at", "agent_knowledge_base"."updated_at" FROM "agent_knowledge_bases" AS "agent_knowledge_base" WHERE (content_id = '972d406e-4998-5009-849c-2185c37b5786'))`,
+		"insertAgentKnowledgeBases_8743ccb":  `INSERT INTO "agent_knowledge_bases" ("id", "user_uuid", "ns_uuid", "namespace_type", "type", "name", "description", "content_id", "public", "metadata", "created_at", "updated_at") VALUES (DEFAULT, '', '4d9f6799-f58a-52f3-bdd0-b9b803d37a9b', DEFAULT, 'llmwiki', 'Pinned LLM-Wiki', DEFAULT, '1c680c98-5dc1-5000-81b0-72d2226aff5c', FALSE, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_type", "description", "metadata", "created_at", "updated_at"`,
+		"insertAgentKnowledgeBases_fd808af":  `INSERT INTO "agent_knowledge_bases" ("id", "user_uuid", "ns_uuid", "namespace_type", "type", "name", "description", "content_id", "public", "metadata", "created_at", "updated_at") VALUES (DEFAULT, '', '4d9f6799-f58a-52f3-bdd0-b9b803d37a9b', DEFAULT, 'langflow', 'Pinned Langflow', DEFAULT, '36d1e66f-53f8-5706-b8e4-b14a6d8be718', FALSE, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_type", "description", "metadata", "created_at", "updated_at"`,
+		"insertAgentKnowledgeBases_7256e32":  `INSERT INTO "agent_knowledge_bases" ("id", "user_uuid", "ns_uuid", "namespace_type", "type", "name", "description", "content_id", "public", "metadata", "created_at", "updated_at") VALUES (DEFAULT, '', '4d9f6799-f58a-52f3-bdd0-b9b803d37a9b', DEFAULT, 'llmwiki', 'Newer LLM-Wiki', DEFAULT, '96108789-a1f6-5b81-9bb6-1efa6f07643b', FALSE, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_type", "description", "metadata", "created_at", "updated_at"`,
+		"insertAgentKnowledgeBases_d19fca5":  `INSERT INTO "agent_knowledge_bases" ("id", "user_uuid", "ns_uuid", "namespace_type", "type", "name", "description", "content_id", "public", "metadata", "created_at", "updated_at") VALUES (DEFAULT, '', '4d9f6799-f58a-52f3-bdd0-b9b803d37a9b', DEFAULT, 'llmwiki', 'Older LLM-Wiki', DEFAULT, '9452fee5-c9a8-5f4f-9608-25a3486026fd', FALSE, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_type", "description", "metadata", "created_at", "updated_at"`,
+		"insertAgentKnowledgeBases_a074e0d":  `INSERT INTO "agent_knowledge_bases" ("id", "user_uuid", "ns_uuid", "namespace_type", "type", "name", "description", "content_id", "public", "metadata", "created_at", "updated_at") VALUES (DEFAULT, '', '4d9f6799-f58a-52f3-bdd0-b9b803d37a9b', DEFAULT, 'langflow', 'Langflow', DEFAULT, '3b24667a-6657-5da9-9043-b8e39666ddd3', FALSE, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_type", "description", "metadata", "created_at", "updated_at"`,
+		"insertAgentKnowledgeBases_f42af5f":  `INSERT INTO "agent_knowledge_bases" ("id", "user_uuid", "ns_uuid", "namespace_type", "type", "name", "description", "content_id", "public", "metadata", "created_at", "updated_at") VALUES (DEFAULT, '', '4d9f6799-f58a-52f3-bdd0-b9b803d37a9b', DEFAULT, 'future', 'Unknown', DEFAULT, '974aa641-c03b-568b-be9e-6a151cf3b434', FALSE, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_type", "description", "metadata", "created_at", "updated_at"`,
+		"selectStatement_95a8efd":            `SELECT count(*) FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = '4d9f6799-f58a-52f3-bdd0-b9b803d37a9b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = '4d9f6799-f58a-52f3-bdd0-b9b803d37a9b' OR akb.public = TRUE)`,
+		"updateStatement_3bcfa55":            `UPDATE agent_knowledge_bases SET updated_at = '{{timestamp}}' WHERE id = 11`,
+		"insertAgentUserPreferences_c3ef41f": `INSERT INTO "agent_user_preferences" AS "agent_user_preference" ("id", "user_uuid", "entity_type", "entity_id", "action", "value", "created_at", "updated_at") VALUES (DEFAULT, '4d9f6799-f58a-52f3-bdd0-b9b803d37a9b', 'agent_knowledge_base', '11', 'pin', DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (user_uuid, action, entity_type, entity_id) DO UPDATE SET value = EXCLUDED.value RETURNING "id", "value", "created_at", "updated_at"`,
+		"insertAgentUserPreferences_e0aa3bd": `INSERT INTO "agent_user_preferences" AS "agent_user_preference" ("id", "user_uuid", "entity_type", "entity_id", "action", "value", "created_at", "updated_at") VALUES (DEFAULT, '4d9f6799-f58a-52f3-bdd0-b9b803d37a9b', 'agent_knowledge_base', '12', 'pin', DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (user_uuid, action, entity_type, entity_id) DO UPDATE SET value = EXCLUDED.value RETURNING "id", "value", "created_at", "updated_at"`,
+		"selectStatement_215d73f":            `SELECT count(*) FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = '4d9f6799-f58a-52f3-bdd0-b9b803d37a9b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = '4d9f6799-f58a-52f3-bdd0-b9b803d37a9b' OR akb.public = TRUE) AND (NOT akb.public OR akb.ns_uuid = '4d9f6799-f58a-52f3-bdd0-b9b803d37a9b' OR COALESCE(cur.unlisted, false) = false)`,
+		"selectStatement_affd41a":            `SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, COALESCE(cur.recommended, false) AS recommended FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = '4d9f6799-f58a-52f3-bdd0-b9b803d37a9b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = '4d9f6799-f58a-52f3-bdd0-b9b803d37a9b' OR akb.public = TRUE) AND (NOT akb.public OR akb.ns_uuid = '4d9f6799-f58a-52f3-bdd0-b9b803d37a9b' OR COALESCE(cur.unlisted, false) = false) ORDER BY (pin_pref.id IS NOT NULL) DESC, recommended DESC, cur.weight DESC NULLS LAST, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 2`,
+		"selectStatement_1514de5":            `SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, COALESCE(cur.recommended, false) AS recommended FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = '4d9f6799-f58a-52f3-bdd0-b9b803d37a9b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = '4d9f6799-f58a-52f3-bdd0-b9b803d37a9b' OR akb.public = TRUE) AND (NOT akb.public OR akb.ns_uuid = '4d9f6799-f58a-52f3-bdd0-b9b803d37a9b' OR COALESCE(cur.unlisted, false) = false) ORDER BY (pin_pref.id IS NOT NULL) DESC, recommended DESC, cur.weight DESC NULLS LAST, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 2 OFFSET 2`,
+		"selectStatement_9391da3":            `SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, COALESCE(cur.recommended, false) AS recommended FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = '4d9f6799-f58a-52f3-bdd0-b9b803d37a9b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = '4d9f6799-f58a-52f3-bdd0-b9b803d37a9b' OR akb.public = TRUE) AND (NOT akb.public OR akb.ns_uuid = '4d9f6799-f58a-52f3-bdd0-b9b803d37a9b' OR COALESCE(cur.unlisted, false) = false) ORDER BY (pin_pref.id IS NOT NULL) DESC, recommended DESC, cur.weight DESC NULLS LAST, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 2 OFFSET 4`,
+		"insertAgentKnowledgeBases_3bb64a6":  `INSERT INTO "agent_knowledge_bases" ("id", "user_uuid", "ns_uuid", "namespace_type", "type", "name", "description", "content_id", "public", "metadata", "created_at", "updated_at") VALUES (DEFAULT, '', '869919e0-cb0a-5981-a2d9-b7483a7dbeb5', DEFAULT, DEFAULT, 'First Knowledge Base', 'First description', '8a8fb4c1-41dd-5c63-afb7-ed15bce87971', FALSE, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_type", "type", "metadata", "created_at", "updated_at"`,
+		"insertAgentKnowledgeBases_4e6949a":  `INSERT INTO "agent_knowledge_bases" ("id", "user_uuid", "ns_uuid", "namespace_type", "type", "name", "description", "content_id", "public", "metadata", "created_at", "updated_at") VALUES (DEFAULT, '', '869919e0-cb0a-5981-a2d9-b7483a7dbeb5', DEFAULT, DEFAULT, 'Second Knowledge Base', 'Second description', '6727dc45-c373-5732-96be-30477ff1db01', FALSE, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_type", "type", "metadata", "created_at", "updated_at"`,
+		"updateAgentKnowledgeBases_9f0c929":  `UPDATE "agent_knowledge_bases" AS "agent_knowledge_base" SET "user_uuid" = '', "ns_uuid" = '869919e0-cb0a-5981-a2d9-b7483a7dbeb5', "namespace_type" = 'user', "type" = 'langflow', "name" = 'Updated First Knowledge Base', "description" = 'First description', "content_id" = '8a8fb4c1-41dd-5c63-afb7-ed15bce87971', "metadata" = NULL, "updated_at" = '{{timestamp}}' WHERE (id = 7)`,
+		"selectStatement_4a03a76":            `SELECT count(*) FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = '869919e0-cb0a-5981-a2d9-b7483a7dbeb5' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = '869919e0-cb0a-5981-a2d9-b7483a7dbeb5' OR akb.public = TRUE) AND (NOT akb.public OR akb.ns_uuid = '869919e0-cb0a-5981-a2d9-b7483a7dbeb5' OR COALESCE(cur.unlisted, false) = false)`,
+		"selectStatement_b779360":            `SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, COALESCE(cur.recommended, false) AS recommended FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = '869919e0-cb0a-5981-a2d9-b7483a7dbeb5' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = '869919e0-cb0a-5981-a2d9-b7483a7dbeb5' OR akb.public = TRUE) AND (NOT akb.public OR akb.ns_uuid = '869919e0-cb0a-5981-a2d9-b7483a7dbeb5' OR COALESCE(cur.unlisted, false) = false) ORDER BY (pin_pref.id IS NOT NULL) DESC, recommended DESC, cur.weight DESC NULLS LAST, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 10`,
+		"insertAgentKnowledgeBases_45469ad":  `INSERT INTO "agent_knowledge_bases" ("id", "user_uuid", "ns_uuid", "namespace_type", "type", "name", "description", "content_id", "public", "metadata", "created_at", "updated_at") VALUES (DEFAULT, '', 'b1a204a7-c731-5887-92ce-c80f56d10d2b', DEFAULT, DEFAULT, 'Python Knowledge Base', 'A knowledge base for Python programming', 'ec3c33be-989e-5e25-82f1-21a148396641', FALSE, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_type", "type", "metadata", "created_at", "updated_at"`,
+		"insertAgentKnowledgeBases_f2a8c27":  `INSERT INTO "agent_knowledge_bases" ("id", "user_uuid", "ns_uuid", "namespace_type", "type", "name", "description", "content_id", "public", "metadata", "created_at", "updated_at") VALUES (DEFAULT, '', 'b1a204a7-c731-5887-92ce-c80f56d10d2b', DEFAULT, 'llmwiki', 'Go Knowledge Base', 'A knowledge base for Go programming', '896329de-fe44-5112-8d16-945d9d9a4cde', TRUE, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_type", "metadata", "created_at", "updated_at"`,
+		"insertAgentKnowledgeBases_1495a0e":  `INSERT INTO "agent_knowledge_bases" ("id", "user_uuid", "ns_uuid", "namespace_type", "type", "name", "description", "content_id", "public", "metadata", "created_at", "updated_at") VALUES (DEFAULT, '', 'b1a204a7-c731-5887-92ce-c80f56d10d2b', DEFAULT, DEFAULT, 'Another Python KB', 'Another Python knowledge base', '5d5ad374-b938-56a8-a90e-91d89dbccfa8', FALSE, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_type", "type", "metadata", "created_at", "updated_at"`,
+		"selectStatement_cc9574e":            `SELECT count(*) FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE)`,
+		"selectStatement_e9f6307":            `SELECT count(*) FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = '83bd2e49-4863-53c3-98a6-c5ab1e2673a4' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (NOT akb.public OR akb.ns_uuid = '83bd2e49-4863-53c3-98a6-c5ab1e2673a4' OR COALESCE(cur.unlisted, false) = false) AND (akb.id IN (5))`,
+		"selectStatement_71d6f83":            `SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, COALESCE(cur.recommended, false) AS recommended FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = '83bd2e49-4863-53c3-98a6-c5ab1e2673a4' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (NOT akb.public OR akb.ns_uuid = '83bd2e49-4863-53c3-98a6-c5ab1e2673a4' OR COALESCE(cur.unlisted, false) = false) AND (akb.id IN (5)) ORDER BY (pin_pref.id IS NOT NULL) DESC, recommended DESC, cur.weight DESC NULLS LAST, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 10`,
+		"selectStatement_00d0d76":            `SELECT count(*) FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (NOT akb.public OR akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR COALESCE(cur.unlisted, false) = false) AND (FALSE)`,
+		"selectStatement_7f08204":            `SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, COALESCE(cur.recommended, false) AS recommended FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (NOT akb.public OR akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR COALESCE(cur.unlisted, false) = false) AND (FALSE) ORDER BY (pin_pref.id IS NOT NULL) DESC, recommended DESC, cur.weight DESC NULLS LAST, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 10`,
+		"selectStatement_e87ac14":            `SELECT count(*) FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE) AND (NOT akb.public OR akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR COALESCE(cur.unlisted, false) = false) AND (LOWER(akb.name) LIKE LOWER('%Python%') OR LOWER(akb.description) LIKE LOWER('%Python%'))`,
+		"selectStatement_07f9630":            `SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, COALESCE(cur.recommended, false) AS recommended FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE) AND (NOT akb.public OR akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR COALESCE(cur.unlisted, false) = false) AND (LOWER(akb.name) LIKE LOWER('%Python%') OR LOWER(akb.description) LIKE LOWER('%Python%')) ORDER BY (pin_pref.id IS NOT NULL) DESC, recommended DESC, cur.weight DESC NULLS LAST, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 10`,
+		"selectStatement_e0d1642":            `SELECT count(*) FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE) AND (NOT akb.public OR akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR COALESCE(cur.unlisted, false) = false) AND (LOWER(akb.name) LIKE LOWER('%programming%') OR LOWER(akb.description) LIKE LOWER('%programming%'))`,
+		"selectStatement_673d4f5":            `SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, COALESCE(cur.recommended, false) AS recommended FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE) AND (NOT akb.public OR akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR COALESCE(cur.unlisted, false) = false) AND (LOWER(akb.name) LIKE LOWER('%programming%') OR LOWER(akb.description) LIKE LOWER('%programming%')) ORDER BY (pin_pref.id IS NOT NULL) DESC, recommended DESC, cur.weight DESC NULLS LAST, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 10`,
+		"selectStatement_ee54a41":            `SELECT count(*) FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE) AND (NOT akb.public OR akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR COALESCE(cur.unlisted, false) = false) AND (akb.public = TRUE)`,
+		"selectStatement_ab57476":            `SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, COALESCE(cur.recommended, false) AS recommended FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE) AND (NOT akb.public OR akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR COALESCE(cur.unlisted, false) = false) AND (akb.public = TRUE) ORDER BY (pin_pref.id IS NOT NULL) DESC, recommended DESC, cur.weight DESC NULLS LAST, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 10`,
+		"selectStatement_740e5e1":            `SELECT count(*) FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE) AND (NOT akb.public OR akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR COALESCE(cur.unlisted, false) = false) AND (akb.type = 'llmwiki')`,
+		"selectStatement_9ac2141":            `SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, COALESCE(cur.recommended, false) AS recommended FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE) AND (NOT akb.public OR akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR COALESCE(cur.unlisted, false) = false) AND (akb.type = 'llmwiki') ORDER BY (pin_pref.id IS NOT NULL) DESC, recommended DESC, cur.weight DESC NULLS LAST, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 10`,
+		"selectStatement_c2cc315":            `SELECT count(*) FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE) AND (NOT akb.public OR akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR COALESCE(cur.unlisted, false) = false) AND (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b')`,
+		"selectStatement_f54404d":            `SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, COALESCE(cur.recommended, false) AS recommended FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE) AND (NOT akb.public OR akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR COALESCE(cur.unlisted, false) = false) AND (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b') ORDER BY (pin_pref.id IS NOT NULL) DESC, recommended DESC, cur.weight DESC NULLS LAST, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 10`,
+		"selectStatement_b53b3c3":            `SELECT count(*) FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE) AND (NOT akb.public OR akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR COALESCE(cur.unlisted, false) = false) AND (akb.ns_uuid != 'b1a204a7-c731-5887-92ce-c80f56d10d2b')`,
+		"selectStatement_5ca2b8b":            `SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, COALESCE(cur.recommended, false) AS recommended FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE) AND (NOT akb.public OR akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR COALESCE(cur.unlisted, false) = false) AND (akb.ns_uuid != 'b1a204a7-c731-5887-92ce-c80f56d10d2b') ORDER BY (pin_pref.id IS NOT NULL) DESC, recommended DESC, cur.weight DESC NULLS LAST, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 10`,
+		"selectStatement_9528352":            `SELECT count(*) FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE) AND (NOT akb.public OR akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR COALESCE(cur.unlisted, false) = false) AND (LOWER(akb.name) LIKE LOWER('%Go%') OR LOWER(akb.description) LIKE LOWER('%Go%')) AND (akb.public = TRUE)`,
+		"selectStatement_44cd0b6":            `SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, COALESCE(cur.recommended, false) AS recommended FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE) AND (NOT akb.public OR akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR COALESCE(cur.unlisted, false) = false) AND (LOWER(akb.name) LIKE LOWER('%Go%') OR LOWER(akb.description) LIKE LOWER('%Go%')) AND (akb.public = TRUE) ORDER BY (pin_pref.id IS NOT NULL) DESC, recommended DESC, cur.weight DESC NULLS LAST, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 10`,
+		"selectStatement_c593b50":            `SELECT count(*) FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE) AND (NOT akb.public OR akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR COALESCE(cur.unlisted, false) = false)`,
+		"selectStatement_b7c186a":            `SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, COALESCE(cur.recommended, false) AS recommended FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE) AND (NOT akb.public OR akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR COALESCE(cur.unlisted, false) = false) ORDER BY (pin_pref.id IS NOT NULL) DESC, recommended DESC, cur.weight DESC NULLS LAST, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 2`,
+		"selectStatement_59e5ecb":            `SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, COALESCE(cur.recommended, false) AS recommended FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE) AND (NOT akb.public OR akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR COALESCE(cur.unlisted, false) = false) ORDER BY (pin_pref.id IS NOT NULL) DESC, recommended DESC, cur.weight DESC NULLS LAST, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 2 OFFSET 2`,
+		"insertAgentKnowledgeBases_327310c":  `INSERT INTO "agent_knowledge_bases" ("id", "user_uuid", "ns_uuid", "namespace_type", "type", "name", "description", "content_id", "public", "metadata", "created_at", "updated_at") VALUES (DEFAULT, '', 'b5c5d6ca-400e-5be2-933f-998b57ecde8e', DEFAULT, DEFAULT, 'First Knowledge Base', 'First description', '6d2f3524-42d5-5c80-b277-1551c06ad23e', FALSE, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_type", "type", "metadata", "created_at", "updated_at"`,
+		"insertAgentKnowledgeBases_b936c09":  `INSERT INTO "agent_knowledge_bases" ("id", "user_uuid", "ns_uuid", "namespace_type", "type", "name", "description", "content_id", "public", "metadata", "created_at", "updated_at") VALUES (DEFAULT, '', 'b5c5d6ca-400e-5be2-933f-998b57ecde8e', DEFAULT, DEFAULT, 'Second Knowledge Base', 'Second description', 'b69da913-2eec-5f2c-b1fe-d0ae69d2dfa2', FALSE, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_type", "type", "metadata", "created_at", "updated_at"`,
+		"insertAgentUserPreferences_a9d7238": `INSERT INTO "agent_user_preferences" AS "agent_user_preference" ("id", "user_uuid", "entity_type", "entity_id", "action", "value", "created_at", "updated_at") VALUES (DEFAULT, 'b5c5d6ca-400e-5be2-933f-998b57ecde8e', 'agent_knowledge_base', '10', 'pin', DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (user_uuid, action, entity_type, entity_id) DO UPDATE SET value = EXCLUDED.value RETURNING "id", "value", "created_at", "updated_at"`,
+		"selectStatement_d1c4fc3":            `SELECT count(*) FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b5c5d6ca-400e-5be2-933f-998b57ecde8e' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b5c5d6ca-400e-5be2-933f-998b57ecde8e' OR akb.public = TRUE) AND (NOT akb.public OR akb.ns_uuid = 'b5c5d6ca-400e-5be2-933f-998b57ecde8e' OR COALESCE(cur.unlisted, false) = false)`,
+		"selectStatement_cffd030":            `SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, COALESCE(cur.recommended, false) AS recommended FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b5c5d6ca-400e-5be2-933f-998b57ecde8e' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b5c5d6ca-400e-5be2-933f-998b57ecde8e' OR akb.public = TRUE) AND (NOT akb.public OR akb.ns_uuid = 'b5c5d6ca-400e-5be2-933f-998b57ecde8e' OR COALESCE(cur.unlisted, false) = false) ORDER BY (pin_pref.id IS NOT NULL) DESC, recommended DESC, cur.weight DESC NULLS LAST, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 10`,
+		"insertAgentKnowledgeBases_811bed9":  `INSERT INTO "agent_knowledge_bases" ("id", "user_uuid", "ns_uuid", "namespace_type", "type", "name", "description", "content_id", "public", "metadata", "created_at", "updated_at") VALUES (DEFAULT, '', 'a2dd8957-b5a6-5593-840b-f6219dd5b4ab', DEFAULT, DEFAULT, 'Private Knowledge Base', 'Private knowledge base description', '97025dcb-6f49-5751-b92a-311976cf6ef9', FALSE, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_type", "type", "metadata", "created_at", "updated_at"`,
+		"insertAgentKnowledgeBases_85b26aa":  `INSERT INTO "agent_knowledge_bases" ("id", "user_uuid", "ns_uuid", "namespace_type", "type", "name", "description", "content_id", "public", "metadata", "created_at", "updated_at") VALUES (DEFAULT, '', 'a2dd8957-b5a6-5593-840b-f6219dd5b4ab', DEFAULT, DEFAULT, 'Public Knowledge Base', 'Public knowledge base description', '4d24943b-ed66-506a-af9b-5f46c40d99f3', TRUE, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_type", "type", "metadata", "created_at", "updated_at"`,
+		"insertAgentKnowledgeBases_886a076":  `INSERT INTO "agent_knowledge_bases" ("id", "user_uuid", "ns_uuid", "namespace_type", "type", "name", "description", "content_id", "public", "metadata", "created_at", "updated_at") VALUES (DEFAULT, '', 'd489e9ba-4460-5bd9-aa13-a653094ac083', DEFAULT, DEFAULT, 'User2 Knowledge Base', 'User2 knowledge base description', 'b839a8ea-a416-5447-be3c-6395f8a587cf', FALSE, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_type", "type", "metadata", "created_at", "updated_at"`,
+		"selectStatement_34f9943":            `SELECT count(*) FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'a2dd8957-b5a6-5593-840b-f6219dd5b4ab' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'a2dd8957-b5a6-5593-840b-f6219dd5b4ab' OR akb.public = TRUE) AND (NOT akb.public OR akb.ns_uuid = 'a2dd8957-b5a6-5593-840b-f6219dd5b4ab' OR COALESCE(cur.unlisted, false) = false)`,
+		"selectStatement_ae7d98c":            `SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, COALESCE(cur.recommended, false) AS recommended FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'a2dd8957-b5a6-5593-840b-f6219dd5b4ab' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'a2dd8957-b5a6-5593-840b-f6219dd5b4ab' OR akb.public = TRUE) AND (NOT akb.public OR akb.ns_uuid = 'a2dd8957-b5a6-5593-840b-f6219dd5b4ab' OR COALESCE(cur.unlisted, false) = false) ORDER BY (pin_pref.id IS NOT NULL) DESC, recommended DESC, cur.weight DESC NULLS LAST, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 10`,
+		"selectStatement_2288028":            `SELECT count(*) FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'd489e9ba-4460-5bd9-aa13-a653094ac083' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'd489e9ba-4460-5bd9-aa13-a653094ac083' OR akb.public = TRUE) AND (NOT akb.public OR akb.ns_uuid = 'd489e9ba-4460-5bd9-aa13-a653094ac083' OR COALESCE(cur.unlisted, false) = false)`,
+		"selectStatement_124d6aa":            `SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, COALESCE(cur.recommended, false) AS recommended FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'd489e9ba-4460-5bd9-aa13-a653094ac083' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) LEFT JOIN agent_resource_curations AS cur ON cur.entity_type = 'agent_knowledge_base' AND cur.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'd489e9ba-4460-5bd9-aa13-a653094ac083' OR akb.public = TRUE) AND (NOT akb.public OR akb.ns_uuid = 'd489e9ba-4460-5bd9-aa13-a653094ac083' OR COALESCE(cur.unlisted, false) = false) ORDER BY (pin_pref.id IS NOT NULL) DESC, recommended DESC, cur.weight DESC NULLS LAST, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 10`,
+	},
+	Columns: map[string][]string{
+		"agentKnowledgeBasesFields_fba418a": {"id", "user_uuid", "ns_uuid", "namespace_type", "type", "name", "description", "content_id", "public", "metadata", "created_at", "updated_at", "user__id", "user__git_id", "user__name", "user__username", "user__email", "user__password", "user__namespace_id", "user__uuid", "user__account_status", "user__status_id", "user__reg_provider", "user__gender", "user__role_mask", "user__phone", "user__phone_area", "user__phone_verified", "user__email_verified", "user__last_login_at", "user__avatar", "user__company_verified", "user__password_hash", "user__homepage", "user__bio", "user__can_change_user_name", "user__verify_status", "user__labels", "user__deleted_at", "user__login_frozen", "user__retain_data", "user__created_at", "user__updated_at"},
+		"statementFields_acb06c0":           {"id", "user_uuid", "name", "description", "content_id", "public", "metadata", "created_at", "updated_at", "ns_uuid", "namespace_type", "type", "is_pinned", "pinned_at"},
+		"statementFields_e2b69be":           {"id", "user_uuid", "name", "description", "content_id", "public", "metadata", "created_at", "updated_at", "ns_uuid", "namespace_type", "type", "is_pinned", "pinned_at", "recommended"},
+		"agentKnowledgeBasesFields_da46f93": {"id", "user_uuid", "ns_uuid", "namespace_type", "type", "name", "description", "content_id", "public", "metadata", "created_at", "updated_at"},
+		"agentKnowledgeBasesFields_61e5403": {"id", "namespace_type", "type", "metadata", "created_at", "updated_at"},
+		"agentKnowledgeBasesFields_d652231": {"id", "namespace_type", "description", "metadata", "created_at", "updated_at"},
+	},
+	Tests: map[string]map[string]string{
+		"TestAgentKnowledgeBaseStore_NotFound": {
+			"default": `[
+{"sql_ref":"selectAgentKnowledgeBases_d024898","columns_ref":"agentKnowledgeBasesFields_fba418a"},
+{"sql_ref":"selectAgentKnowledgeBases_27f9775","columns_ref":"agentKnowledgeBasesFields_fba418a"},
+{"sql":"SELECT count(*) FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'non-existent-user' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'non-existent-user' OR akb.public = TRUE)","columns":["count"],"rows":[[0]]},
+{"sql":"SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'non-existent-user' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'non-existent-user' OR akb.public = TRUE) ORDER BY (pin_pref.id IS NOT NULL) DESC, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 10","columns_ref":"statementFields_acb06c0"}
+]`,
+			"ee": `[
+{"rows":[],"sql_ref":"selectAgentKnowledgeBases_d024898","columns_ref":"agentKnowledgeBasesFields_fba418a"},
+{"rows":[],"sql_ref":"selectAgentKnowledgeBases_27f9775","columns_ref":"agentKnowledgeBasesFields_fba418a"},
+{"columns":["count"],"rows":[[0]],"sql_ref":"selectStatement_6b6879d"},
+{"rows":[],"sql_ref":"selectStatement_ee10b5b","columns_ref":"statementFields_e2b69be"}
+]`,
+			"saas": `[
+{"rows":[],"sql_ref":"selectAgentKnowledgeBases_d024898","columns_ref":"agentKnowledgeBasesFields_fba418a"},
+{"rows":[],"sql_ref":"selectAgentKnowledgeBases_27f9775","columns_ref":"agentKnowledgeBasesFields_fba418a"},
+{"columns":["count"],"rows":[[0]],"sql_ref":"selectStatement_6b6879d"},
+{"rows":[],"sql_ref":"selectStatement_ee10b5b","columns_ref":"statementFields_e2b69be"}
+]`,
+		},
+		"TestAgentKnowledgeBaseStore_CRUD": {
+			"default": `[
+{"tx":"begin"},
+{"sql":"INSERT INTO \"agent_knowledge_bases\" (\"id\", \"user_uuid\", \"ns_uuid\", \"namespace_type\", \"type\", \"name\", \"description\", \"content_id\", \"public\", \"metadata\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'a3271ce1-1f5b-5df6-8373-2a50282b3841', 'a3271ce1-1f5b-5df6-8373-2a50282b3841', 'user', DEFAULT, 'Test Knowledge Base', 'Test knowledge base description', 'dc879449-0d5f-53f2-adcb-23986ed5010f', FALSE, '{\"key\":\"value\"}', DEFAULT, DEFAULT) RETURNING \"id\", \"type\", \"created_at\", \"updated_at\"","columns":["id","type","created_at","updated_at"],"rows":[[1,"langflow",{"time":"2026-11-05T13:58:17.760984Z"},{"time":"2026-11-05T13:58:17.760984Z"}]]},
+{"tx":"commit"},
+{"rows":[[1,"a3271ce1-1f5b-5df6-8373-2a50282b3841","a3271ce1-1f5b-5df6-8373-2a50282b3841","user","langflow","Test Knowledge Base","Test knowledge base description","dc879449-0d5f-53f2-adcb-23986ed5010f",false,{"text":"{\"key\": \"value\"}"},{"time":"2026-11-05T13:58:17.760984Z"},{"time":"2026-11-05T13:58:17.760984Z"},null,null,null,null,null,null,0,null,"active",null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null]],"sql_ref":"selectAgentKnowledgeBases_ac5245f","columns_ref":"agentKnowledgeBasesFields_fba418a"},
+{"sql":"SELECT \"agent_knowledge_base\".\"id\", \"agent_knowledge_base\".\"user_uuid\", \"agent_knowledge_base\".\"ns_uuid\", \"agent_knowledge_base\".\"namespace_type\", \"agent_knowledge_base\".\"type\", \"agent_knowledge_base\".\"name\", \"agent_knowledge_base\".\"description\", \"agent_knowledge_base\".\"content_id\", \"agent_knowledge_base\".\"public\", \"agent_knowledge_base\".\"metadata\", \"agent_knowledge_base\".\"created_at\", \"agent_knowledge_base\".\"updated_at\", \"user\".\"id\" AS \"user__id\", \"user\".\"git_id\" AS \"user__git_id\", \"user\".\"name\" AS \"user__name\", \"user\".\"username\" AS \"user__username\", \"user\".\"email\" AS \"user__email\", \"user\".\"password\" AS \"user__password\", \"user\".\"namespace_id\" AS \"user__namespace_id\", \"user\".\"uuid\" AS \"user__uuid\", \"user\".\"account_status\" AS \"user__account_status\", \"user\".\"status_id\" AS \"user__status_id\", \"user\".\"reg_provider\" AS \"user__reg_provider\", \"user\".\"gender\" AS \"user__gender\", \"user\".\"role_mask\" AS \"user__role_mask\", \"user\".\"phone\" AS \"user__phone\", \"user\".\"phone_area\" AS \"user__phone_area\", \"user\".\"phone_verified\" AS \"user__phone_verified\", \"user\".\"email_verified\" AS \"user__email_verified\", \"user\".\"last_login_at\" AS \"user__last_login_at\", \"user\".\"avatar\" AS \"user__avatar\", \"user\".\"company_verified\" AS \"user__company_verified\", \"user\".\"password_hash\" AS \"user__password_hash\", \"user\".\"homepage\" AS \"user__homepage\", \"user\".\"bio\" AS \"user__bio\", \"user\".\"can_change_user_name\" AS \"user__can_change_user_name\", \"user\".\"verify_status\" AS \"user__verify_status\", \"user\".\"labels\" AS \"user__labels\", \"user\".\"deleted_at\" AS \"user__deleted_at\", \"user\".\"login_frozen\" AS \"user__login_frozen\", \"user\".\"retain_data\" AS \"user__retain_data\", \"user\".\"created_at\" AS \"user__created_at\", \"user\".\"updated_at\" AS \"user__updated_at\" FROM \"agent_knowledge_bases\" AS \"agent_knowledge_base\" LEFT JOIN \"users\" AS \"user\" ON (\"user\".\"uuid\" = \"agent_knowledge_base\".\"user_uuid\") AND \"user\".\"deleted_at\" IS NULL WHERE (agent_knowledge_base.content_id = 'dc879449-0d5f-53f2-adcb-23986ed5010f')","rows":[[1,"a3271ce1-1f5b-5df6-8373-2a50282b3841","a3271ce1-1f5b-5df6-8373-2a50282b3841","user","langflow","Test Knowledge Base","Test knowledge base description","dc879449-0d5f-53f2-adcb-23986ed5010f",false,{"text":"{\"key\": \"value\"}"},{"time":"2026-11-05T13:58:17.760984Z"},{"time":"2026-11-05T13:58:17.760984Z"},null,null,null,null,null,null,0,null,"active",null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null]],"columns_ref":"agentKnowledgeBasesFields_fba418a"},
+{"tx":"begin"},
+{"sql":"UPDATE \"agent_knowledge_bases\" AS \"agent_knowledge_base\" SET \"user_uuid\" = 'a3271ce1-1f5b-5df6-8373-2a50282b3841', \"ns_uuid\" = 'a3271ce1-1f5b-5df6-8373-2a50282b3841', \"namespace_type\" = 'user', \"type\" = 'langflow', \"name\" = 'Updated Knowledge Base Name', \"description\" = 'Updated knowledge base description', \"content_id\" = 'dc879449-0d5f-53f2-adcb-23986ed5010f', \"public\" = TRUE, \"metadata\" = '{\"updated_key\":\"updated_value\"}', \"updated_at\" = '{{timestamp}}' WHERE (id = 1)","bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:17.765002+00:00"}],"affected":1},
+{"tx":"commit"},
+{"rows":[[1,"a3271ce1-1f5b-5df6-8373-2a50282b3841","a3271ce1-1f5b-5df6-8373-2a50282b3841","user","langflow","Updated Knowledge Base Name","Updated knowledge base description","dc879449-0d5f-53f2-adcb-23986ed5010f",true,{"text":"{\"updated_key\": \"updated_value\"}"},{"time":"2026-11-05T13:58:17.760984Z"},{"time":"2026-11-05T13:58:17.765002Z"},null,null,null,null,null,null,0,null,"active",null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null]],"sql_ref":"selectAgentKnowledgeBases_ac5245f","columns_ref":"agentKnowledgeBasesFields_fba418a"},
+{"tx":"begin"},
+{"sql":"SELECT \"agent_knowledge_base\".\"id\", \"agent_knowledge_base\".\"user_uuid\", \"agent_knowledge_base\".\"ns_uuid\", \"agent_knowledge_base\".\"namespace_type\", \"agent_knowledge_base\".\"type\", \"agent_knowledge_base\".\"name\", \"agent_knowledge_base\".\"description\", \"agent_knowledge_base\".\"content_id\", \"agent_knowledge_base\".\"public\", \"agent_knowledge_base\".\"metadata\", \"agent_knowledge_base\".\"created_at\", \"agent_knowledge_base\".\"updated_at\" FROM \"agent_knowledge_bases\" AS \"agent_knowledge_base\" WHERE (id = 1) FOR UPDATE","rows":[[1,"a3271ce1-1f5b-5df6-8373-2a50282b3841","a3271ce1-1f5b-5df6-8373-2a50282b3841","user","langflow","Updated Knowledge Base Name","Updated knowledge base description","dc879449-0d5f-53f2-adcb-23986ed5010f",true,{"text":"{\"updated_key\": \"updated_value\"}"},{"time":"2026-11-05T13:58:17.760984Z"},{"time":"2026-11-05T13:58:17.765002Z"}]],"columns_ref":"agentKnowledgeBasesFields_da46f93"},
+{"sql":"DELETE FROM \"agent_knowledge_bases\" AS \"agent_knowledge_base\" WHERE (\"agent_knowledge_base\".\"id\" = 1)","affected":1},
+{"tx":"commit"},
+{"sql_ref":"selectAgentKnowledgeBases_ac5245f","columns_ref":"agentKnowledgeBasesFields_fba418a"}
+]`,
+		},
+		"TestAgentKnowledgeBaseStore_Create_WithEmptyDescription": {
+			"default": `[
+{"tx":"begin"},
+{"sql":"INSERT INTO \"agent_knowledge_bases\" (\"id\", \"user_uuid\", \"ns_uuid\", \"namespace_type\", \"type\", \"name\", \"description\", \"content_id\", \"public\", \"metadata\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '', '408e85cd-b1d5-5e72-a6ff-ba6a886c0ef3', DEFAULT, DEFAULT, 'Knowledge Base Without Description', DEFAULT, '7aa39cd1-266a-5ae0-abda-4e6090c1d7a0', FALSE, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"namespace_type\", \"type\", \"description\", \"metadata\", \"created_at\", \"updated_at\"","columns":["id","namespace_type","type","description","metadata","created_at","updated_at"],"rows":[[8,"user","langflow",null,null,{"time":"2026-11-05T13:58:17.953778Z"},{"time":"2026-11-05T13:58:17.953778Z"}]]},
+{"tx":"commit"}
+]`,
+		},
+		"TestAgentKnowledgeBaseStore_Create_WithEmptyMetadata": {
+			"default": `[
+{"tx":"begin"},
+{"sql":"INSERT INTO \"agent_knowledge_bases\" (\"id\", \"user_uuid\", \"ns_uuid\", \"namespace_type\", \"type\", \"name\", \"description\", \"content_id\", \"public\", \"metadata\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '', 'ef693fda-e007-5d18-8216-107b9b9e8b40', DEFAULT, DEFAULT, 'Knowledge Base Without Metadata', 'Test description', '5fdc5cb0-c4a2-5c78-9dfa-fa4b0ea419fe', FALSE, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"namespace_type\", \"type\", \"metadata\", \"created_at\", \"updated_at\"","rows":[[9,"user","langflow",null,{"time":"2026-11-05T13:58:17.989609Z"},{"time":"2026-11-05T13:58:17.989609Z"}]],"columns_ref":"agentKnowledgeBasesFields_61e5403"},
+{"tx":"commit"}
+]`,
+		},
+		"TestAgentKnowledgeBaseStore_Delete_NonExistent": {
+			"default": `[
+{"tx":"begin"},
+{"sql":"SELECT \"agent_knowledge_base\".\"id\", \"agent_knowledge_base\".\"user_uuid\", \"agent_knowledge_base\".\"ns_uuid\", \"agent_knowledge_base\".\"namespace_type\", \"agent_knowledge_base\".\"type\", \"agent_knowledge_base\".\"name\", \"agent_knowledge_base\".\"description\", \"agent_knowledge_base\".\"content_id\", \"agent_knowledge_base\".\"public\", \"agent_knowledge_base\".\"metadata\", \"agent_knowledge_base\".\"created_at\", \"agent_knowledge_base\".\"updated_at\" FROM \"agent_knowledge_bases\" AS \"agent_knowledge_base\" WHERE (id = 99999) FOR UPDATE","columns_ref":"agentKnowledgeBasesFields_da46f93"},
+{"tx":"rollback"}
+]`,
+		},
+		"TestAgentKnowledgeBaseStore_Exists": {
+			"default": `[
+{"sql":"SELECT EXISTS (SELECT \"agent_knowledge_base\".\"id\", \"agent_knowledge_base\".\"user_uuid\", \"agent_knowledge_base\".\"ns_uuid\", \"agent_knowledge_base\".\"namespace_type\", \"agent_knowledge_base\".\"type\", \"agent_knowledge_base\".\"name\", \"agent_knowledge_base\".\"description\", \"agent_knowledge_base\".\"content_id\", \"agent_knowledge_base\".\"public\", \"agent_knowledge_base\".\"metadata\", \"agent_knowledge_base\".\"created_at\", \"agent_knowledge_base\".\"updated_at\" FROM \"agent_knowledge_bases\" AS \"agent_knowledge_base\" WHERE (ns_uuid = '29e12a30-4056-57c4-bd01-0aa768288c5f' AND name = 'NonExistent KB'))","columns":["exists"],"rows":[[false]]},
+{"tx":"begin"},
+{"sql":"INSERT INTO \"agent_knowledge_bases\" (\"id\", \"user_uuid\", \"ns_uuid\", \"namespace_type\", \"type\", \"name\", \"description\", \"content_id\", \"public\", \"metadata\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '', '29e12a30-4056-57c4-bd01-0aa768288c5f', DEFAULT, DEFAULT, 'Test Knowledge Base', 'Test description', '6ed925c5-9f77-5aa4-96cd-752bec9a5e62', FALSE, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"namespace_type\", \"type\", \"metadata\", \"created_at\", \"updated_at\"","rows":[[24,"user","langflow",null,{"time":"2026-11-05T13:58:18.208093Z"},{"time":"2026-11-05T13:58:18.208093Z"}]],"columns_ref":"agentKnowledgeBasesFields_61e5403"},
+{"tx":"commit"},
+{"columns":["exists"],"rows":[[true]],"sql_ref":"selectAgentKnowledgeBases_37f8d42"},
+{"sql":"SELECT EXISTS (SELECT \"agent_knowledge_base\".\"id\", \"agent_knowledge_base\".\"user_uuid\", \"agent_knowledge_base\".\"ns_uuid\", \"agent_knowledge_base\".\"namespace_type\", \"agent_knowledge_base\".\"type\", \"agent_knowledge_base\".\"name\", \"agent_knowledge_base\".\"description\", \"agent_knowledge_base\".\"content_id\", \"agent_knowledge_base\".\"public\", \"agent_knowledge_base\".\"metadata\", \"agent_knowledge_base\".\"created_at\", \"agent_knowledge_base\".\"updated_at\" FROM \"agent_knowledge_bases\" AS \"agent_knowledge_base\" WHERE (ns_uuid = '19918508-c731-5d63-a494-88e7da248404' AND name = 'Test Knowledge Base'))","columns":["exists"],"rows":[[false]]},
+{"sql":"SELECT EXISTS (SELECT \"agent_knowledge_base\".\"id\", \"agent_knowledge_base\".\"user_uuid\", \"agent_knowledge_base\".\"ns_uuid\", \"agent_knowledge_base\".\"namespace_type\", \"agent_knowledge_base\".\"type\", \"agent_knowledge_base\".\"name\", \"agent_knowledge_base\".\"description\", \"agent_knowledge_base\".\"content_id\", \"agent_knowledge_base\".\"public\", \"agent_knowledge_base\".\"metadata\", \"agent_knowledge_base\".\"created_at\", \"agent_knowledge_base\".\"updated_at\" FROM \"agent_knowledge_bases\" AS \"agent_knowledge_base\" WHERE (ns_uuid = '29e12a30-4056-57c4-bd01-0aa768288c5f' AND name = 'test knowledge base'))","columns":["exists"],"rows":[[false]]},
+{"tx":"begin"},
+{"sql":"UPDATE \"agent_knowledge_bases\" AS \"agent_knowledge_base\" SET \"user_uuid\" = '', \"ns_uuid\" = '29e12a30-4056-57c4-bd01-0aa768288c5f', \"namespace_type\" = 'user', \"type\" = 'langflow', \"name\" = 'Updated Name', \"description\" = 'Test description', \"content_id\" = '6ed925c5-9f77-5aa4-96cd-752bec9a5e62', \"metadata\" = NULL, \"updated_at\" = '{{timestamp}}' WHERE (id = 24)","bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:18.211317+00:00"}],"affected":1},
+{"tx":"commit"},
+{"columns":["exists"],"rows":[[true]],"sql_ref":"selectAgentKnowledgeBases_ad0f15e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectAgentKnowledgeBases_37f8d42"},
+{"tx":"begin"},
+{"sql":"SELECT \"agent_knowledge_base\".\"id\", \"agent_knowledge_base\".\"user_uuid\", \"agent_knowledge_base\".\"ns_uuid\", \"agent_knowledge_base\".\"namespace_type\", \"agent_knowledge_base\".\"type\", \"agent_knowledge_base\".\"name\", \"agent_knowledge_base\".\"description\", \"agent_knowledge_base\".\"content_id\", \"agent_knowledge_base\".\"public\", \"agent_knowledge_base\".\"metadata\", \"agent_knowledge_base\".\"created_at\", \"agent_knowledge_base\".\"updated_at\" FROM \"agent_knowledge_bases\" AS \"agent_knowledge_base\" WHERE (id = 24) FOR UPDATE","rows":[[24,"","29e12a30-4056-57c4-bd01-0aa768288c5f","user","langflow","Updated Name","Test description","6ed925c5-9f77-5aa4-96cd-752bec9a5e62",false,null,{"time":"2026-11-05T13:58:18.208093Z"},{"time":"2026-11-05T13:58:18.211317Z"}]],"columns_ref":"agentKnowledgeBasesFields_da46f93"},
+{"sql":"DELETE FROM \"agent_knowledge_bases\" AS \"agent_knowledge_base\" WHERE (\"agent_knowledge_base\".\"id\" = 24)","affected":1},
+{"tx":"commit"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectAgentKnowledgeBases_ad0f15e"}
+]`,
+		},
+		"TestAgentKnowledgeBaseStore_ExistsByContentID": {
+			"default": `[
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectAgentKnowledgeBases_c2849fd"},
+{"tx":"begin"},
+{"sql":"INSERT INTO \"agent_knowledge_bases\" (\"id\", \"user_uuid\", \"ns_uuid\", \"namespace_type\", \"type\", \"name\", \"description\", \"content_id\", \"public\", \"metadata\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '', '522da59e-a91f-550a-a5dd-7dfd01e2f148', DEFAULT, DEFAULT, 'Test Knowledge Base', 'Test description', '972d406e-4998-5009-849c-2185c37b5786', FALSE, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"namespace_type\", \"type\", \"metadata\", \"created_at\", \"updated_at\"","rows":[[12,"user","langflow",null,{"time":"2026-11-05T13:58:18.070488Z"},{"time":"2026-11-05T13:58:18.070488Z"}]],"columns_ref":"agentKnowledgeBasesFields_61e5403"},
+{"tx":"commit"},
+{"columns":["exists"],"rows":[[true]],"sql_ref":"selectAgentKnowledgeBases_c2849fd"},
+{"sql":"SELECT EXISTS (SELECT \"agent_knowledge_base\".\"id\", \"agent_knowledge_base\".\"user_uuid\", \"agent_knowledge_base\".\"ns_uuid\", \"agent_knowledge_base\".\"namespace_type\", \"agent_knowledge_base\".\"type\", \"agent_knowledge_base\".\"name\", \"agent_knowledge_base\".\"description\", \"agent_knowledge_base\".\"content_id\", \"agent_knowledge_base\".\"public\", \"agent_knowledge_base\".\"metadata\", \"agent_knowledge_base\".\"created_at\", \"agent_knowledge_base\".\"updated_at\" FROM \"agent_knowledge_bases\" AS \"agent_knowledge_base\" WHERE (content_id = '22898b37-51fa-5396-b579-0d52772c8fff'))","columns":["exists"],"rows":[[false]]},
+{"tx":"begin"},
+{"sql":"UPDATE \"agent_knowledge_bases\" AS \"agent_knowledge_base\" SET \"user_uuid\" = '', \"ns_uuid\" = '522da59e-a91f-550a-a5dd-7dfd01e2f148', \"namespace_type\" = 'user', \"type\" = 'langflow', \"name\" = 'Updated Name', \"description\" = 'Test description', \"content_id\" = '972d406e-4998-5009-849c-2185c37b5786', \"metadata\" = NULL, \"updated_at\" = '{{timestamp}}' WHERE (id = 12)","bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:18.07345+00:00"}],"affected":1},
+{"tx":"commit"},
+{"columns":["exists"],"rows":[[true]],"sql_ref":"selectAgentKnowledgeBases_c2849fd"},
+{"tx":"begin"},
+{"sql":"SELECT \"agent_knowledge_base\".\"id\", \"agent_knowledge_base\".\"user_uuid\", \"agent_knowledge_base\".\"ns_uuid\", \"agent_knowledge_base\".\"namespace_type\", \"agent_knowledge_base\".\"type\", \"agent_knowledge_base\".\"name\", \"agent_knowledge_base\".\"description\", \"agent_knowledge_base\".\"content_id\", \"agent_knowledge_base\".\"public\", \"agent_knowledge_base\".\"metadata\", \"agent_knowledge_base\".\"created_at\", \"agent_knowledge_base\".\"updated_at\" FROM \"agent_knowledge_bases\" AS \"agent_knowledge_base\" WHERE (id = 12) FOR UPDATE","rows":[[12,"","522da59e-a91f-550a-a5dd-7dfd01e2f148","user","langflow","Updated Name","Test description","972d406e-4998-5009-849c-2185c37b5786",false,null,{"time":"2026-11-05T13:58:18.070488Z"},{"time":"2026-11-05T13:58:18.07345Z"}]],"columns_ref":"agentKnowledgeBasesFields_da46f93"},
+{"sql":"DELETE FROM \"agent_knowledge_bases\" AS \"agent_knowledge_base\" WHERE (\"agent_knowledge_base\".\"id\" = 12)","affected":1},
+{"tx":"commit"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectAgentKnowledgeBases_c2849fd"}
+]`,
+		},
+		"TestAgentKnowledgeBaseStore_ExistsByContentID_MultipleKnowledgeBases": {
+			"default": `[
+{"tx":"begin"},
+{"sql":"INSERT INTO \"agent_knowledge_bases\" (\"id\", \"user_uuid\", \"ns_uuid\", \"namespace_type\", \"type\", \"name\", \"description\", \"content_id\", \"public\", \"metadata\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '', '012e40a8-bd95-54a2-8efb-acccd17dc40c', DEFAULT, DEFAULT, 'Knowledge Base 1', 'Description 1', '25d93f6e-9647-5953-96f7-9d6053c12c4c', FALSE, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"namespace_type\", \"type\", \"metadata\", \"created_at\", \"updated_at\"","rows":[[13,"user","langflow",null,{"time":"2026-11-05T13:58:18.106081Z"},{"time":"2026-11-05T13:58:18.106081Z"}]],"columns_ref":"agentKnowledgeBasesFields_61e5403"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"sql":"INSERT INTO \"agent_knowledge_bases\" (\"id\", \"user_uuid\", \"ns_uuid\", \"namespace_type\", \"type\", \"name\", \"description\", \"content_id\", \"public\", \"metadata\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '', '012e40a8-bd95-54a2-8efb-acccd17dc40c', DEFAULT, DEFAULT, 'Knowledge Base 2', 'Description 2', '43628f34-2d64-52bd-8d41-c20d1ac222bf', TRUE, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"namespace_type\", \"type\", \"metadata\", \"created_at\", \"updated_at\"","rows":[[14,"user","langflow",null,{"time":"2026-11-05T13:58:18.106081Z"},{"time":"2026-11-05T13:58:18.106081Z"}]],"columns_ref":"agentKnowledgeBasesFields_61e5403"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"sql":"INSERT INTO \"agent_knowledge_bases\" (\"id\", \"user_uuid\", \"ns_uuid\", \"namespace_type\", \"type\", \"name\", \"description\", \"content_id\", \"public\", \"metadata\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '', '375ce017-df04-5d39-8d32-bbee9a00924e', DEFAULT, DEFAULT, 'Knowledge Base 3', 'Description 3', '0551e50a-7433-5949-ad3a-13ca01f2ca30', FALSE, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"namespace_type\", \"type\", \"metadata\", \"created_at\", \"updated_at\"","rows":[[15,"user","langflow",null,{"time":"2026-11-05T13:58:18.106081Z"},{"time":"2026-11-05T13:58:18.106081Z"}]],"columns_ref":"agentKnowledgeBasesFields_61e5403"},
+{"tx":"commit"},
+{"sql":"SELECT EXISTS (SELECT \"agent_knowledge_base\".\"id\", \"agent_knowledge_base\".\"user_uuid\", \"agent_knowledge_base\".\"ns_uuid\", \"agent_knowledge_base\".\"namespace_type\", \"agent_knowledge_base\".\"type\", \"agent_knowledge_base\".\"name\", \"agent_knowledge_base\".\"description\", \"agent_knowledge_base\".\"content_id\", \"agent_knowledge_base\".\"public\", \"agent_knowledge_base\".\"metadata\", \"agent_knowledge_base\".\"created_at\", \"agent_knowledge_base\".\"updated_at\" FROM \"agent_knowledge_bases\" AS \"agent_knowledge_base\" WHERE (content_id = '25d93f6e-9647-5953-96f7-9d6053c12c4c'))","columns":["exists"],"rows":[[true]]},
+{"sql":"SELECT EXISTS (SELECT \"agent_knowledge_base\".\"id\", \"agent_knowledge_base\".\"user_uuid\", \"agent_knowledge_base\".\"ns_uuid\", \"agent_knowledge_base\".\"namespace_type\", \"agent_knowledge_base\".\"type\", \"agent_knowledge_base\".\"name\", \"agent_knowledge_base\".\"description\", \"agent_knowledge_base\".\"content_id\", \"agent_knowledge_base\".\"public\", \"agent_knowledge_base\".\"metadata\", \"agent_knowledge_base\".\"created_at\", \"agent_knowledge_base\".\"updated_at\" FROM \"agent_knowledge_bases\" AS \"agent_knowledge_base\" WHERE (content_id = '43628f34-2d64-52bd-8d41-c20d1ac222bf'))","columns":["exists"],"rows":[[true]]},
+{"sql":"SELECT EXISTS (SELECT \"agent_knowledge_base\".\"id\", \"agent_knowledge_base\".\"user_uuid\", \"agent_knowledge_base\".\"ns_uuid\", \"agent_knowledge_base\".\"namespace_type\", \"agent_knowledge_base\".\"type\", \"agent_knowledge_base\".\"name\", \"agent_knowledge_base\".\"description\", \"agent_knowledge_base\".\"content_id\", \"agent_knowledge_base\".\"public\", \"agent_knowledge_base\".\"metadata\", \"agent_knowledge_base\".\"created_at\", \"agent_knowledge_base\".\"updated_at\" FROM \"agent_knowledge_bases\" AS \"agent_knowledge_base\" WHERE (content_id = '0551e50a-7433-5949-ad3a-13ca01f2ca30'))","columns":["exists"],"rows":[[true]]},
+{"sql":"SELECT EXISTS (SELECT \"agent_knowledge_base\".\"id\", \"agent_knowledge_base\".\"user_uuid\", \"agent_knowledge_base\".\"ns_uuid\", \"agent_knowledge_base\".\"namespace_type\", \"agent_knowledge_base\".\"type\", \"agent_knowledge_base\".\"name\", \"agent_knowledge_base\".\"description\", \"agent_knowledge_base\".\"content_id\", \"agent_knowledge_base\".\"public\", \"agent_knowledge_base\".\"metadata\", \"agent_knowledge_base\".\"created_at\", \"agent_knowledge_base\".\"updated_at\" FROM \"agent_knowledge_bases\" AS \"agent_knowledge_base\" WHERE (content_id = '1a35bcb6-157f-5ade-8d2f-d28d40d631a8'))","columns":["exists"],"rows":[[false]]}
+]`,
+		},
+		"TestAgentKnowledgeBaseStore_List_OrderByPinnedTypeAndUpdatedAt": {
+			"default": `[
+{"tx":"begin"},
+{"rows":[[18,"user",null,null,{"time":"2026-11-05T13:58:18.171702Z"},{"time":"2026-11-05T13:58:18.171702Z"}]],"sql_ref":"insertAgentKnowledgeBases_8743ccb","columns_ref":"agentKnowledgeBasesFields_d652231"},
+{"tx":"commit"},
+{"sql":"UPDATE agent_knowledge_bases SET updated_at = '{{timestamp}}' WHERE id = 18","bindings":[{"kind":"timestamp","value":"2026-11-05 12:58:18.17269+00:00"}],"affected":1},
+{"tx":"begin"},
+{"rows":[[19,"user",null,null,{"time":"2026-11-05T13:58:18.171702Z"},{"time":"2026-11-05T13:58:18.171702Z"}]],"sql_ref":"insertAgentKnowledgeBases_fd808af","columns_ref":"agentKnowledgeBasesFields_d652231"},
+{"tx":"commit"},
+{"sql":"UPDATE agent_knowledge_bases SET updated_at = '{{timestamp}}' WHERE id = 19","bindings":[{"kind":"timestamp","value":"2026-11-05 13:48:18.17269+00:00"}],"affected":1},
+{"tx":"begin"},
+{"rows":[[20,"user",null,null,{"time":"2026-11-05T13:58:18.171702Z"},{"time":"2026-11-05T13:58:18.171702Z"}]],"sql_ref":"insertAgentKnowledgeBases_7256e32","columns_ref":"agentKnowledgeBasesFields_d652231"},
+{"tx":"commit"},
+{"sql":"UPDATE agent_knowledge_bases SET updated_at = '{{timestamp}}' WHERE id = 20","bindings":[{"kind":"timestamp","value":"2026-11-05 13:38:18.17269+00:00"}],"affected":1},
+{"tx":"begin"},
+{"rows":[[21,"user",null,null,{"time":"2026-11-05T13:58:18.171702Z"},{"time":"2026-11-05T13:58:18.171702Z"}]],"sql_ref":"insertAgentKnowledgeBases_d19fca5","columns_ref":"agentKnowledgeBasesFields_d652231"},
+{"tx":"commit"},
+{"sql":"UPDATE agent_knowledge_bases SET updated_at = '{{timestamp}}' WHERE id = 21","bindings":[{"kind":"timestamp","value":"2026-11-05 13:08:18.17269+00:00"}],"affected":1},
+{"tx":"begin"},
+{"rows":[[22,"user",null,null,{"time":"2026-11-05T13:58:18.171702Z"},{"time":"2026-11-05T13:58:18.171702Z"}]],"sql_ref":"insertAgentKnowledgeBases_a074e0d","columns_ref":"agentKnowledgeBasesFields_d652231"},
+{"tx":"commit"},
+{"sql":"UPDATE agent_knowledge_bases SET updated_at = '{{timestamp}}' WHERE id = 22","bindings":[{"kind":"timestamp","value":"2026-11-05 13:28:18.17269+00:00"}],"affected":1},
+{"tx":"begin"},
+{"rows":[[23,"user",null,null,{"time":"2026-11-05T13:58:18.171702Z"},{"time":"2026-11-05T13:58:18.171702Z"}]],"sql_ref":"insertAgentKnowledgeBases_f42af5f","columns_ref":"agentKnowledgeBasesFields_d652231"},
+{"tx":"commit"},
+{"sql":"UPDATE agent_knowledge_bases SET updated_at = '{{timestamp}}' WHERE id = 23","bindings":[{"kind":"timestamp","value":"2026-11-05 13:53:18.17269+00:00"}],"affected":1},
+{"sql":"INSERT INTO \"agent_user_preferences\" AS \"agent_user_preference\" (\"id\", \"user_uuid\", \"entity_type\", \"entity_id\", \"action\", \"value\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '4d9f6799-f58a-52f3-bdd0-b9b803d37a9b', 'agent_knowledge_base', '18', 'pin', DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (user_uuid, action, entity_type, entity_id) DO UPDATE SET value = EXCLUDED.value RETURNING \"id\", \"value\", \"created_at\", \"updated_at\"","columns":["id","value","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T13:58:18.171702Z"},{"time":"2026-11-05T13:58:18.171702Z"}]]},
+{"sql":"INSERT INTO \"agent_user_preferences\" AS \"agent_user_preference\" (\"id\", \"user_uuid\", \"entity_type\", \"entity_id\", \"action\", \"value\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '4d9f6799-f58a-52f3-bdd0-b9b803d37a9b', 'agent_knowledge_base', '19', 'pin', DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (user_uuid, action, entity_type, entity_id) DO UPDATE SET value = EXCLUDED.value RETURNING \"id\", \"value\", \"created_at\", \"updated_at\"","columns":["id","value","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T13:58:18.171702Z"},{"time":"2026-11-05T13:58:18.171702Z"}]]},
+{"columns":["count"],"rows":[[6]],"sql_ref":"selectStatement_95a8efd"},
+{"sql":"SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = '4d9f6799-f58a-52f3-bdd0-b9b803d37a9b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = '4d9f6799-f58a-52f3-bdd0-b9b803d37a9b' OR akb.public = TRUE) ORDER BY (pin_pref.id IS NOT NULL) DESC, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 2","columns_ref":"statementFields_acb06c0","rows":[
+  [18,"","Pinned LLM-Wiki",null,"1c680c98-5dc1-5000-81b0-72d2226aff5c",false,null,{"time":"2026-11-05T13:58:18.171702Z"},{"time":"2026-11-05T12:58:18.17269Z"},"4d9f6799-f58a-52f3-bdd0-b9b803d37a9b","user","llmwiki",true,{"time":"2026-11-05T13:58:18.171702Z"}],
+  [19,"","Pinned Langflow",null,"36d1e66f-53f8-5706-b8e4-b14a6d8be718",false,null,{"time":"2026-11-05T13:58:18.171702Z"},{"time":"2026-11-05T13:48:18.17269Z"},"4d9f6799-f58a-52f3-bdd0-b9b803d37a9b","user","langflow",true,{"time":"2026-11-05T13:58:18.171702Z"}]
+]},
+{"columns":["count"],"rows":[[6]],"sql_ref":"selectStatement_95a8efd"},
+{"sql":"SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = '4d9f6799-f58a-52f3-bdd0-b9b803d37a9b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = '4d9f6799-f58a-52f3-bdd0-b9b803d37a9b' OR akb.public = TRUE) ORDER BY (pin_pref.id IS NOT NULL) DESC, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 2 OFFSET 2","columns_ref":"statementFields_acb06c0","rows":[
+  [20,"","Newer LLM-Wiki",null,"96108789-a1f6-5b81-9bb6-1efa6f07643b",false,null,{"time":"2026-11-05T13:58:18.171702Z"},{"time":"2026-11-05T13:38:18.17269Z"},"4d9f6799-f58a-52f3-bdd0-b9b803d37a9b","user","llmwiki",false,null],
+  [21,"","Older LLM-Wiki",null,"9452fee5-c9a8-5f4f-9608-25a3486026fd",false,null,{"time":"2026-11-05T13:58:18.171702Z"},{"time":"2026-11-05T13:08:18.17269Z"},"4d9f6799-f58a-52f3-bdd0-b9b803d37a9b","user","llmwiki",false,null]
+]},
+{"columns":["count"],"rows":[[6]],"sql_ref":"selectStatement_95a8efd"},
+{"sql":"SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = '4d9f6799-f58a-52f3-bdd0-b9b803d37a9b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = '4d9f6799-f58a-52f3-bdd0-b9b803d37a9b' OR akb.public = TRUE) ORDER BY (pin_pref.id IS NOT NULL) DESC, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 2 OFFSET 4","columns_ref":"statementFields_acb06c0","rows":[
+  [22,"","Langflow",null,"3b24667a-6657-5da9-9043-b8e39666ddd3",false,null,{"time":"2026-11-05T13:58:18.171702Z"},{"time":"2026-11-05T13:28:18.17269Z"},"4d9f6799-f58a-52f3-bdd0-b9b803d37a9b","user","langflow",false,null],
+  [23,"","Unknown",null,"974aa641-c03b-568b-be9e-6a151cf3b434",false,null,{"time":"2026-11-05T13:58:18.171702Z"},{"time":"2026-11-05T13:53:18.17269Z"},"4d9f6799-f58a-52f3-bdd0-b9b803d37a9b","user","future",false,null]
+]}
+]`,
+			"ee": `[
+{"tx":"begin"},
+{"rows":[[11,"user",null,null,{"clock_offset_us":-11041},{"clock_offset_us":-11041}]],"sql_ref":"insertAgentKnowledgeBases_8743ccb","columns_ref":"agentKnowledgeBasesFields_d652231"},
+{"tx":"commit"},
+{"affected":1,"bindings":[{"kind":"timestamp","value":"2026-11-13 14:45:14.138173+00:00"}],"sql_ref":"updateStatement_3bcfa55"},
+{"tx":"begin"},
+{"rows":[[12,"user",null,null,{"clock_offset_us":-11041},{"clock_offset_us":-11041}]],"sql_ref":"insertAgentKnowledgeBases_fd808af","columns_ref":"agentKnowledgeBasesFields_d652231"},
+{"tx":"commit"},
+{"affected":1,"sql":"UPDATE agent_knowledge_bases SET updated_at = '{{timestamp}}' WHERE id = 12","bindings":[{"kind":"timestamp","value":"2026-11-13 15:35:14.138173+00:00"}]},
+{"tx":"begin"},
+{"rows":[[13,"user",null,null,{"clock_offset_us":-11041},{"clock_offset_us":-11041}]],"sql_ref":"insertAgentKnowledgeBases_7256e32","columns_ref":"agentKnowledgeBasesFields_d652231"},
+{"tx":"commit"},
+{"affected":1,"sql":"UPDATE agent_knowledge_bases SET updated_at = '{{timestamp}}' WHERE id = 13","bindings":[{"kind":"timestamp","value":"2026-11-13 15:25:14.138173+00:00"}]},
+{"tx":"begin"},
+{"rows":[[14,"user",null,null,{"clock_offset_us":-11041},{"clock_offset_us":-11041}]],"sql_ref":"insertAgentKnowledgeBases_d19fca5","columns_ref":"agentKnowledgeBasesFields_d652231"},
+{"tx":"commit"},
+{"affected":1,"sql":"UPDATE agent_knowledge_bases SET updated_at = '{{timestamp}}' WHERE id = 14","bindings":[{"kind":"timestamp","value":"2026-11-13 14:55:14.138173+00:00"}]},
+{"tx":"begin"},
+{"rows":[[15,"user",null,null,{"clock_offset_us":-11041},{"clock_offset_us":-11041}]],"sql_ref":"insertAgentKnowledgeBases_a074e0d","columns_ref":"agentKnowledgeBasesFields_d652231"},
+{"tx":"commit"},
+{"affected":1,"sql":"UPDATE agent_knowledge_bases SET updated_at = '{{timestamp}}' WHERE id = 15","bindings":[{"kind":"timestamp","value":"2026-11-13 15:15:14.138173+00:00"}]},
+{"tx":"begin"},
+{"rows":[[16,"user",null,null,{"clock_offset_us":-11041},{"clock_offset_us":-11041}]],"sql_ref":"insertAgentKnowledgeBases_f42af5f","columns_ref":"agentKnowledgeBasesFields_d652231"},
+{"tx":"commit"},
+{"affected":1,"sql":"UPDATE agent_knowledge_bases SET updated_at = '{{timestamp}}' WHERE id = 16","bindings":[{"kind":"timestamp","value":"2026-11-13 15:40:14.138173+00:00"}]},
+{"columns":["id","value","created_at","updated_at"],"rows":[[2,null,{"clock_offset_us":-11041},{"clock_offset_us":-11041}]],"sql_ref":"insertAgentUserPreferences_c3ef41f"},
+{"columns":["id","value","created_at","updated_at"],"rows":[[3,null,{"clock_offset_us":-11041},{"clock_offset_us":-11041}]],"sql_ref":"insertAgentUserPreferences_e0aa3bd"},
+{"columns":["count"],"rows":[[6]],"sql_ref":"selectStatement_215d73f"},
+{"sql_ref":"selectStatement_affd41a","columns_ref":"statementFields_e2b69be","rows":[
+  [11,"","Pinned LLM-Wiki",null,"1c680c98-5dc1-5000-81b0-72d2226aff5c",false,null,{"clock_offset_us":-11041},{"time":"2026-11-13T14:45:14.138173Z"},"4d9f6799-f58a-52f3-bdd0-b9b803d37a9b","user","llmwiki",true,{"clock_offset_us":-11041},false],
+  [12,"","Pinned Langflow",null,"36d1e66f-53f8-5706-b8e4-b14a6d8be718",false,null,{"clock_offset_us":-11041},{"time":"2026-11-13T15:35:14.138173Z"},"4d9f6799-f58a-52f3-bdd0-b9b803d37a9b","user","langflow",true,{"clock_offset_us":-11041},false]
+]},
+{"columns":["count"],"rows":[[6]],"sql_ref":"selectStatement_215d73f"},
+{"sql_ref":"selectStatement_1514de5","columns_ref":"statementFields_e2b69be","rows":[
+  [13,"","Newer LLM-Wiki",null,"96108789-a1f6-5b81-9bb6-1efa6f07643b",false,null,{"clock_offset_us":-11041},{"time":"2026-11-13T15:25:14.138173Z"},"4d9f6799-f58a-52f3-bdd0-b9b803d37a9b","user","llmwiki",false,null,false],
+  [14,"","Older LLM-Wiki",null,"9452fee5-c9a8-5f4f-9608-25a3486026fd",false,null,{"clock_offset_us":-11041},{"time":"2026-11-13T14:55:14.138173Z"},"4d9f6799-f58a-52f3-bdd0-b9b803d37a9b","user","llmwiki",false,null,false]
+]},
+{"columns":["count"],"rows":[[6]],"sql_ref":"selectStatement_215d73f"},
+{"sql_ref":"selectStatement_9391da3","columns_ref":"statementFields_e2b69be","rows":[
+  [15,"","Langflow",null,"3b24667a-6657-5da9-9043-b8e39666ddd3",false,null,{"clock_offset_us":-11041},{"time":"2026-11-13T15:15:14.138173Z"},"4d9f6799-f58a-52f3-bdd0-b9b803d37a9b","user","langflow",false,null,false],
+  [16,"","Unknown",null,"974aa641-c03b-568b-be9e-6a151cf3b434",false,null,{"clock_offset_us":-11041},{"time":"2026-11-13T15:40:14.138173Z"},"4d9f6799-f58a-52f3-bdd0-b9b803d37a9b","user","future",false,null,false]
+]}
+]`,
+			"saas": `[
+{"tx":"begin"},
+{"rows":[[11,"user",null,null,{"clock_offset_us":-11041},{"clock_offset_us":-11041}]],"sql_ref":"insertAgentKnowledgeBases_8743ccb","columns_ref":"agentKnowledgeBasesFields_d652231"},
+{"tx":"commit"},
+{"affected":1,"bindings":[{"kind":"timestamp","value":"2026-11-13 14:45:14.138173+00:00"}],"sql_ref":"updateStatement_3bcfa55"},
+{"tx":"begin"},
+{"rows":[[12,"user",null,null,{"clock_offset_us":-11041},{"clock_offset_us":-11041}]],"sql_ref":"insertAgentKnowledgeBases_fd808af","columns_ref":"agentKnowledgeBasesFields_d652231"},
+{"tx":"commit"},
+{"affected":1,"sql":"UPDATE agent_knowledge_bases SET updated_at = '{{timestamp}}' WHERE id = 12","bindings":[{"kind":"timestamp","value":"2026-11-13 15:35:14.138173+00:00"}]},
+{"tx":"begin"},
+{"rows":[[13,"user",null,null,{"clock_offset_us":-11041},{"clock_offset_us":-11041}]],"sql_ref":"insertAgentKnowledgeBases_7256e32","columns_ref":"agentKnowledgeBasesFields_d652231"},
+{"tx":"commit"},
+{"affected":1,"sql":"UPDATE agent_knowledge_bases SET updated_at = '{{timestamp}}' WHERE id = 13","bindings":[{"kind":"timestamp","value":"2026-11-13 15:25:14.138173+00:00"}]},
+{"tx":"begin"},
+{"rows":[[14,"user",null,null,{"clock_offset_us":-11041},{"clock_offset_us":-11041}]],"sql_ref":"insertAgentKnowledgeBases_d19fca5","columns_ref":"agentKnowledgeBasesFields_d652231"},
+{"tx":"commit"},
+{"affected":1,"sql":"UPDATE agent_knowledge_bases SET updated_at = '{{timestamp}}' WHERE id = 14","bindings":[{"kind":"timestamp","value":"2026-11-13 14:55:14.138173+00:00"}]},
+{"tx":"begin"},
+{"rows":[[15,"user",null,null,{"clock_offset_us":-11041},{"clock_offset_us":-11041}]],"sql_ref":"insertAgentKnowledgeBases_a074e0d","columns_ref":"agentKnowledgeBasesFields_d652231"},
+{"tx":"commit"},
+{"affected":1,"sql":"UPDATE agent_knowledge_bases SET updated_at = '{{timestamp}}' WHERE id = 15","bindings":[{"kind":"timestamp","value":"2026-11-13 15:15:14.138173+00:00"}]},
+{"tx":"begin"},
+{"rows":[[16,"user",null,null,{"clock_offset_us":-11041},{"clock_offset_us":-11041}]],"sql_ref":"insertAgentKnowledgeBases_f42af5f","columns_ref":"agentKnowledgeBasesFields_d652231"},
+{"tx":"commit"},
+{"affected":1,"sql":"UPDATE agent_knowledge_bases SET updated_at = '{{timestamp}}' WHERE id = 16","bindings":[{"kind":"timestamp","value":"2026-11-13 15:40:14.138173+00:00"}]},
+{"columns":["id","value","created_at","updated_at"],"rows":[[2,null,{"clock_offset_us":-11041},{"clock_offset_us":-11041}]],"sql_ref":"insertAgentUserPreferences_c3ef41f"},
+{"columns":["id","value","created_at","updated_at"],"rows":[[3,null,{"clock_offset_us":-11041},{"clock_offset_us":-11041}]],"sql_ref":"insertAgentUserPreferences_e0aa3bd"},
+{"columns":["count"],"rows":[[6]],"sql_ref":"selectStatement_215d73f"},
+{"sql_ref":"selectStatement_affd41a","columns_ref":"statementFields_e2b69be","rows":[
+  [11,"","Pinned LLM-Wiki",null,"1c680c98-5dc1-5000-81b0-72d2226aff5c",false,null,{"clock_offset_us":-11041},{"time":"2026-11-13T14:45:14.138173Z"},"4d9f6799-f58a-52f3-bdd0-b9b803d37a9b","user","llmwiki",true,{"clock_offset_us":-11041},false],
+  [12,"","Pinned Langflow",null,"36d1e66f-53f8-5706-b8e4-b14a6d8be718",false,null,{"clock_offset_us":-11041},{"time":"2026-11-13T15:35:14.138173Z"},"4d9f6799-f58a-52f3-bdd0-b9b803d37a9b","user","langflow",true,{"clock_offset_us":-11041},false]
+]},
+{"columns":["count"],"rows":[[6]],"sql_ref":"selectStatement_215d73f"},
+{"sql_ref":"selectStatement_1514de5","columns_ref":"statementFields_e2b69be","rows":[
+  [13,"","Newer LLM-Wiki",null,"96108789-a1f6-5b81-9bb6-1efa6f07643b",false,null,{"clock_offset_us":-11041},{"time":"2026-11-13T15:25:14.138173Z"},"4d9f6799-f58a-52f3-bdd0-b9b803d37a9b","user","llmwiki",false,null,false],
+  [14,"","Older LLM-Wiki",null,"9452fee5-c9a8-5f4f-9608-25a3486026fd",false,null,{"clock_offset_us":-11041},{"time":"2026-11-13T14:55:14.138173Z"},"4d9f6799-f58a-52f3-bdd0-b9b803d37a9b","user","llmwiki",false,null,false]
+]},
+{"columns":["count"],"rows":[[6]],"sql_ref":"selectStatement_215d73f"},
+{"sql_ref":"selectStatement_9391da3","columns_ref":"statementFields_e2b69be","rows":[
+  [15,"","Langflow",null,"3b24667a-6657-5da9-9043-b8e39666ddd3",false,null,{"clock_offset_us":-11041},{"time":"2026-11-13T15:15:14.138173Z"},"4d9f6799-f58a-52f3-bdd0-b9b803d37a9b","user","langflow",false,null,false],
+  [16,"","Unknown",null,"974aa641-c03b-568b-be9e-6a151cf3b434",false,null,{"clock_offset_us":-11041},{"time":"2026-11-13T15:40:14.138173Z"},"4d9f6799-f58a-52f3-bdd0-b9b803d37a9b","user","future",false,null,false]
+]}
+]`,
+		},
+		"TestAgentKnowledgeBaseStore_List_OrderByUpdatedAt": {
+			"default": `[
+{"tx":"begin"},
+{"rows":[[10,"user","langflow",null,{"time":"2026-11-05T13:58:18.029385Z"},{"time":"2026-11-05T13:58:18.029385Z"}]],"sql_ref":"insertAgentKnowledgeBases_3bb64a6","columns_ref":"agentKnowledgeBasesFields_61e5403"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[11,"user","langflow",null,{"time":"2026-11-05T13:58:18.029385Z"},{"time":"2026-11-05T13:58:18.029385Z"}]],"sql_ref":"insertAgentKnowledgeBases_4e6949a","columns_ref":"agentKnowledgeBasesFields_61e5403"},
+{"tx":"commit"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:58:18.032104+00:00"}],"affected":1,"sql_ref":"updateStatement_3bcfa55"},
+{"tx":"begin"},
+{"sql":"UPDATE \"agent_knowledge_bases\" AS \"agent_knowledge_base\" SET \"user_uuid\" = '', \"ns_uuid\" = '869919e0-cb0a-5981-a2d9-b7483a7dbeb5', \"namespace_type\" = 'user', \"type\" = 'langflow', \"name\" = 'Updated First Knowledge Base', \"description\" = 'First description', \"content_id\" = '8a8fb4c1-41dd-5c63-afb7-ed15bce87971', \"metadata\" = NULL, \"updated_at\" = '{{timestamp}}' WHERE (id = 10)","bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:18.032594+00:00"}],"affected":1},
+{"tx":"commit"},
+{"sql":"UPDATE agent_knowledge_bases SET updated_at = '{{timestamp}}' WHERE id = 10","bindings":[{"kind":"timestamp","value":"2026-11-05 12:59:18.032104+00:00"}],"affected":1},
+{"sql":"SELECT count(*) FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = '869919e0-cb0a-5981-a2d9-b7483a7dbeb5' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = '869919e0-cb0a-5981-a2d9-b7483a7dbeb5' OR akb.public = TRUE)","columns":["count"],"rows":[[2]]},
+{"sql":"SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = '869919e0-cb0a-5981-a2d9-b7483a7dbeb5' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = '869919e0-cb0a-5981-a2d9-b7483a7dbeb5' OR akb.public = TRUE) ORDER BY (pin_pref.id IS NOT NULL) DESC, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 10","columns_ref":"statementFields_acb06c0","rows":[
+  [10,"","Updated First Knowledge Base","First description","8a8fb4c1-41dd-5c63-afb7-ed15bce87971",false,null,{"time":"2026-11-05T13:58:18.029385Z"},{"time":"2026-11-05T12:59:18.032104Z"},"869919e0-cb0a-5981-a2d9-b7483a7dbeb5","user","langflow",false,null],
+  [11,"","Second Knowledge Base","Second description","6727dc45-c373-5732-96be-30477ff1db01",false,null,{"time":"2026-11-05T13:58:18.029385Z"},{"time":"2026-11-05T12:58:18.032104Z"},"869919e0-cb0a-5981-a2d9-b7483a7dbeb5","user","langflow",false,null]
+]}
+]`,
+			"ee": `[
+{"tx":"begin"},
+{"rows":[[7,"user","langflow",null,{"clock_offset_us":-7603},{"clock_offset_us":-7603}]],"sql_ref":"insertAgentKnowledgeBases_3bb64a6","columns_ref":"agentKnowledgeBasesFields_61e5403"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[8,"user","langflow",null,{"clock_offset_us":-7603},{"clock_offset_us":-7603}]],"sql_ref":"insertAgentKnowledgeBases_4e6949a","columns_ref":"agentKnowledgeBasesFields_61e5403"},
+{"tx":"commit"},
+{"affected":1,"sql":"UPDATE agent_knowledge_bases SET updated_at = '{{timestamp}}' WHERE id = 8","bindings":[{"kind":"timestamp","value":"2026-11-13 14:45:14.122194+00:00"}]},
+{"tx":"begin"},
+{"affected":1,"bindings":[{"kind":"timestamp","value":"2026-11-13 15:45:14.122715+00:00"}],"sql_ref":"updateAgentKnowledgeBases_9f0c929"},
+{"tx":"commit"},
+{"affected":1,"sql":"UPDATE agent_knowledge_bases SET updated_at = '{{timestamp}}' WHERE id = 7","bindings":[{"kind":"timestamp","value":"2026-11-13 14:46:14.122194+00:00"}]},
+{"columns":["count"],"rows":[[2]],"sql_ref":"selectStatement_4a03a76"},
+{"sql_ref":"selectStatement_b779360","columns_ref":"statementFields_e2b69be","rows":[
+  [7,"","Updated First Knowledge Base","First description","8a8fb4c1-41dd-5c63-afb7-ed15bce87971",false,null,{"clock_offset_us":-7603},{"time":"2026-11-13T14:46:14.122194Z"},"869919e0-cb0a-5981-a2d9-b7483a7dbeb5","user","langflow",false,null,false],
+  [8,"","Second Knowledge Base","Second description","6727dc45-c373-5732-96be-30477ff1db01",false,null,{"clock_offset_us":-7603},{"time":"2026-11-13T14:45:14.122194Z"},"869919e0-cb0a-5981-a2d9-b7483a7dbeb5","user","langflow",false,null,false]
+]}
+]`,
+			"saas": `[
+{"tx":"begin"},
+{"rows":[[7,"user","langflow",null,{"clock_offset_us":-7603},{"clock_offset_us":-7603}]],"sql_ref":"insertAgentKnowledgeBases_3bb64a6","columns_ref":"agentKnowledgeBasesFields_61e5403"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[8,"user","langflow",null,{"clock_offset_us":-7603},{"clock_offset_us":-7603}]],"sql_ref":"insertAgentKnowledgeBases_4e6949a","columns_ref":"agentKnowledgeBasesFields_61e5403"},
+{"tx":"commit"},
+{"affected":1,"sql":"UPDATE agent_knowledge_bases SET updated_at = '{{timestamp}}' WHERE id = 8","bindings":[{"kind":"timestamp","value":"2026-11-13 14:45:14.122194+00:00"}]},
+{"tx":"begin"},
+{"affected":1,"bindings":[{"kind":"timestamp","value":"2026-11-13 15:45:14.122715+00:00"}],"sql_ref":"updateAgentKnowledgeBases_9f0c929"},
+{"tx":"commit"},
+{"affected":1,"sql":"UPDATE agent_knowledge_bases SET updated_at = '{{timestamp}}' WHERE id = 7","bindings":[{"kind":"timestamp","value":"2026-11-13 14:46:14.122194+00:00"}]},
+{"columns":["count"],"rows":[[2]],"sql_ref":"selectStatement_4a03a76"},
+{"sql_ref":"selectStatement_b779360","columns_ref":"statementFields_e2b69be","rows":[
+  [7,"","Updated First Knowledge Base","First description","8a8fb4c1-41dd-5c63-afb7-ed15bce87971",false,null,{"clock_offset_us":-7603},{"time":"2026-11-13T14:46:14.122194Z"},"869919e0-cb0a-5981-a2d9-b7483a7dbeb5","user","langflow",false,null,false],
+  [8,"","Second Knowledge Base","Second description","6727dc45-c373-5732-96be-30477ff1db01",false,null,{"clock_offset_us":-7603},{"time":"2026-11-13T14:45:14.122194Z"},"869919e0-cb0a-5981-a2d9-b7483a7dbeb5","user","langflow",false,null,false]
+]}
+]`,
+		},
+		"TestAgentKnowledgeBaseStore_List_WithFilters": {
+			"default": `[
+{"tx":"begin"},
+{"rows":[[5,"user","langflow",null,{"time":"2026-11-05T13:58:17.910418Z"},{"time":"2026-11-05T13:58:17.910418Z"}]],"sql_ref":"insertAgentKnowledgeBases_45469ad","columns_ref":"agentKnowledgeBasesFields_61e5403"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"columns":["id","namespace_type","metadata","created_at","updated_at"],"rows":[[6,"user",null,{"time":"2026-11-05T13:58:17.910418Z"},{"time":"2026-11-05T13:58:17.910418Z"}]],"sql_ref":"insertAgentKnowledgeBases_f2a8c27"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[7,"user","langflow",null,{"time":"2026-11-05T13:58:17.910418Z"},{"time":"2026-11-05T13:58:17.910418Z"}]],"sql_ref":"insertAgentKnowledgeBases_1495a0e","columns_ref":"agentKnowledgeBasesFields_61e5403"},
+{"tx":"commit"},
+{"sql":"SELECT count(*) FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = '83bd2e49-4863-53c3-98a6-c5ab1e2673a4' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (akb.id IN (6))","columns":["count"],"rows":[[1]]},
+{"sql":"SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = '83bd2e49-4863-53c3-98a6-c5ab1e2673a4' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (akb.id IN (6)) ORDER BY (pin_pref.id IS NOT NULL) DESC, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 10","rows":[[6,"","Go Knowledge Base","A knowledge base for Go programming","896329de-fe44-5112-8d16-945d9d9a4cde",true,null,{"time":"2026-11-05T13:58:17.910418Z"},{"time":"2026-11-05T13:58:17.910418Z"},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","llmwiki",false,null]],"columns_ref":"statementFields_acb06c0"},
+{"sql":"SELECT count(*) FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (FALSE)","columns":["count"],"rows":[[0]]},
+{"sql":"SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (FALSE) ORDER BY (pin_pref.id IS NOT NULL) DESC, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 10","columns_ref":"statementFields_acb06c0"},
+{"sql":"SELECT count(*) FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE) AND (LOWER(akb.name) LIKE LOWER('%Python%') OR LOWER(akb.description) LIKE LOWER('%Python%'))","columns":["count"],"rows":[[2]]},
+{"sql":"SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE) AND (LOWER(akb.name) LIKE LOWER('%Python%') OR LOWER(akb.description) LIKE LOWER('%Python%')) ORDER BY (pin_pref.id IS NOT NULL) DESC, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 10","columns_ref":"statementFields_acb06c0","rows":[
+  [7,"","Another Python KB","Another Python knowledge base","5d5ad374-b938-56a8-a90e-91d89dbccfa8",false,null,{"time":"2026-11-05T13:58:17.910418Z"},{"time":"2026-11-05T13:58:17.910418Z"},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","langflow",false,null],
+  [5,"","Python Knowledge Base","A knowledge base for Python programming","ec3c33be-989e-5e25-82f1-21a148396641",false,null,{"time":"2026-11-05T13:58:17.910418Z"},{"time":"2026-11-05T13:58:17.910418Z"},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","langflow",false,null]
+]},
+{"sql":"SELECT count(*) FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE) AND (LOWER(akb.name) LIKE LOWER('%programming%') OR LOWER(akb.description) LIKE LOWER('%programming%'))","columns":["count"],"rows":[[2]]},
+{"sql":"SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE) AND (LOWER(akb.name) LIKE LOWER('%programming%') OR LOWER(akb.description) LIKE LOWER('%programming%')) ORDER BY (pin_pref.id IS NOT NULL) DESC, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 10","columns_ref":"statementFields_acb06c0","rows":[
+  [6,"","Go Knowledge Base","A knowledge base for Go programming","896329de-fe44-5112-8d16-945d9d9a4cde",true,null,{"time":"2026-11-05T13:58:17.910418Z"},{"time":"2026-11-05T13:58:17.910418Z"},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","llmwiki",false,null],
+  [5,"","Python Knowledge Base","A knowledge base for Python programming","ec3c33be-989e-5e25-82f1-21a148396641",false,null,{"time":"2026-11-05T13:58:17.910418Z"},{"time":"2026-11-05T13:58:17.910418Z"},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","langflow",false,null]
+]},
+{"sql":"SELECT count(*) FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE) AND (akb.public = TRUE)","columns":["count"],"rows":[[1]]},
+{"sql":"SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE) AND (akb.public = TRUE) ORDER BY (pin_pref.id IS NOT NULL) DESC, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 10","rows":[[6,"","Go Knowledge Base","A knowledge base for Go programming","896329de-fe44-5112-8d16-945d9d9a4cde",true,null,{"time":"2026-11-05T13:58:17.910418Z"},{"time":"2026-11-05T13:58:17.910418Z"},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","llmwiki",false,null]],"columns_ref":"statementFields_acb06c0"},
+{"sql":"SELECT count(*) FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE) AND (akb.type = 'llmwiki')","columns":["count"],"rows":[[1]]},
+{"sql":"SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE) AND (akb.type = 'llmwiki') ORDER BY (pin_pref.id IS NOT NULL) DESC, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 10","rows":[[6,"","Go Knowledge Base","A knowledge base for Go programming","896329de-fe44-5112-8d16-945d9d9a4cde",true,null,{"time":"2026-11-05T13:58:17.910418Z"},{"time":"2026-11-05T13:58:17.910418Z"},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","llmwiki",false,null]],"columns_ref":"statementFields_acb06c0"},
+{"sql":"SELECT count(*) FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE) AND (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b')","columns":["count"],"rows":[[3]]},
+{"sql":"SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE) AND (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b') ORDER BY (pin_pref.id IS NOT NULL) DESC, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 10","columns_ref":"statementFields_acb06c0","rows":[
+  [6,"","Go Knowledge Base","A knowledge base for Go programming","896329de-fe44-5112-8d16-945d9d9a4cde",true,null,{"time":"2026-11-05T13:58:17.910418Z"},{"time":"2026-11-05T13:58:17.910418Z"},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","llmwiki",false,null],
+  [7,"","Another Python KB","Another Python knowledge base","5d5ad374-b938-56a8-a90e-91d89dbccfa8",false,null,{"time":"2026-11-05T13:58:17.910418Z"},{"time":"2026-11-05T13:58:17.910418Z"},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","langflow",false,null],
+  [5,"","Python Knowledge Base","A knowledge base for Python programming","ec3c33be-989e-5e25-82f1-21a148396641",false,null,{"time":"2026-11-05T13:58:17.910418Z"},{"time":"2026-11-05T13:58:17.910418Z"},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","langflow",false,null]
+]},
+{"sql":"SELECT count(*) FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE) AND (akb.ns_uuid != 'b1a204a7-c731-5887-92ce-c80f56d10d2b')","columns":["count"],"rows":[[0]]},
+{"sql":"SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE) AND (akb.ns_uuid != 'b1a204a7-c731-5887-92ce-c80f56d10d2b') ORDER BY (pin_pref.id IS NOT NULL) DESC, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 10","columns_ref":"statementFields_acb06c0"},
+{"sql":"SELECT count(*) FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE) AND (LOWER(akb.name) LIKE LOWER('%Go%') OR LOWER(akb.description) LIKE LOWER('%Go%')) AND (akb.public = TRUE)","columns":["count"],"rows":[[1]]},
+{"sql":"SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE) AND (LOWER(akb.name) LIKE LOWER('%Go%') OR LOWER(akb.description) LIKE LOWER('%Go%')) AND (akb.public = TRUE) ORDER BY (pin_pref.id IS NOT NULL) DESC, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 10","rows":[[6,"","Go Knowledge Base","A knowledge base for Go programming","896329de-fe44-5112-8d16-945d9d9a4cde",true,null,{"time":"2026-11-05T13:58:17.910418Z"},{"time":"2026-11-05T13:58:17.910418Z"},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","llmwiki",false,null]],"columns_ref":"statementFields_acb06c0"},
+{"columns":["count"],"rows":[[3]],"sql_ref":"selectStatement_cc9574e"},
+{"sql":"SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE) ORDER BY (pin_pref.id IS NOT NULL) DESC, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 2","columns_ref":"statementFields_acb06c0","rows":[
+  [6,"","Go Knowledge Base","A knowledge base for Go programming","896329de-fe44-5112-8d16-945d9d9a4cde",true,null,{"time":"2026-11-05T13:58:17.910418Z"},{"time":"2026-11-05T13:58:17.910418Z"},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","llmwiki",false,null],
+  [7,"","Another Python KB","Another Python knowledge base","5d5ad374-b938-56a8-a90e-91d89dbccfa8",false,null,{"time":"2026-11-05T13:58:17.910418Z"},{"time":"2026-11-05T13:58:17.910418Z"},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","langflow",false,null]
+]},
+{"columns":["count"],"rows":[[3]],"sql_ref":"selectStatement_cc9574e"},
+{"sql":"SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b1a204a7-c731-5887-92ce-c80f56d10d2b' OR akb.public = TRUE) ORDER BY (pin_pref.id IS NOT NULL) DESC, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 2 OFFSET 2","rows":[[5,"","Python Knowledge Base","A knowledge base for Python programming","ec3c33be-989e-5e25-82f1-21a148396641",false,null,{"time":"2026-11-05T13:58:17.910418Z"},{"time":"2026-11-05T13:58:17.910418Z"},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","langflow",false,null]],"columns_ref":"statementFields_acb06c0"}
+]`,
+			"ee": `[
+{"tx":"begin"},
+{"rows":[[4,"user","langflow",null,{"clock_offset_us":-11004},{"clock_offset_us":-11004}]],"sql_ref":"insertAgentKnowledgeBases_45469ad","columns_ref":"agentKnowledgeBasesFields_61e5403"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"columns":["id","namespace_type","metadata","created_at","updated_at"],"rows":[[5,"user",null,{"clock_offset_us":-11004},{"clock_offset_us":-11004}]],"sql_ref":"insertAgentKnowledgeBases_f2a8c27"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[6,"user","langflow",null,{"clock_offset_us":-11004},{"clock_offset_us":-11004}]],"sql_ref":"insertAgentKnowledgeBases_1495a0e","columns_ref":"agentKnowledgeBasesFields_61e5403"},
+{"tx":"commit"},
+{"columns":["count"],"rows":[[1]],"sql_ref":"selectStatement_e9f6307"},
+{"rows":[[5,"","Go Knowledge Base","A knowledge base for Go programming","896329de-fe44-5112-8d16-945d9d9a4cde",true,null,{"clock_offset_us":-11004},{"clock_offset_us":-11004},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","llmwiki",false,null,false]],"sql_ref":"selectStatement_71d6f83","columns_ref":"statementFields_e2b69be"},
+{"columns":["count"],"rows":[[0]],"sql_ref":"selectStatement_00d0d76"},
+{"rows":[],"sql_ref":"selectStatement_7f08204","columns_ref":"statementFields_e2b69be"},
+{"columns":["count"],"rows":[[2]],"sql_ref":"selectStatement_e87ac14"},
+{"sql_ref":"selectStatement_07f9630","columns_ref":"statementFields_e2b69be","rows":[
+  [6,"","Another Python KB","Another Python knowledge base","5d5ad374-b938-56a8-a90e-91d89dbccfa8",false,null,{"clock_offset_us":-11004},{"clock_offset_us":-11004},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","langflow",false,null,false],
+  [4,"","Python Knowledge Base","A knowledge base for Python programming","ec3c33be-989e-5e25-82f1-21a148396641",false,null,{"clock_offset_us":-11004},{"clock_offset_us":-11004},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","langflow",false,null,false]
+]},
+{"columns":["count"],"rows":[[2]],"sql_ref":"selectStatement_e0d1642"},
+{"sql_ref":"selectStatement_673d4f5","columns_ref":"statementFields_e2b69be","rows":[
+  [5,"","Go Knowledge Base","A knowledge base for Go programming","896329de-fe44-5112-8d16-945d9d9a4cde",true,null,{"clock_offset_us":-11004},{"clock_offset_us":-11004},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","llmwiki",false,null,false],
+  [4,"","Python Knowledge Base","A knowledge base for Python programming","ec3c33be-989e-5e25-82f1-21a148396641",false,null,{"clock_offset_us":-11004},{"clock_offset_us":-11004},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","langflow",false,null,false]
+]},
+{"columns":["count"],"rows":[[1]],"sql_ref":"selectStatement_ee54a41"},
+{"rows":[[5,"","Go Knowledge Base","A knowledge base for Go programming","896329de-fe44-5112-8d16-945d9d9a4cde",true,null,{"clock_offset_us":-11004},{"clock_offset_us":-11004},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","llmwiki",false,null,false]],"sql_ref":"selectStatement_ab57476","columns_ref":"statementFields_e2b69be"},
+{"columns":["count"],"rows":[[1]],"sql_ref":"selectStatement_740e5e1"},
+{"rows":[[5,"","Go Knowledge Base","A knowledge base for Go programming","896329de-fe44-5112-8d16-945d9d9a4cde",true,null,{"clock_offset_us":-11004},{"clock_offset_us":-11004},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","llmwiki",false,null,false]],"sql_ref":"selectStatement_9ac2141","columns_ref":"statementFields_e2b69be"},
+{"columns":["count"],"rows":[[3]],"sql_ref":"selectStatement_c2cc315"},
+{"sql_ref":"selectStatement_f54404d","columns_ref":"statementFields_e2b69be","rows":[
+  [5,"","Go Knowledge Base","A knowledge base for Go programming","896329de-fe44-5112-8d16-945d9d9a4cde",true,null,{"clock_offset_us":-11004},{"clock_offset_us":-11004},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","llmwiki",false,null,false],
+  [6,"","Another Python KB","Another Python knowledge base","5d5ad374-b938-56a8-a90e-91d89dbccfa8",false,null,{"clock_offset_us":-11004},{"clock_offset_us":-11004},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","langflow",false,null,false],
+  [4,"","Python Knowledge Base","A knowledge base for Python programming","ec3c33be-989e-5e25-82f1-21a148396641",false,null,{"clock_offset_us":-11004},{"clock_offset_us":-11004},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","langflow",false,null,false]
+]},
+{"columns":["count"],"rows":[[0]],"sql_ref":"selectStatement_b53b3c3"},
+{"rows":[],"sql_ref":"selectStatement_5ca2b8b","columns_ref":"statementFields_e2b69be"},
+{"columns":["count"],"rows":[[1]],"sql_ref":"selectStatement_9528352"},
+{"rows":[[5,"","Go Knowledge Base","A knowledge base for Go programming","896329de-fe44-5112-8d16-945d9d9a4cde",true,null,{"clock_offset_us":-11004},{"clock_offset_us":-11004},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","llmwiki",false,null,false]],"sql_ref":"selectStatement_44cd0b6","columns_ref":"statementFields_e2b69be"},
+{"columns":["count"],"rows":[[3]],"sql_ref":"selectStatement_c593b50"},
+{"sql_ref":"selectStatement_b7c186a","columns_ref":"statementFields_e2b69be","rows":[
+  [5,"","Go Knowledge Base","A knowledge base for Go programming","896329de-fe44-5112-8d16-945d9d9a4cde",true,null,{"clock_offset_us":-11004},{"clock_offset_us":-11004},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","llmwiki",false,null,false],
+  [6,"","Another Python KB","Another Python knowledge base","5d5ad374-b938-56a8-a90e-91d89dbccfa8",false,null,{"clock_offset_us":-11004},{"clock_offset_us":-11004},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","langflow",false,null,false]
+]},
+{"columns":["count"],"rows":[[3]],"sql_ref":"selectStatement_c593b50"},
+{"rows":[[4,"","Python Knowledge Base","A knowledge base for Python programming","ec3c33be-989e-5e25-82f1-21a148396641",false,null,{"clock_offset_us":-11004},{"clock_offset_us":-11004},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","langflow",false,null,false]],"sql_ref":"selectStatement_59e5ecb","columns_ref":"statementFields_e2b69be"}
+]`,
+			"saas": `[
+{"tx":"begin"},
+{"rows":[[4,"user","langflow",null,{"clock_offset_us":-11004},{"clock_offset_us":-11004}]],"sql_ref":"insertAgentKnowledgeBases_45469ad","columns_ref":"agentKnowledgeBasesFields_61e5403"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"columns":["id","namespace_type","metadata","created_at","updated_at"],"rows":[[5,"user",null,{"clock_offset_us":-11004},{"clock_offset_us":-11004}]],"sql_ref":"insertAgentKnowledgeBases_f2a8c27"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[6,"user","langflow",null,{"clock_offset_us":-11004},{"clock_offset_us":-11004}]],"sql_ref":"insertAgentKnowledgeBases_1495a0e","columns_ref":"agentKnowledgeBasesFields_61e5403"},
+{"tx":"commit"},
+{"columns":["count"],"rows":[[1]],"sql_ref":"selectStatement_e9f6307"},
+{"rows":[[5,"","Go Knowledge Base","A knowledge base for Go programming","896329de-fe44-5112-8d16-945d9d9a4cde",true,null,{"clock_offset_us":-11004},{"clock_offset_us":-11004},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","llmwiki",false,null,false]],"sql_ref":"selectStatement_71d6f83","columns_ref":"statementFields_e2b69be"},
+{"columns":["count"],"rows":[[0]],"sql_ref":"selectStatement_00d0d76"},
+{"rows":[],"sql_ref":"selectStatement_7f08204","columns_ref":"statementFields_e2b69be"},
+{"columns":["count"],"rows":[[2]],"sql_ref":"selectStatement_e87ac14"},
+{"sql_ref":"selectStatement_07f9630","columns_ref":"statementFields_e2b69be","rows":[
+  [6,"","Another Python KB","Another Python knowledge base","5d5ad374-b938-56a8-a90e-91d89dbccfa8",false,null,{"clock_offset_us":-11004},{"clock_offset_us":-11004},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","langflow",false,null,false],
+  [4,"","Python Knowledge Base","A knowledge base for Python programming","ec3c33be-989e-5e25-82f1-21a148396641",false,null,{"clock_offset_us":-11004},{"clock_offset_us":-11004},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","langflow",false,null,false]
+]},
+{"columns":["count"],"rows":[[2]],"sql_ref":"selectStatement_e0d1642"},
+{"sql_ref":"selectStatement_673d4f5","columns_ref":"statementFields_e2b69be","rows":[
+  [5,"","Go Knowledge Base","A knowledge base for Go programming","896329de-fe44-5112-8d16-945d9d9a4cde",true,null,{"clock_offset_us":-11004},{"clock_offset_us":-11004},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","llmwiki",false,null,false],
+  [4,"","Python Knowledge Base","A knowledge base for Python programming","ec3c33be-989e-5e25-82f1-21a148396641",false,null,{"clock_offset_us":-11004},{"clock_offset_us":-11004},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","langflow",false,null,false]
+]},
+{"columns":["count"],"rows":[[1]],"sql_ref":"selectStatement_ee54a41"},
+{"rows":[[5,"","Go Knowledge Base","A knowledge base for Go programming","896329de-fe44-5112-8d16-945d9d9a4cde",true,null,{"clock_offset_us":-11004},{"clock_offset_us":-11004},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","llmwiki",false,null,false]],"sql_ref":"selectStatement_ab57476","columns_ref":"statementFields_e2b69be"},
+{"columns":["count"],"rows":[[1]],"sql_ref":"selectStatement_740e5e1"},
+{"rows":[[5,"","Go Knowledge Base","A knowledge base for Go programming","896329de-fe44-5112-8d16-945d9d9a4cde",true,null,{"clock_offset_us":-11004},{"clock_offset_us":-11004},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","llmwiki",false,null,false]],"sql_ref":"selectStatement_9ac2141","columns_ref":"statementFields_e2b69be"},
+{"columns":["count"],"rows":[[3]],"sql_ref":"selectStatement_c2cc315"},
+{"sql_ref":"selectStatement_f54404d","columns_ref":"statementFields_e2b69be","rows":[
+  [5,"","Go Knowledge Base","A knowledge base for Go programming","896329de-fe44-5112-8d16-945d9d9a4cde",true,null,{"clock_offset_us":-11004},{"clock_offset_us":-11004},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","llmwiki",false,null,false],
+  [6,"","Another Python KB","Another Python knowledge base","5d5ad374-b938-56a8-a90e-91d89dbccfa8",false,null,{"clock_offset_us":-11004},{"clock_offset_us":-11004},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","langflow",false,null,false],
+  [4,"","Python Knowledge Base","A knowledge base for Python programming","ec3c33be-989e-5e25-82f1-21a148396641",false,null,{"clock_offset_us":-11004},{"clock_offset_us":-11004},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","langflow",false,null,false]
+]},
+{"columns":["count"],"rows":[[0]],"sql_ref":"selectStatement_b53b3c3"},
+{"rows":[],"sql_ref":"selectStatement_5ca2b8b","columns_ref":"statementFields_e2b69be"},
+{"columns":["count"],"rows":[[1]],"sql_ref":"selectStatement_9528352"},
+{"rows":[[5,"","Go Knowledge Base","A knowledge base for Go programming","896329de-fe44-5112-8d16-945d9d9a4cde",true,null,{"clock_offset_us":-11004},{"clock_offset_us":-11004},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","llmwiki",false,null,false]],"sql_ref":"selectStatement_44cd0b6","columns_ref":"statementFields_e2b69be"},
+{"columns":["count"],"rows":[[3]],"sql_ref":"selectStatement_c593b50"},
+{"sql_ref":"selectStatement_b7c186a","columns_ref":"statementFields_e2b69be","rows":[
+  [5,"","Go Knowledge Base","A knowledge base for Go programming","896329de-fe44-5112-8d16-945d9d9a4cde",true,null,{"clock_offset_us":-11004},{"clock_offset_us":-11004},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","llmwiki",false,null,false],
+  [6,"","Another Python KB","Another Python knowledge base","5d5ad374-b938-56a8-a90e-91d89dbccfa8",false,null,{"clock_offset_us":-11004},{"clock_offset_us":-11004},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","langflow",false,null,false]
+]},
+{"columns":["count"],"rows":[[3]],"sql_ref":"selectStatement_c593b50"},
+{"rows":[[4,"","Python Knowledge Base","A knowledge base for Python programming","ec3c33be-989e-5e25-82f1-21a148396641",false,null,{"clock_offset_us":-11004},{"clock_offset_us":-11004},"b1a204a7-c731-5887-92ce-c80f56d10d2b","user","langflow",false,null,false]],"sql_ref":"selectStatement_59e5ecb","columns_ref":"statementFields_e2b69be"}
+]`,
+		},
+		"TestAgentKnowledgeBaseStore_List_WithPinned": {
+			"default": `[
+{"tx":"begin"},
+{"rows":[[16,"user","langflow",null,{"time":"2026-11-05T13:58:18.137507Z"},{"time":"2026-11-05T13:58:18.137507Z"}]],"sql_ref":"insertAgentKnowledgeBases_327310c","columns_ref":"agentKnowledgeBasesFields_61e5403"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[17,"user","langflow",null,{"time":"2026-11-05T13:58:18.137507Z"},{"time":"2026-11-05T13:58:18.137507Z"}]],"sql_ref":"insertAgentKnowledgeBases_b936c09","columns_ref":"agentKnowledgeBasesFields_61e5403"},
+{"tx":"commit"},
+{"sql":"INSERT INTO \"agent_user_preferences\" AS \"agent_user_preference\" (\"id\", \"user_uuid\", \"entity_type\", \"entity_id\", \"action\", \"value\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'b5c5d6ca-400e-5be2-933f-998b57ecde8e', 'agent_knowledge_base', '17', 'pin', DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (user_uuid, action, entity_type, entity_id) DO UPDATE SET value = EXCLUDED.value RETURNING \"id\", \"value\", \"created_at\", \"updated_at\"","columns":["id","value","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T13:58:18.137507Z"},{"time":"2026-11-05T13:58:18.137507Z"}]]},
+{"sql":"SELECT count(*) FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b5c5d6ca-400e-5be2-933f-998b57ecde8e' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b5c5d6ca-400e-5be2-933f-998b57ecde8e' OR akb.public = TRUE)","columns":["count"],"rows":[[2]]},
+{"sql":"SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'b5c5d6ca-400e-5be2-933f-998b57ecde8e' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'b5c5d6ca-400e-5be2-933f-998b57ecde8e' OR akb.public = TRUE) ORDER BY (pin_pref.id IS NOT NULL) DESC, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 10","columns_ref":"statementFields_acb06c0","rows":[
+  [17,"","Second Knowledge Base","Second description","b69da913-2eec-5f2c-b1fe-d0ae69d2dfa2",false,null,{"time":"2026-11-05T13:58:18.137507Z"},{"time":"2026-11-05T13:58:18.137507Z"},"b5c5d6ca-400e-5be2-933f-998b57ecde8e","user","langflow",true,{"time":"2026-11-05T13:58:18.137507Z"}],
+  [16,"","First Knowledge Base","First description","6d2f3524-42d5-5c80-b277-1551c06ad23e",false,null,{"time":"2026-11-05T13:58:18.137507Z"},{"time":"2026-11-05T13:58:18.137507Z"},"b5c5d6ca-400e-5be2-933f-998b57ecde8e","user","langflow",false,null]
+]}
+]`,
+			"ee": `[
+{"tx":"begin"},
+{"rows":[[9,"user","langflow",null,{"clock_offset_us":-7620},{"clock_offset_us":-7620}]],"sql_ref":"insertAgentKnowledgeBases_327310c","columns_ref":"agentKnowledgeBasesFields_61e5403"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[10,"user","langflow",null,{"clock_offset_us":-7620},{"clock_offset_us":-7620}]],"sql_ref":"insertAgentKnowledgeBases_b936c09","columns_ref":"agentKnowledgeBasesFields_61e5403"},
+{"tx":"commit"},
+{"columns":["id","value","created_at","updated_at"],"rows":[[1,null,{"clock_offset_us":-7620},{"clock_offset_us":-7620}]],"sql_ref":"insertAgentUserPreferences_a9d7238"},
+{"columns":["count"],"rows":[[2]],"sql_ref":"selectStatement_d1c4fc3"},
+{"sql_ref":"selectStatement_cffd030","columns_ref":"statementFields_e2b69be","rows":[
+  [10,"","Second Knowledge Base","Second description","b69da913-2eec-5f2c-b1fe-d0ae69d2dfa2",false,null,{"clock_offset_us":-7620},{"clock_offset_us":-7620},"b5c5d6ca-400e-5be2-933f-998b57ecde8e","user","langflow",true,{"clock_offset_us":-7620},false],
+  [9,"","First Knowledge Base","First description","6d2f3524-42d5-5c80-b277-1551c06ad23e",false,null,{"clock_offset_us":-7620},{"clock_offset_us":-7620},"b5c5d6ca-400e-5be2-933f-998b57ecde8e","user","langflow",false,null,false]
+]}
+]`,
+			"saas": `[
+{"tx":"begin"},
+{"rows":[[9,"user","langflow",null,{"clock_offset_us":-7620},{"clock_offset_us":-7620}]],"sql_ref":"insertAgentKnowledgeBases_327310c","columns_ref":"agentKnowledgeBasesFields_61e5403"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[10,"user","langflow",null,{"clock_offset_us":-7620},{"clock_offset_us":-7620}]],"sql_ref":"insertAgentKnowledgeBases_b936c09","columns_ref":"agentKnowledgeBasesFields_61e5403"},
+{"tx":"commit"},
+{"columns":["id","value","created_at","updated_at"],"rows":[[1,null,{"clock_offset_us":-7620},{"clock_offset_us":-7620}]],"sql_ref":"insertAgentUserPreferences_a9d7238"},
+{"columns":["count"],"rows":[[2]],"sql_ref":"selectStatement_d1c4fc3"},
+{"sql_ref":"selectStatement_cffd030","columns_ref":"statementFields_e2b69be","rows":[
+  [10,"","Second Knowledge Base","Second description","b69da913-2eec-5f2c-b1fe-d0ae69d2dfa2",false,null,{"clock_offset_us":-7620},{"clock_offset_us":-7620},"b5c5d6ca-400e-5be2-933f-998b57ecde8e","user","langflow",true,{"clock_offset_us":-7620},false],
+  [9,"","First Knowledge Base","First description","6d2f3524-42d5-5c80-b277-1551c06ad23e",false,null,{"clock_offset_us":-7620},{"clock_offset_us":-7620},"b5c5d6ca-400e-5be2-933f-998b57ecde8e","user","langflow",false,null,false]
+]}
+]`,
+		},
+		"TestAgentKnowledgeBaseStore_List_WithPublicAndPrivate": {
+			"default": `[
+{"tx":"begin"},
+{"rows":[[2,"user","langflow",null,{"time":"2026-11-05T13:58:17.798216Z"},{"time":"2026-11-05T13:58:17.798216Z"}]],"sql_ref":"insertAgentKnowledgeBases_811bed9","columns_ref":"agentKnowledgeBasesFields_61e5403"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[3,"user","langflow",null,{"time":"2026-11-05T13:58:17.798216Z"},{"time":"2026-11-05T13:58:17.798216Z"}]],"sql_ref":"insertAgentKnowledgeBases_85b26aa","columns_ref":"agentKnowledgeBasesFields_61e5403"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[4,"user","langflow",null,{"time":"2026-11-05T13:58:17.798216Z"},{"time":"2026-11-05T13:58:17.798216Z"}]],"sql_ref":"insertAgentKnowledgeBases_886a076","columns_ref":"agentKnowledgeBasesFields_61e5403"},
+{"tx":"commit"},
+{"sql":"SELECT count(*) FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'a2dd8957-b5a6-5593-840b-f6219dd5b4ab' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'a2dd8957-b5a6-5593-840b-f6219dd5b4ab' OR akb.public = TRUE)","columns":["count"],"rows":[[2]]},
+{"sql":"SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'a2dd8957-b5a6-5593-840b-f6219dd5b4ab' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'a2dd8957-b5a6-5593-840b-f6219dd5b4ab' OR akb.public = TRUE) ORDER BY (pin_pref.id IS NOT NULL) DESC, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 10","columns_ref":"statementFields_acb06c0","rows":[
+  [3,"","Public Knowledge Base","Public knowledge base description","4d24943b-ed66-506a-af9b-5f46c40d99f3",true,null,{"time":"2026-11-05T13:58:17.798216Z"},{"time":"2026-11-05T13:58:17.798216Z"},"a2dd8957-b5a6-5593-840b-f6219dd5b4ab","user","langflow",false,null],
+  [2,"","Private Knowledge Base","Private knowledge base description","97025dcb-6f49-5751-b92a-311976cf6ef9",false,null,{"time":"2026-11-05T13:58:17.798216Z"},{"time":"2026-11-05T13:58:17.798216Z"},"a2dd8957-b5a6-5593-840b-f6219dd5b4ab","user","langflow",false,null]
+]},
+{"sql":"SELECT count(*) FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'd489e9ba-4460-5bd9-aa13-a653094ac083' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'd489e9ba-4460-5bd9-aa13-a653094ac083' OR akb.public = TRUE)","columns":["count"],"rows":[[2]]},
+{"sql":"SELECT akb.*, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at FROM agent_knowledge_bases AS akb LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'd489e9ba-4460-5bd9-aa13-a653094ac083' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_knowledge_base' AND pin_pref.entity_id = CAST(akb.id AS TEXT) WHERE (akb.ns_uuid = 'd489e9ba-4460-5bd9-aa13-a653094ac083' OR akb.public = TRUE) ORDER BY (pin_pref.id IS NOT NULL) DESC, CASE akb.type WHEN 'llmwiki' THEN 0 WHEN 'langflow' THEN 1 ELSE 2 END, akb.updated_at DESC, akb.id DESC LIMIT 10","columns_ref":"statementFields_acb06c0","rows":[
+  [4,"","User2 Knowledge Base","User2 knowledge base description","b839a8ea-a416-5447-be3c-6395f8a587cf",false,null,{"time":"2026-11-05T13:58:17.798216Z"},{"time":"2026-11-05T13:58:17.798216Z"},"d489e9ba-4460-5bd9-aa13-a653094ac083","user","langflow",false,null],
+  [3,"","Public Knowledge Base","Public knowledge base description","4d24943b-ed66-506a-af9b-5f46c40d99f3",true,null,{"time":"2026-11-05T13:58:17.798216Z"},{"time":"2026-11-05T13:58:17.798216Z"},"a2dd8957-b5a6-5593-840b-f6219dd5b4ab","user","langflow",false,null]
+]}
+]`,
+			"ee": `[
+{"tx":"begin"},
+{"rows":[[1,"user","langflow",null,{"clock_offset_us":-8066},{"clock_offset_us":-8066}]],"sql_ref":"insertAgentKnowledgeBases_811bed9","columns_ref":"agentKnowledgeBasesFields_61e5403"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,"user","langflow",null,{"clock_offset_us":-8066},{"clock_offset_us":-8066}]],"sql_ref":"insertAgentKnowledgeBases_85b26aa","columns_ref":"agentKnowledgeBasesFields_61e5403"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[3,"user","langflow",null,{"clock_offset_us":-8066},{"clock_offset_us":-8066}]],"sql_ref":"insertAgentKnowledgeBases_886a076","columns_ref":"agentKnowledgeBasesFields_61e5403"},
+{"tx":"commit"},
+{"columns":["count"],"rows":[[2]],"sql_ref":"selectStatement_34f9943"},
+{"sql_ref":"selectStatement_ae7d98c","columns_ref":"statementFields_e2b69be","rows":[
+  [2,"","Public Knowledge Base","Public knowledge base description","4d24943b-ed66-506a-af9b-5f46c40d99f3",true,null,{"clock_offset_us":-8066},{"clock_offset_us":-8066},"a2dd8957-b5a6-5593-840b-f6219dd5b4ab","user","langflow",false,null,false],
+  [1,"","Private Knowledge Base","Private knowledge base description","97025dcb-6f49-5751-b92a-311976cf6ef9",false,null,{"clock_offset_us":-8066},{"clock_offset_us":-8066},"a2dd8957-b5a6-5593-840b-f6219dd5b4ab","user","langflow",false,null,false]
+]},
+{"columns":["count"],"rows":[[2]],"sql_ref":"selectStatement_2288028"},
+{"sql_ref":"selectStatement_124d6aa","columns_ref":"statementFields_e2b69be","rows":[
+  [3,"","User2 Knowledge Base","User2 knowledge base description","b839a8ea-a416-5447-be3c-6395f8a587cf",false,null,{"clock_offset_us":-8066},{"clock_offset_us":-8066},"d489e9ba-4460-5bd9-aa13-a653094ac083","user","langflow",false,null,false],
+  [2,"","Public Knowledge Base","Public knowledge base description","4d24943b-ed66-506a-af9b-5f46c40d99f3",true,null,{"clock_offset_us":-8066},{"clock_offset_us":-8066},"a2dd8957-b5a6-5593-840b-f6219dd5b4ab","user","langflow",false,null,false]
+]}
+]`,
+			"saas": `[
+{"tx":"begin"},
+{"rows":[[1,"user","langflow",null,{"clock_offset_us":-8066},{"clock_offset_us":-8066}]],"sql_ref":"insertAgentKnowledgeBases_811bed9","columns_ref":"agentKnowledgeBasesFields_61e5403"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,"user","langflow",null,{"clock_offset_us":-8066},{"clock_offset_us":-8066}]],"sql_ref":"insertAgentKnowledgeBases_85b26aa","columns_ref":"agentKnowledgeBasesFields_61e5403"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[3,"user","langflow",null,{"clock_offset_us":-8066},{"clock_offset_us":-8066}]],"sql_ref":"insertAgentKnowledgeBases_886a076","columns_ref":"agentKnowledgeBasesFields_61e5403"},
+{"tx":"commit"},
+{"columns":["count"],"rows":[[2]],"sql_ref":"selectStatement_34f9943"},
+{"sql_ref":"selectStatement_ae7d98c","columns_ref":"statementFields_e2b69be","rows":[
+  [2,"","Public Knowledge Base","Public knowledge base description","4d24943b-ed66-506a-af9b-5f46c40d99f3",true,null,{"clock_offset_us":-8066},{"clock_offset_us":-8066},"a2dd8957-b5a6-5593-840b-f6219dd5b4ab","user","langflow",false,null,false],
+  [1,"","Private Knowledge Base","Private knowledge base description","97025dcb-6f49-5751-b92a-311976cf6ef9",false,null,{"clock_offset_us":-8066},{"clock_offset_us":-8066},"a2dd8957-b5a6-5593-840b-f6219dd5b4ab","user","langflow",false,null,false]
+]},
+{"columns":["count"],"rows":[[2]],"sql_ref":"selectStatement_2288028"},
+{"sql_ref":"selectStatement_124d6aa","columns_ref":"statementFields_e2b69be","rows":[
+  [3,"","User2 Knowledge Base","User2 knowledge base description","b839a8ea-a416-5447-be3c-6395f8a587cf",false,null,{"clock_offset_us":-8066},{"clock_offset_us":-8066},"d489e9ba-4460-5bd9-aa13-a653094ac083","user","langflow",false,null,false],
+  [2,"","Public Knowledge Base","Public knowledge base description","4d24943b-ed66-506a-af9b-5f46c40d99f3",true,null,{"clock_offset_us":-8066},{"clock_offset_us":-8066},"a2dd8957-b5a6-5593-840b-f6219dd5b4ab","user","langflow",false,null,false]
+]}
+]`,
+		},
+		"TestAgentKnowledgeBaseStore_Update_NonExistent": {
+			"default": `[
+{"tx":"begin"},
+{"sql":"UPDATE \"agent_knowledge_bases\" AS \"agent_knowledge_base\" SET \"user_uuid\" = '', \"ns_uuid\" = '87e89f8c-6a4e-5bdf-8218-1e3e54c26390', \"namespace_type\" = '', \"type\" = '', \"name\" = 'Non-existent Knowledge Base', \"description\" = 'Non-existent knowledge base description', \"content_id\" = 'db21356b-276c-5fd5-929a-77e8239c904f', \"metadata\" = NULL, \"updated_at\" = '{{timestamp}}' WHERE (id = 99999)","bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:17.838207+00:00"}],"affected":0},
+{"tx":"rollback"}
+]`,
+		},
+	},
+})

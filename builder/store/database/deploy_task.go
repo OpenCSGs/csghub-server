@@ -104,6 +104,11 @@ type DeployTaskStore interface {
 	// caller's update is stale and must be dropped instead of clobbering the
 	// newer state. This keeps terminal states (e.g. Deleted) absorb-only.
 	UpdateDeployStatusCAS(ctx context.Context, deploy *Deploy, expectedStatus int) (bool, error)
+	// UpdateDeployStatusIf writes only status, status_update_at and updated_at,
+	// and only when the row still carries expectedStatus. It returns false when
+	// another writer changed the status first, so a stale caller cannot revive
+	// a Deleted deploy or overwrite webhook-managed columns.
+	UpdateDeployStatusIf(ctx context.Context, deployID int64, expectedStatus, status int) (bool, error)
 	// UpdateDeployStatus writes only the status and status_update_at columns,
 	// unconditionally by primary key. Use it for authoritative terminal
 	// transitions (e.g. marking a deploy Deleted after its workload is
@@ -160,10 +165,10 @@ type DeployTaskStore interface {
 	GetDeployByIDWithRelations(ctx context.Context, deployID int64) (*Deploy, error)
 	GetDeployBySvcName(ctx context.Context, svcName string) (*Deploy, error)
 	FindActiveDeployByName(ctx context.Context, name string) (*Deploy, error)
-	// StopDeploy marks one deploy of a repo as stopped. Permission checks
-	// happen in the component layer, so it matches by deploy id and repo only.
+	// StopDeploy marks one deploy as stopped by ID, even if its repository was unlinked.
+	// Repository arguments are retained for caller compatibility; callers must authorize access.
 	StopDeploy(ctx context.Context, repoType types.RepositoryType, repoID, deployID int64) error
-	// StopDeploy marks one deploy as stopped by ID. Permission checks happen
+	// StopDeployByID marks one deploy as stopped by ID. Permission checks happen
 	// in the component layer, so it matches by deploy id only.
 	StopDeployByID(ctx context.Context, deployID int64) error
 	GetServerlessDeployByRepID(ctx context.Context, repoID int64) (*Deploy, error)
@@ -238,6 +243,25 @@ func (s *deployTaskStoreImpl) UpdateDeployStatusCAS(ctx context.Context, deploy 
 		Column("status", "status_update_at", "message", "reason",
 			"endpoint", "cluster_node", "queue_name", "instances", "updated_at").
 		WherePK().
+		Where("status = ?", expectedStatus).
+		Exec(ctx)
+	if err != nil {
+		return false, errorx.HandleDBError(err, nil)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, errorx.HandleDBError(err, nil)
+	}
+	return affected == 1, nil
+}
+
+func (s *deployTaskStoreImpl) UpdateDeployStatusIf(ctx context.Context, deployID int64, expectedStatus, status int) (bool, error) {
+	now := time.Now()
+	res, err := s.db.Core.NewUpdate().Model((*Deploy)(nil)).
+		Set("status = ?", status).
+		Set("status_update_at = ?", now).
+		Set("updated_at = ?", now).
+		Where("id = ?", deployID).
 		Where("status = ?", expectedStatus).
 		Exec(ctx)
 	if err != nil {
@@ -638,11 +662,10 @@ func (s *deployTaskStoreImpl) FindActiveDeployByName(ctx context.Context, name s
 	return &deploy, nil
 }
 
+// StopDeploy uses the deployment ID because repository deletion can clear repo_id.
+// Repository arguments are retained for caller compatibility; callers must authorize access.
 func (s *deployTaskStoreImpl) StopDeploy(ctx context.Context, repoType types.RepositoryType, repoID, deployID int64) error {
-	res, err := s.db.BunDB.Exec("Update deploys set status=?,status_update_at=current_timestamp,updated_at=current_timestamp,instances='[]'::jsonb where id = ? and repo_id = ?", common.Stopped, deployID, repoID)
-	err = assertAffectedOneRow(res, err)
-	err = errorx.HandleDBError(err, nil)
-	return err
+	return s.StopDeployByID(ctx, deployID)
 }
 
 // StopDeployByID marks one deploy as stopped by ID. Permission checks happen

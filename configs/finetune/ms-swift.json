@@ -6,9 +6,9 @@
   "engine_images": [
     {
       "compute_type": "gpu",
-      "image": "opencsghq/ms-swift:v4.4.2-cu129",
+      "image": "opencsghq/ms-swift:v4.6.0-cu129",
       "driver_version": "12.9",
-      "engine_version": "v4.4.2"
+      "engine_version": "v4.6.0"
     }
   ],
   "supported_models": [
@@ -820,6 +820,10 @@
     "Qwen3.5-397B-A17B-FP8",
     "Qwen3.6-35B-A3B",
     "Qwen3.6-35B-A3B-FP8",
+    "Qwen3.8-27B",
+    "Qwen3.8-27B-FP8",
+    "Qwen3.8-2.4T-A95B",
+    "Qwen3.8-2.4T-A95B-FP8",
     "gme-Qwen2-VL-2B-Instruct",
     "gme-Qwen2-VL-7B-Instruct",
     "Ovis1.6-Gemma2-9B",

@@ -2,8 +2,12 @@ package activity
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -588,7 +592,8 @@ func TestDeploy(t *testing.T) {
 
 	tester.mockClusterStore.EXPECT().FindNodeByClusterID(mock.Anything, runTask.Deploy.ClusterID).Return([]database.ClusterNode{
 		{
-			Name: "node1",
+			Name:        "node1",
+			Schedulable: true,
 		},
 	}, nil)
 	tester.mockClusterStore.EXPECT().ByClusterID(mock.Anything, mock.Anything).Return(database.ClusterInfo{}, nil)
@@ -1274,6 +1279,352 @@ func TestSetEngineArgs(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestSetEngineArgsOmniArgs covers the render-layer scoping that keeps global
+// vLLM arguments away from multi-stage vLLM-Omni pipelines (text-to-speech) and
+// raises their stage and orchestrator startup budgets.
+func TestSetEngineArgsOmniArgs(t *testing.T) {
+	ctx := context.Background()
+	logger := slog.Default()
+
+	// templates is a synthetic vLLM-style template used to exercise the render
+	// mechanism; the shipped vLLM template is covered by
+	// TestVLLMTemplateOmniArgs and the shipped sglang template by
+	// TestSglangTemplateOmitsDefaultCPUOffloadGB.
+	templates := []types.EngineArg{
+		{Name: "cpu-offload-gb", Value: "0", Format: "--cpu-offload-gb %s", OmitWhenDefault: true, OmitForTasks: []string{"text-to-speech"}},
+		{Name: "gpu-memory-utilization", Value: "0.9", Format: "--gpu-memory-utilization %s", OmitForTasks: []string{"text-to-speech"}},
+		{Name: "enable-prefix-caching", Value: "enable", Format: "--enable-prefix-caching", OmitForTasks: []string{"text-to-speech"}},
+		{Name: "max-model-len", Value: "8192", Format: "--max-model-len %s", OmitForTasks: []string{"text-to-speech"}},
+		{Name: "max-num-seqs", Value: "256", Format: "--max-num-seqs %s", OmitForTasks: []string{"text-to-speech"}},
+		{Name: "max-num-batched-tokens", Value: "4096", Format: "--max-num-batched-tokens %s", OmitForTasks: []string{"text-to-speech"}},
+		{Name: "enable-chunked-prefill", Value: "enable", Format: "--enable-chunked-prefill", OmitForTasks: []string{"text-to-speech"}},
+		{Name: "custom-options", Value: "", Format: "%s"},
+	}
+	const omniStartupBudgets = " --stage-init-timeout 1800 --init-timeout 1800"
+
+	tests := []struct {
+		name             string
+		task             types.PipelineTask
+		engineName       string
+		computeType      string
+		hardware         string
+		deployEngineArgs string
+		pd               *types.PDConfig
+		wantEngineArgs   string
+	}{
+		{
+			name:             "text-to-speech omits omni-owned globals and appends startup budgets",
+			task:             types.TextToSpeech,
+			engineName:       "vllm",
+			deployEngineArgs: `{}`,
+			wantEngineArgs:   omniStartupBudgets,
+		},
+		{
+			name:             "text-to-speech omits omni-owned globals even when user set them",
+			task:             types.TextToSpeech,
+			engineName:       "nvidia-vllm",
+			deployEngineArgs: `{"gpu-memory-utilization":"0.8","enable-prefix-caching":"enable","cpu-offload-gb":"0","max-model-len":"32768","max-num-seqs":"8","max-num-batched-tokens":"16384","enable-chunked-prefill":"enable"}`,
+			wantEngineArgs:   omniStartupBudgets,
+		},
+		{
+			name:             "text-to-speech drops a non-default cpu offload",
+			task:             types.TextToSpeech,
+			engineName:       "vllm",
+			deployEngineArgs: `{"cpu-offload-gb":"2"}`,
+			wantEngineArgs:   omniStartupBudgets,
+		},
+		{
+			name:             "text-to-speech keeps an explicit stage timeout",
+			task:             types.TextToSpeech,
+			engineName:       "vllm",
+			deployEngineArgs: `{"custom-options":"--stage-init-timeout 900"}`,
+			wantEngineArgs:   " --stage-init-timeout 900 --init-timeout 1800",
+		},
+		{
+			name:             "text-to-speech keeps an explicit init timeout",
+			task:             types.TextToSpeech,
+			engineName:       "vllm",
+			deployEngineArgs: `{"custom-options":"--init-timeout 900"}`,
+			wantEngineArgs:   " --init-timeout 900 --stage-init-timeout 1800",
+		},
+		{
+			name:             "text-to-speech accepts the underscore spellings",
+			task:             types.TextToSpeech,
+			engineName:       "vllm",
+			deployEngineArgs: `{"custom-options":"--stage_init_timeout 900 --init_timeout 900"}`,
+			wantEngineArgs:   " --stage_init_timeout 900 --init_timeout 900",
+		},
+		{
+			name:             "text-to-speech on sglang gets no startup budgets",
+			task:             types.TextToSpeech,
+			engineName:       "nvidia-sglang",
+			deployEngineArgs: `{}`,
+			wantEngineArgs:   "",
+		},
+		// Only the NVIDIA and ROCm vLLM images ship vllm-omni; the same
+		// framework name also covers cpu and dcu images that run a plain vLLM
+		// server and would reject the flags.
+		{
+			name:             "text-to-speech on a cpu vllm image gets no startup budgets",
+			task:             types.TextToSpeech,
+			engineName:       "vllm",
+			computeType:      "cpu",
+			deployEngineArgs: `{}`,
+			wantEngineArgs:   "",
+		},
+		{
+			name:             "text-to-speech on a dcu vllm image gets no startup budgets",
+			task:             types.TextToSpeech,
+			engineName:       "vllm",
+			computeType:      "dcu",
+			deployEngineArgs: `{}`,
+			wantEngineArgs:   "",
+		},
+		{
+			name:             "text-to-speech multi-node gets no startup budgets",
+			task:             types.TextToSpeech,
+			engineName:       "vllm",
+			hardware:         `{"replicas":2}`,
+			deployEngineArgs: `{}`,
+			wantEngineArgs:   "",
+		},
+		{
+			name:             "text-to-speech PD deploy gets no startup budgets",
+			task:             types.TextToSpeech,
+			engineName:       "vllm",
+			deployEngineArgs: `{}`,
+			pd:               &types.PDConfig{Enabled: true},
+			wantEngineArgs:   "",
+		},
+		{
+			name:             "text-to-speech with a disabled PD config still gets startup budgets",
+			task:             types.TextToSpeech,
+			engineName:       "vllm",
+			deployEngineArgs: `{}`,
+			pd:               &types.PDConfig{Enabled: false},
+			wantEngineArgs:   omniStartupBudgets,
+		},
+		{
+			name:             "other tasks keep the global args and get no startup budgets",
+			task:             types.TextGeneration,
+			engineName:       "vllm",
+			deployEngineArgs: `{}`,
+			wantEngineArgs:   " --gpu-memory-utilization 0.9 --enable-prefix-caching --max-model-len 8192 --max-num-seqs 256 --max-num-batched-tokens 4096 --enable-chunked-prefill",
+		},
+		{
+			name:             "other tasks render a non-default cpu offload",
+			task:             types.TextGeneration,
+			engineName:       "vllm",
+			deployEngineArgs: `{"cpu-offload-gb":"2"}`,
+			wantEngineArgs:   " --cpu-offload-gb 2 --gpu-memory-utilization 0.9 --enable-prefix-caching --max-model-len 8192 --max-num-seqs 256 --max-num-batched-tokens 4096 --enable-chunked-prefill",
+		},
+		// omit_when_default is a literal comparison on the trimmed value, so
+		// surrounding whitespace still counts as the default while "0.0" does
+		// not. Both spellings are reachable from the deploy form.
+		{
+			name:             "other tasks treat a padded default cpu offload as the default",
+			task:             types.TextGeneration,
+			engineName:       "vllm",
+			deployEngineArgs: `{"cpu-offload-gb":" 0 "}`,
+			wantEngineArgs:   " --gpu-memory-utilization 0.9 --enable-prefix-caching --max-model-len 8192 --max-num-seqs 256 --max-num-batched-tokens 4096 --enable-chunked-prefill",
+		},
+		{
+			name:             "other tasks render 0.0 because the comparison is literal",
+			task:             types.TextGeneration,
+			engineName:       "vllm",
+			deployEngineArgs: `{"cpu-offload-gb":"0.0"}`,
+			wantEngineArgs:   " --cpu-offload-gb 0.0 --gpu-memory-utilization 0.9 --enable-prefix-caching --max-model-len 8192 --max-num-seqs 256 --max-num-batched-tokens 4096 --enable-chunked-prefill",
+		},
+		{
+			name:             "other tasks skip an emptied cpu offload",
+			task:             types.TextGeneration,
+			engineName:       "vllm",
+			deployEngineArgs: `{"cpu-offload-gb":""}`,
+			wantEngineArgs:   " --gpu-memory-utilization 0.9 --enable-prefix-caching --max-model-len 8192 --max-num-seqs 256 --max-num-batched-tokens 4096 --enable-chunked-prefill",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			activity := &DeployActivity{}
+			envMap := make(map[string]string)
+			deployInfo := &database.Deploy{EngineArgs: tt.deployEngineArgs, Task: tt.task, Hardware: tt.hardware, PD: tt.pd}
+			computeType := tt.computeType
+			if computeType == "" {
+				computeType = string(types.GPU_TYPE)
+			}
+			rc := runtimeConfig{EngineArgsTemplates: templates, EngineName: tt.engineName, ComputeType: computeType}
+
+			activity.setEngineArgs(ctx, logger, envMap, deployInfo, rc, "")
+
+			require.Equal(t, tt.wantEngineArgs, envMap["ENGINE_ARGS"])
+		})
+	}
+
+	t.Run("text-to-speech without templates still gets the startup budgets", func(t *testing.T) {
+		activity := &DeployActivity{}
+		envMap := make(map[string]string)
+		deployInfo := &database.Deploy{Task: types.TextToSpeech, EngineArgs: `{}`, Hardware: `{"replicas":1}`}
+
+		activity.setEngineArgs(ctx, logger, envMap, deployInfo, runtimeConfig{EngineName: "vllm", ComputeType: string(types.GPU_TYPE)}, "")
+
+		require.Equal(t, omniStartupBudgets, envMap["ENGINE_ARGS"])
+	})
+
+	t.Run("other tasks without templates leave ENGINE_ARGS unset", func(t *testing.T) {
+		activity := &DeployActivity{}
+		envMap := make(map[string]string)
+		deployInfo := &database.Deploy{Task: types.TextGeneration, EngineArgs: `{}`}
+
+		activity.setEngineArgs(ctx, logger, envMap, deployInfo, runtimeConfig{EngineName: "vllm"}, "")
+
+		_, ok := envMap["ENGINE_ARGS"]
+		require.False(t, ok)
+	})
+}
+
+// TestVLLMTemplateOmniArgs renders the shipped vLLM template for a
+// text-to-speech deploy and checks the arguments vLLM-Omni cannot take.
+func TestVLLMTemplateOmniArgs(t *testing.T) {
+	_, testFile, _, ok := runtime.Caller(0)
+	require.True(t, ok)
+	configPath := filepath.Join(filepath.Dir(testFile), "..", "..", "..", "configs", "inference", "vllm.json")
+
+	content, err := os.ReadFile(configPath)
+	require.NoError(t, err)
+	var engineConfig types.EngineConfig
+	require.NoError(t, json.Unmarshal(content, &engineConfig))
+
+	activity := &DeployActivity{}
+	render := func(t *testing.T, task types.PipelineTask, userArgs string) string {
+		t.Helper()
+		envMap := make(map[string]string)
+		deployInfo := &database.Deploy{
+			Task:       task,
+			EngineArgs: userArgs,
+			Hardware:   `{"replicas":1}`,
+		}
+		activity.setEngineArgs(context.Background(), slog.Default(), envMap, deployInfo, runtimeConfig{
+			EngineArgsTemplates: engineConfig.EngineArgs,
+			EngineName:          engineConfig.EngineName,
+			// The text-to-speech architectures are registered on the gpu images
+			// of this framework.
+			ComputeType: string(types.GPU_TYPE),
+		}, "")
+		return envMap["ENGINE_ARGS"]
+	}
+
+	for _, userArgs := range []string{`{}`, `{"cpu-offload-gb":"2","gpu-memory-utilization":"0.8","enable-prefix-caching":"enable","max-model-len":"32768","max-num-seqs":"8","max-num-batched-tokens":"16384","enable-chunked-prefill":"enable"}`} {
+		engineArgs := render(t, types.TextToSpeech, userArgs)
+		require.Contains(t, engineArgs, "--stage-init-timeout 1800")
+		require.Contains(t, engineArgs, "--init-timeout 1800")
+		for _, rejected := range []string{
+			"--cpu-offload-gb",
+			"--gpu-memory-utilization",
+			"--enable-prefix-caching",
+			"--max-model-len",
+			"--max-num-seqs",
+			"--max-num-batched-tokens",
+			"--enable-chunked-prefill",
+			"--dtype",
+			"--load-format",
+		} {
+			require.NotContains(t, engineArgs, rejected)
+		}
+	}
+
+	// The same template must keep rendering these arguments for every other
+	// task, so the omni scoping stays task-local.
+	engineArgs := render(t, types.TextGeneration, `{}`)
+	for _, kept := range []string{
+		"--dtype auto",
+		"--load-format auto",
+		"--gpu-memory-utilization 0.9",
+		"--max-model-len 8192",
+		"--max-num-seqs 256",
+		"--max-num-batched-tokens 4096",
+		"--enable-chunked-prefill",
+		"--enable-prefix-caching",
+	} {
+		require.Contains(t, engineArgs, kept)
+	}
+}
+
+// TestSglangTemplateOmitsDefaultCPUOffloadGB renders every shipped sglang
+// template: cpu-offload-gb defaults to 0 (the upstream default) and is
+// therefore omitted, while an explicit non-zero value still reaches the engine.
+func TestSglangTemplateOmitsDefaultCPUOffloadGB(t *testing.T) {
+	_, testFile, _, ok := runtime.Caller(0)
+	require.True(t, ok)
+	configDir := filepath.Join(filepath.Dir(testFile), "..", "..", "..", "configs", "inference")
+
+	for _, name := range []string{"sglang.json", "nvidia-sglang.json", "metax-sglang.json"} {
+		t.Run(name, func(t *testing.T) {
+			content, err := os.ReadFile(filepath.Join(configDir, name))
+			require.NoError(t, err)
+			var engineConfig types.EngineConfig
+			require.NoError(t, json.Unmarshal(content, &engineConfig))
+
+			activity := &DeployActivity{}
+			render := func(userArgs string) string {
+				envMap := make(map[string]string)
+				deployInfo := &database.Deploy{
+					Task:       types.TextGeneration,
+					EngineArgs: userArgs,
+					Hardware:   `{"replicas":1}`,
+				}
+				activity.setEngineArgs(context.Background(), slog.Default(), envMap, deployInfo, runtimeConfig{
+					EngineArgsTemplates: engineConfig.EngineArgs,
+					EngineName:          engineConfig.EngineName,
+				}, "")
+				return envMap["ENGINE_ARGS"]
+			}
+
+			require.NotContains(t, render(`{}`), "--cpu-offload-gb")
+			require.Contains(t, render(`{"cpu-offload-gb":"1"}`), "--cpu-offload-gb 1")
+		})
+	}
+}
+
+// TestSglangTemplateSpecDecodeRender renders ENGINE_ARGS from the shipped
+// sglang template: the spec-decode virtual args declared there (guarded by
+// TestInferenceTemplatesSpecDecodeContract) compose into the SGLang
+// speculative flags instead of being rendered as standalone arguments.
+func TestSglangTemplateSpecDecodeRender(t *testing.T) {
+	_, testFile, _, ok := runtime.Caller(0)
+	require.True(t, ok)
+	configPath := filepath.Join(filepath.Dir(testFile), "..", "..", "..", "configs", "inference", "sglang.json")
+
+	content, err := os.ReadFile(configPath)
+	require.NoError(t, err)
+	var engineConfig types.EngineConfig
+	require.NoError(t, json.Unmarshal(content, &engineConfig))
+	require.NotEmpty(t, engineConfig.EngineImages)
+
+	activity := &DeployActivity{}
+	render := func(userArgs string) string {
+		envMap := make(map[string]string)
+		deployInfo := &database.Deploy{
+			Task:       types.TextGeneration,
+			EngineArgs: userArgs,
+			Hardware:   `{"replicas":1}`,
+		}
+		activity.setEngineArgs(context.Background(), slog.Default(), envMap, deployInfo, runtimeConfig{
+			EngineArgsTemplates: engineConfig.EngineArgs,
+			EngineName:          engineConfig.EngineName,
+			EngineVersion:       engineConfig.EngineImages[0].EngineVersion,
+		}, "")
+		return envMap["ENGINE_ARGS"]
+	}
+
+	// Defaults stay untouched: the switch is off, so no speculative flags.
+	require.NotContains(t, render(`{}`), "--speculative-")
+	require.Contains(t, render(`{"spec-decode-method":"ngram"}`),
+		"--speculative-algorithm NGRAM --speculative-num-draft-tokens 4")
+	require.Contains(t, render(`{"spec-decode-method":"mtp","spec-num-tokens":"3"}`),
+		"--speculative-algorithm NEXTN --speculative-num-steps 2 --speculative-eagle-topk 1 --speculative-num-draft-tokens 3")
 }
 
 func TestSetEngineArgs_MultiNodeParallelism(t *testing.T) {

@@ -57,10 +57,17 @@ func (c sqliteLockConn) ExecContext(ctx context.Context, query string, args []dr
 	return nil, driver.ErrSkip
 }
 
-// Prepare applies the same lock translation when a driver uses database/sql's prepared-statement fallback.
+// Prepare also emulates SELECT FOR UPDATE with a SQLite write lock before reading the row.
 func (c sqliteLockConn) Prepare(query string) (driver.Stmt, error) {
 	if strings.HasPrefix(query, "SELECT pg_advisory_xact_lock(") {
 		query = "UPDATE roles SET role_code = role_code WHERE is_admin = TRUE"
+	}
+	if selectSQL, locked := strings.CutSuffix(query, " FOR UPDATE"); locked {
+		// A write with no matching rows obtains the transaction's writer lock without changing fixture data.
+		if _, err := c.ExecContext(context.Background(), "UPDATE roles SET role_code = role_code WHERE 0", nil); err != nil {
+			return nil, err
+		}
+		query = selectSQL
 	}
 	return c.Conn.Prepare(query)
 }

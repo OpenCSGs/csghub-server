@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 
+	"opencsg.com/csghub-server/aigateway/component/router"
 	aigatewaytypes "opencsg.com/csghub-server/aigateway/types"
 	deploybuilder "opencsg.com/csghub-server/builder/deploy"
 	"opencsg.com/csghub-server/builder/store/database"
@@ -153,6 +154,7 @@ func (c *aiGatewayUpstreamSyncComponentImpl) SyncRunningDeploy(ctx context.Conte
 			Type:               database.LLMTypeAigatewayExternal,
 			Enabled:            true,
 			NeedSensitiveCheck: false,
+			RoutingPolicy:      router.DefaultRoutingPolicy(commontypes.RoutingPolicy{}),
 		})
 		if err != nil {
 			return fmt.Errorf("create llm_config for deploy %d: %w", info.DeployID, err)
@@ -246,6 +248,20 @@ func (c *aiGatewayUpstreamSyncComponentImpl) mergeSyncOwnedMetadata(existing *co
 	// other protocol, so any admin override is reverted on every re-sync.
 	if p := engineForcedProtocol(info); p != "" {
 		protocol = p
+	} else if existing != nil && existing.InternalModelInfo != nil &&
+		existing.Protocol == string(aigatewaytypes.ProtocolSystemOne) &&
+		(engineLacksSystemOne(info) ||
+			existing.InternalModelInfo.Task == string(commontypes.TypedDecisions) &&
+				info.Task != string(commontypes.TypedDecisions)) {
+		// The systemone lock the previous sync wrote no longer describes the pod:
+		// the deploy is no longer a typed-decisions model, or its image is a
+		// known SystemOne engine release that predates the endpoint. It must go:
+		// the adapter matrix has no systemone<->chat adapter, so a stale lock
+		// rejects every chat request until someone edits the upstream by hand.
+		// Checking the current value keeps an admin override that was set after
+		// the last sync. Rows synced before InternalModelInfo existed keep the
+		// preserved value.
+		protocol = ""
 	}
 	return &commontypes.UpstreamMetadata{
 		InternalModelInfo:    c.buildInternalModelInfo(info, hostOverride),
@@ -402,8 +418,48 @@ func engineForcedProtocol(info *commontypes.DeployUpstreamInfo) string {
 	}
 	// llama.cpp builds serve /v1/systemone only for decision models; chat GGUF
 	// models on the same engine must stay on the default protocol.
-	if info.Task == string(commontypes.TypedDecisions) {
-		return string(aigatewaytypes.ProtocolSystemOne)
+	if info.Task != string(commontypes.TypedDecisions) {
+		return ""
 	}
-	return ""
+	if engineLacksSystemOne(info) {
+		return ""
+	}
+	return string(aigatewaytypes.ProtocolSystemOne)
+}
+
+// engineLacksSystemOne reports whether the deploy's image is a SystemOne engine
+// release that predates the endpoint. An image whose version cannot be read — no
+// tag at all, or a moving tag such as "latest" — cannot be proven old, so it is
+// not reported here and the caller keeps its lock. The deploy path rejects such
+// an image for decision models, but a deploy that predates that check still
+// carries the label, and the sync must not pin it to a protocol it cannot serve.
+func engineLacksSystemOne(info *commontypes.DeployUpstreamInfo) bool {
+	if !commontypes.EngineServesSystemOne(info.RuntimeFramework) ||
+		info.Task != string(commontypes.TypedDecisions) {
+		return false
+	}
+	tag := imageTag(info.ImageID)
+	return tag != "" &&
+		commontypes.EngineVersionComparable(info.RuntimeFramework, tag) &&
+		!commontypes.EngineVersionServesSystemOne(info.RuntimeFramework, tag)
+}
+
+// imageTag returns the tag of an image reference, or an empty string when the
+// reference carries no tag. A digest suffix is ignored.
+func imageTag(imageID string) string {
+	if imageID == "" {
+		return ""
+	}
+	if i := strings.Index(imageID, "@"); i >= 0 {
+		imageID = imageID[:i]
+	}
+	i := strings.LastIndex(imageID, ":")
+	if i < 0 || i == len(imageID)-1 {
+		return ""
+	}
+	tag := imageID[i+1:]
+	if strings.Contains(tag, "/") {
+		return ""
+	}
+	return tag
 }

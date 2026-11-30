@@ -7,8 +7,8 @@ import (
 	"strings"
 
 	"opencsg.com/csghub-server/aigateway/types"
-	commonTypes "opencsg.com/csghub-server/common/types"
 	"opencsg.com/csghub-server/builder/compress"
+	commonTypes "opencsg.com/csghub-server/common/types"
 )
 
 var openAIProviders = []string{"openai", "azure", "infini-ai"}

@@ -143,11 +143,7 @@ func (c *platformDataflowComponentImpl) CreateJob(ctx context.Context, req *type
 	}
 
 	for _, node := range clusterNodes {
-		req.Nodes = append(req.Nodes, types.Node{
-			Name:       node.Name,
-			EnableVXPU: node.EnableVXPU,
-			HasXPU:     node.Hardware.HasXPU() || node.EnableVXPU,
-		})
+		req.Nodes = append(req.Nodes, node.ToSchedulingNode())
 	}
 
 	createdWorkflow, err := c.workflowStore.CreateWorkFlow(ctx, workflow)

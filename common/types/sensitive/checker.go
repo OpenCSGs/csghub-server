@@ -30,6 +30,7 @@ type ImageCheckReq struct {
 }
 
 type CheckResult struct {
-	IsSensitive bool   `json:"is_sensitive"`
-	Reason      string `json:"reason"`
+	PolicyRevision *int64 `json:"policy_revision,omitempty"`
+	IsSensitive    bool   `json:"is_sensitive"`
+	Reason         string `json:"reason"`
 }

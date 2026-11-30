@@ -101,6 +101,12 @@
   "Tag.I18nKey.optical-character-recognition": {
     "other": "光学字符识别"
   },
+  "Tag.I18nKey.zero-shot-object-detection": {
+    "other": "零样本目标检测"
+  },
+  "Tag.I18nKey.mask-generation": {
+    "other": "通用掩码生成"
+  },
   "Tag.I18nKey.text-to-speech": {
     "other": "文本转语音"
   },

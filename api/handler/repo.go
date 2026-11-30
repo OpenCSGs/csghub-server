@@ -654,6 +654,10 @@ func (h *RepoHandler) DownloadFile(ctx *gin.Context) {
 
 	reader, size, url, err := h.c.DownloadFile(ctx.Request.Context(), req, currentUser)
 	if err != nil {
+		if errors.Is(err, errorx.ErrNotFound) {
+			httpbase.NotFoundError(ctx, err)
+			return
+		}
 		slog.ErrorContext(ctx.Request.Context(), "Failed to download repo file", slog.String("repo_type", string(req.RepoType)), slog.Any("error", err), slog.Any("req", req))
 		httpbase.ServerError(ctx, err)
 		return
@@ -2076,23 +2080,14 @@ func (h *RepoHandler) CommitFiles(ctx *gin.Context) {
 
 	err = h.c.CommitFiles(ctx.Request.Context(), req)
 	if err != nil {
-		h.handleCommitFilesError(ctx, err)
+		slog.ErrorContext(ctx.Request.Context(), "failed to commit files", slog.Any("error", err))
+		respondCommitSessionError(ctx, err)
 		return
 	}
 	httpbase.OK(ctx, nil)
 }
 
 func (h *RepoHandler) CommitFilesHF(ctx *gin.Context) {
-	maxBodySize := h.config.Git.MaxHFCommitBodySize
-	if ctx.Request.ContentLength > maxBodySize {
-		httpbase.BadRequest(ctx, fmt.Sprintf(
-			"HF commit request body exceeds the maximum allowed size: %d > %d",
-			ctx.Request.ContentLength, maxBodySize,
-		))
-		return
-	}
-	ctx.Request.Body = http.MaxBytesReader(ctx.Writer, ctx.Request.Body, maxBodySize)
-
 	req, err := h.c.ParseNDJson(ctx)
 	if err != nil {
 		slog.ErrorContext(ctx.Request.Context(), "invalid request body", slog.Any("error", err))
@@ -2117,7 +2112,8 @@ func (h *RepoHandler) CommitFilesHF(ctx *gin.Context) {
 
 	err = h.c.CommitFiles(ctx.Request.Context(), *req)
 	if err != nil {
-		h.handleCommitFilesError(ctx, err)
+		slog.ErrorContext(ctx.Request.Context(), "failed to commit files", slog.Any("error", err))
+		respondCommitSessionError(ctx, err)
 		return
 	}
 	ctx.JSON(http.StatusOK, gin.H{
@@ -2126,13 +2122,223 @@ func (h *RepoHandler) CommitFilesHF(ctx *gin.Context) {
 	})
 }
 
-func (h *RepoHandler) handleCommitFilesError(ctx *gin.Context, err error) {
-	slog.ErrorContext(ctx.Request.Context(), "failed to commit files", slog.Any("error", err))
-	if errors.Is(err, errorx.ErrFileTooLarge) {
+// respondCommitSessionError maps commit session failures to HTTP responses.
+func respondCommitSessionError(ctx *gin.Context, err error) {
+	switch {
+	case errors.Is(err, errorx.ErrForbidden):
+		httpbase.ForbiddenError(ctx, err)
+	case errors.Is(err, component.ErrCommitSessionConflict):
+		httpbase.ConflictError(ctx, err)
+	case errors.Is(err, component.ErrCommitSessionInvalid),
+		errors.Is(err, component.ErrCommitSessionExpired),
+		errors.Is(err, component.ErrCommitSessionEmptyRepo):
+		httpbase.BadRequestWithExt(ctx, err)
+	case errors.Is(err, errorx.ErrFileTooLarge):
+		// Oversized non-LFS content stays a client error (413), matching the
+		// public commit API contract.
 		ctx.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": err.Error()})
+	case errors.Is(err, errorx.ErrLFSNotFound), errors.Is(err, types.ErrSizeMismatch):
+		httpbase.BadRequest(ctx, err.Error())
+	default:
+		httpbase.ServerError(ctx, err)
+	}
+}
+
+// CreateCommitSession godoc
+// @Security     ApiKey
+// @Summary      Start a batched commit session
+// @Tags         Repository
+// @Accept       json
+// @Produce      json
+// @Param        repo_type path string true "models,datasets,codes,spaces or skills" Enums(models,datasets,codes,spaces,skills)
+// @Param        namespace path string true "repo owner name"
+// @Param        name path string true "repo name"
+// @Param        revision path string true "Target branch as a single URL-encoded path segment (e.g. feature%2Fupload)"
+// @Success      200  {object}  types.Response{data=types.CreateCommitSessionResp} "OK"
+// @Failure      400  {object}  types.APIBadRequest "Bad request"
+// @Failure      403  {object}  types.APIForbidden "Forbidden"
+// @Failure      500  {object}  types.APIInternalServerError "Internal server error"
+// @Router       /{repo_type}/{namespace}/{name}/commit_session/{revision} [post]
+func (h *RepoHandler) CreateCommitSession(ctx *gin.Context) {
+	namespace, name, err := common.GetNamespaceAndNameFromContext(ctx)
+	if err != nil {
+		httpbase.BadRequest(ctx, err.Error())
 		return
 	}
-	ctx.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+
+	resp, err := h.c.CreateCommitSession(ctx.Request.Context(), types.CreateCommitSessionReq{
+		Namespace:   namespace,
+		Name:        name,
+		RepoType:    common.RepoTypeFromContext(ctx),
+		Revision:    ctx.Param("revision"),
+		CurrentUser: httpbase.GetCurrentUser(ctx),
+	})
+	if err != nil {
+		slog.ErrorContext(ctx.Request.Context(), "failed to create commit session", slog.Any("error", err))
+		respondCommitSessionError(ctx, err)
+		return
+	}
+	httpbase.OK(ctx, resp)
+}
+
+// CommitSessionBatch godoc
+// @Security     ApiKey
+// @Summary      Append a batch of file actions to a commit session
+// @Tags         Repository
+// @Accept       json
+// @Produce      json
+// @Param        repo_type path string true "models,datasets,codes,spaces or skills" Enums(models,datasets,codes,spaces,skills)
+// @Param        namespace path string true "repo owner name"
+// @Param        name path string true "repo name"
+// @Param        revision path string true "Target branch as a single URL-encoded path segment (e.g. feature%2Fupload)"
+// @Param        body body types.CommitSessionBatchReq true "body"
+// @Success      200  {object}  types.Response{data=types.CommitSessionBatchResp} "OK"
+// @Failure      400  {object}  types.APIBadRequest "Bad request"
+// @Failure      403  {object}  types.APIForbidden "Forbidden"
+// @Failure      409  {object}  httpbase.R "Conflict"
+// @Failure      500  {object}  types.APIInternalServerError "Internal server error"
+// @Router       /{repo_type}/{namespace}/{name}/commit_session/{revision}/batch [post]
+func (h *RepoHandler) CommitSessionBatch(ctx *gin.Context) {
+	var req types.CommitSessionBatchReq
+	if err := ctx.ShouldBindJSON(&req); err != nil {
+		slog.ErrorContext(ctx.Request.Context(), "invalid request body", slog.Any("error", err))
+		httpbase.BadRequest(ctx, err.Error())
+		return
+	}
+	if req.SessionID == "" {
+		httpbase.BadRequest(ctx, "session_id is required")
+		return
+	}
+	if req.ExpectedOldSha == "" {
+		httpbase.BadRequest(ctx, "expected_old_sha is required")
+		return
+	}
+	if len(req.Files) == 0 {
+		httpbase.BadRequest(ctx, "files is required")
+		return
+	}
+
+	namespace, name, err := common.GetNamespaceAndNameFromContext(ctx)
+	if err != nil {
+		httpbase.BadRequest(ctx, err.Error())
+		return
+	}
+	req.Namespace = namespace
+	req.Name = name
+	req.RepoType = common.RepoTypeFromContext(ctx)
+	req.Revision = ctx.Param("revision")
+	req.CurrentUser = httpbase.GetCurrentUser(ctx)
+
+	resp, err := h.c.CommitSessionBatch(ctx.Request.Context(), req)
+	if err != nil {
+		slog.ErrorContext(ctx.Request.Context(), "failed to commit session batch", slog.Any("error", err))
+		respondCommitSessionError(ctx, err)
+		return
+	}
+	httpbase.OK(ctx, resp)
+}
+
+// FinalizeCommitSession godoc
+// @Security     ApiKey
+// @Summary      Squash a commit session into a single commit on the target branch
+// @Tags         Repository
+// @Accept       json
+// @Produce      json
+// @Param        repo_type path string true "models,datasets,codes,spaces or skills" Enums(models,datasets,codes,spaces,skills)
+// @Param        namespace path string true "repo owner name"
+// @Param        name path string true "repo name"
+// @Param        revision path string true "Target branch as a single URL-encoded path segment (e.g. feature%2Fupload)"
+// @Param        body body types.FinalizeCommitSessionReq true "body"
+// @Success      200  {object}  types.Response{data=types.FinalizeCommitSessionResp} "OK"
+// @Failure      400  {object}  types.APIBadRequest "Bad request"
+// @Failure      403  {object}  types.APIForbidden "Forbidden"
+// @Failure      409  {object}  httpbase.R "Conflict"
+// @Failure      500  {object}  types.APIInternalServerError "Internal server error"
+// @Failure      503  {object}  types.Response "Commit published; retry finalize to queue callbacks"
+// @Router       /{repo_type}/{namespace}/{name}/commit_session/{revision}/finalize [post]
+func (h *RepoHandler) FinalizeCommitSession(ctx *gin.Context) {
+	var req types.FinalizeCommitSessionReq
+	if err := ctx.ShouldBindJSON(&req); err != nil {
+		slog.ErrorContext(ctx.Request.Context(), "invalid request body", slog.Any("error", err))
+		httpbase.BadRequest(ctx, err.Error())
+		return
+	}
+	if req.SessionID == "" {
+		httpbase.BadRequest(ctx, "session_id is required")
+		return
+	}
+
+	namespace, name, err := common.GetNamespaceAndNameFromContext(ctx)
+	if err != nil {
+		httpbase.BadRequest(ctx, err.Error())
+		return
+	}
+	req.Namespace = namespace
+	req.Name = name
+	req.RepoType = common.RepoTypeFromContext(ctx)
+	req.Revision = ctx.Param("revision")
+	req.CurrentUser = httpbase.GetCurrentUser(ctx)
+
+	resp, err := h.c.FinalizeCommitSession(ctx.Request.Context(), req)
+	if err != nil {
+		slog.ErrorContext(ctx.Request.Context(), "failed to finalize commit session", slog.Any("error", err))
+		respondCommitSessionError(ctx, err)
+		return
+	}
+	pub := types.PublishedPackage{RepoID: resp.RepoID, BaseSHA: resp.BaseSHA, CommitSHA: resp.CommitSha, Branch: req.Revision}
+	if err := workflow.EnqueuePublication(ctx.Request.Context(), h.temporal, req.RepoType, pub); err != nil {
+		slog.ErrorContext(ctx.Request.Context(), "failed to enqueue published commit", "commit", pub.CommitSHA, "err", err)
+		httpbase.ServiceUnavailableError(ctx, fmt.Errorf("commit %s was published; retry finalize to queue its callbacks", pub.CommitSHA))
+		return
+	}
+	httpbase.OK(ctx, resp)
+}
+
+// AbortCommitSession godoc
+// @Security     ApiKey
+// @Summary      Discard a commit session and delete its staging branch
+// @Tags         Repository
+// @Accept       json
+// @Produce      json
+// @Param        repo_type path string true "models,datasets,codes,spaces or skills" Enums(models,datasets,codes,spaces,skills)
+// @Param        namespace path string true "repo owner name"
+// @Param        name path string true "repo name"
+// @Param        revision path string true "Target branch as a single URL-encoded path segment (e.g. feature%2Fupload)"
+// @Param        body body types.AbortCommitSessionReq true "body"
+// @Success      200  {object}  types.Response{} "OK"
+// @Failure      400  {object}  types.APIBadRequest "Bad request"
+// @Failure      403  {object}  types.APIForbidden "Forbidden"
+// @Failure      500  {object}  types.APIInternalServerError "Internal server error"
+// @Router       /{repo_type}/{namespace}/{name}/commit_session/{revision}/abort [post]
+func (h *RepoHandler) AbortCommitSession(ctx *gin.Context) {
+	var req types.AbortCommitSessionReq
+	if err := ctx.ShouldBindJSON(&req); err != nil {
+		slog.ErrorContext(ctx.Request.Context(), "invalid request body", slog.Any("error", err))
+		httpbase.BadRequest(ctx, err.Error())
+		return
+	}
+	if req.SessionID == "" {
+		httpbase.BadRequest(ctx, "session_id is required")
+		return
+	}
+
+	namespace, name, err := common.GetNamespaceAndNameFromContext(ctx)
+	if err != nil {
+		httpbase.BadRequest(ctx, err.Error())
+		return
+	}
+	req.Namespace = namespace
+	req.Name = name
+	req.RepoType = common.RepoTypeFromContext(ctx)
+	req.Revision = ctx.Param("revision")
+	req.CurrentUser = httpbase.GetCurrentUser(ctx)
+
+	if err := h.c.AbortCommitSession(ctx.Request.Context(), req); err != nil {
+		slog.ErrorContext(ctx.Request.Context(), "failed to abort commit session", slog.Any("error", err))
+		respondCommitSessionError(ctx, err)
+		return
+	}
+	httpbase.OK(ctx, nil)
 }
 
 // ChangePath    godoc

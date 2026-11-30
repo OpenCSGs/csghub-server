@@ -6,7 +6,13 @@ import (
 	"opencsg.com/csghub-server/aigateway/types"
 )
 
-var ErrUnsupportedOption = errors.New("unsupported OCR option")
+var (
+	ErrUnsupportedOption = errors.New("unsupported OCR option")
+	// ErrEmptyFile marks an empty upload as invalid client input. Adapters that
+	// return it make the handler answer 400 instead of 500. PaddleX and
+	// PaddleX-VL keep returning a plain error so their historical 500 stays.
+	ErrEmptyFile = errors.New("OCR input file is empty")
+)
 
 // PaddleX fileType values for the upstream serving contract.
 const (
@@ -24,6 +30,9 @@ type UpstreamInput struct {
 	UseTextlineOrientation    *bool
 	Visualize                 bool
 	ReturnMarkdownImages      bool
+	// Lang is the comma-separated OCR language list. The value domain belongs
+	// to each adapter: EasyOCR uses it, PaddleX / PaddleX-VL ignore it.
+	Lang string
 }
 
 // ResponseOptions controls how the upstream response is normalized.
@@ -41,7 +50,7 @@ type Adapter interface {
 	SupportsFileType(fileType int) bool
 	// EndpointPath is the upstream OCR route path, default "/ocr".
 	EndpointPath(model *types.Model) string
-	BuildUpstreamRequest(in *UpstreamInput) ([]byte, error)
+	BuildUpstreamRequest(in *UpstreamInput) ([]byte, string, error)
 	TransformResponse(respBody []byte, opts *ResponseOptions) (*types.OCRResponse, error)
 }
 
@@ -52,6 +61,9 @@ type Registry struct {
 func NewRegistry() *Registry {
 	return &Registry{
 		adapters: []Adapter{
+			// EasyOCR must stay ahead of PaddleX: PaddleXAdapter.CanHandle
+			// returns true for any Provider == "opencsg" model.
+			NewEasyOCRAdapter(),
 			NewPaddleXVLAdapter(),
 			NewPaddleXAdapter(),
 		},

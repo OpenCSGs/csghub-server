@@ -30,11 +30,6 @@ type User struct {
 	SuperAdmin bool `json:"is_super_admin,omitempty"`
 }
 
-// IsSuperAdmin reports global administrator authorization verified by the user service.
-func (u User) IsSuperAdmin() bool {
-	return u.SuperAdmin
-}
-
 type Organization struct {
 	// unique name of the organization
 	Name     string `json:"path"`

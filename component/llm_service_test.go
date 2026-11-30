@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	mockdatabase "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/store/database"
 	mockComps "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/component"
+	"opencsg.com/csghub-server/aigateway/component/router"
 	"opencsg.com/csghub-server/aigateway/sample"
 	aigatewaytypes "opencsg.com/csghub-server/aigateway/types"
 	"opencsg.com/csghub-server/builder/store/database"
@@ -114,10 +115,11 @@ func TestLLMServiceComponent_CreateLLMConfig_TrimsWhitespace(t *testing.T) {
 	}
 	dbLLMConfig := &database.LLMConfig{ID: 123, ModelName: "new-model", Type: 16, Enabled: true}
 	stores.LLMConfigMock().EXPECT().Create(ctx, database.LLMConfig{
-		ModelName:    "new-model",
-		Type:         16,
-		Enabled:      true,
-		AccessPolicy: types.LLMAccessPolicyPublic,
+		ModelName:     "new-model",
+		Type:          16,
+		Enabled:       true,
+		AccessPolicy:  types.LLMAccessPolicyPublic,
+		RoutingPolicy: router.DefaultRoutingPolicy(types.RoutingPolicy{}),
 	}).Return(dbLLMConfig, nil)
 	res, err := mc.CreateLLMConfig(ctx, req)
 	require.Nil(t, err)
@@ -172,10 +174,11 @@ func TestLLMServiceComponent_CreateLLMConfig_MultiType(t *testing.T) {
 		Enabled:   true,
 	}
 	stores.LLMConfigMock().EXPECT().Create(ctx, database.LLMConfig{
-		ModelName:    "multi-type-model",
-		Type:         database.LLMTypeSummaryReadme | database.LLMTypeAigatewayExternal,
-		Enabled:      true,
-		AccessPolicy: types.LLMAccessPolicyPublic,
+		ModelName:     "multi-type-model",
+		Type:          database.LLMTypeSummaryReadme | database.LLMTypeAigatewayExternal,
+		Enabled:       true,
+		AccessPolicy:  types.LLMAccessPolicyPublic,
+		RoutingPolicy: router.DefaultRoutingPolicy(types.RoutingPolicy{}),
 	}).Return(dbLLMConfig, nil)
 	res, err := mc.CreateLLMConfig(ctx, req)
 	require.Nil(t, err)
@@ -1045,10 +1048,11 @@ func TestLLMServiceComponent_CreateLLMConfig_HealthCheckPersistedFalse(t *testin
 	}
 	dbLLMConfig := &database.LLMConfig{ID: 123, ModelName: "test-model", Type: 16, Enabled: true}
 	stores.LLMConfigMock().EXPECT().Create(ctx, database.LLMConfig{
-		ModelName:    "test-model",
-		Type:         16,
-		Enabled:      true,
-		AccessPolicy: types.LLMAccessPolicyPublic,
+		ModelName:     "test-model",
+		Type:          16,
+		Enabled:       true,
+		AccessPolicy:  types.LLMAccessPolicyPublic,
+		RoutingPolicy: router.DefaultRoutingPolicy(types.RoutingPolicy{}),
 	}).Return(dbLLMConfig, nil)
 	res, err := mc.CreateLLMConfig(ctx, req)
 	require.Nil(t, err)
@@ -1091,10 +1095,11 @@ func TestLLMServiceComponent_CreateLLMConfig_HealthCheckPersistedTrue(t *testing
 	}
 	dbLLMConfig := &database.LLMConfig{ID: 123, ModelName: "test-model", Type: 16, Enabled: true}
 	stores.LLMConfigMock().EXPECT().Create(ctx, database.LLMConfig{
-		ModelName:    "test-model",
-		Type:         16,
-		Enabled:      true,
-		AccessPolicy: types.LLMAccessPolicyPublic,
+		ModelName:     "test-model",
+		Type:          16,
+		Enabled:       true,
+		AccessPolicy:  types.LLMAccessPolicyPublic,
+		RoutingPolicy: router.DefaultRoutingPolicy(types.RoutingPolicy{}),
 	}).Return(dbLLMConfig, nil)
 	res, err := mc.CreateLLMConfig(ctx, req)
 	require.Nil(t, err)
@@ -1595,8 +1600,9 @@ func TestLLMServiceComponent_ListExternalLLMs(t *testing.T) {
 
 	// Mock search params
 	search := &types.SearchLLMConfig{
-		Types:   []int{typeVal},
-		Enabled: &enabled,
+		RoutableOnly: true,
+		Types:        []int{typeVal},
+		Enabled:      &enabled,
 	}
 
 	// Setup mock expectations for LLMConfig store
@@ -1644,8 +1650,9 @@ func TestLLMServiceComponent_ListExternalLLMs_NoRepo(t *testing.T) {
 	}
 
 	search := &types.SearchLLMConfig{
-		Types:   []int{typeVal},
-		Enabled: &enabled,
+		RoutableOnly: true,
+		Types:        []int{typeVal},
+		Enabled:      &enabled,
 	}
 
 	stores.LLMConfigMock().EXPECT().IndexWithRepo(ctx, math.MaxInt, 1, search).Return([]*database.LLMConfig{dbLLMConfig}, 1, nil)
@@ -1670,8 +1677,9 @@ func TestLLMServiceComponent_ListExternalLLMs_Error(t *testing.T) {
 	typeVal := database.LLMTypeAigatewayExternal
 	enabled := true
 	search := &types.SearchLLMConfig{
-		Types:   []int{typeVal},
-		Enabled: &enabled,
+		RoutableOnly: true,
+		Types:        []int{typeVal},
+		Enabled:      &enabled,
 	}
 
 	stores.LLMConfigMock().EXPECT().IndexWithRepo(ctx, math.MaxInt, 1, search).Return(nil, 0, fmt.Errorf("db error"))
@@ -2866,4 +2874,90 @@ func TestLegacyLLMConfigReadUpdatePreservesCredential(t *testing.T) {
 			require.Equal(t, auth, saved.AuthHeader)
 		})
 	}
+}
+
+func TestLLMServiceCreateDefaultsRoutingPolicy(t *testing.T) {
+	for name, policy := range map[string]types.RoutingPolicy{
+		"empty":    {},
+		"partial":  {SessionHeader: "X-Session", HashReplicas: 42},
+		"explicit": {Strategy: "round_robin", SessionHeader: "X-Session"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			stores := tests.NewMockStores(t)
+			upstreams := mockdatabase.NewMockUpstreamStore(t)
+			upstreams.EXPECT().Create(ctx, mock.Anything).Return(nil)
+			service := &llmServiceComponentImpl{llmConfigStore: stores.LLMConfig, upstreamStore: upstreams}
+			want := router.DefaultRoutingPolicy(policy)
+			stores.LLMConfigMock().EXPECT().Create(ctx, mock.MatchedBy(func(cfg database.LLMConfig) bool {
+				return cfg.ModelName == "policy-model" && cfg.RoutingPolicy == want
+			})).Return(&database.LLMConfig{ID: 1, ModelName: "policy-model", Type: 16, RoutingPolicy: want}, nil)
+			result, err := service.CreateLLMConfig(ctx, &types.CreateLLMConfigReq{
+				ModelName: "policy-model", Types: []int{16}, RoutingPolicy: policy,
+				Upstreams: []types.UpstreamConfig{{URL: "http://localhost:9099/v1", Enabled: true, Weight: 1}},
+			})
+			require.NoError(t, err)
+			require.Equal(t, want, result.RoutingPolicy)
+		})
+	}
+}
+
+func TestLLMServiceUpdateDefaultsRoutingPolicy(t *testing.T) {
+	ctx := context.Background()
+	stores := tests.NewMockStores(t)
+	upstreams := mockdatabase.NewMockUpstreamStore(t)
+	upstreams.EXPECT().ListByLLMConfigID(ctx, int64(1)).Return([]*database.Upstream{}, nil)
+	service := &llmServiceComponentImpl{llmConfigStore: stores.LLMConfig, upstreamStore: upstreams}
+	stores.LLMConfigMock().EXPECT().GetByID(ctx, int64(1)).Return(&database.LLMConfig{ID: 1, ModelName: "policy-model", Type: 16}, nil)
+	policy := types.RoutingPolicy{SessionHeader: "X-Session", HashReplicas: 42}
+	want := router.DefaultRoutingPolicy(policy)
+	stores.LLMConfigMock().EXPECT().Update(ctx, mock.MatchedBy(func(cfg database.LLMConfig) bool {
+		return cfg.ID == 1 && cfg.RoutingPolicy == want
+	})).Return(&database.LLMConfig{ID: 1, ModelName: "policy-model", Type: 16, RoutingPolicy: want}, nil)
+	result, err := service.UpdateLLMConfig(ctx, &types.UpdateLLMConfigReq{ID: 1, RoutingPolicy: &policy})
+	require.NoError(t, err)
+	require.Equal(t, want, result.RoutingPolicy)
+}
+
+func TestLLMServiceUpstreamReasoningConfiguration(t *testing.T) {
+	ctx := context.Background()
+	config := &types.UpstreamReasoningConfig{Levels: []string{"medium"}, Requests: map[string]map[string]map[string]any{"chat": {"medium": {"reasoning_effort": "medium"}}}}
+	t.Run("create persists and returns", func(t *testing.T) {
+		stores := tests.NewMockStores(t)
+		store := mockdatabase.NewMockUpstreamStore(t)
+		stores.LLMConfigMock().EXPECT().GetByID(ctx, int64(100)).Return(&database.LLMConfig{ID: 100}, nil)
+		store.EXPECT().Create(ctx, mock.MatchedBy(func(u *database.Upstream) bool {
+			return u.ReasoningConfig != nil && u.ReasoningConfig.Levels[0] == "medium"
+		})).Return(nil).Once()
+		c := &llmServiceComponentImpl{llmConfigStore: stores.LLMConfig, upstreamStore: store}
+		got, err := c.CreateUpstream(ctx, &types.CreateUpstreamReq{LLMConfigID: 100, URL: "http://test/v1", Enabled: true, ReasoningConfig: config})
+		require.NoError(t, err)
+		require.Equal(t, config, got.ReasoningConfig)
+	})
+	t.Run("update internal upstream preserves config", func(t *testing.T) {
+		store := mockdatabase.NewMockUpstreamStore(t)
+		row := &database.Upstream{ID: 10, URL: "http://test/v1", Enabled: true, Source: types.UpstreamSourceCSGHubDeploy}
+		store.EXPECT().GetByID(ctx, int64(10)).Return(row, nil).Twice()
+		store.EXPECT().Update(ctx, mock.MatchedBy(func(u *database.Upstream) bool {
+			return u.ReasoningConfig != nil && u.ReasoningConfig.Levels[0] == "medium"
+		})).Return(nil).Once()
+		c := &llmServiceComponentImpl{upstreamStore: store}
+		got, err := c.UpdateUpstream(ctx, &types.UpdateUpstreamReq{ID: 10, ReasoningConfig: config})
+		require.NoError(t, err)
+		require.Equal(t, config, got.ReasoningConfig)
+	})
+	t.Run("invalid input rejected", func(t *testing.T) {
+		c := &llmServiceComponentImpl{}
+		invalid := &types.UpstreamReasoningConfig{Levels: []string{"high", "low"}}
+		_, err := c.CreateUpstream(ctx, &types.CreateUpstreamReq{ReasoningConfig: invalid})
+		require.ErrorIs(t, err, ErrInvalidLLMConfig)
+		_, err = c.UpdateUpstream(ctx, &types.UpdateUpstreamReq{ReasoningConfig: invalid})
+		require.ErrorIs(t, err, ErrInvalidLLMConfig)
+		var fromJSON types.UpdateUpstreamReq
+		require.NoError(t, json.Unmarshal([]byte(`{"reasoning_config":{"levels":"not-an-array"}}`), &fromJSON))
+		_, err = c.UpdateUpstream(ctx, &fromJSON)
+		require.ErrorIs(t, err, ErrInvalidLLMConfig)
+		err = c.validateLLMEndpointConfig([]types.UpstreamConfig{{URL: "http://test/v1", Enabled: true, ReasoningConfig: invalid}})
+		require.ErrorIs(t, err, ErrInvalidLLMConfig)
+	})
 }

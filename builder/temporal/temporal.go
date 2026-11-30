@@ -20,6 +20,7 @@ type Client interface {
 }
 
 type ScheduleClient interface {
+	GetHandle(ctx context.Context, scheduleID string) client.ScheduleHandle
 	Create(ctx context.Context, options client.ScheduleOptions) (client.ScheduleHandle, error)
 }
 

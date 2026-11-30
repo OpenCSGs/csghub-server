@@ -403,7 +403,7 @@ func TestUserComponent_Delete(t *testing.T) {
 	authorizer.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything)
 }
 
-// test update UpdateByUUID
+// TestUserComponent_UpdateByUUID_UpdateUserName keeps explicit local renames independent of SSO login names.
 func TestUserComponent_UpdateByUUID_UpdateUserName(t *testing.T) {
 	mockUserStore := mockdb.NewMockUserStore(t)
 	user := &database.User{
@@ -419,12 +419,9 @@ func TestUserComponent_UpdateByUUID_UpdateUserName(t *testing.T) {
 	mockUserStore.EXPECT().FindByUUID(context.TODO(), mock.Anything).Return(user, nil)
 
 	mockUserStore.EXPECT().FindByUsername(mock.Anything, "new_user1").Return(database.User{}, nil)
-	mockUserStore.EXPECT().Update(mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	mockUserStore.EXPECT().UpdateProfile(mock.Anything, user.ID, "user1", map[string]string{"username": "new_user1"}).Return(nil)
 
 	ssomock := mockrpc.NewMockSSOInterface(t)
-	ssomock.EXPECT().UpdateUserInfo(mock.Anything, mock.MatchedBy(func(params *rpc.SSOUpdateUserInfo) bool {
-		return params.UUID == "user1" && params.Name == "new_user1"
-	})).Return(nil)
 	ssomock.EXPECT().IsExistByName(mock.Anything, "new_user1").Return(false, nil)
 
 	mockTagStore := mockdb.NewMockTagStore(t)
@@ -455,25 +452,30 @@ func TestUserComponent_UpdateByUUID_UpdateUserName(t *testing.T) {
 		NewUserName: &newUserName,
 	})
 	require.Nil(t, err)
+	ssomock.AssertNotCalled(t, "UpdateUserInfo", mock.Anything, mock.Anything)
 }
 
+// TestUserComponent_UpdateByUUID_UpdateEmail updates only email even when unchanged local identity and phone are submitted.
 func TestUserComponent_UpdateByUUID_UpdateEmail(t *testing.T) {
 	mockUserStore := mockdb.NewMockUserStore(t)
 	user := &database.User{
 		ID:          1,
 		UUID:        "user1",
-		Username:    "user1",
+		Username:    "APPLE_abcd",
+		Phone:       "13626487789",
+		PhoneArea:   "+86",
+		Gender:      "male",
 		Email:       "old@example.com",
 		RegProvider: "casdoor",
 	}
 	mockUserStore.EXPECT().FindByUUID(mock.Anything, "user1").Return(user, nil)
 	mockUserStore.EXPECT().FindByEmail(mock.Anything, "new@example.com").Return(database.User{ID: 0}, sql.ErrNoRows)
-	mockUserStore.EXPECT().Update(mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	mockUserStore.EXPECT().UpdateProfile(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 
 	ssomock := mockrpc.NewMockSSOInterface(t)
 	ssomock.EXPECT().IsExistByEmail(mock.Anything, "new@example.com").Return(false, nil)
 	ssomock.EXPECT().UpdateUserInfo(mock.Anything, mock.MatchedBy(func(params *rpc.SSOUpdateUserInfo) bool {
-		return params.UUID == "user1" && params.Email == "new@example.com"
+		return *params == (rpc.SSOUpdateUserInfo{UUID: "user1", Email: "new@example.com"})
 	})).Return(nil)
 
 	mockTagStore := mockdb.NewMockTagStore(t)
@@ -492,7 +494,7 @@ func TestUserComponent_UpdateByUUID_UpdateEmail(t *testing.T) {
 
 	once := sync.Once{}
 	phonec := mockphone.NewMockUserPhoneComponent(t)
-	phonec.EXPECT().NeedPhoneChange().Return(false)
+	phonec.EXPECT().NeedPhoneChange().Return(true)
 	uc := &userComponentImpl{
 		userStore:  mockUserStore,
 		sso:        ssomock,
@@ -509,7 +511,9 @@ func TestUserComponent_UpdateByUUID_UpdateEmail(t *testing.T) {
 	var code = "123456"
 	err := uc.UpdateByUUID(context.TODO(), &types.UpdateUserRequest{
 		UUID:                  &userUUID,
-		OpUser:                "user1",
+		OpUser:                "APPLE_abcd",
+		NewUserName:           &user.Username,
+		Phone:                 &user.Phone,
 		Email:                 &newEmail,
 		EmailVerificationCode: &code,
 	})
@@ -517,6 +521,7 @@ func TestUserComponent_UpdateByUUID_UpdateEmail(t *testing.T) {
 	waitForUpdate()
 }
 
+// TestUserComponent_UpdateByUUID_NoSyncWhenUsernameNotChanged excludes an echoed name from both local and SSO writes.
 func TestUserComponent_UpdateByUUID_NoSyncWhenUsernameNotChanged(t *testing.T) {
 	mockUserStore := mockdb.NewMockUserStore(t)
 	user := &database.User{
@@ -526,7 +531,7 @@ func TestUserComponent_UpdateByUUID_NoSyncWhenUsernameNotChanged(t *testing.T) {
 		RegProvider: "casdoor",
 	}
 	mockUserStore.EXPECT().FindByUUID(mock.Anything, "user1").Return(user, nil)
-	mockUserStore.EXPECT().Update(mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	mockUserStore.EXPECT().UpdateProfile(mock.Anything, user.ID, user.Username, map[string]string{}).Return(nil).Once()
 
 	ssomock := mockrpc.NewMockSSOInterface(t)
 	// SSO sync should NOT be called when username doesn't change
@@ -562,6 +567,37 @@ func TestUserComponent_UpdateByUUID_NoSyncWhenUsernameNotChanged(t *testing.T) {
 	require.Nil(t, err)
 }
 
+// TestUserComponent_ChangedProfileFields covers partial edits, explicit clearing and exact-case username changes.
+func TestUserComponent_ChangedProfileFields(t *testing.T) {
+	before := &database.User{
+		ID: 42, UUID: "stable-uuid", Username: "APPLE", CanChangeUserName: true,
+		NickName: "Old name", Email: "old@example.com", Avatar: "old-avatar", Bio: "old bio",
+		Homepage: "old-homepage", Phone: "123", PhoneArea: "+86", RoleMask: "personal_user",
+	}
+	changedName, empty, sameName, caseChange := "New name", "", "APPLE", "Apple"
+	newEmail, newAvatar, newHome, newPhone, newArea := "new@example.com", "new-avatar", "new-homepage", "456", "1"
+	for _, tc := range []struct {
+		name string
+		req  types.UpdateUserRequest
+		want map[string]string
+	}{
+		{name: "no fields", want: map[string]string{}},
+		{name: "nickname and clear bio with echoed stale username", req: types.UpdateUserRequest{NewUserName: &sameName, Nickname: &changedName, Bio: &empty}, want: map[string]string{"name": "New name", "bio": ""}},
+		{name: "unchanged email", req: types.UpdateUserRequest{Email: &before.Email}, want: map[string]string{}},
+		{name: "case-only explicit rename", req: types.UpdateUserRequest{NewUserName: &caseChange}, want: map[string]string{"username": "Apple"}},
+		{name: "all remaining profile fields", req: types.UpdateUserRequest{Email: &newEmail, Avatar: &newAvatar, Homepage: &newHome, Phone: &newPhone, PhoneArea: &newArea}, want: map[string]string{"email": newEmail, "avatar": newAvatar, "homepage": newHome, "phone": newPhone, "phone_area": "+1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			after := (&userComponentImpl{}).setChangedProps(before, &tc.req)
+			require.Equal(t, tc.want, changedProfileFields(before, after))
+			require.Equal(t, before.Username == after.Username, after.CanChangeUserName)
+			require.Equal(t, "APPLE", before.Username, "the read snapshot must remain unchanged")
+			require.True(t, before.CanChangeUserName)
+		})
+	}
+}
+
+// TestUserComponent_UpdateByUUID_NoSyncWhenEmailNotChanged avoids SSO contact writes when the submitted email is unchanged.
 func TestUserComponent_UpdateByUUID_NoSyncWhenEmailNotChanged(t *testing.T) {
 	mockUserStore := mockdb.NewMockUserStore(t)
 	user := &database.User{
@@ -572,7 +608,7 @@ func TestUserComponent_UpdateByUUID_NoSyncWhenEmailNotChanged(t *testing.T) {
 		RegProvider: "casdoor",
 	}
 	mockUserStore.EXPECT().FindByUUID(mock.Anything, "user1").Return(user, nil)
-	mockUserStore.EXPECT().Update(mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	mockUserStore.EXPECT().UpdateProfile(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 
 	ssomock := mockrpc.NewMockSSOInterface(t)
 	// SSO sync should NOT be called when email doesn't change
@@ -610,6 +646,7 @@ func TestUserComponent_UpdateByUUID_NoSyncWhenEmailNotChanged(t *testing.T) {
 	require.Nil(t, err)
 }
 
+// TestUserComponent_UpdateByUUID_NoSyncForNonSSOUser persists local contact changes without calling SSO.
 func TestUserComponent_UpdateByUUID_NoSyncForNonSSOUser(t *testing.T) {
 	mockUserStore := mockdb.NewMockUserStore(t)
 	user := &database.User{
@@ -621,7 +658,7 @@ func TestUserComponent_UpdateByUUID_NoSyncForNonSSOUser(t *testing.T) {
 	}
 	mockUserStore.EXPECT().FindByUUID(mock.Anything, "user1").Return(user, nil)
 	mockUserStore.EXPECT().FindByEmail(mock.Anything, "new@example.com").Return(database.User{ID: 0}, sql.ErrNoRows)
-	mockUserStore.EXPECT().Update(mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	mockUserStore.EXPECT().UpdateProfile(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 
 	ssomock := mockrpc.NewMockSSOInterface(t)
 	// SSO sync should NOT be called for non-SSO users
@@ -667,6 +704,7 @@ func TestUserComponent_UpdateByUUID_NoSyncForNonSSOUser(t *testing.T) {
 	waitForUpdate()
 }
 
+// TestUserComponent_UpdateByUUID_NoSyncWhenOnlyOtherFieldsChanged keeps ordinary profile edits independent of SSO.
 func TestUserComponent_UpdateByUUID_NoSyncWhenOnlyOtherFieldsChanged(t *testing.T) {
 	mockUserStore := mockdb.NewMockUserStore(t)
 	user := &database.User{
@@ -678,7 +716,7 @@ func TestUserComponent_UpdateByUUID_NoSyncWhenOnlyOtherFieldsChanged(t *testing.
 		Avatar:      "https://example.com/avatar.jpg",
 	}
 	mockUserStore.EXPECT().FindByUUID(mock.Anything, "user1").Return(user, nil)
-	mockUserStore.EXPECT().Update(mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	mockUserStore.EXPECT().UpdateProfile(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 
 	ssomock := mockrpc.NewMockSSOInterface(t)
 	// SSO sync should NOT be called when only other fields (like avatar, bio) change
@@ -733,6 +771,9 @@ func TestUserComponent_UpdateByUUID_IgnoresLegacyRoles(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
+			if tt.operator == "admin" {
+				ctx = types.WithAdminAuthorization(ctx)
+			}
 			user := &database.User{
 				ID:       1,
 				UUID:     "user1",
@@ -752,9 +793,11 @@ func TestUserComponent_UpdateByUUID_IgnoresLegacyRoles(t *testing.T) {
 					ID: 2, Username: tt.operator, RoleAssignments: superAdminRoleAssignments(),
 				}, nil).Once()
 			}
-			expectedUser := *user
-			expectedUser.NickName = tt.wantNickname
-			mockUserStore.EXPECT().Update(ctx, &expectedUser, user.Username).Return(nil).Once()
+			expectedChanges := map[string]string{}
+			if tt.wantNickname != user.NickName {
+				expectedChanges["name"] = tt.wantNickname
+			}
+			mockUserStore.EXPECT().UpdateProfile(ctx, user.ID, user.Username, expectedChanges).Return(nil).Once()
 
 			mockTagStore := mockdb.NewMockTagStore(t)
 			mockTagStore.EXPECT().CheckTagIDsExist(ctx, req.TagIDs).Return(nil)
@@ -778,28 +821,32 @@ func TestUserComponent_UpdateByUUID_IgnoresLegacyRoles(t *testing.T) {
 	}
 }
 
+// TestUserComponent_UpdateByUUID_RollbackWhenDBUpdateFails restores only email after a failed local write for a renamed user.
 func TestUserComponent_UpdateByUUID_RollbackWhenDBUpdateFails(t *testing.T) {
 	mockUserStore := mockdb.NewMockUserStore(t)
 	user := &database.User{
 		ID:          1,
 		UUID:        "user1",
-		Username:    "user1",
+		Username:    "APPLE_abcd",
+		Phone:       "13626487789",
+		PhoneArea:   "+86",
+		Gender:      "male",
 		Email:       "old@example.com",
 		RegProvider: "casdoor",
 	}
 	mockUserStore.EXPECT().FindByUUID(mock.Anything, "user1").Return(user, nil)
 	mockUserStore.EXPECT().FindByEmail(mock.Anything, "new@example.com").Return(database.User{ID: 0}, sql.ErrNoRows)
-	mockUserStore.EXPECT().Update(mock.Anything, mock.Anything, mock.Anything).Return(errors.New("database error"))
+	mockUserStore.EXPECT().UpdateProfile(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("database error"))
 
 	ssomock := mockrpc.NewMockSSOInterface(t)
 	ssomock.EXPECT().IsExistByEmail(mock.Anything, "new@example.com").Return(false, nil)
 	// First SSO update should succeed
 	ssomock.EXPECT().UpdateUserInfo(mock.Anything, mock.MatchedBy(func(params *rpc.SSOUpdateUserInfo) bool {
-		return params.UUID == "user1" && params.Email == "new@example.com"
+		return *params == (rpc.SSOUpdateUserInfo{UUID: "user1", Email: "new@example.com"})
 	})).Return(nil)
 	// Rollback should be called when DB update fails
 	ssomock.EXPECT().UpdateUserInfo(mock.Anything, mock.MatchedBy(func(params *rpc.SSOUpdateUserInfo) bool {
-		return params.UUID == "user1" && params.Email == "old@example.com" && params.Name == "user1"
+		return *params == (rpc.SSOUpdateUserInfo{UUID: "user1", Email: "old@example.com"})
 	})).Return(nil)
 
 	mockTagStore := mockdb.NewMockTagStore(t)
@@ -818,7 +865,7 @@ func TestUserComponent_UpdateByUUID_RollbackWhenDBUpdateFails(t *testing.T) {
 
 	once := sync.Once{}
 	phonec := mockphone.NewMockUserPhoneComponent(t)
-	phonec.EXPECT().NeedPhoneChange().Return(false)
+	phonec.EXPECT().NeedPhoneChange().Return(true)
 	uc := &userComponentImpl{
 		userStore:  mockUserStore,
 		sso:        ssomock,
@@ -834,7 +881,9 @@ func TestUserComponent_UpdateByUUID_RollbackWhenDBUpdateFails(t *testing.T) {
 	var code = "123456"
 	err := uc.UpdateByUUID(context.TODO(), &types.UpdateUserRequest{
 		UUID:                  &userUUID,
-		OpUser:                "user1",
+		OpUser:                "APPLE_abcd",
+		NewUserName:           &user.Username,
+		Phone:                 &user.Phone,
 		Email:                 &newEmail,
 		EmailVerificationCode: &code,
 	})
@@ -842,6 +891,57 @@ func TestUserComponent_UpdateByUUID_RollbackWhenDBUpdateFails(t *testing.T) {
 	require.Contains(t, err.Error(), "failed to update user in db")
 }
 
+// TestUserComponent_UpdateByUUID_CombinedContactChanges keeps forward and compensating fields symmetric.
+func TestUserComponent_UpdateByUUID_CombinedContactChanges(t *testing.T) {
+	for _, failDB := range []bool{false, true} {
+		t.Run(fmt.Sprintf("database_failure_%t", failDB), func(t *testing.T) {
+			ctx := context.Background()
+			user := &database.User{ID: 1, UUID: "u1", Username: "APPLE_abcd", Email: "old@example.com", Phone: "13626487789", PhoneArea: "+86", Gender: "male", RegProvider: "casdoor"}
+			store := mockdb.NewMockUserStore(t)
+			store.EXPECT().FindByUUID(mock.Anything, user.UUID).Return(user, nil)
+			store.EXPECT().FindByEmail(mock.Anything, "new@example.com").Return(database.User{}, sql.ErrNoRows)
+			var dbErr error
+			if failDB {
+				dbErr = errors.New("database error")
+			}
+			store.EXPECT().UpdateProfile(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(dbErr).Once()
+			sso := mockrpc.NewMockSSOInterface(t)
+			sso.EXPECT().IsExistByEmail(mock.Anything, "new@example.com").Return(false, nil)
+			sso.EXPECT().UpdateUserInfo(mock.Anything, &rpc.SSOUpdateUserInfo{UUID: "u1", Email: "new@example.com", Phone: "13800138000", PhoneArea: "+86"}).Return(nil).Once()
+			if failDB {
+				sso.EXPECT().UpdateUserInfo(mock.Anything, &rpc.SSOUpdateUserInfo{UUID: "u1", Email: "old@example.com", Phone: "13626487789", PhoneArea: "+86"}).Return(nil).Once()
+			}
+			tags := mockdb.NewMockTagStore(t)
+			tags.EXPECT().CheckTagIDsExist(mock.Anything, mock.Anything).Return(nil)
+			userTags := mockdb.NewMockUserTagStore(t)
+			userTags.EXPECT().ResetUserTags(mock.Anything, mock.Anything, mock.Anything).Return(nil)
+			cache := mockcache.NewMockRedisClient(t)
+			cache.EXPECT().Exists(mock.Anything, mock.Anything).Return(int64(1), nil)
+			cache.EXPECT().Get(mock.Anything, mock.Anything).Return("123456", nil)
+			cache.EXPECT().Del(mock.Anything, mock.Anything).Return(nil)
+			phone := mockphone.NewMockUserPhoneComponent(t)
+			phone.EXPECT().NeedPhoneChange().Return(true)
+			phone.EXPECT().CanChangePhone(mock.Anything, mock.Anything, "13800138000").Return(true, nil)
+			cfg := &config.Config{}
+			cfg.SSOType = "casdoor"
+			uc := &userComponentImpl{userStore: store, sso: sso, config: cfg, once: &sync.Once{}, ts: tags, uts: userTags, cache: cache, userPhonec: phone}
+			waitForUpdate := func() {}
+			if !failDB {
+				waitForUpdate = expectProfileUpdate(t, uc)
+			}
+			email, number, area, code := "new@example.com", "13800138000", "+86", "123456"
+			err := uc.UpdateByUUID(ctx, &types.UpdateUserRequest{UUID: &user.UUID, OpUser: user.Username, NewUserName: &user.Username, Email: &email, Phone: &number, PhoneArea: &area, EmailVerificationCode: &code})
+			if failDB {
+				require.ErrorIs(t, err, dbErr)
+			} else {
+				require.NoError(t, err)
+				waitForUpdate()
+			}
+		})
+	}
+}
+
+// TestUserComponent_UpdateByUUID_NoRollbackWhenNoSync does not compensate SSO when no contact was synchronized.
 func TestUserComponent_UpdateByUUID_NoRollbackWhenNoSync(t *testing.T) {
 	mockUserStore := mockdb.NewMockUserStore(t)
 	user := &database.User{
@@ -853,7 +953,7 @@ func TestUserComponent_UpdateByUUID_NoRollbackWhenNoSync(t *testing.T) {
 		Avatar:      "https://example.com/avatar.jpg",
 	}
 	mockUserStore.EXPECT().FindByUUID(mock.Anything, "user1").Return(user, nil)
-	mockUserStore.EXPECT().Update(mock.Anything, mock.Anything, mock.Anything).Return(errors.New("database error"))
+	mockUserStore.EXPECT().UpdateProfile(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("database error"))
 
 	ssomock := mockrpc.NewMockSSOInterface(t)
 	// No SSO sync should be called since no username/email change
@@ -890,6 +990,7 @@ func TestUserComponent_UpdateByUUID_NoRollbackWhenNoSync(t *testing.T) {
 	require.Contains(t, err.Error(), "failed to update user in db")
 }
 
+// TestUserComponent_UpdateByUUID_UpdatePhoneWithPhoneArea preserves phone and area synchronization through partial profile writes.
 func TestUserComponent_UpdateByUUID_UpdatePhoneWithPhoneArea(t *testing.T) {
 	mockUserStore := mockdb.NewMockUserStore(t)
 	user := &database.User{
@@ -901,7 +1002,7 @@ func TestUserComponent_UpdateByUUID_UpdatePhoneWithPhoneArea(t *testing.T) {
 		RegProvider: "casdoor",
 	}
 	mockUserStore.EXPECT().FindByUUID(mock.Anything, "user1").Return(user, nil)
-	mockUserStore.EXPECT().Update(mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	mockUserStore.EXPECT().UpdateProfile(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 
 	ssomock := mockrpc.NewMockSSOInterface(t)
 	ssomock.EXPECT().UpdateUserInfo(mock.Anything, mock.MatchedBy(func(params *rpc.SSOUpdateUserInfo) bool {
@@ -942,6 +1043,7 @@ func TestUserComponent_UpdateByUUID_UpdatePhoneWithPhoneArea(t *testing.T) {
 	require.Nil(t, err)
 }
 
+// TestUserComponent_UpdateByUUID_UpdatePhoneWithPhoneAreaNormalization preserves phone area normalization for local and remote writes.
 func TestUserComponent_UpdateByUUID_UpdatePhoneWithPhoneAreaNormalization(t *testing.T) {
 	mockUserStore := mockdb.NewMockUserStore(t)
 	user := &database.User{
@@ -953,7 +1055,7 @@ func TestUserComponent_UpdateByUUID_UpdatePhoneWithPhoneAreaNormalization(t *tes
 		RegProvider: "casdoor",
 	}
 	mockUserStore.EXPECT().FindByUUID(mock.Anything, "user1").Return(user, nil)
-	mockUserStore.EXPECT().Update(mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	mockUserStore.EXPECT().UpdateProfile(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 
 	ssomock := mockrpc.NewMockSSOInterface(t)
 	// phoneArea "86" should be normalized to "+86"
@@ -995,6 +1097,7 @@ func TestUserComponent_UpdateByUUID_UpdatePhoneWithPhoneAreaNormalization(t *tes
 	require.Nil(t, err)
 }
 
+// TestUserComponent_UpdateByUUID_UpdatePhoneWithoutPhoneArea preserves the existing area when only the phone changes.
 func TestUserComponent_UpdateByUUID_UpdatePhoneWithoutPhoneArea(t *testing.T) {
 	mockUserStore := mockdb.NewMockUserStore(t)
 	user := &database.User{
@@ -1006,7 +1109,7 @@ func TestUserComponent_UpdateByUUID_UpdatePhoneWithoutPhoneArea(t *testing.T) {
 		RegProvider: "casdoor",
 	}
 	mockUserStore.EXPECT().FindByUUID(mock.Anything, "user1").Return(user, nil)
-	mockUserStore.EXPECT().Update(mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	mockUserStore.EXPECT().UpdateProfile(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 
 	ssomock := mockrpc.NewMockSSOInterface(t)
 	// When phoneArea is not provided, should use existing phoneArea from user
@@ -1047,6 +1150,7 @@ func TestUserComponent_UpdateByUUID_UpdatePhoneWithoutPhoneArea(t *testing.T) {
 	require.Nil(t, err)
 }
 
+// TestUserComponent_UpdateByUUID_UpdatePhoneWithEmptyPhoneArea preserves the existing empty-area normalization behavior.
 func TestUserComponent_UpdateByUUID_UpdatePhoneWithEmptyPhoneArea(t *testing.T) {
 	mockUserStore := mockdb.NewMockUserStore(t)
 	user := &database.User{
@@ -1058,7 +1162,7 @@ func TestUserComponent_UpdateByUUID_UpdatePhoneWithEmptyPhoneArea(t *testing.T) 
 		RegProvider: "casdoor",
 	}
 	mockUserStore.EXPECT().FindByUUID(mock.Anything, "user1").Return(user, nil)
-	mockUserStore.EXPECT().Update(mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	mockUserStore.EXPECT().UpdateProfile(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 
 	ssomock := mockrpc.NewMockSSOInterface(t)
 	// When user.PhoneArea is empty and req.PhoneArea is not provided, should send empty phoneArea
@@ -1099,6 +1203,7 @@ func TestUserComponent_UpdateByUUID_UpdatePhoneWithEmptyPhoneArea(t *testing.T) 
 	require.Nil(t, err)
 }
 
+// TestUserComponent_UpdateByUUID_UpdatePhoneWithNewPhoneArea persists the new phone and normalized area.
 func TestUserComponent_UpdateByUUID_UpdatePhoneWithNewPhoneArea(t *testing.T) {
 	mockUserStore := mockdb.NewMockUserStore(t)
 	user := &database.User{
@@ -1110,7 +1215,7 @@ func TestUserComponent_UpdateByUUID_UpdatePhoneWithNewPhoneArea(t *testing.T) {
 		RegProvider: "casdoor",
 	}
 	mockUserStore.EXPECT().FindByUUID(mock.Anything, "user1").Return(user, nil)
-	mockUserStore.EXPECT().Update(mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	mockUserStore.EXPECT().UpdateProfile(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 
 	ssomock := mockrpc.NewMockSSOInterface(t)
 	// When new phoneArea is provided and different from existing, should use new normalized phoneArea
@@ -1152,27 +1257,30 @@ func TestUserComponent_UpdateByUUID_UpdatePhoneWithNewPhoneArea(t *testing.T) {
 	require.Nil(t, err)
 }
 
+// TestUserComponent_UpdateByUUID_RollbackPhoneUpdateWhenDBUpdateFails restores only phone fields without synchronizing local names or unchanged email.
 func TestUserComponent_UpdateByUUID_RollbackPhoneUpdateWhenDBUpdateFails(t *testing.T) {
 	mockUserStore := mockdb.NewMockUserStore(t)
 	user := &database.User{
 		ID:          1,
 		UUID:        "user1",
-		Username:    "user1",
+		Username:    "APPLE_abcd",
+		Email:       "old@example.com",
+		Gender:      "male",
 		Phone:       "13626487789",
 		PhoneArea:   "+86",
 		RegProvider: "casdoor",
 	}
 	mockUserStore.EXPECT().FindByUUID(mock.Anything, "user1").Return(user, nil)
-	mockUserStore.EXPECT().Update(mock.Anything, mock.Anything, mock.Anything).Return(errors.New("database error"))
+	mockUserStore.EXPECT().UpdateProfile(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(errors.New("database error"))
 
 	ssomock := mockrpc.NewMockSSOInterface(t)
 	// First SSO update should succeed with new phone and phoneArea
 	ssomock.EXPECT().UpdateUserInfo(mock.Anything, mock.MatchedBy(func(params *rpc.SSOUpdateUserInfo) bool {
-		return params.UUID == "user1" && params.Phone == "13800138000" && params.PhoneArea == "+86"
+		return *params == (rpc.SSOUpdateUserInfo{UUID: "user1", Phone: "13800138000", PhoneArea: "+86"})
 	})).Return(nil)
 	// Rollback should restore old phone and phoneArea
 	ssomock.EXPECT().UpdateUserInfo(mock.Anything, mock.MatchedBy(func(params *rpc.SSOUpdateUserInfo) bool {
-		return params.UUID == "user1" && params.Phone == "13626487789" && params.PhoneArea == "+86"
+		return *params == (rpc.SSOUpdateUserInfo{UUID: "user1", Phone: "13626487789", PhoneArea: "+86"})
 	})).Return(nil)
 
 	mockTagStore := mockdb.NewMockTagStore(t)
@@ -1201,10 +1309,12 @@ func TestUserComponent_UpdateByUUID_RollbackPhoneUpdateWhenDBUpdateFails(t *test
 	var newPhone = "13800138000"
 	var phoneArea = "+86"
 	err := uc.UpdateByUUID(context.TODO(), &types.UpdateUserRequest{
-		UUID:      &userUUID,
-		OpUser:    "user1",
-		Phone:     &newPhone,
-		PhoneArea: &phoneArea,
+		UUID:        &userUUID,
+		OpUser:      "APPLE_abcd",
+		NewUserName: &user.Username,
+		Email:       &user.Email,
+		Phone:       &newPhone,
+		PhoneArea:   &phoneArea,
 	})
 	require.NotNil(t, err)
 	require.Contains(t, err.Error(), "failed to update user in db")
@@ -1403,10 +1513,71 @@ func TestUserComponent_StreamExportUsers_RoleAssignments(t *testing.T) {
 	}
 }
 
-// TestUserComponent_Get_RoleAssignments verifies full profiles expose current role facts while basic profiles omit them.
+// TestUserComponent_GetInternal_AccountStatus verifies real profile conversion and JSON preserve stored status.
+func TestUserComponent_GetInternal_AccountStatus(t *testing.T) {
+	lookupErr := errors.New("user lookup failed")
+	profileErr := errors.New("user tags unavailable")
+	for _, tt := range []struct {
+		name       string
+		status     types.AccountStatus
+		useUUID    bool
+		lookupErr  error
+		profileErr error
+	}{
+		{name: "active UUID", status: types.AccountStatusActive, useUUID: true},
+		{name: "banned UUID", status: types.AccountStatusBanned, useUUID: true},
+		{name: "active username", status: types.AccountStatusActive},
+		{name: "banned username", status: types.AccountStatusBanned},
+		{name: "lookup failure", useUUID: true, lookupErr: lookupErr},
+		{name: "profile failure", status: types.AccountStatusBanned, useUUID: true, profileErr: profileErr},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			stored := database.User{ID: 42, UUID: "owner-uuid", Username: "owner", AccountStatus: tt.status}
+			users := mockdb.NewMockUserStore(t)
+			tags := mockdb.NewMockUserTagStore(t)
+			orgs := mockdb.NewMockOrgStore(t)
+			identifier := stored.Username
+			if tt.useUUID {
+				identifier = stored.UUID
+				users.EXPECT().FindByUUID(ctx, identifier, types.UserWithAdminPermissions).Return(&stored, tt.lookupErr).Once()
+			} else {
+				users.EXPECT().FindByUsername(ctx, identifier, types.UserWithAdminPermissions).Return(stored, tt.lookupErr).Once()
+			}
+			if tt.lookupErr == nil {
+				tags.EXPECT().GetUserTags(ctx, stored.ID).Return(nil, tt.profileErr).Once()
+				if tt.profileErr == nil {
+					orgs.EXPECT().GetUserRootOrganizations(ctx, stored.ID).Return(nil, nil).Once()
+				}
+			}
+			uc := &userComponentImpl{userStore: users, uts: tags, orgStore: orgs}
+			user, err := uc.GetInternal(ctx, identifier, tt.useUUID)
+			if tt.lookupErr != nil || tt.profileErr != nil {
+				wantErr := tt.lookupErr
+				if wantErr == nil {
+					wantErr = tt.profileErr
+				}
+				require.ErrorIs(t, err, wantErr)
+				require.Nil(t, user)
+				return
+			}
+			require.NoError(t, err)
+			encoded, err := json.Marshal(user)
+			require.NoError(t, err)
+			var decoded types.User
+			require.NoError(t, json.Unmarshal(encoded, &decoded))
+			require.Equal(t, stored.UUID, decoded.UUID)
+			require.Equal(t, stored.Username, decoded.Username)
+			require.Equal(t, tt.status, decoded.AccountStatus)
+		})
+	}
+}
+
+// TestUserComponent_Get_RoleAssignments verifies role visibility and keeps account status internal.
 func TestUserComponent_Get_RoleAssignments(t *testing.T) {
 	for _, tt := range userRoleOutputCases() {
 		t.Run(tt.name, func(t *testing.T) {
+			tt.user.AccountStatus = types.AccountStatusBanned
 			ctx := context.Background()
 			us := mockdb.NewMockUserStore(t)
 			us.EXPECT().FindByUsername(ctx, tt.user.Username, types.UserWithAdminPermissions).Return(tt.user, nil).Twice()
@@ -1422,12 +1593,14 @@ func TestUserComponent_Get_RoleAssignments(t *testing.T) {
 			require.ElementsMatch(t, tt.wantRoles, full.Roles)
 			require.Equal(t, tt.wantAdmin, full.Admin)
 			require.Equal(t, tt.wantSuperAdmin, full.SuperAdmin)
+			require.Empty(t, full.AccountStatus)
 
 			internal, err := uc.GetInternal(ctx, tt.user.Username, false)
 			require.NoError(t, err)
 			require.ElementsMatch(t, tt.wantRoles, internal.Roles)
 			require.Equal(t, tt.wantAdmin, internal.Admin)
 			require.Equal(t, tt.wantSuperAdmin, internal.SuperAdmin)
+			require.Equal(t, types.AccountStatusBanned, internal.AccountStatus)
 
 			basic, err := uc.Get(ctx, tt.user.Username, "", false)
 			require.NoError(t, err)
@@ -1438,6 +1611,7 @@ func TestUserComponent_Get_RoleAssignments(t *testing.T) {
 			require.NoError(t, err)
 			require.NotContains(t, string(encoded), `"is_admin"`)
 			require.NotContains(t, string(encoded), `"is_super_admin"`)
+			require.NotContains(t, string(encoded), `"account_status"`)
 		})
 	}
 }
@@ -1448,8 +1622,7 @@ func TestUserComponent_Get_AdminPermissionLoading(t *testing.T) {
 		name       string
 		visitor    string
 		useUUID    bool
-		superAdmin bool
-		sharedUUID bool
+		authorized bool
 		wantFull   bool
 	}{
 		{name: "anonymous username"},
@@ -1458,13 +1631,16 @@ func TestUserComponent_Get_AdminPermissionLoading(t *testing.T) {
 		{name: "own UUID", visitor: "alice", useUUID: true, wantFull: true},
 		{name: "other username", visitor: "bob"},
 		{name: "other UUID", visitor: "bob", useUUID: true},
-		{name: "scoped administrator", visitor: "operator"},
-		{name: "super administrator username", visitor: "bob", superAdmin: true, wantFull: true},
-		{name: "super administrator UUID", visitor: "bob", useUUID: true, superAdmin: true, wantFull: true},
-		{name: "matching UUID does not imply self", visitor: "bob", useUUID: true, sharedUUID: true},
+		{name: "unmarked administrator request", visitor: "admin"},
+		{name: "user management username", visitor: "operator", authorized: true, wantFull: true},
+		{name: "user management UUID", visitor: "operator", useUUID: true, authorized: true, wantFull: true},
+		{name: "missing visitor with authorization", authorized: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
+			if tt.authorized {
+				ctx = types.WithAdminAuthorization(ctx)
+			}
 			target := database.User{
 				ID: 42, Username: "alice", UUID: "alice-uuid", Email: "alice@example.com",
 				RoleAssignments: []database.UserRole{{RoleCode: "super_admin"}},
@@ -1483,20 +1659,6 @@ func TestUserComponent_Get_AdminPermissionLoading(t *testing.T) {
 				us.EXPECT().FindByUsername(ctx, identifier, types.UserWithAdminPermissions).Return(target, nil).Once()
 			default:
 				us.EXPECT().FindByUsername(ctx, identifier).Return(target, nil).Once()
-			}
-			if tt.visitor != "" && tt.visitor != target.Username {
-				visitor := database.User{Username: tt.visitor, UUID: "visitor-uuid"}
-				if tt.superAdmin {
-					visitor.RoleAssignments = superAdminRoleAssignments()
-				} else if tt.visitor == "operator" {
-					visitor.RoleAssignments = []database.UserRole{{RoleCode: "operator", Role: &database.Role{IsAdmin: true,
-						RoleCode: "operator", Permissions: []database.AdminRolePermission{{PermissionCode: types.AdminAccountUser}},
-					}}}
-				}
-				if tt.sharedUUID {
-					visitor.UUID = target.UUID
-				}
-				us.EXPECT().FindByUsername(ctx, tt.visitor, types.UserWithAdminPermissions).Return(visitor, nil).Once()
 			}
 			if tt.wantFull && !namedSelf {
 				us.EXPECT().FindByID(ctx, target.ID, types.UserWithAdminPermissions).Return(permissions, nil).Once()
@@ -1539,7 +1701,6 @@ func TestUserComponent_Get_AdminPermissionErrors(t *testing.T) {
 	}{
 		{name: "target username lookup", stage: "target"},
 		{name: "target UUID lookup", useUUID: true, stage: "target"},
-		{name: "visitor permission lookup", visitor: "bob", stage: "visitor"},
 		{name: "target permission lookup", visitor: "alice", useUUID: true, stage: "permissions"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1558,10 +1719,7 @@ func TestUserComponent_Get_AdminPermissionErrors(t *testing.T) {
 			} else {
 				us.EXPECT().FindByUsername(ctx, identifier).Return(target, targetErr).Once()
 			}
-			switch tt.stage {
-			case "visitor":
-				us.EXPECT().FindByUsername(ctx, tt.visitor, types.UserWithAdminPermissions).Return(database.User{}, lookupErr).Once()
-			case "permissions":
+			if tt.stage == "permissions" {
 				us.EXPECT().FindByID(ctx, target.ID, types.UserWithAdminPermissions).Return(database.User{}, lookupErr).Once()
 			}
 			uc := &userComponentImpl{userStore: us}
@@ -1573,23 +1731,21 @@ func TestUserComponent_Get_AdminPermissionErrors(t *testing.T) {
 	}
 }
 
-// TestUserComponent_Index_RoleAssignments verifies list projections retain the existing full/basic visibility rules.
+// TestUserComponent_Index_RoleAssignments verifies only authorized routes expose private fields and roles.
 func TestUserComponent_Index_RoleAssignments(t *testing.T) {
 	for _, tt := range userRoleOutputCases() {
 		t.Run(tt.name, func(t *testing.T) {
 			for _, fullInfo := range []bool{true, false} {
 				ctx := context.Background()
 				req := types.UserListReq{VisitorName: "visitor", Per: 10, Page: 1}
-				visitor := database.User{Username: req.VisitorName}
-				if fullInfo {
-					visitor.RoleAssignments = superAdminRoleAssignments()
-				}
+				target := tt.user
+				target.Email, target.Phone = "target@example.com", "123456"
 				us := mockdb.NewMockUserStore(t)
-				us.EXPECT().FindByUsername(ctx, req.VisitorName, types.UserWithAdminPermissions).Return(visitor, nil).Once()
 				if fullInfo {
-					us.EXPECT().IndexWithSearch(ctx, req, types.UserWithAdminPermissions).Return([]database.User{tt.user}, 1, nil).Once()
+					ctx = types.WithAdminAuthorization(ctx)
+					us.EXPECT().IndexWithSearch(ctx, req, types.UserWithAdminPermissions).Return([]database.User{target}, 1, nil).Once()
 				} else {
-					us.EXPECT().IndexWithSearch(ctx, req).Return([]database.User{tt.user}, 1, nil).Once()
+					us.EXPECT().IndexWithSearch(ctx, req).Return([]database.User{target}, 1, nil).Once()
 				}
 				uc := &userComponentImpl{userStore: us}
 
@@ -1604,6 +1760,8 @@ func TestUserComponent_Index_RoleAssignments(t *testing.T) {
 					require.Equal(t, tt.wantSuperAdmin, users[0].SuperAdmin)
 				} else {
 					require.Zero(t, users[0].ID)
+					require.Empty(t, users[0].Email)
+					require.Empty(t, users[0].Phone)
 					require.Empty(t, users[0].Roles)
 					require.False(t, users[0].Admin)
 					require.False(t, users[0].SuperAdmin)
@@ -1755,7 +1913,6 @@ func TestUserComponent_Get_WithOnlyBasicInfo(t *testing.T) {
 	}
 
 	mockUserStore.EXPECT().FindByUsername(mock.Anything, "testuser").Return(dbUser, nil).Once()
-	mockUserStore.EXPECT().FindByUsername(mock.Anything, "otheruser", types.UserWithAdminPermissions).Return(database.User{Username: "otheruser"}, nil)
 	mockUserTagStore.EXPECT().GetUserTags(mock.Anything, dbUser.ID).Return([]*database.Tag{}, nil)
 	mockOrgStore.EXPECT().GetUserRootOrganizations(mock.Anything, dbUser.ID).Return([]database.Organization{}, nil)
 
@@ -1953,7 +2110,7 @@ func TestUserComponent_Get_RoleVisibility(t *testing.T) {
 		require.Equal(t, "member", user.Orgs[1].Role)
 	})
 
-	t.Run("admin_can_see_role", func(t *testing.T) {
+	t.Run("user_management_request_can_see_role", func(t *testing.T) {
 		mockUserStore := mockdb.NewMockUserStore(t)
 		mockOrgStore := mockdb.NewMockOrgStore(t)
 		mockUserTagStore := mockdb.NewMockUserTagStore(t)
@@ -1974,12 +2131,6 @@ func TestUserComponent_Get_RoleVisibility(t *testing.T) {
 			},
 		}
 
-		adminUser := database.User{
-			ID:              2,
-			Username:        "adminuser",
-			RoleAssignments: superAdminRoleAssignments(),
-		}
-
 		dbOrgs := []database.Organization{
 			{
 				ID:       1,
@@ -1992,7 +2143,6 @@ func TestUserComponent_Get_RoleVisibility(t *testing.T) {
 		}
 
 		mockUserStore.EXPECT().FindByUsername(mock.Anything, "testuser").Return(dbUser, nil).Once()
-		mockUserStore.EXPECT().FindByUsername(mock.Anything, "adminuser", types.UserWithAdminPermissions).Return(adminUser, nil).Once()
 		mockUserStore.EXPECT().FindByID(mock.Anything, dbUser.ID, types.UserWithAdminPermissions).Return(dbUser, nil).Once()
 		mockUserTagStore.EXPECT().GetUserTags(mock.Anything, dbUser.ID).Return([]*database.Tag{}, nil)
 		mockOrgStore.EXPECT().GetUserRootOrganizations(mock.Anything, dbUser.ID).Return(dbOrgs, nil)
@@ -2003,7 +2153,7 @@ func TestUserComponent_Get_RoleVisibility(t *testing.T) {
 			uts:       mockUserTagStore,
 		}
 
-		user, err := uc.Get(context.Background(), "testuser", "adminuser", false)
+		user, err := uc.Get(types.WithAdminAuthorization(context.Background()), "testuser", "adminuser", false)
 		require.NoError(t, err)
 		require.Len(t, user.Orgs, 1)
 
@@ -2031,12 +2181,6 @@ func TestUserComponent_Get_RoleVisibility(t *testing.T) {
 			},
 		}
 
-		otherUser := database.User{
-			ID:       2,
-			Username: "otheruser",
-			RoleMask: "",
-		}
-
 		dbOrgs := []database.Organization{
 			{
 				ID:       1,
@@ -2049,7 +2193,6 @@ func TestUserComponent_Get_RoleVisibility(t *testing.T) {
 		}
 
 		mockUserStore.EXPECT().FindByUsername(mock.Anything, "testuser").Return(dbUser, nil).Once()
-		mockUserStore.EXPECT().FindByUsername(mock.Anything, "otheruser", types.UserWithAdminPermissions).Return(otherUser, nil).Once()
 		mockUserTagStore.EXPECT().GetUserTags(mock.Anything, dbUser.ID).Return([]*database.Tag{}, nil)
 		mockOrgStore.EXPECT().GetUserRootOrganizations(mock.Anything, dbUser.ID).Return(dbOrgs, nil)
 
@@ -2104,7 +2247,7 @@ func TestUserComponent_AdminAuthorizedProfiles(t *testing.T) {
 	}
 }
 
-// TestUserComponent_UpdateByUUIDAdminAuthorization preserves legacy grants and denies unmarked module administrators.
+// TestUserComponent_UpdateByUUIDAdminAuthorization requires a request grant for cross-user updates.
 func TestUserComponent_UpdateByUUIDAdminAuthorization(t *testing.T) {
 	for _, tc := range []struct {
 		name                            string
@@ -2112,7 +2255,7 @@ func TestUserComponent_UpdateByUUIDAdminAuthorization(t *testing.T) {
 	}{
 		{name: "authorized module administrator", authorized: true, allowed: true},
 		{name: "unmarked module administrator"},
-		{name: "legacy global administrator", superAdmin: true, allowed: true},
+		{name: "legacy global administrator", superAdmin: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -2137,9 +2280,7 @@ func TestUserComponent_UpdateByUUIDAdminAuthorization(t *testing.T) {
 			name := "Updated"
 			req := &types.UpdateUserRequest{UUID: &target.UUID, OpUser: actor.Username, Nickname: &name}
 			if tc.allowed {
-				updated := *target
-				updated.NickName = name
-				us.EXPECT().Update(ctx, &updated, target.Username).Return(nil).Once()
+				us.EXPECT().UpdateProfile(ctx, target.ID, target.Username, map[string]string{"name": name}).Return(nil).Once()
 				tags.EXPECT().CheckTagIDsExist(ctx, req.TagIDs).Return(nil).Once()
 				userTags.EXPECT().ResetUserTags(ctx, target.ID, req.TagIDs).Return(nil).Once()
 				phone.EXPECT().NeedPhoneChange().Return(false).Once()
@@ -2271,7 +2412,7 @@ func TestUserComponent_AdminDeletionProtection(t *testing.T) {
 	}
 }
 
-// TestUserComponent_AdminLabels bypasses only the operator's legacy global grant.
+// TestUserComponent_AdminLabels verifies that only authorized requests write labels.
 func TestUserComponent_AdminLabels(t *testing.T) {
 	for _, authorized := range []bool{false, true} {
 		t.Run(fmt.Sprint(authorized), func(t *testing.T) {
@@ -2283,18 +2424,29 @@ func TestUserComponent_AdminLabels(t *testing.T) {
 			c := &userComponentImpl{userStore: store}
 			req := &types.UserLabelsRequest{OpUser: "operator", UUID: "target", Labels: []string{"vip"}}
 			if authorized {
-				store.EXPECT().UpdateLabels(ctx, req.UUID, req.Labels).Return(nil)
-			} else {
-				store.EXPECT().FindByUsername(ctx, "operator", types.UserWithAdminPermissions).Return(database.User{Username: "operator"}, nil)
+				store.EXPECT().UpdateLabels(ctx, req.UUID, req.Labels).Return(nil).Once()
 			}
 			err := c.UpdateUserLabels(ctx, req)
 			if authorized {
 				require.NoError(t, err)
 			} else {
-				require.Error(t, err)
+				require.ErrorContains(t, err, "permission denied")
 			}
 		})
 	}
+}
+
+// TestUserComponent_SearchAdminCandidates uses the identity-only store even with administrator authorization.
+func TestUserComponent_SearchAdminCandidates(t *testing.T) {
+	ctx := types.WithAdminAuthorization(context.Background())
+	store := mockdb.NewMockUserStore(t)
+	req := types.AdminCandidateSearch{Search: "alice", Page: 1, Per: 20}
+	want := []types.UserChoice{{ID: 42, Username: "alice", Nickname: "Alice"}}
+	store.EXPECT().SearchAdminCandidates(ctx, req).Return(want, 1, nil).Once()
+	got, total, err := (&userComponentImpl{userStore: store}).SearchAdminCandidates(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+	require.Equal(t, 1, total)
 }
 
 // TestUserComponent_UserChoices excludes private account fields even under administrator authorization.
@@ -2343,7 +2495,7 @@ func TestUserComponent_UserChoices(t *testing.T) {
 func TestUserComponent_Index_AdminAuthorization(t *testing.T) {
 	ctx := types.WithAdminAuthorization(context.Background())
 	req := types.UserListReq{VisitorName: "account-admin", Per: 10, Page: 1}
-	user := database.User{ID: 42, Username: "alice", Email: "private@example.com", Phone: "123456", RoleAssignments: superAdminRoleAssignments()}
+	user := database.User{ID: 42, Username: "alice", Email: "private@example.com", Phone: "123456", AccountStatus: types.AccountStatusBanned, RoleAssignments: superAdminRoleAssignments()}
 	store := mockdb.NewMockUserStore(t)
 	store.EXPECT().IndexWithSearch(ctx, req, types.UserWithAdminPermissions).Return([]database.User{user}, 1, nil).Once()
 	users, total, err := (&userComponentImpl{userStore: store}).Index(ctx, req)
@@ -2352,6 +2504,7 @@ func TestUserComponent_Index_AdminAuthorization(t *testing.T) {
 	require.Len(t, users, 1)
 	require.Equal(t, user.Email, users[0].Email)
 	require.Equal(t, user.Phone, users[0].Phone)
+	require.Equal(t, types.AccountStatusBanned, users[0].AccountStatus)
 	require.Equal(t, user.Roles(), users[0].Roles)
 	require.True(t, users[0].Admin)
 	require.True(t, users[0].SuperAdmin)

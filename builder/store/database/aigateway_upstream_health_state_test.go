@@ -7,12 +7,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"opencsg.com/csghub-server/builder/store/database"
-	"opencsg.com/csghub-server/common/tests"
+	"opencsg.com/csghub-server/common/testutil"
 )
 
-func TestAIGatewayUpstreamHealthStateStoreMutateSerializesConcurrentDimensions(t *testing.T) {
-	db := tests.InitTransactionTestDB()
-	defer db.Close()
+// TestAIGatewayUpstreamHealthStateStoreMutationPreservesOtherDimensions checks business outcomes and ordered SQL calls with mocks.
+func TestAIGatewayUpstreamHealthStateStoreMutationPreservesOtherDimensions(t *testing.T) {
+	db := newFixtureStoreDB(t, sqlFixturesAigatewayUpstreamHealthState)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	store := database.NewAIGatewayUpstreamHealthStateStoreWithDB(db)
@@ -23,52 +23,15 @@ func TestAIGatewayUpstreamHealthStateStoreMutateSerializesConcurrentDimensions(t
 		Metadata:    map[string]any{},
 	}))
 
-	firstEntered := make(chan struct{})
-	releaseFirst := make(chan struct{})
-	secondEntered := make(chan struct{})
-	results := make(chan error, 2)
-
-	go func() {
+	for _, dimension := range []string{"l7", "inference"} {
 		_, err := store.MutateByUpstreamID(ctx, database.AIGatewayUpstreamHealthStateMutation{
-			UpstreamID: 1,
-			Mutate: func(state *database.AIGatewayUpstreamHealthState) error {
-				close(firstEntered)
-				<-releaseFirst
-				state.Metadata["l7"] = "available"
+			UpstreamID: 1, Mutate: func(state *database.AIGatewayUpstreamHealthState) error {
+				state.Metadata[dimension] = "available"
 				return nil
 			},
 		})
-		results <- err
-	}()
-	select {
-	case <-firstEntered:
-	case err := <-results:
 		require.NoError(t, err)
-		t.Fatal("first mutation returned before entering its callback")
-	case <-ctx.Done():
-		t.Fatal("timed out waiting for the first mutation")
 	}
-
-	go func() {
-		_, err := store.MutateByUpstreamID(ctx, database.AIGatewayUpstreamHealthStateMutation{
-			UpstreamID: 1,
-			Mutate: func(state *database.AIGatewayUpstreamHealthState) error {
-				close(secondEntered)
-				state.Metadata["inference"] = "available"
-				return nil
-			},
-		})
-		results <- err
-	}()
-
-	select {
-	case <-secondEntered:
-		t.Fatal("second mutation entered before the first row lock was released")
-	case <-time.After(100 * time.Millisecond):
-	}
-	close(releaseFirst)
-	require.NoError(t, <-results)
-	require.NoError(t, <-results)
 
 	persisted, err := store.GetByUpstreamID(ctx, 1)
 	require.NoError(t, err)
@@ -76,9 +39,9 @@ func TestAIGatewayUpstreamHealthStateStoreMutateSerializesConcurrentDimensions(t
 	require.Equal(t, "available", persisted.Metadata["inference"])
 }
 
-func TestAIGatewayUpstreamHealthStateStoreMutateRollsBackRejectedMutation(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+// TestAIGatewayUpstreamHealthStateStoreRejectedMutationSkipsUpdate checks business decisions and ordered SQL calls with mocks.
+func TestAIGatewayUpstreamHealthStateStoreRejectedMutationSkipsUpdate(t *testing.T) {
+	db := newFixtureStoreDB(t, sqlFixturesAigatewayUpstreamHealthState)
 	ctx := context.Background()
 	store := database.NewAIGatewayUpstreamHealthStateStoreWithDB(db)
 	require.NoError(t, store.Create(ctx, &database.AIGatewayUpstreamHealthState{
@@ -98,16 +61,11 @@ func TestAIGatewayUpstreamHealthStateStoreMutateRollsBackRejectedMutation(t *tes
 		},
 	})
 	require.ErrorIs(t, err, expectedErr)
-
-	persisted, err := store.GetByUpstreamID(ctx, 2)
-	require.NoError(t, err)
-	require.Equal(t, "unhealthy", persisted.HealthState)
-	require.Equal(t, true, persisted.Metadata["preserved"])
 }
 
 func TestAIGatewayUpstreamHealthStateStoreCreateAllowsTriggeringEvent(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+	db := newFixtureStoreDB(t, sqlFixturesAigatewayUpstreamHealthState)
+
 	ctx := context.Background()
 	store := database.NewAIGatewayUpstreamHealthStateStoreWithDB(db)
 	probeStartedAt := time.Now().Add(-time.Minute)
@@ -125,3 +83,46 @@ func TestAIGatewayUpstreamHealthStateStoreCreateAllowsTriggeringEvent(t *testing
 	require.NoError(t, err)
 	require.Equal(t, probeStartedAt, persisted.LastCheckAt)
 }
+
+// sqlFixturesAigatewayUpstreamHealthState shares exact SQL and columns and decodes only the selected test.
+var sqlFixturesAigatewayUpstreamHealthState = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitions{
+	Queries: map[string]string{
+		"selectAiGatewayUpstreamHealthStates_fd5ac55": `SELECT "ai_gateway_upstream_health_state"."id", "ai_gateway_upstream_health_state"."upstream_id", "ai_gateway_upstream_health_state"."health_state", "ai_gateway_upstream_health_state"."last_check_at", "ai_gateway_upstream_health_state"."last_error", "ai_gateway_upstream_health_state"."consecutive_failures", "ai_gateway_upstream_health_state"."latency_ms", "ai_gateway_upstream_health_state"."metadata", "ai_gateway_upstream_health_state"."created_at", "ai_gateway_upstream_health_state"."updated_at" FROM "ai_gateway_upstream_health_states" AS "ai_gateway_upstream_health_state" WHERE (upstream_id = 1) FOR UPDATE`,
+	},
+	Columns: map[string][]string{
+		"aiGatewayUpstreamHealthStatesFields_6864801": {"id", "upstream_id", "health_state", "last_check_at", "last_error", "consecutive_failures", "latency_ms", "metadata", "created_at", "updated_at"},
+	},
+	Tests: map[string]map[string]string{
+		"TestAIGatewayUpstreamHealthStateStoreCreateAllowsTriggeringEvent": {
+			"default": `[
+{"tx":"begin"},
+{"sql":"INSERT INTO \"ai_gateway_upstream_health_states\" AS \"ai_gateway_upstream_health_state\" (\"upstream_id\", \"health_state\", \"last_check_at\") VALUES (3, 'healthy', '1970-01-01 00:00:00+00:00') ON CONFLICT (upstream_id) DO NOTHING","affected":1},
+{"sql":"SELECT \"ai_gateway_upstream_health_state\".\"id\", \"ai_gateway_upstream_health_state\".\"upstream_id\", \"ai_gateway_upstream_health_state\".\"health_state\", \"ai_gateway_upstream_health_state\".\"last_check_at\", \"ai_gateway_upstream_health_state\".\"last_error\", \"ai_gateway_upstream_health_state\".\"consecutive_failures\", \"ai_gateway_upstream_health_state\".\"latency_ms\", \"ai_gateway_upstream_health_state\".\"metadata\", \"ai_gateway_upstream_health_state\".\"created_at\", \"ai_gateway_upstream_health_state\".\"updated_at\" FROM \"ai_gateway_upstream_health_states\" AS \"ai_gateway_upstream_health_state\" WHERE (upstream_id = 3) FOR UPDATE","rows":[[1,3,"healthy",{"time":"1970-01-01T00:00:00Z"},null,0,0,null,{"time":"2026-11-04T17:38:13.714075Z"},{"time":"2026-11-04T17:38:13.714075Z"}]],"columns_ref":"aiGatewayUpstreamHealthStatesFields_6864801"},
+{"sql":"UPDATE \"ai_gateway_upstream_health_states\" AS \"ai_gateway_upstream_health_state\" SET \"health_state\" = 'healthy', \"last_check_at\" = '{{timestamp}}', \"last_error\" = NULL, \"consecutive_failures\" = 0, \"latency_ms\" = 0, \"metadata\" = NULL, \"updated_at\" = '{{timestamp}}' WHERE (id = 1)","affected":1},
+{"tx":"commit"}
+]`,
+		},
+		"TestAIGatewayUpstreamHealthStateStoreMutationPreservesOtherDimensions": {
+			"default": `[
+{"columns":["id","last_error","consecutive_failures","latency_ms","created_at","updated_at"],"rows":[[1,null,0,0,{"clock_offset_us":3045},{"clock_offset_us":3045}]],"sql":"INSERT INTO \"ai_gateway_upstream_health_states\" (\"id\", \"upstream_id\", \"health_state\", \"last_check_at\", \"last_error\", \"consecutive_failures\", \"latency_ms\", \"metadata\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 1, 'unknown', '{{timestamp}}', DEFAULT, DEFAULT, DEFAULT, '{}', DEFAULT, DEFAULT) RETURNING \"id\", \"last_error\", \"consecutive_failures\", \"latency_ms\", \"created_at\", \"updated_at\"","bindings":[{"kind":"timestamp","value":"2026-11-14 06:00:00.244239+00:00"}]},
+{"tx":"begin"},
+{"rows":[[1,1,"unknown",{"time":"2026-11-14T06:00:00.244239Z"},null,0,0,{"bytes":"e30="},{"clock_offset_us":3045},{"clock_offset_us":3045}]],"sql_ref":"selectAiGatewayUpstreamHealthStates_fd5ac55","columns_ref":"aiGatewayUpstreamHealthStatesFields_6864801"},
+{"affected":1,"sql":"UPDATE \"ai_gateway_upstream_health_states\" AS \"ai_gateway_upstream_health_state\" SET \"health_state\" = 'unknown', \"last_check_at\" = '{{timestamp}}', \"last_error\" = NULL, \"consecutive_failures\" = 0, \"latency_ms\" = 0, \"metadata\" = '{\"l7\":\"available\"}', \"updated_at\" = '{{timestamp}}' WHERE (id = 1)","bindings":[{"kind":"timestamp","value":"2026-11-14 06:00:00.244239+00:00"},{"kind":"timestamp","value":"2026-11-14 06:00:00.251297+00:00"}]},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[1,1,"unknown",{"time":"2026-11-14T06:00:00.244239Z"},null,0,0,{"bytes":"eyJsNyI6ICJhdmFpbGFibGUifQ=="},{"clock_offset_us":3045},{"time":"2026-11-14T06:00:00.251297Z"}]],"sql_ref":"selectAiGatewayUpstreamHealthStates_fd5ac55","columns_ref":"aiGatewayUpstreamHealthStatesFields_6864801"},
+{"affected":1,"sql":"UPDATE \"ai_gateway_upstream_health_states\" AS \"ai_gateway_upstream_health_state\" SET \"health_state\" = 'unknown', \"last_check_at\" = '{{timestamp}}', \"last_error\" = NULL, \"consecutive_failures\" = 0, \"latency_ms\" = 0, \"metadata\" = '{\"inference\":\"available\",\"l7\":\"available\"}', \"updated_at\" = '{{timestamp}}' WHERE (id = 1)","bindings":[{"kind":"timestamp","value":"2026-11-14 06:00:00.244239+00:00"},{"kind":"timestamp","value":"2026-11-14 06:00:00.251949+00:00"}]},
+{"tx":"commit"},
+{"rows":[[1,1,"unknown",{"time":"2026-11-14T06:00:00.244239Z"},null,0,0,{"bytes":"eyJsNyI6ICJhdmFpbGFibGUiLCAiaW5mZXJlbmNlIjogImF2YWlsYWJsZSJ9"},{"clock_offset_us":3045},{"time":"2026-11-14T06:00:00.251949Z"}]],"sql":"SELECT \"ai_gateway_upstream_health_state\".\"id\", \"ai_gateway_upstream_health_state\".\"upstream_id\", \"ai_gateway_upstream_health_state\".\"health_state\", \"ai_gateway_upstream_health_state\".\"last_check_at\", \"ai_gateway_upstream_health_state\".\"last_error\", \"ai_gateway_upstream_health_state\".\"consecutive_failures\", \"ai_gateway_upstream_health_state\".\"latency_ms\", \"ai_gateway_upstream_health_state\".\"metadata\", \"ai_gateway_upstream_health_state\".\"created_at\", \"ai_gateway_upstream_health_state\".\"updated_at\" FROM \"ai_gateway_upstream_health_states\" AS \"ai_gateway_upstream_health_state\" WHERE (upstream_id = 1)","columns_ref":"aiGatewayUpstreamHealthStatesFields_6864801"}
+]`,
+		},
+		"TestAIGatewayUpstreamHealthStateStoreRejectedMutationSkipsUpdate": {
+			"default": `[
+{"columns":["id","last_error","consecutive_failures","latency_ms","created_at","updated_at"],"rows":[[1,null,0,0,{"clock_offset_us":3496},{"clock_offset_us":3496}]],"sql":"INSERT INTO \"ai_gateway_upstream_health_states\" (\"id\", \"upstream_id\", \"health_state\", \"last_check_at\", \"last_error\", \"consecutive_failures\", \"latency_ms\", \"metadata\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 2, 'unhealthy', '{{timestamp}}', DEFAULT, DEFAULT, DEFAULT, '{\"preserved\":true}', DEFAULT, DEFAULT) RETURNING \"id\", \"last_error\", \"consecutive_failures\", \"latency_ms\", \"created_at\", \"updated_at\"","bindings":[{"kind":"timestamp","value":"2026-11-14 08:28:22.992791+00:00"}]},
+{"tx":"begin"},
+{"rows":[[1,2,"unhealthy",{"time":"2026-11-14T08:28:22.992791Z"},null,0,0,{"bytes":"eyJwcmVzZXJ2ZWQiOiB0cnVlfQ=="},{"clock_offset_us":3496},{"clock_offset_us":3496}]],"sql":"SELECT \"ai_gateway_upstream_health_state\".\"id\", \"ai_gateway_upstream_health_state\".\"upstream_id\", \"ai_gateway_upstream_health_state\".\"health_state\", \"ai_gateway_upstream_health_state\".\"last_check_at\", \"ai_gateway_upstream_health_state\".\"last_error\", \"ai_gateway_upstream_health_state\".\"consecutive_failures\", \"ai_gateway_upstream_health_state\".\"latency_ms\", \"ai_gateway_upstream_health_state\".\"metadata\", \"ai_gateway_upstream_health_state\".\"created_at\", \"ai_gateway_upstream_health_state\".\"updated_at\" FROM \"ai_gateway_upstream_health_states\" AS \"ai_gateway_upstream_health_state\" WHERE (upstream_id = 2) FOR UPDATE","columns_ref":"aiGatewayUpstreamHealthStatesFields_6864801"},
+{"tx":"rollback"}
+]`,
+		},
+	},
+})

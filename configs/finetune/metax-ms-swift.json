@@ -6,8 +6,8 @@
   "engine_images": [
     {
       "compute_type": "gpgpu",
-      "image": "opencsghq/metax-ms-swift:4.2.3",
-      "engine_version": "v4.2.3"
+      "image": "opencsghq/metax-ms-swift:4.4.3",
+      "engine_version": "v4.4.3"
     }
   ],
   "supported_models": [

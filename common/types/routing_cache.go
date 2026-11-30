@@ -22,29 +22,34 @@ type RoutingCacheIdentity struct {
 	InputIdentity  string
 }
 
-// RoutingCacheRecord keeps its existing format for additive optional metadata.
+// RoutingCacheRecord uses formats 1/2 for default rankings and format 3 for
+// nondefault weights, which pre-weights Gateways must not read.
 // Records written before exploration have no decision and remain valid until
 // expiry; renewal preserves the original ranking and does not invent a decision.
 // Exploration attribution becomes available on newly ranked turns after rollout.
 type RoutingCacheRecord struct {
-	RoutingDecision *RouterDecision `json:"routing_decision,omitempty"`
-	GenerationUsed  bool            `json:"generation_used,omitempty"`
-	ConfigIdentity  string          `json:"config_identity,omitempty"`
-	InputIdentity   string          `json:"input_identity,omitempty"`
-	Format          int             `json:"cache_format_version"`
-	Scope           string          `json:"scope_digest"`
-	SessionID       string          `json:"session_id"`
-	TurnID          string          `json:"turn_id"`
-	ModelList       []string        `json:"model_list"`
-	Lease           RoutingLease    `json:"lease"`
+	RoutingProfile         string          `json:"routing_profile,omitempty"`
+	ProfileWeights         *RoutingWeights `json:"profile_weights,omitempty"`
+	RoutingWeightsIdentity string          `json:"routing_weights_identity,omitempty"`
+	RoutingDecision        *RouterDecision `json:"routing_decision,omitempty"`
+	GenerationUsed         bool            `json:"generation_used,omitempty"`
+	ConfigIdentity         string          `json:"config_identity,omitempty"`
+	InputIdentity          string          `json:"input_identity,omitempty"`
+	Format                 int             `json:"cache_format_version"`
+	Scope                  string          `json:"scope_digest"`
+	SessionID              string          `json:"session_id"`
+	TurnID                 string          `json:"turn_id"`
+	ModelList              []string        `json:"model_list"`
+	Lease                  RoutingLease    `json:"lease"`
 }
 
 type RoutingRenewRequest struct {
-	ConfigIdentity   string `json:"config_identity,omitempty"`
-	Scope            string `json:"-"`
-	SessionID        string `json:"-"`
-	TurnID           string `json:"-"`
-	SnapshotID       string `json:"snapshot_id"`
-	Generation       string `json:"generation"`
-	ExpectedRevision int64  `json:"expected_revision"`
+	RoutingWeightsIdentity string `json:"-"`
+	ConfigIdentity         string `json:"config_identity,omitempty"`
+	Scope                  string `json:"-"`
+	SessionID              string `json:"-"`
+	TurnID                 string `json:"-"`
+	SnapshotID             string `json:"snapshot_id"`
+	Generation             string `json:"generation"`
+	ExpectedRevision       int64  `json:"expected_revision"`
 }

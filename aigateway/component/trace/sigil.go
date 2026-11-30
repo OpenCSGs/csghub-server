@@ -11,6 +11,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	oteltrace "go.opentelemetry.io/otel/trace"
 	aigatewaytypes "opencsg.com/csghub-server/aigateway/types"
+	commontypes "opencsg.com/csghub-server/common/types"
 	commonutils "opencsg.com/csghub-server/common/utils/common"
 )
 
@@ -64,10 +65,11 @@ func (t *sigilTracer) StartGeneration(ctx context.Context, input aigatewaytypes.
 	}
 	startedAt := traceStartedAt(input.StartedAt)
 	input.StartedAt = startedAt
-	ctx, recorder := t.client.StartGeneration(ctx, toSigilGenerationStart(input, sigil.GenerationModeSync, t.contentCapture))
+	capture := t.captureFor(input)
+	ctx, recorder := t.client.StartGeneration(ctx, toSigilGenerationStart(input, sigil.GenerationModeSync, capture))
 	span := oteltrace.SpanFromContext(ctx)
 	setTraceMetadataAttributes(span, input.Metadata)
-	return ctx, &sigilGenerationRecorder{recorder: recorder, span: span, contentCapture: t.contentCapture, maxContentLength: t.maxContentLength, maxInputUserMessages: t.maxInputUserMessages, mode: sigil.GenerationModeSync, startedAt: startedAt, tools: input.Tools, toolDefinitionsMode: t.toolDefinitionsMode}
+	return ctx, &sigilGenerationRecorder{recorder: recorder, span: span, contentCapture: capture, maxContentLength: t.maxContentLength, maxInputUserMessages: t.maxInputUserMessages, mode: sigil.GenerationModeSync, startedAt: startedAt, tools: input.Tools, toolDefinitionsMode: t.toolDefinitionsMode}
 }
 
 func (t *sigilTracer) StartStreamingGeneration(ctx context.Context, input aigatewaytypes.GenerationStart) (context.Context, GenerationRecorder) {
@@ -76,10 +78,21 @@ func (t *sigilTracer) StartStreamingGeneration(ctx context.Context, input aigate
 	}
 	startedAt := traceStartedAt(input.StartedAt)
 	input.StartedAt = startedAt
-	ctx, recorder := t.client.StartStreamingGeneration(ctx, toSigilGenerationStart(input, sigil.GenerationModeStream, t.contentCapture))
+	capture := t.captureFor(input)
+	ctx, recorder := t.client.StartStreamingGeneration(ctx, toSigilGenerationStart(input, sigil.GenerationModeStream, capture))
 	span := oteltrace.SpanFromContext(ctx)
 	setTraceMetadataAttributes(span, input.Metadata)
-	return ctx, &sigilGenerationRecorder{recorder: recorder, span: span, contentCapture: t.contentCapture, maxContentLength: t.maxContentLength, maxInputUserMessages: t.maxInputUserMessages, mode: sigil.GenerationModeStream, startedAt: startedAt, tools: input.Tools, toolDefinitionsMode: t.toolDefinitionsMode}
+	return ctx, &sigilGenerationRecorder{recorder: recorder, span: span, contentCapture: capture, maxContentLength: t.maxContentLength, maxInputUserMessages: t.maxInputUserMessages, mode: sigil.GenerationModeStream, startedAt: startedAt, tools: input.Tools, toolDefinitionsMode: t.toolDefinitionsMode}
+}
+
+// captureFor returns the content capture mode of one generation: requests
+// served by edge nodes are always traced metadata-only, whatever the
+// deployment-wide setting.
+func (t *sigilTracer) captureFor(input aigatewaytypes.GenerationStart) sigil.ContentCaptureMode {
+	if input.Provider == commontypes.EdgeServingProvider {
+		return sigil.ContentCaptureModeMetadataOnly
+	}
+	return t.contentCapture
 }
 
 func (t *sigilTracer) StartEmbedding(ctx context.Context, input aigatewaytypes.EmbeddingStart) (context.Context, EmbeddingRecorder) {

@@ -1,0 +1,23 @@
+{
+  "engine_name": "easyocr",
+  "enabled": 1,
+  "container_port": 8000,
+  "model_format": "pytorch",
+  "description": "EasyOCR self-hosted OCR serving runtime",
+  "engine_images": [
+    {
+      "compute_type": "gpu",
+      "image": "opencsghq/easyocr:1.7.2",
+      "driver_version": "12.8",
+      "engine_version": "1.7.2"
+    },
+    {
+      "compute_type": "cpu",
+      "image": "opencsghq/easyocr-cpu:1.7.2",
+      "engine_version": "1.7.2"
+    }
+  ],
+  "supported_models": [
+    "EasyOCR"
+  ]
+}

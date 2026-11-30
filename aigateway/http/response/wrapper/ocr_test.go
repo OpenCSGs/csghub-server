@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -118,6 +119,38 @@ func TestOCRWrapper_UpstreamErrorCodeInBody(t *testing.T) {
 	// upstream returned 200 but an OCR error envelope -> treated as transform failure
 	assert.Equal(t, http.StatusInternalServerError, recorder.Code)
 	assert.Contains(t, recorder.Body.String(), "upstream_response_error")
+}
+
+// /v1/ocr is a pre-existing endpoint: the gateway applies no raw_result limit
+// there. This test locks that in, so a future change cannot silently turn a
+// large multi-page response into a 400.
+func TestOCRWrapper_LargeRawResponseHasNoLimit(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping the 33MB raw_response case in short mode")
+	}
+
+	recorder := httptest.NewRecorder()
+	ginWriter := newOCRTestGinWriter(recorder)
+	counter := token.NewOCRUsageCounter()
+
+	w := NewOCR(ginWriter, ocr.NewPaddleXAdapter(), counter, &ocr.ResponseOptions{ModelID: "owner/m:1", RawResponse: true})
+
+	text := strings.Repeat("a", 33<<20)
+	body := `{"logId":"log-1","errorCode":0,"errorMsg":"Success","result":{"ocrResults":[` +
+		`{"prunedResult":{"rec_texts":["` + text + `"],"rec_scores":[0.99]}}]}}`
+
+	ginWriter.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, err := w.Write([]byte(body))
+	require.NoError(t, err)
+	require.NoError(t, w.Finalize())
+
+	assert.Equal(t, http.StatusOK, recorder.Code)
+
+	var resp types.OCRResponse
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &resp))
+	require.NotNil(t, resp.RawResult)
+	assert.Len(t, resp.Text, len(text))
 }
 
 func TestOCRWrapper_FinalizeIdempotent(t *testing.T) {

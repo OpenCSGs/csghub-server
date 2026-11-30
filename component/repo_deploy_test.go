@@ -31,7 +31,7 @@ func TestRepoComponent_DeleteDeploy_ServerlessModuleGrant(t *testing.T) {
 	d := &database.Deploy{ID: 42, RepoID: 7, Type: types.ServerlessType, UserUUID: "another-user", OwnerNamespace: "other-org"}
 	c.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "model").Return(&database.Repository{ID: 7, Path: "ns/model"}, nil)
 	c.mocks.stores.DeployTaskMock().EXPECT().GetServerlessDeployByRepID(ctx, int64(7)).Return(d, nil)
-	c.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "operator", types.UserWithAdminPermissions).Return(database.User{Username: "operator"}, nil)
+	c.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "operator").Return(database.User{Username: "operator"}, nil)
 	c.mocks.stores.DeployTaskMock().EXPECT().GetDeployByID(ctx, int64(42)).Return(d, nil)
 	dr := types.DeployRequest{DeployID: 42, Namespace: "ns", Name: "model"}
 	c.mocks.deployer.EXPECT().Purge(ctx, dr).Return(nil)
@@ -510,8 +510,7 @@ func TestCheckDeployPermissionForUser_PublicEndpoint_OwnerNamespaceReadMemberAll
 		OwnerNamespace: "org1",
 	}
 
-	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "org-member").Return(dbUser, nil).Once()
-	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "org-member", types.UserWithAdminPermissions).Return(dbUser, nil).Once()
+	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "org-member").Return(dbUser, nil).Twice()
 	repo.mocks.stores.DeployTaskMock().EXPECT().GetDeployByID(ctx, int64(1)).Return(dbDeploy, nil)
 	repo.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, "org1").Return(database.Namespace{
 		UUID: "ns-uuid-1",
@@ -559,7 +558,7 @@ func TestCheckDeployPermissionForUser_PublicEndpoint_DifferentOrgForbidden(t *te
 
 // TestRepoComponent_DeployInstanceLastLogs_ServerlessType checks the expected user query options.
 func TestRepoComponent_DeployInstanceLastLogs_ServerlessType(t *testing.T) {
-	ctx := context.TODO()
+	ctx := types.WithAdminAuthorization(context.Background())
 	repo := initializeTestRepoComponent(ctx, t)
 
 	logReq := types.DeployActReq{
@@ -573,8 +572,7 @@ func TestRepoComponent_DeployInstanceLastLogs_ServerlessType(t *testing.T) {
 	}
 
 	dbUser := database.User{
-		ID:              1,
-		RoleAssignments: superAdminRoleAssignments(),
+		ID: 1,
 	}
 	dbDeploy := &database.Deploy{
 		Type:        types.ServerlessType,
@@ -585,7 +583,7 @@ func TestRepoComponent_DeployInstanceLastLogs_ServerlessType(t *testing.T) {
 		SecureLevel: types.EndpointPublic,
 	}
 
-	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "admin-user", types.UserWithAdminPermissions).Return(dbUser, nil)
+	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "admin-user").Return(dbUser, nil)
 	repo.mocks.stores.DeployTaskMock().EXPECT().GetDeployByID(ctx, int64(6)).Return(dbDeploy, nil)
 
 	lokiResp := &loki.LokiQueryResponse{}
@@ -1086,8 +1084,7 @@ func TestRepoComponent_DeployAccessOrgInstance(t *testing.T) {
 
 	t.Run("org member with read permission can view", func(t *testing.T) {
 		repo := initializeTestRepoComponent(ctx, t)
-		repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "member").Return(database.User{ID: 200, UUID: "member-uuid"}, nil).Once()
-		repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "member", types.UserWithAdminPermissions).Return(database.User{ID: 200, UUID: "member-uuid"}, nil).Once()
+		repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "member").Return(database.User{ID: 200, UUID: "member-uuid"}, nil).Twice()
 		repo.mocks.stores.DeployTaskMock().EXPECT().GetDeployByID(ctx, int64(1)).Return(newOrgDeploy(), nil)
 		repo.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, "org1").Return(database.Namespace{UUID: "ns-uuid-1"}, nil)
 		expectNamespacePermissionCheck(repo, rebac.NamespaceCanRead, true)
@@ -1099,8 +1096,7 @@ func TestRepoComponent_DeployAccessOrgInstance(t *testing.T) {
 
 	t.Run("org member without read permission cannot view", func(t *testing.T) {
 		repo := initializeTestRepoComponent(ctx, t)
-		repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "member").Return(database.User{ID: 200, UUID: "member-uuid"}, nil).Once()
-		repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "member", types.UserWithAdminPermissions).Return(database.User{ID: 200, UUID: "member-uuid"}, nil).Once()
+		repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "member").Return(database.User{ID: 200, UUID: "member-uuid"}, nil).Twice()
 		repo.mocks.stores.DeployTaskMock().EXPECT().GetDeployByID(ctx, int64(1)).Return(newOrgDeploy(), nil)
 		repo.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, "org1").Return(database.Namespace{UUID: "ns-uuid-1"}, nil)
 		expectNamespacePermissionCheck(repo, rebac.NamespaceCanRead, false)
@@ -1111,8 +1107,7 @@ func TestRepoComponent_DeployAccessOrgInstance(t *testing.T) {
 
 	t.Run("org member with only read permission cannot stop", func(t *testing.T) {
 		repo := initializeTestRepoComponent(ctx, t)
-		repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "member").Return(database.User{ID: 200, UUID: "member-uuid"}, nil).Once()
-		repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "member", types.UserWithAdminPermissions).Return(database.User{ID: 200, UUID: "member-uuid"}, nil).Once()
+		repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "member").Return(database.User{ID: 200, UUID: "member-uuid"}, nil).Twice()
 		repo.mocks.stores.DeployTaskMock().EXPECT().GetDeployByID(ctx, int64(1)).Return(newOrgDeploy(), nil)
 		repo.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, "org1").Return(database.Namespace{UUID: "ns-uuid-1"}, nil)
 		expectNamespacePermissionCheck(repo, rebac.NamespaceCanWrite, false)
@@ -1127,8 +1122,7 @@ func TestRepoComponent_DeployAccessOrgInstance(t *testing.T) {
 
 	t.Run("org member with write permission can stop", func(t *testing.T) {
 		repo := initializeTestRepoComponent(ctx, t)
-		repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "member").Return(database.User{ID: 200, UUID: "member-uuid"}, nil).Once()
-		repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "member", types.UserWithAdminPermissions).Return(database.User{ID: 200, UUID: "member-uuid"}, nil).Once()
+		repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "member").Return(database.User{ID: 200, UUID: "member-uuid"}, nil).Twice()
 		repo.mocks.stores.DeployTaskMock().EXPECT().GetDeployByID(ctx, int64(1)).Return(newOrgDeploy(), nil)
 		repo.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, "org1").Return(database.Namespace{UUID: "ns-uuid-1"}, nil)
 		expectNamespacePermissionCheck(repo, rebac.NamespaceCanWrite, true)
@@ -1173,8 +1167,7 @@ func TestRepoComponent_DeleteDeploy_OrgMemberOperator(t *testing.T) {
 	ctx := context.TODO()
 	repo := initializeTestRepoComponent(ctx, t)
 	// operator is an org member with write permission, creator is user 100
-	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "member").Return(database.User{ID: 200, UUID: "member-uuid"}, nil).Once()
-	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "member", types.UserWithAdminPermissions).Return(database.User{ID: 200, UUID: "member-uuid"}, nil).Once()
+	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "member").Return(database.User{ID: 200, UUID: "member-uuid"}, nil).Twice()
 	repo.mocks.stores.DeployTaskMock().EXPECT().GetDeployByID(ctx, int64(1)).Return(&database.Deploy{
 		ID:             1,
 		UserID:         100,
@@ -1266,4 +1259,635 @@ func TestRepoComponent_DeployUpdateSecureLevel(t *testing.T) {
 		}, &types.DeployUpdateReq{SecureLevel: &newLevel})
 		require.NoError(t, err)
 	})
+}
+
+// An explicit framework change on a decision model must be revalidated against
+// the new image: the task drives both the advertised capability and the gateway
+// protocol, so a stale label would leave the model visible but unusable.
+func TestRepoComponent_DeployUpdate_TypedDecisionsFrameworkChange(t *testing.T) {
+	tests := []struct {
+		name         string
+		tags         []database.Tag
+		task         types.PipelineTask
+		deployImage  string
+		deployEngine string
+		frame        database.RuntimeFramework
+		wantTask     types.PipelineTask
+		wantErr      string
+	}{
+		{
+			name:        "old vllm image is rejected for a decision model",
+			tags:        []database.Tag{{Name: "decision-model"}},
+			task:        types.TypedDecisions,
+			deployImage: "opencsghq/vllm:v0.32.0",
+			frame:       database.RuntimeFramework{ID: 11, FrameName: "vllm", FrameVersion: "v0.24.0", FrameImage: "opencsghq/vllm:v0.24.0"},
+			wantTask:    types.TypedDecisions,
+			wantErr:     "opencsghq/vllm:v0.24.0 does not serve typed decisions",
+		},
+		{
+			name:        "capable vllm image relabels the task",
+			tags:        []database.Tag{{Name: "decision-model"}},
+			task:        types.TextGeneration,
+			deployImage: "opencsghq/vllm:v0.24.0",
+			frame:       database.RuntimeFramework{ID: 11, FrameName: "vllm", FrameVersion: "v0.32.0", FrameImage: "opencsghq/vllm:v0.32.0"},
+			wantTask:    types.TypedDecisions,
+		},
+		{
+			name:        "plain model keeps its task on an old image",
+			tags:        []database.Tag{{Name: string(types.TextGeneration)}},
+			task:        types.TextGeneration,
+			deployImage: "opencsghq/vllm:v0.32.0",
+			frame:       database.RuntimeFramework{ID: 11, FrameName: "vllm", FrameVersion: "v0.24.0", FrameImage: "opencsghq/vllm:v0.24.0"},
+			wantTask:    types.TextGeneration,
+		},
+		{
+			name:        "moving to an engine outside the SystemOne set falls back to the built-in task",
+			tags:        []database.Tag{{Name: "decision-model"}},
+			task:        types.TypedDecisions,
+			deployImage: "opencsghq/vllm:v0.32.0",
+			frame:       database.RuntimeFramework{ID: 11, FrameName: "sglang", FrameVersion: "v0.5.22", FrameImage: "opencsghq/sglang:v0.5.22"},
+			wantTask:    types.TextGeneration,
+		},
+		{
+			// Two engines can register the same image. The engine name changes
+			// even though the image does not, so the task must still be rechecked.
+			name:        "same image under a different engine name is revalidated",
+			tags:        []database.Tag{{Name: "decision-model"}},
+			task:        types.TypedDecisions,
+			deployImage: "opencsghq/sglang:v0.5.22",
+			frame:       database.RuntimeFramework{ID: 11, FrameName: "sglang", FrameVersion: "v0.5.22", FrameImage: "opencsghq/sglang:v0.5.22"},
+			wantTask:    types.TextGeneration,
+		},
+		{
+			// The portal re-sends the current framework alongside a resource
+			// change; an unchanged image must not block that update.
+			name:        "repeating the current image leaves the task alone",
+			tags:        []database.Tag{{Name: "decision-model"}},
+			task:        types.TextGeneration,
+			deployImage: "opencsghq/vllm:v0.24.0",
+			frame:       database.RuntimeFramework{ID: 11, FrameName: "vllm", FrameVersion: "v0.24.0", FrameImage: "opencsghq/vllm:v0.24.0"},
+			wantTask:    types.TextGeneration,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.TODO()
+			repo := initializeTestRepoComponent(ctx, t)
+
+			frame := tt.frame
+			frameID := frame.ID
+			req := &types.DeployUpdateReq{RuntimeFrameworkID: &frameID}
+			engine := tt.deployEngine
+			if engine == "" {
+				engine = "vllm"
+			}
+			deploy := &database.Deploy{
+				ID:               1,
+				UserID:           123,
+				RepoID:           7,
+				SvcName:          "svc",
+				ImageID:          tt.deployImage,
+				RuntimeFramework: engine,
+				Status:           deployStatus.Stopped,
+				Task:             tt.task,
+			}
+
+			repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "owner-user").Return(database.User{ID: 123}, nil)
+			repo.mocks.stores.DeployTaskMock().EXPECT().GetDeployByID(ctx, int64(1)).Return(deploy, nil)
+			repo.mocks.stores.RuntimeFrameworkMock().EXPECT().FindEnabledByID(ctx, frameID).Return(&frame, nil)
+			// The tags come from the deploy's own repository; the request path is
+			// not read. The test does not repeat the skip condition so a change to
+			// it cannot silently stop the mock from being used.
+			repo.mocks.stores.RepoMock().EXPECT().Tags(ctx, int64(7)).
+				Return(tt.tags, nil).Maybe()
+			if tt.wantErr == "" {
+				repo.mocks.deployer.EXPECT().UpdateDeploy(ctx, req, deploy).Return(nil)
+			}
+
+			err := repo.DeployUpdate(ctx, types.DeployActReq{
+				RepoType:    types.ModelRepo,
+				Namespace:   "ns",
+				Name:        "n",
+				CurrentUser: "owner-user",
+				DeployID:    1,
+				DeployType:  types.InferenceType,
+			}, req)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tt.wantTask, deploy.Task)
+		})
+	}
+}
+
+// A resource-only update backfills the framework by engine name. Several images
+// share the vllm name, so the backfill must pick the newest enabled frame for
+// the target compute type instead of whichever row the store returns first.
+func TestRepoComponent_DeployUpdate_ResourceChangePicksLatestFrameForDecisionModel(t *testing.T) {
+	ctx := context.TODO()
+	repo := initializeTestRepoComponent(ctx, t)
+
+	olderFrame := database.RuntimeFramework{
+		ID:            12,
+		FrameName:     "vllm",
+		FrameVersion:  "v0.24.0",
+		FrameImage:    "opencsghq/vllm:v0.24.0",
+		ComputeType:   "gpu",
+		DriverVersion: "11.8",
+		Enabled:       1,
+	}
+	latestFrame := database.RuntimeFramework{
+		ID:            13,
+		FrameName:     "vllm",
+		FrameVersion:  "v0.32.0",
+		FrameImage:    "opencsghq/vllm:v0.32.0",
+		ComputeType:   "gpu",
+		DriverVersion: "13.0",
+		Enabled:       1,
+	}
+	// Newer than every other frame but requires a driver the system does not
+	// have, so it must not be backfilled.
+	tooNewFrame := database.RuntimeFramework{
+		ID:            14,
+		FrameName:     "vllm",
+		FrameVersion:  "v0.40.0",
+		FrameImage:    "opencsghq/vllm:v0.40.0",
+		ComputeType:   "gpu",
+		DriverVersion: "14.0",
+		Enabled:       1,
+	}
+	repo.config.Runner.SystemCUDAVersion = "13.0"
+	resourceID := int64(5)
+	deploy := &database.Deploy{
+		ID:               1,
+		UserID:           123,
+		RepoID:           7,
+		SvcName:          "svc",
+		ImageID:          "opencsghq/vllm:v0.9.2-cu118",
+		RuntimeFramework: "vllm",
+		Status:           deployStatus.Stopped,
+		Type:             types.InferenceType,
+		Task:             types.TypedDecisions,
+	}
+
+	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "owner-user").Return(database.User{ID: 123}, nil)
+	repo.mocks.stores.DeployTaskMock().EXPECT().GetDeployByID(ctx, int64(1)).Return(deploy, nil)
+	repo.mocks.stores.SpaceResourceMock().EXPECT().FindByID(ctx, resourceID).
+		Return(&database.SpaceResource{ID: 5, ClusterID: "cluster", Resources: `{"memory": "1000", "gpu": {"num": "1"}}`}, nil)
+	// CE checks capacity directly; EE/SAAS first ask the cluster component.
+	repo.mocks.components.cluster.EXPECT().CheckExclusiveResource(ctx, mock.Anything).
+		Return(&types.CheckExclusiveResp{UsedExclusive: true}, nil).Maybe()
+	repo.mocks.deployer.EXPECT().CheckResourceAvailable(ctx, "cluster", mock.Anything, mock.Anything).
+		Return(true, nil, nil).Maybe()
+	// SAAS prices the resource before checking capacity; CE and EE skip this.
+	repo.mocks.components.accounting.EXPECT().QueryPricesBySKUType("", mock.Anything).
+		Return(&database.PriceResp{Total: 1, Prices: []database.AccountPrice{{SkuPrice: 0}}}, nil).Maybe()
+	repo.mocks.stores.RepoMock().EXPECT().FindById(ctx, int64(7)).
+		Return(&database.Repository{ID: 7, Path: "ns/n", Name: "n", RepositoryType: types.ModelRepo}, nil)
+	repo.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").
+		Return(&database.Repository{
+			ID:             7,
+			Path:           "ns/n",
+			Name:           "n",
+			RepositoryType: types.ModelRepo,
+			Metadata:       database.Metadata{Architecture: "Qwen3ForCausalLM"},
+			Tags: []database.Tag{
+				{Category: "framework", Name: "safetensors"},
+				{Name: "decision-model"},
+			},
+		}, nil)
+	repo.mocks.stores.RuntimeFrameworkMock().EXPECT().
+		ListByArchsNameAndType(ctx, "n", "safetensors", []string{"Qwen3ForCausalLM"}, types.InferenceType).
+		Return([]database.RuntimeFramework{olderFrame, latestFrame, tooNewFrame}, nil)
+	repo.mocks.deployer.EXPECT().CheckClusterHealthy(ctx, "cluster").Return(true, nil)
+	repo.mocks.stores.RuntimeFrameworkMock().EXPECT().FindEnabledByID(ctx, int64(13)).Return(&latestFrame, nil)
+	repo.mocks.stores.RepoMock().EXPECT().Tags(ctx, int64(7)).
+		Return([]database.Tag{{Name: "decision-model"}}, nil)
+
+	req := &types.DeployUpdateReq{ResourceID: &resourceID}
+	repo.mocks.deployer.EXPECT().UpdateDeploy(ctx, req, deploy).Return(nil)
+
+	err := repo.DeployUpdate(ctx, types.DeployActReq{
+		RepoType:    types.ModelRepo,
+		Namespace:   "ns",
+		Name:        "n",
+		CurrentUser: "owner-user",
+		DeployID:    1,
+		DeployType:  types.InferenceType,
+	}, req)
+	require.NoError(t, err)
+	require.Equal(t, int64(13), *req.RuntimeFrameworkID)
+	require.Equal(t, types.TypedDecisions, deploy.Task)
+}
+
+// A decision model must not be moved onto an image that cannot serve
+// /v1/systemone, so the backfill skips such frames and takes the newest one
+// that can. The task stays typed-decisions because the chosen image serves it.
+func TestRepoComponent_DeployUpdate_ResourceChangeSkipsFrameThatCannotServeTypedDecisions(t *testing.T) {
+	ctx := context.TODO()
+	repo := initializeTestRepoComponent(ctx, t)
+
+	oldFrame := database.RuntimeFramework{
+		ID:            12,
+		FrameName:     "vllm",
+		FrameVersion:  "v0.24.0",
+		FrameImage:    "opencsghq/vllm:v0.24.0",
+		ComputeType:   "gpu",
+		DriverVersion: "11.8",
+		Enabled:       1,
+	}
+	latestFrame := database.RuntimeFramework{
+		ID:            13,
+		FrameName:     "vllm",
+		FrameVersion:  "v0.32.0",
+		FrameImage:    "opencsghq/vllm:v0.32.0",
+		ComputeType:   "gpu",
+		DriverVersion: "13.0",
+		Enabled:       1,
+	}
+	repo.config.Runner.SystemCUDAVersion = "13.0"
+	resourceID := int64(5)
+	deploy := &database.Deploy{
+		ID:               1,
+		UserID:           123,
+		RepoID:           7,
+		SvcName:          "svc",
+		ImageID:          "opencsghq/vllm:v0.9.2-cu118",
+		RuntimeFramework: "vllm",
+		Status:           deployStatus.Stopped,
+		Type:             types.InferenceType,
+		Task:             types.TypedDecisions,
+	}
+
+	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "owner-user").Return(database.User{ID: 123}, nil)
+	repo.mocks.stores.DeployTaskMock().EXPECT().GetDeployByID(ctx, int64(1)).Return(deploy, nil)
+	repo.mocks.stores.SpaceResourceMock().EXPECT().FindByID(ctx, resourceID).
+		Return(&database.SpaceResource{ID: 5, ClusterID: "cluster", Resources: `{"memory": "1000", "gpu": {"num": "1"}}`}, nil)
+	// CE checks capacity directly; EE/SAAS first ask the cluster component.
+	repo.mocks.components.cluster.EXPECT().CheckExclusiveResource(ctx, mock.Anything).
+		Return(&types.CheckExclusiveResp{UsedExclusive: true}, nil).Maybe()
+	repo.mocks.deployer.EXPECT().CheckResourceAvailable(ctx, "cluster", mock.Anything, mock.Anything).
+		Return(true, nil, nil).Maybe()
+	// SAAS prices the resource before checking capacity; CE and EE skip this.
+	repo.mocks.components.accounting.EXPECT().QueryPricesBySKUType("", mock.Anything).
+		Return(&database.PriceResp{Total: 1, Prices: []database.AccountPrice{{SkuPrice: 0}}}, nil).Maybe()
+	repo.mocks.stores.RepoMock().EXPECT().FindById(ctx, int64(7)).
+		Return(&database.Repository{ID: 7, Path: "ns/n", Name: "n", RepositoryType: types.ModelRepo}, nil)
+	repo.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").
+		Return(&database.Repository{
+			ID:             7,
+			Path:           "ns/n",
+			Name:           "n",
+			RepositoryType: types.ModelRepo,
+			Metadata:       database.Metadata{Architecture: "Qwen3ForCausalLM"},
+			Tags: []database.Tag{
+				{Category: "framework", Name: "safetensors"},
+				{Name: "decision-model"},
+			},
+		}, nil)
+	repo.mocks.stores.RuntimeFrameworkMock().EXPECT().
+		ListByArchsNameAndType(ctx, "n", "safetensors", []string{"Qwen3ForCausalLM"}, types.InferenceType).
+		Return([]database.RuntimeFramework{oldFrame, latestFrame}, nil)
+	repo.mocks.deployer.EXPECT().CheckClusterHealthy(ctx, "cluster").Return(true, nil)
+	repo.mocks.stores.RuntimeFrameworkMock().EXPECT().FindEnabledByID(ctx, int64(13)).Return(&latestFrame, nil)
+	repo.mocks.stores.RepoMock().EXPECT().Tags(ctx, int64(7)).
+		Return([]database.Tag{{Name: "decision-model"}}, nil)
+
+	req := &types.DeployUpdateReq{ResourceID: &resourceID}
+	repo.mocks.deployer.EXPECT().UpdateDeploy(ctx, req, deploy).Return(nil)
+	err := repo.DeployUpdate(ctx, types.DeployActReq{
+		RepoType:    types.ModelRepo,
+		Namespace:   "ns",
+		Name:        "n",
+		CurrentUser: "owner-user",
+		DeployID:    1,
+		DeployType:  types.InferenceType,
+	}, req)
+	require.NoError(t, err)
+	require.Equal(t, int64(13), *req.RuntimeFrameworkID)
+	require.Equal(t, types.TypedDecisions, deploy.Task)
+}
+
+// A resource change must not override the framework the caller picked: the
+// backfill only fills the gap when RuntimeFrameworkID is nil. The store mocks
+// are strict, so an unexpected architecture lookup fails the test.
+func TestRepoComponent_DeployUpdate_ResourceChangeKeepsExplicitFramework(t *testing.T) {
+	ctx := context.TODO()
+	repo := initializeTestRepoComponent(ctx, t)
+
+	currentFrame := database.RuntimeFramework{
+		ID:            11,
+		FrameName:     "vllm",
+		FrameVersion:  "v0.24.0",
+		FrameImage:    "opencsghq/vllm:v0.24.0",
+		ComputeType:   "gpu",
+		DriverVersion: "11.8",
+		Enabled:       1,
+	}
+	resourceID := int64(5)
+	deploy := &database.Deploy{
+		ID:               1,
+		UserID:           123,
+		RepoID:           7,
+		SvcName:          "svc",
+		ImageID:          currentFrame.FrameImage,
+		RuntimeFramework: currentFrame.FrameName,
+		Status:           deployStatus.Stopped,
+		Type:             types.InferenceType,
+		Task:             types.TextGeneration,
+	}
+
+	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "owner-user").Return(database.User{ID: 123}, nil)
+	repo.mocks.stores.DeployTaskMock().EXPECT().GetDeployByID(ctx, int64(1)).Return(deploy, nil)
+	repo.mocks.stores.SpaceResourceMock().EXPECT().FindByID(ctx, resourceID).
+		Return(&database.SpaceResource{ID: 5, ClusterID: "cluster", Resources: `{"memory": "1000", "gpu": {"num": "1"}}`}, nil)
+	// CE checks capacity directly; EE/SAAS first ask the cluster component.
+	repo.mocks.components.cluster.EXPECT().CheckExclusiveResource(ctx, mock.Anything).
+		Return(&types.CheckExclusiveResp{UsedExclusive: true}, nil).Maybe()
+	repo.mocks.deployer.EXPECT().CheckResourceAvailable(ctx, "cluster", mock.Anything, mock.Anything).
+		Return(true, nil, nil).Maybe()
+	// SAAS prices the resource before checking capacity; CE and EE skip this.
+	repo.mocks.components.accounting.EXPECT().QueryPricesBySKUType("", mock.Anything).
+		Return(&database.PriceResp{Total: 1, Prices: []database.AccountPrice{{SkuPrice: 0}}}, nil).Maybe()
+	repo.mocks.deployer.EXPECT().CheckClusterHealthy(ctx, "cluster").Return(true, nil)
+	repo.mocks.stores.RuntimeFrameworkMock().EXPECT().FindEnabledByID(ctx, currentFrame.ID).Return(&currentFrame, nil)
+
+	frameID := currentFrame.ID
+	req := &types.DeployUpdateReq{ResourceID: &resourceID, RuntimeFrameworkID: &frameID}
+	repo.mocks.deployer.EXPECT().UpdateDeploy(ctx, req, deploy).Return(nil)
+
+	err := repo.DeployUpdate(ctx, types.DeployActReq{
+		RepoType:    types.ModelRepo,
+		Namespace:   "ns",
+		Name:        "n",
+		CurrentUser: "owner-user",
+		DeployID:    1,
+		DeployType:  types.InferenceType,
+	}, req)
+	require.NoError(t, err)
+	require.Equal(t, currentFrame.ID, *req.RuntimeFrameworkID)
+	require.Equal(t, types.TextGeneration, deploy.Task)
+}
+
+// A resource-only update backfills a frame only from what the framework list
+// offers for the model: same engine, target compute type, enabled, and able to
+// serve the model's architecture. The deploy keeps its current image when that
+// image is still compatible.
+func TestRepoComponent_BackfillFrameForResourceChange(t *testing.T) {
+	ctx := context.TODO()
+	frame := func(id int64, version, image, computeType, driver string) database.RuntimeFramework {
+		return database.RuntimeFramework{
+			ID:            id,
+			FrameName:     "vllm",
+			FrameVersion:  version,
+			FrameImage:    image,
+			ComputeType:   computeType,
+			DriverVersion: driver,
+			Enabled:       1,
+		}
+	}
+	olderFrame := frame(11, "v0.24.0", "opencsghq/vllm:v0.24.0", "gpu", "11.8")
+	newerFrame := frame(12, "v0.32.0", "opencsghq/vllm:v0.32.0", "gpu", "13.0")
+	repoRow := &database.Repository{ID: 7, Path: "ns/n", Name: "n", RepositoryType: types.ModelRepo}
+	repoWithRelations := &database.Repository{
+		ID:             7,
+		Path:           "ns/n",
+		Name:           "n",
+		RepositoryType: types.ModelRepo,
+		Metadata:       database.Metadata{Architecture: "AyaVisionForConditionalGeneration"},
+		Tags:           []database.Tag{{Category: "framework", Name: "safetensors"}},
+	}
+
+	tests := []struct {
+		name    string
+		deploy  *database.Deploy
+		tags    []database.Tag
+		frames  []database.RuntimeFramework
+		byName  []database.RuntimeFramework
+		wantID  int64
+		wantErr string
+	}{
+		{
+			name:   "picks the newest compatible frame",
+			deploy: &database.Deploy{RepoID: 7, RuntimeFramework: "vllm", ImageID: "opencsghq/vllm:v0.9.2-cu118", Type: types.InferenceType},
+			frames: []database.RuntimeFramework{olderFrame, newerFrame},
+			wantID: newerFrame.ID,
+		},
+		{
+			name:   "keeps the image the deploy already runs",
+			deploy: &database.Deploy{RepoID: 7, RuntimeFramework: "vllm", ImageID: olderFrame.FrameImage, Type: types.InferenceType},
+			frames: []database.RuntimeFramework{olderFrame, newerFrame},
+			wantID: olderFrame.ID,
+		},
+		{
+			name:   "breaks a frame version tie by image tag",
+			deploy: &database.Deploy{RepoID: 7, RuntimeFramework: "vllm", ImageID: "opencsghq/vllm:v0.4.0", Type: types.InferenceType},
+			frames: []database.RuntimeFramework{
+				frame(21, "v0.5.22-cu130", "opencsghq/vllm:v0.5.22-cu130", "gpu", "13.0"),
+				frame(22, "v0.5.22-cu130", "opencsghq/vllm:v0.5.22-cu130-r1", "gpu", "13.0"),
+			},
+			wantID: 22,
+		},
+		{
+			name:    "rejects a compute type the engine has no image for",
+			deploy:  &database.Deploy{RepoID: 7, RuntimeFramework: "vllm", ImageID: "opencsghq/vllm:v0.32.0", Type: types.InferenceType},
+			frames:  []database.RuntimeFramework{frame(31, "v0.32.0", "opencsghq/vllm:v0.32.0", "cpu", "")},
+			byName:  []database.RuntimeFramework{frame(31, "v0.32.0", "opencsghq/vllm:v0.32.0", "cpu", "")},
+			wantErr: "has no enabled image for gpu resources",
+		},
+		{
+			name:    "rejects frames that need a newer driver",
+			deploy:  &database.Deploy{RepoID: 7, RuntimeFramework: "vllm", ImageID: "opencsghq/vllm:v0.9.2-cu118", Type: types.InferenceType},
+			frames:  []database.RuntimeFramework{frame(41, "v0.40.0", "opencsghq/vllm:v0.40.0", "gpu", "14.0")},
+			wantErr: "runs on driver version",
+		},
+		{
+			name:   "skips a decision model image that cannot serve typed decisions",
+			deploy: &database.Deploy{RepoID: 7, RuntimeFramework: "vllm", ImageID: "opencsghq/vllm:v0.9.2-cu118", Type: types.InferenceType},
+			tags:   []database.Tag{{Name: "decision-model"}},
+			frames: []database.RuntimeFramework{olderFrame, newerFrame},
+			wantID: newerFrame.ID,
+		},
+		{
+			name:    "rejects a decision model with no image that serves typed decisions",
+			deploy:  &database.Deploy{RepoID: 7, RuntimeFramework: "vllm", ImageID: "opencsghq/vllm:v0.9.2-cu118", Type: types.InferenceType},
+			tags:    []database.Tag{{Name: "decision-model"}},
+			frames:  []database.RuntimeFramework{olderFrame},
+			wantErr: "supports this model",
+		},
+		{
+			name:   "falls back to the engine name when the architecture lookup is empty",
+			deploy: &database.Deploy{RepoID: 7, RuntimeFramework: "vllm", ImageID: "opencsghq/vllm:v0.9.2-cu118", Type: types.InferenceType},
+			byName: []database.RuntimeFramework{olderFrame, newerFrame},
+			wantID: newerFrame.ID,
+		},
+		{
+			name:   "falls back to the engine name when the architecture lookup cannot see the engine",
+			deploy: &database.Deploy{RepoID: 7, RuntimeFramework: "sglang", ImageID: "opencsghq/sglang:v0.5.22-cu130", Type: types.InferenceType},
+			frames: []database.RuntimeFramework{newerFrame},
+			byName: []database.RuntimeFramework{
+				{ID: 51, FrameName: "sglang", FrameVersion: "v0.5.22-cu130", FrameImage: "opencsghq/sglang:v0.5.22-cu130", ComputeType: "gpu", DriverVersion: "13.0", Enabled: 1},
+			},
+			wantID: 51,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := initializeTestRepoComponent(ctx, t)
+			repo.config.Runner.SystemCUDAVersion = "13.0"
+			loadedRepo := *repoWithRelations
+			loadedRepo.Tags = append([]database.Tag{{Category: "framework", Name: "safetensors"}}, tt.tags...)
+			repo.mocks.stores.RepoMock().EXPECT().FindById(ctx, int64(7)).Return(repoRow, nil)
+			repo.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").Return(&loadedRepo, nil)
+			repo.mocks.stores.RuntimeFrameworkMock().EXPECT().
+				ListByArchsNameAndType(ctx, "n", "safetensors", []string{"AyaVisionForConditionalGeneration"}, types.InferenceType).
+				Return(tt.frames, nil)
+			if tt.byName != nil {
+				repo.mocks.stores.RuntimeFrameworkMock().EXPECT().FindByFrameName(ctx, tt.deploy.RuntimeFramework).Return(tt.byName, nil)
+			}
+			got, err := repo.backfillFrameForResourceChange(ctx, types.DeployActReq{DeployType: types.InferenceType}, tt.deploy, types.ResourceTypeGPU)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				require.True(t, errors.Is(err, errorx.ErrBadRequest))
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.wantID, got.ID)
+		})
+	}
+}
+
+// driverTooNew keeps frames whose driver version is missing or unparseable,
+// which is what prevents the framework list from dereferencing a nil version
+// for administrator-created frames without driver_version.
+func TestDriverTooNew(t *testing.T) {
+	gpuFrame := func(driver string) database.RuntimeFramework {
+		return database.RuntimeFramework{ComputeType: "gpu", DriverVersion: driver}
+	}
+
+	require.True(t, driverTooNew(gpuFrame("13.0"), "12.8"))
+	require.False(t, driverTooNew(gpuFrame("12.8"), "13.0"))
+	require.False(t, driverTooNew(gpuFrame("13.0"), "13.0"))
+	require.False(t, driverTooNew(gpuFrame(""), "12.8"))
+	require.False(t, driverTooNew(gpuFrame("not-a-version"), "12.8"))
+	require.False(t, driverTooNew(gpuFrame("13.0"), ""))
+	require.False(t, driverTooNew(gpuFrame("13.0"), "not-a-version"))
+	require.False(t, driverTooNew(database.RuntimeFramework{ComputeType: "npu", DriverVersion: "99.0"}, "12.8"))
+}
+
+func TestRepoComponent_DeployRepo(t *testing.T) {
+	ctx := context.TODO()
+
+	t.Run("follows the deploy repository and loads its relations", func(t *testing.T) {
+		repo := initializeTestRepoComponent(ctx, t)
+		repo.mocks.stores.RepoMock().EXPECT().FindById(ctx, int64(7)).
+			Return(&database.Repository{ID: 7, Path: "ns/n", RepositoryType: types.ModelRepo}, nil)
+		want := &database.Repository{ID: 7, Path: "ns/n", Tags: []database.Tag{{Name: "decision-model"}}}
+		repo.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").Return(want, nil)
+
+		got, err := repo.deployRepo(ctx, types.DeployActReq{RepoType: types.ModelRepo, Namespace: "other", Name: "other"}, &database.Deploy{RepoID: 7})
+		require.NoError(t, err)
+		require.Same(t, want, got)
+	})
+
+	t.Run("falls back to the request path when the repository row is gone", func(t *testing.T) {
+		repo := initializeTestRepoComponent(ctx, t)
+		repo.mocks.stores.RepoMock().EXPECT().FindById(ctx, int64(7)).Return(nil, errorx.ErrDatabaseNoRows)
+		want := &database.Repository{ID: 9, Path: "ns/n"}
+		repo.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").Return(want, nil)
+
+		got, err := repo.deployRepo(ctx, types.DeployActReq{RepoType: types.ModelRepo, Namespace: "ns", Name: "n"}, &database.Deploy{RepoID: 7})
+		require.NoError(t, err)
+		require.Same(t, want, got)
+	})
+
+	t.Run("reports other store failures", func(t *testing.T) {
+		repo := initializeTestRepoComponent(ctx, t)
+		repo.mocks.stores.RepoMock().EXPECT().FindById(ctx, int64(7)).Return(nil, errors.New("db down"))
+
+		_, err := repo.deployRepo(ctx, types.DeployActReq{RepoType: types.ModelRepo, Namespace: "ns", Name: "n"}, &database.Deploy{RepoID: 7})
+		require.ErrorContains(t, err, "db down")
+	})
+}
+
+// The update path reads the tags of the repository the deploy belongs to. The
+// handler only checks read access on the repository in the request path while
+// the deploy is authorized by its own ID, so the two can point at different
+// repositories; letting the path decide would exempt a decision model from the
+// image check or relabel a plain one.
+func TestRepoComponent_DeployUpdate_TypedDecisionsUsesDeployRepository(t *testing.T) {
+	tests := []struct {
+		name     string
+		tags     []database.Tag
+		task     types.PipelineTask
+		wantErr  string
+		wantTask types.PipelineTask
+	}{
+		{
+			name:     "plain deploy keeps its task when the request path names another repository",
+			tags:     []database.Tag{{Name: string(types.TextGeneration)}},
+			task:     types.TextGeneration,
+			wantTask: types.TextGeneration,
+		},
+		{
+			name:     "decision deploy is still validated when the request path names another repository",
+			tags:     []database.Tag{{Name: "decision-model"}},
+			task:     types.TypedDecisions,
+			wantErr:  "does not serve typed decisions",
+			wantTask: types.TypedDecisions,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.TODO()
+			repo := initializeTestRepoComponent(ctx, t)
+
+			oldFrame := database.RuntimeFramework{
+				ID:           12,
+				FrameName:    "vllm",
+				FrameVersion: "v0.24.0",
+				FrameImage:   "opencsghq/vllm:v0.24.0",
+			}
+			frameID := oldFrame.ID
+			deploy := &database.Deploy{
+				ID:               1,
+				UserID:           123,
+				RepoID:           7,
+				SvcName:          "svc",
+				ImageID:          "opencsghq/vllm:v0.32.0",
+				RuntimeFramework: "vllm",
+				Status:           deployStatus.Stopped,
+				Task:             tt.task,
+			}
+
+			repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "owner-user").Return(database.User{ID: 123}, nil)
+			repo.mocks.stores.DeployTaskMock().EXPECT().GetDeployByID(ctx, int64(1)).Return(deploy, nil)
+			repo.mocks.stores.RuntimeFrameworkMock().EXPECT().FindEnabledByID(ctx, frameID).Return(&oldFrame, nil)
+			repo.mocks.stores.RepoMock().EXPECT().Tags(ctx, int64(7)).Return(tt.tags, nil)
+			req := &types.DeployUpdateReq{RuntimeFrameworkID: &frameID}
+			if tt.wantErr == "" {
+				repo.mocks.deployer.EXPECT().UpdateDeploy(ctx, req, deploy).Return(nil)
+			}
+
+			err := repo.DeployUpdate(ctx, types.DeployActReq{
+				RepoType:    types.ModelRepo,
+				Namespace:   "other",
+				Name:        "decision",
+				CurrentUser: "owner-user",
+				DeployID:    1,
+				DeployType:  types.InferenceType,
+			}, req)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tt.wantTask, deploy.Task)
+		})
+	}
 }

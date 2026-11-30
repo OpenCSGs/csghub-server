@@ -23,7 +23,7 @@ func TestFeatureGate_Passthrough(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	router := gin.New()
-	router.Use(FeatureGate(nil, types.FeatureAuditLog))
+	router.Use(FeatureGate(nil, types.FeatureSystemAuditLog))
 	router.GET("/admin/audit_logs", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 	w := httptest.NewRecorder()

@@ -33,17 +33,6 @@ const (
 
 var deployActivity *activity.DeployActivity
 
-var deployTypeNames = map[int]string{
-	0: "space",
-	1: "model",
-	2: "finetune",
-	3: "serverless",
-	4: "evaluation",
-	5: "notebook",
-	7: "sandbox",
-	8: "sandbox-ephemeral",
-}
-
 var GetClientFunc = temporal.GetClient
 
 // StartDeployWorker starts temporal worker for deploy
@@ -77,21 +66,9 @@ func StartDeployWorker(
 	return nil
 }
 
+// getDeploymentWorkflowID shares the lifecycle identity with asynchronous shutdown.
 func getDeploymentWorkflowID(deploy *database.Deploy) string {
-	typeName, ok := deployTypeNames[deploy.Type]
-	if !ok {
-		typeName = "unknown"
-	}
-
-	sanitizedGitPath := strings.ReplaceAll(deploy.GitPath, "/", "-")
-	if len(sanitizedGitPath) > 20 {
-		sanitizedGitPath = sanitizedGitPath[:20]
-	}
-
-	if sanitizedGitPath == "" {
-		return fmt.Sprintf("deploy-%s-%d", typeName, deploy.ID)
-	}
-	return fmt.Sprintf("deploy-%s-%s-%d", typeName, sanitizedGitPath, deploy.ID)
+	return common.DeploymentWorkflowID(deploy.Type, deploy.GitPath, deploy.ID)
 }
 
 const (

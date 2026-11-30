@@ -81,6 +81,76 @@ func (_c *MockAgentPromptStore_FindByID_Call) RunAndReturn(run func(context.Cont
 	return _c
 }
 
+// ListAccessible provides a mock function with given fields: ctx, userUUID, filter, scope, per, page
+func (_m *MockAgentPromptStore) ListAccessible(ctx context.Context, userUUID string, filter database.AgentPromptFilter, scope database.RepositoryAccessScope, per int, page int) ([]database.AgentPrompt, int, error) {
+	ret := _m.Called(ctx, userUUID, filter, scope, per, page)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListAccessible")
+	}
+
+	var r0 []database.AgentPrompt
+	var r1 int
+	var r2 error
+	if rf, ok := ret.Get(0).(func(context.Context, string, database.AgentPromptFilter, database.RepositoryAccessScope, int, int) ([]database.AgentPrompt, int, error)); ok {
+		return rf(ctx, userUUID, filter, scope, per, page)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, string, database.AgentPromptFilter, database.RepositoryAccessScope, int, int) []database.AgentPrompt); ok {
+		r0 = rf(ctx, userUUID, filter, scope, per, page)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]database.AgentPrompt)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, string, database.AgentPromptFilter, database.RepositoryAccessScope, int, int) int); ok {
+		r1 = rf(ctx, userUUID, filter, scope, per, page)
+	} else {
+		r1 = ret.Get(1).(int)
+	}
+
+	if rf, ok := ret.Get(2).(func(context.Context, string, database.AgentPromptFilter, database.RepositoryAccessScope, int, int) error); ok {
+		r2 = rf(ctx, userUUID, filter, scope, per, page)
+	} else {
+		r2 = ret.Error(2)
+	}
+
+	return r0, r1, r2
+}
+
+// MockAgentPromptStore_ListAccessible_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ListAccessible'
+type MockAgentPromptStore_ListAccessible_Call struct {
+	*mock.Call
+}
+
+// ListAccessible is a helper method to define mock.On call
+//   - ctx context.Context
+//   - userUUID string
+//   - filter database.AgentPromptFilter
+//   - scope database.RepositoryAccessScope
+//   - per int
+//   - page int
+func (_e *MockAgentPromptStore_Expecter) ListAccessible(ctx interface{}, userUUID interface{}, filter interface{}, scope interface{}, per interface{}, page interface{}) *MockAgentPromptStore_ListAccessible_Call {
+	return &MockAgentPromptStore_ListAccessible_Call{Call: _e.mock.On("ListAccessible", ctx, userUUID, filter, scope, per, page)}
+}
+
+func (_c *MockAgentPromptStore_ListAccessible_Call) Run(run func(ctx context.Context, userUUID string, filter database.AgentPromptFilter, scope database.RepositoryAccessScope, per int, page int)) *MockAgentPromptStore_ListAccessible_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(string), args[2].(database.AgentPromptFilter), args[3].(database.RepositoryAccessScope), args[4].(int), args[5].(int))
+	})
+	return _c
+}
+
+func (_c *MockAgentPromptStore_ListAccessible_Call) Return(_a0 []database.AgentPrompt, _a1 int, _a2 error) *MockAgentPromptStore_ListAccessible_Call {
+	_c.Call.Return(_a0, _a1, _a2)
+	return _c
+}
+
+func (_c *MockAgentPromptStore_ListAccessible_Call) RunAndReturn(run func(context.Context, string, database.AgentPromptFilter, database.RepositoryAccessScope, int, int) ([]database.AgentPrompt, int, error)) *MockAgentPromptStore_ListAccessible_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // ListByUsername provides a mock function with given fields: ctx, username, userUUID, search, per, page
 func (_m *MockAgentPromptStore) ListByUsername(ctx context.Context, username string, userUUID string, search string, per int, page int) ([]database.AgentPrompt, int, error) {
 	ret := _m.Called(ctx, username, userUUID, search, per, page)

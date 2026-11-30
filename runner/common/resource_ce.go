@@ -9,7 +9,7 @@ import (
 	"opencsg.com/csghub-server/common/types"
 )
 
-func handleAccelerator(hardware types.HardWare, resReq map[corev1.ResourceName]resource.Quantity, nodes []types.Node, config *config.Config) *corev1.NodeAffinity {
+func handleAccelerator(hardware types.HardWare, resReq map[corev1.ResourceName]resource.Quantity, nodes []types.Node, config *config.Config) (*corev1.NodeAffinity, error) {
 	// Process accelerator resources
 	accelerators := []struct {
 		resourceName string
@@ -32,5 +32,8 @@ func handleAccelerator(hardware types.HardWare, resReq map[corev1.ResourceName]r
 		qty := parseResource(acc.num)
 		resReq[corev1.ResourceName(acc.resourceName)] = qty
 	}
-	return nil
+
+	// CE has no admin scheduling toggle of its own, but the shared node model
+	// still carries the flag, so keep disabled nodes out when present.
+	return SchedulableAffinity(nodes)
 }

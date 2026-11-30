@@ -5,12 +5,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	mockupstream "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/aigateway/component/upstream"
 	mockmq "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/mq"
 	bldmq "opencsg.com/csghub-server/builder/mq"
 	commontypes "opencsg.com/csghub-server/common/types"
-	"github.com/stretchr/testify/mock"
 )
 
 // noopAcker is a test double for bldmq.MessageAcker that records ACK/NAK calls.
@@ -19,8 +19,8 @@ type noopAcker struct {
 	naked bool
 }
 
-func (a *noopAcker) Ack() error      { a.acked = true; return nil }
-func (a *noopAcker) Nak() error      { a.naked = true; return nil }
+func (a *noopAcker) Ack() error        { a.acked = true; return nil }
+func (a *noopAcker) Nak() error        { a.naked = true; return nil }
 func (a *noopAcker) InProgress() error { return nil }
 
 func TestUpstreamSyncConsumer_Start(t *testing.T) {

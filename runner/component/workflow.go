@@ -276,8 +276,9 @@ func (wc *workFlowComponentImpl) DeleteWorkflow(ctx context.Context, req *types.
 
 func deleteWorkflowInArgo(ctx context.Context, wfClient argoclient.WorkflowInterface, taskID string) error {
 	err := wfClient.Delete(ctx, taskID, v1.DeleteOptions{})
-	if err != nil {
+	if err != nil && !k8serrors.IsNotFound(err) {
 		slog.WarnContext(ctx, "Error deleting argo workflow", slog.Any("error", err))
+		return err
 	}
 	return nil
 }
@@ -542,12 +543,15 @@ func generateWorkflow(req types.ArgoWorkFlowReq, config *config.Config, pvcName 
 			deployExt.NodeAffinity = nil
 			nodes = nil
 		}
-		genRes := common.GenerateResources(rtypes.ResourceGeneratorParams{
+		genRes, err := common.GenerateResources(rtypes.ResourceGeneratorParams{
 			Hardware:  v.HardWare,
 			Nodes:     nodes,
 			DeployExt: deployExt,
 			Config:    config,
 		})
+		if err != nil {
+			return nil, fmt.Errorf("failed to generate resources for template %s: %w", v.Name, err)
+		}
 		resReq, nodeAffinity := genRes.ResourceRequirements, genRes.NodeAffinity
 		environments := []corev1.EnvVar{}
 		for key, value := range v.Env {

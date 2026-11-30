@@ -2,6 +2,9 @@ package component
 
 import (
 	"context"
+	"crypto/sha256"
+	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -47,49 +50,19 @@ func (c *callbackComponentImpl) TriggerDataviewUpdateWorkflow(ctx context.Contex
 	if err != nil {
 		return nil, fmt.Errorf("failed to find dataset, error: %w", err)
 	}
+	newWorkflowID := workflows.GenerateWorkFlowID(req)
+	if req.PublicationSHA != "" {
+		if req.RepoID != repo.ID {
+			return nil, fmt.Errorf("publication repository no longer matches %s/%s", req.Namespace, req.Name)
+		}
+		newWorkflowID = fmt.Sprintf("dv-publication-%d-%x", repo.ID, sha256.Sum256([]byte(req.Branch+"\x00"+req.PublicationSHA)))
+	}
 	req.Branch = repo.DefaultBranch
 	req.RepoID = repo.ID
 	req.Migrated = repo.Migrated
 
-	jobs, err := c.dataviewerStore.GetRunningJobsByRepoID(ctx, req.RepoID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get running jobs by repo_id %d, error: %w", req.RepoID, err)
-	}
-	if len(jobs) > 0 {
-		slog.Debug("there are still running jobs for this dataset", slog.Any("req", req), slog.Any("running jobs count", len(jobs)))
-		return nil, fmt.Errorf("there are still running jobs for this dataset %s/%s branch %s", req.Namespace, req.Name, req.Branch)
-	}
-
-	dv, err := c.dataviewerStore.GetViewerByRepoID(ctx, repo.ID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get dataviewer by repo_id %d, error: %w", repo.ID, err)
-	}
-
-	newWorkflowID := workflows.GenerateWorkFlowID(req)
-
-	if dv == nil {
-		dataviewer := database.Dataviewer{
-			RepoID:     repo.ID,
-			RepoPath:   fmt.Sprintf("%s/%s", req.Namespace, repo.Name),
-			RepoBranch: req.Branch,
-			WorkflowID: newWorkflowID,
-		}
-		err = c.dataviewerStore.CreateViewer(ctx, dataviewer)
-		if err != nil {
-			return nil, fmt.Errorf("fail to create dataviewer, error: %w", err)
-		}
-	} else {
-		job := database.DataviewerJob{
-			RepoID:     repo.ID,
-			WorkflowID: newWorkflowID,
-			Status:     types.WorkflowPending,
-			AutoCard:   true,
-			Logs:       types.WorkflowMsgPending,
-		}
-		err := c.dataviewerStore.CreateJob(ctx, job)
-		if err != nil {
-			return nil, fmt.Errorf("fail to create dataviewer job, error: %w", err)
-		}
+	if err := c.prepareViewerJob(ctx, req, newWorkflowID); err != nil {
+		return nil, err
 	}
 
 	executeTimeOut := time.Duration(c.cfg.WorkFLow.ExecutionTimeout) * time.Second
@@ -101,6 +74,7 @@ func (c *callbackComponentImpl) TriggerDataviewUpdateWorkflow(ctx context.Contex
 		WorkflowExecutionTimeout: executeTimeOut,
 		WorkflowTaskTimeout:      taskTimeout,
 	}
+	// Once the job is recorded, finish dispatch even if the HTTP client disconnects.
 	wfRun, err := c.workflowClient.ExecuteWorkflow(
 		context.Background(), options, workflows.DataViewerUpdateWorkflow,
 		dvCom.WorkflowUpdateParams{Req: req, Config: c.cfg},
@@ -121,4 +95,58 @@ func (c *callbackComponentImpl) TriggerDataviewUpdateWorkflow(ctx context.Contex
 	}
 
 	return &workFlowInfo, nil
+}
+
+// The job may already exist if Temporal was unavailable after the DB write,
+// or if the callback response was lost. Reuse its ID to finish dispatch.
+func (c *callbackComponentImpl) prepareViewerJob(ctx context.Context, req types.UpdateViewerReq, newWorkflowID string) error {
+	if req.PublicationSHA != "" {
+		job, err := c.dataviewerStore.GetJob(ctx, newWorkflowID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if job != nil {
+			return nil
+		}
+	}
+	jobs, err := c.dataviewerStore.GetRunningJobsByRepoID(ctx, req.RepoID)
+	if err != nil {
+		return fmt.Errorf("failed to get running jobs by repo_id %d, error: %w", req.RepoID, err)
+	}
+	if len(jobs) > 0 {
+		slog.Debug("there are still running jobs for this dataset", slog.Any("req", req), slog.Any("running jobs count", len(jobs)))
+		return fmt.Errorf("there are still running jobs for this dataset %s/%s branch %s", req.Namespace, req.Name, req.Branch)
+	}
+
+	dv, err := c.dataviewerStore.GetViewerByRepoID(ctx, req.RepoID)
+	if err != nil {
+		return fmt.Errorf("failed to get dataviewer by repo_id %d, error: %w", req.RepoID, err)
+	}
+
+	if dv == nil {
+		dataviewer := database.Dataviewer{
+			RepoID:     req.RepoID,
+			RepoPath:   fmt.Sprintf("%s/%s", req.Namespace, req.Name),
+			RepoBranch: req.Branch,
+			WorkflowID: newWorkflowID,
+		}
+		err = c.dataviewerStore.CreateViewer(ctx, dataviewer)
+		if err != nil {
+			return fmt.Errorf("fail to create dataviewer, error: %w", err)
+		}
+	} else {
+		job := database.DataviewerJob{
+			RepoID:     req.RepoID,
+			WorkflowID: newWorkflowID,
+			Status:     types.WorkflowPending,
+			AutoCard:   true,
+			Logs:       types.WorkflowMsgPending,
+		}
+		err := c.dataviewerStore.CreateJob(ctx, job)
+		if err != nil {
+			return fmt.Errorf("fail to create dataviewer job, error: %w", err)
+		}
+	}
+
+	return nil
 }

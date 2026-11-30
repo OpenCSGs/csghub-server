@@ -33,6 +33,7 @@ type ClusterComponent interface {
 	QueryClusterWorkflows(ctx context.Context, req types.ClusterWFReq) ([]database.ArgoWorkflow, int, error)
 	UpdateClusterNodeVXPU(ctx context.Context, req types.UpdateClusterNodeReq) (*database.ClusterNodeWithRegion, error)
 	SetClusterNodeAccessMode(ctx context.Context, req types.SetNodeAccessModeReq) error
+	SetClusterNodeSchedulable(ctx context.Context, nodeID int64, schedulable bool) (*database.ClusterNodeWithRegion, error)
 	CheckExclusiveResource(ctx context.Context, req types.CheckExclusiveReq) (*types.CheckExclusiveResp, error)
 	GetDeploysByTimeRangeStream(ctx context.Context, req types.ClusterDeployReq) (<-chan []string, <-chan error)
 	GetWorkflowsByTimeRangeStream(ctx context.Context, req types.ClusterWFReq) (<-chan []string, <-chan error)
@@ -323,6 +324,9 @@ func (c *clusterComponentImpl) GetClusterUsages(ctx context.Context) ([]types.Cl
 				Provider:   cluster.Provider,
 				VXPUConfig: cluster.VXPUConfig,
 			})
+			// clusterRes is nil on the error path; without this continue the
+			// append below dereferences nil and panics the whole usage report.
+			continue
 		}
 
 		result = append(result, *clusterRes)
@@ -352,17 +356,24 @@ func (d *clusterComponentImpl) getClusterUsageById(ctx context.Context, clusterI
 	var modelsSet = make(map[string]struct{}, 0)
 
 	offlineNodeNum := 0
+	disabledNodeNum := 0
 	for _, node := range cluster.Resources {
-		res.TotalCPU += node.TotalCPU
-		res.AvailableCPU += node.AvailableCPU
-		res.TotalMem += float64(node.TotalMem)
-		res.AvailableMem += float64(node.AvailableMem)
-		res.TotalGPU += node.TotalXPU
-		res.AvailableGPU += node.AvailableXPU
-		res.TotalVXPU += node.TotalVXPU
-		res.UsedVXPUNum += node.UsedVXPUNum
-		res.TotalVXPUMem += node.TotalVXPUMem
-		res.AvailableVXPUMem += node.AvailableVXPUMem
+		if node.Unschedulable {
+			// admin disabled scheduling to this node: exclude it from the
+			// capacity/availability totals but keep counting it as a node
+			disabledNodeNum++
+		} else {
+			res.TotalCPU += node.TotalCPU
+			res.AvailableCPU += node.AvailableCPU
+			res.TotalMem += float64(node.TotalMem)
+			res.AvailableMem += float64(node.AvailableMem)
+			res.TotalGPU += node.TotalXPU
+			res.AvailableGPU += node.AvailableXPU
+			res.TotalVXPU += node.TotalVXPU
+			res.UsedVXPUNum += node.UsedVXPUNum
+			res.TotalVXPUMem += node.TotalVXPUMem
+			res.AvailableVXPUMem += node.AvailableVXPUMem
+		}
 		if node.GPUVendor != "" {
 			vendorSet[node.GPUVendor] = struct{}{}
 			modelsSet[fmt.Sprintf("%s(%s)", node.XPUModel, node.XPUMem)] = struct{}{}
@@ -396,6 +407,7 @@ func (d *clusterComponentImpl) getClusterUsageById(ctx context.Context, clusterI
 	res.AvailableMem = math.Floor(res.AvailableMem)
 	res.NodeNumber = len(cluster.Resources)
 	res.NodeOfflines = offlineNodeNum
+	res.NodeDisabled = disabledNodeNum
 
 	if res.TotalCPU > 0 {
 		res.CPUUsage = math.Round((res.TotalCPU-res.AvailableCPU)/res.TotalCPU*100) / 100

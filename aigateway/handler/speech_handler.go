@@ -256,20 +256,15 @@ func (h *speechPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetad
 	ctx = traceCtx
 	c.Request = c.Request.WithContext(traceCtx)
 
-	// Content-safety check via CheckImagePrompts (stays in Execute — bypasses SensitivePolicy gate).
-	result, err := h.handler.modComponent.CheckImagePrompts(ctx, inputTextForSafety, nsUUID)
-	if err != nil {
-		finishModalGenerationTraceWithError(generationRecorder, err, types.TraceErrUpstreamUnavailable)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": types.Error{
-			Code: types.ErrCodeModeration, Message: "failed to check speech input: " + err.Error(), Type: types.ErrTypeServer,
-		}})
-		return nil
-	}
-	if result != nil && result.IsSensitive {
-		finishModalGenerationTraceWithError(generationRecorder, ErrSensitiveContent, types.TraceErrSensitivePrompt)
-		c.JSON(http.StatusBadRequest, gin.H{"error": types.Error{
-			Code: types.ErrCodeContentPolicyViolation, Message: types.MsgSensitiveContent, Type: types.ErrTypeInvalidRequest,
-		}})
+	// Content-safety check via CheckImagePrompts (stays in Execute). The
+	// model-level enrollment gate applies here too: a model with the check
+	// disabled must not reach the moderation service.
+	if h.handler.checkModalPromptSensitive(modalPromptCheckInput{
+		Ctx: ctx, Response: c, Recorder: generationRecorder,
+		Model: mt.Model, Provider: mt.Upstream.Provider,
+		Prompt: inputTextForSafety, AccountID: nsUUID,
+		ErrorLabel: "failed to check speech input: ",
+	}) {
 		return nil
 	}
 
@@ -292,7 +287,12 @@ func (h *speechPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetad
 	c.Request.Header.Set("Content-Type", "application/json")
 
 	if err := applyModelAuthHeaders(c.Request.Header, mt.Model); err != nil {
-		slog.WarnContext(ctx, "invalid auth head", slog.String("model", mt.ModelName), slog.Any("error", err))
+		finishModalGenerationTraceWithError(generationRecorder, err, types.TraceErrUpstreamUnavailable)
+		slog.ErrorContext(ctx, "invalid auth head", slog.String("model", mt.ModelName), slog.Any("error", err))
+		c.JSON(http.StatusInternalServerError, gin.H{"error": types.Error{
+			Code: types.ErrCodeInternal, Message: types.MsgInternalError, Type: types.ErrTypeServer,
+		}})
+		return nil
 	}
 
 	rp, err := newArchiveProxy(mt.Target, proxy.WithoutAcceptEncoding())

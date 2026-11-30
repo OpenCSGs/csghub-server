@@ -10,6 +10,7 @@ import (
 
 	"opencsg.com/csghub-server/aigateway/types"
 	commonTypes "opencsg.com/csghub-server/common/types"
+	"opencsg.com/csghub-server/common/utils/common"
 )
 
 const (
@@ -19,10 +20,15 @@ const (
 	frameworkSGLang            = "sglang"
 	sglangDiffusionVideosPath  = "/v1/videos"
 	sglangDiffusionDefaultTask = "t2va"
+	// sglangDiffusionReferenceTask is implied by caller conditions on models
+	// that serve no other task.
+	sglangDiffusionReferenceTask = "ref2va"
 	// MiniMax-H3 shapes the output from target only; these are its
 	// recommended short edge and default clip length.
 	sglangDiffusionDefaultShortEdge = 768
 	sglangDiffusionDefaultSeconds   = 5
+	// sglangDiffusionDefaultSize is the output of the default target.
+	sglangDiffusionDefaultSize = "1344x768"
 )
 
 // sglangDiffusionAspectRatios are the finite target.aspect_ratio values
@@ -78,25 +84,34 @@ func (a *SGLangDiffusionAdapter) BuildCreateRequest(ctx context.Context, model *
 	if input.IsMultipart || input.Request.InputReference != nil {
 		return nil, &RequestValidationError{Message: "selected model does not support input_reference"}
 	}
-	body, err := a.buildCreateBody(input.Request)
+	body, err := a.buildCreateBody(model, input.Request)
 	if err != nil {
 		return nil, err
 	}
-	return &ProviderRequest{
-		Method:      http.MethodPost,
-		Path:        sglangDiffusionVideosPath,
-		Body:        body,
-		ContentType: "application/json",
-	}, nil
+	providerReq := &ProviderRequest{
+		Method:        http.MethodPost,
+		Path:          sglangDiffusionVideosPath,
+		Body:          body,
+		ContentType:   "application/json",
+		BilledSize:    input.Request.Size,
+		BilledSeconds: input.Request.Seconds,
+	}
+	if providerReq.BilledSize == "" {
+		providerReq.BilledSize = sglangDiffusionDefaultSize
+	}
+	if providerReq.BilledSeconds <= 0 {
+		providerReq.BilledSeconds = sglangDiffusionDefaultSeconds
+	}
+	return providerReq, nil
 }
 
-// buildCreateBody forwards caller extension fields (task, seed,
+// buildCreateBody forwards caller extension fields (task, conditions, seed,
 // num_inference_steps, ...) and maps the OpenAI size and seconds to width,
 // height and the target MiniMax-H3 requires. A caller target is rejected
 // because MiniMax-H3 generates from target while pricing and metering read
 // size and seconds. The gateway model ID is dropped because the engine serves
 // a single local model.
-func (a *SGLangDiffusionAdapter) buildCreateBody(req types.VideoGenerationRequest) ([]byte, error) {
+func (a *SGLangDiffusionAdapter) buildCreateBody(model *types.Model, req types.VideoGenerationRequest) ([]byte, error) {
 	payload := map[string]any{}
 	if len(req.RawJSON) > 0 {
 		if err := json.Unmarshal(req.RawJSON, &payload); err != nil {
@@ -106,9 +121,21 @@ func (a *SGLangDiffusionAdapter) buildCreateBody(req types.VideoGenerationReques
 	if _, ok := payload["target"]; ok {
 		return nil, &RequestValidationError{Message: "SGLang Diffusion video backend derives target from size and seconds; set those instead"}
 	}
+	conditions, hasConditions := payload["conditions"]
+	if hasConditions {
+		if err := validateSGLangDiffusionConditions(conditions); err != nil {
+			return nil, err
+		}
+	}
 	payload["prompt"] = req.Prompt
 	if _, ok := payload["task"]; !ok {
 		payload["task"] = sglangDiffusionDefaultTask
+		if hasConditions {
+			if !isSGLangDiffusionReferenceOnlyModel(model) {
+				return nil, &RequestValidationError{Message: "task is required with conditions on this model, such as fl2va or ref2va"}
+			}
+			payload["task"] = sglangDiffusionReferenceTask
+		}
 	}
 	target := map[string]any{
 		"short_edge":       sglangDiffusionDefaultShortEdge,
@@ -131,6 +158,36 @@ func (a *SGLangDiffusionAdapter) buildCreateBody(req types.VideoGenerationReques
 	}
 	payload["target"] = target
 	return json.Marshal(payload)
+}
+
+// isSGLangDiffusionReferenceOnlyModel matches FastH3 Omni the way SGLang's own
+// detector does. A repo renamed past this match must send task explicitly.
+func isSGLangDiffusionReferenceOnlyModel(model *types.Model) bool {
+	if model == nil {
+		return false
+	}
+	return strings.Contains(strings.NewReplacer("-", "", "_", "").Replace(strings.ToLower(model.CSGHubModelID)), "fasth3omni")
+}
+
+// validateSGLangDiffusionConditions only admits public references, because the
+// engine fetches uri values from inside the cluster and also reads them as
+// paths on its own filesystem.
+func validateSGLangDiffusionConditions(conditions any) error {
+	list, ok := conditions.([]any)
+	if !ok {
+		return &RequestValidationError{Message: "conditions must be an array"}
+	}
+	for _, item := range list {
+		condition, ok := item.(map[string]any)
+		if !ok {
+			return &RequestValidationError{Message: "each condition must be an object"}
+		}
+		uri, _ := condition["uri"].(string)
+		if err := common.ValidatePublicURL(uri); err != nil {
+			return &RequestValidationError{Message: "each condition requires a public http or https uri: " + err.Error()}
+		}
+	}
+	return nil
 }
 
 func nearestSGLangDiffusionAspectRatio(width, height int) string {

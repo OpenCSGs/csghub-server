@@ -22,6 +22,7 @@ import (
 
 // fakeMirrorRepoStore records transactional mirror repo creation input for tests.
 type fakeMirrorRepoStore struct {
+	database.MirrorRepoStore
 	inputs []database.CreateMirrorRepoRecordsInput
 	result *database.Mirror
 }
@@ -132,6 +133,8 @@ func TestMirrorComponent_SyncMirrorRoutesRequestedQueue(t *testing.T) {
 			mirror := &database.Mirror{
 				ID: 456, RepositoryID: repo.ID, Repository: repo, Priority: types.HighMirrorPriority,
 			}
+
+			mc.mocks.components.repo.EXPECT().CheckUserRepoPermission(ctx, "admin", repo, rebac.RepositoryCanWrite).Return(true, nil).Once()
 
 			mc.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "admin", types.UserWithAdminPermissions).Return(database.User{RoleAssignments: superAdminRoleAssignments()}, nil)
 			mc.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "name").Return(repo, nil)
@@ -503,8 +506,8 @@ func TestMirrorComponent_GetMirror(t *testing.T) {
 	repo := &database.Repository{ID: 123}
 	mc.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").Return(repo, nil)
 	mc.mocks.components.repo.EXPECT().CheckUserRepoPermission(ctx, "user", repo, rebac.RepositoryCanAdmin).Return(true, nil)
-	dm := &database.Mirror{ID: 11, SourceUrl: "test", Repository: &database.Repository{Path: "test/abc", RepositoryType: types.ModelRepo}}
-	m := &types.Mirror{ID: 11, SourceUrl: "test", LocalRepoPath: "models/test/abc"}
+	dm := &database.Mirror{AccessToken: "source-secret", PushAccessToken: "push-secret", ID: 11, SourceUrl: "test", Repository: &database.Repository{Path: "test/abc", RepositoryType: types.ModelRepo}}
+	m := &types.Mirror{AccessToken: maskedMirrorCredential, PushAccessToken: maskedMirrorCredential, ID: 11, SourceUrl: "test", LocalRepoPath: "models/test/abc"}
 	mc.mocks.stores.MirrorMock().EXPECT().FindByRepoID(ctx, int64(123)).Return(dm, nil)
 	mm, err := mc.GetMirror(ctx, types.GetMirrorReq{
 		Namespace:   "ns",
@@ -550,6 +553,35 @@ func TestMirrorComponent_UpdateMirror(t *testing.T) {
 	})
 	require.Nil(t, err)
 	require.Equal(t, m, *mm)
+}
+
+func TestMirrorComponent_EditMaskedMirrorCredential(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		t.Run(fmt.Sprint("changed-source-", changed), func(t *testing.T) {
+			ctx := context.Background()
+			mc := newPublicMirrorTestComponent(ctx, t)
+			repo := &database.Repository{ID: 42}
+			mirror := &database.Mirror{ID: 5, SourceUrl: "https://example.com/upstream/repo.git", Username: "user", AccessToken: "secret"}
+			req := types.UpdateMirrorReq{Namespace: "ns", Name: "n", CurrentUser: "actor", RepoType: types.CodeRepo, SourceUrl: mirror.SourceUrl, Username: "user", AccessToken: maskedMirrorCredential}
+			if changed {
+				req.SourceUrl = "https://example.com/other/repo.git"
+			}
+			mc.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, req.RepoType, "ns", "n").Return(repo, nil)
+			mc.mocks.components.repo.EXPECT().CheckUserRepoPermission(ctx, "actor", repo, rebac.RepositoryCanAdmin).Return(true, nil)
+			mc.mocks.stores.MirrorMock().EXPECT().FindByRepoID(ctx, repo.ID).Return(mirror, nil)
+			if !changed {
+				mc.mocks.stores.AccessTokenMock().EXPECT().GetUserGitToken(ctx, "actor").Return(&database.AccessToken{Token: "push"}, nil)
+				mc.mocks.stores.MirrorMock().EXPECT().Update(ctx, mirror).Return(nil)
+			}
+			_, err := mc.UpdateMirror(ctx, req)
+			if changed {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, "secret", mirror.AccessToken)
+			}
+		})
+	}
 }
 
 // TestMirrorComponent_CreateMirror verifies existing repositories are bound to mirrors through the transactional store.
@@ -1183,15 +1215,16 @@ func TestMirrorComponent_CreateMirrorRepoRequeuesSameTargetAndSource(t *testing.
 	expectMirrorTargetNamespaceExists(mc)
 
 	req := types.CreateMirrorRepoReq{
-		SourceNamespace:   "upstream",
-		SourceName:        "repo",
-		RepoType:          types.CodeRepo,
-		CurrentUser:       "admin",
-		SourceGitCloneUrl: "https://new-user:new-token@github.com/upstream/repo",
-		ForkNamespace:     "alice",
-		ForkName:          "forked",
-		Priority:          types.ASAPMirrorPriority,
-		Private:           new(false),
+		RejectUnmirroredTarget: true,
+		SourceNamespace:        "upstream",
+		SourceName:             "repo",
+		RepoType:               types.CodeRepo,
+		CurrentUser:            "admin",
+		SourceGitCloneUrl:      "https://new-user:new-token@github.com/upstream/repo",
+		ForkNamespace:          "alice",
+		ForkName:               "forked",
+		Priority:               types.ASAPMirrorPriority,
+		Private:                new(false),
 	}
 	repo := &database.Repository{ID: 11, Path: "alice/forked", RepositoryType: types.CodeRepo, Private: true}
 	mirror := &database.Mirror{ID: 3, RepositoryID: repo.ID, SourceUrl: "https://github.com/upstream/repo.git"}
@@ -1306,6 +1339,63 @@ func TestMirrorComponent_CreateMirrorRepoRejectsExistingTargetWhenRequested(t *t
 	require.Nil(t, got)
 }
 
+func TestMirrorComponent_CreateMirrorRepoImportRejectsOrdinaryTarget(t *testing.T) {
+	ctx := context.TODO()
+	mc := newPublicMirrorTestComponent(ctx, t)
+	expectMirrorTargetNamespaceExists(mc)
+
+	req := types.CreateMirrorRepoReq{
+		SourceNamespace:        "upstream",
+		SourceName:             "repo",
+		RepoType:               types.CodeRepo,
+		CurrentUser:            "admin",
+		SourceGitCloneUrl:      "https://github.com/upstream/repo.git",
+		ForkNamespace:          "alice",
+		ForkName:               "forked",
+		RejectUnmirroredTarget: true,
+	}
+	repo := &database.Repository{ID: 11, Path: "alice/forked", RepositoryType: types.CodeRepo}
+
+	mc.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, req.RepoType, "alice", "forked").Return(repo, nil)
+	mc.mocks.components.repo.EXPECT().CheckUserRepoPermission(ctx, "admin", repo, rebac.RepositoryCanWrite).Return(true, nil)
+
+	mc.mocks.stores.MirrorMock().EXPECT().FindByRepoID(ctx, repo.ID).Return(nil, sql.ErrNoRows)
+
+	got, err := mc.CreateMirrorRepo(ctx, req)
+	require.Error(t, err)
+	require.ErrorIs(t, err, errorx.ErrRepoAlreadyExist)
+	require.Nil(t, got)
+}
+
+func TestMirrorComponent_CreateMirrorRepoImportRejectsPublicTargetForPrivateSource(t *testing.T) {
+	ctx := context.TODO()
+	mc := newPublicMirrorTestComponent(ctx, t)
+	expectMirrorTargetNamespaceExists(mc)
+
+	req := types.CreateMirrorRepoReq{
+		SourceNamespace:        "upstream",
+		SourceName:             "repo",
+		RepoType:               types.CodeRepo,
+		CurrentUser:            "admin",
+		SourceGitCloneUrl:      "https://github.com/upstream/repo.git",
+		ForkNamespace:          "alice",
+		ForkName:               "forked",
+		RejectUnmirroredTarget: true,
+		Private:                new(true),
+	}
+	repo := &database.Repository{ID: 11, Path: "alice/forked", RepositoryType: types.CodeRepo}
+
+	mc.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, req.RepoType, "alice", "forked").Return(repo, nil)
+	mc.mocks.components.repo.EXPECT().CheckUserRepoPermission(ctx, "admin", repo, rebac.RepositoryCanWrite).Return(true, nil)
+
+	mc.mocks.stores.MirrorMock().EXPECT().FindByRepoID(ctx, repo.ID).Return(&database.Mirror{ID: 3, SourceUrl: req.SourceGitCloneUrl}, nil)
+
+	got, err := mc.CreateMirrorRepo(ctx, req)
+	require.ErrorIs(t, err, errorx.ErrMirrorTargetConflict)
+	require.ErrorContains(t, err, "private source")
+	require.Nil(t, got)
+}
+
 // TestMirrorComponent_CreateMirrorRepoRejectsMissingTargetWhenCreationIsDisabled verifies callers can require an existing target.
 func TestMirrorComponent_CreateMirrorRepoRejectsMissingTargetWhenCreationIsDisabled(t *testing.T) {
 	ctx := context.TODO()
@@ -1338,13 +1428,14 @@ func TestMirrorComponent_CreateMirrorRepoRejectsExistingTargetWithDifferentSourc
 	expectMirrorTargetNamespaceExists(mc)
 
 	req := types.CreateMirrorRepoReq{
-		SourceNamespace:   "upstream",
-		SourceName:        "repo",
-		RepoType:          types.CodeRepo,
-		CurrentUser:       "admin",
-		SourceGitCloneUrl: "https://github.com/upstream/repo.git",
-		ForkNamespace:     "alice",
-		ForkName:          "forked",
+		RejectUnmirroredTarget: true,
+		SourceNamespace:        "upstream",
+		SourceName:             "repo",
+		RepoType:               types.CodeRepo,
+		CurrentUser:            "admin",
+		SourceGitCloneUrl:      "https://github.com/upstream/repo.git",
+		ForkNamespace:          "alice",
+		ForkName:               "forked",
 	}
 	repo := &database.Repository{ID: 11, Path: "alice/forked", RepositoryType: types.CodeRepo}
 	mirror := &database.Mirror{ID: 3, RepositoryID: repo.ID, SourceUrl: "https://github.com/other/repo.git"}
@@ -2058,6 +2149,7 @@ func TestMirrorComponent_SyncMirrorRefreshesSkillMetadata(t *testing.T) {
 	mc.mocks.multiSyncClient.EXPECT().SkillInfo(ctx, version).Return(&types.Skill{
 		Nickname: "Fresh Skill", Description: "fresh description", License: "MIT", DefaultBranch: "develop", UpdatedAt: updatedAt,
 	}, nil)
+	mc.mocks.components.repo.EXPECT().CheckUserRepoPermission(ctx, "admin", repo, rebac.RepositoryCanWrite).Return(true, nil).Once()
 	mc.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "admin", types.UserWithAdminPermissions).Return(database.User{RoleAssignments: superAdminRoleAssignments()}, nil)
 	mc.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.SkillRepo, "local", "reviewer").Return(repo, nil)
 	mc.mocks.stores.MirrorMock().EXPECT().FindByRepoID(ctx, repo.ID).Return(mirror, nil)
@@ -2097,6 +2189,7 @@ func TestMirrorComponent_SyncMirrorSkipsSkillMetadataForUnsupportedHost(t *testi
 		t.Fatal("unsupported metadata hosts must skip client creation")
 		return nil
 	}
+	mc.mocks.components.repo.EXPECT().CheckUserRepoPermission(ctx, "admin", repo, rebac.RepositoryCanWrite).Return(true, nil).Once()
 	mc.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "admin", types.UserWithAdminPermissions).Return(database.User{RoleAssignments: superAdminRoleAssignments()}, nil)
 	mc.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.SkillRepo, "local", "reviewer").Return(repo, nil)
 	mc.mocks.stores.MirrorMock().EXPECT().FindByRepoID(ctx, repo.ID).Return(mirror, nil)
@@ -2199,6 +2292,34 @@ func TestEnsureMirrorOrgNamespaceToleratesConcurrentCreation(t *testing.T) {
 	mc.mocks.stores.OrgMock().EXPECT().ReconcileNamespaceTuples(ctx, int64(12)).Return(nil).Once()
 	err := mc.ensureMirrorOrgNamespace(ctx, "raced-org", "admin")
 	require.NoError(t, err)
+}
+
+// TestEnsureMirrorOrgNamespaceRepairsOrganizationWithoutNamespace verifies a
+// legacy organization whose namespace row is missing is repaired instead of
+// failing the mirror with a duplicate organization path.
+func TestEnsureMirrorOrgNamespaceRepairsOrganizationWithoutNamespace(t *testing.T) {
+	ctx := context.TODO()
+	mc := newPublicMirrorTestComponent(ctx, t)
+	orgUUID := uuid.MustParse("00000000-0000-0000-0000-000000000021")
+
+	mc.mocks.stores.NamespaceMock().EXPECT().Exists(ctx, "legacy-org").Return(false, nil)
+	mc.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "admin").Return(database.User{
+		ID: 7, Username: "admin", Email: "admin@example.com", UUID: "admin-uuid",
+	}, nil)
+	mc.mocks.stores.OrgMock().EXPECT().CreateWithRelations(ctx, mock.Anything, mock.Anything, []int64(nil)).
+		Return(errorx.ErrDatabaseDuplicateKey)
+	mc.mocks.stores.OrgMock().EXPECT().EnsureOrganizationNamespace(ctx, "legacy-org").Return(database.Namespace{
+		ID: 21, Path: "legacy-org", UUID: orgUUID.String(), NamespaceType: database.OrgNamespace,
+	}, nil)
+	mc.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, "legacy-org").Return(database.Namespace{
+		Path: "legacy-org", UUID: orgUUID.String(), NamespaceType: database.OrgNamespace,
+	}, nil)
+	mc.mocks.stores.OrgMock().EXPECT().FindByPath(ctx, "legacy-org").Return(database.Organization{
+		ID: 21, Name: "legacy-org", UUID: orgUUID, UserID: 7,
+	}, nil)
+	mc.mocks.stores.OrgMock().EXPECT().ReconcileNamespaceTuples(ctx, int64(21)).Return(nil).Once()
+
+	require.NoError(t, mc.ensureMirrorOrgNamespace(ctx, "legacy-org", "admin"))
 }
 
 // TestEnsureMirrorOrgNamespaceFailsWhenOwnerMissing verifies a missing owner user surfaces an error instead of falling back.
@@ -2426,11 +2547,6 @@ func TestMirrorComponent_CreateMirrorRepoTargetOrganizationFailurePreventsWrites
 
 // TestCreateMirrorRepoRecordsRequiresNamespace rejects invalid tuple ownership before persistence.
 func TestCreateMirrorRepoRecordsRequiresNamespace(t *testing.T) {
-	ctx := context.Background()
-	component := newPublicMirrorTestComponent(ctx, t)
-	store := &fakeMirrorRepoStore{}
-	component.mirrorRepoStore = store
-	_, err := component.createMirrorRepoRecords(ctx, types.CreateMirrorRepoReq{}, &database.Repository{}, "namespace", "repo", true, nil, nil)
+	_, err := prepareMirrorRecords(types.CreateMirrorRepoReq{}, &database.Repository{}, nil, nil)
 	require.ErrorContains(t, err, "namespace is required")
-	require.Empty(t, store.inputs)
 }

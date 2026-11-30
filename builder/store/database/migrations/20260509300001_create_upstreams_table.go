@@ -16,14 +16,14 @@ func init() {
 				Model((*struct {
 					bun.BaseModel `bun:"table:ai_gateway_upstreams,alias:u"`
 
-					ID                    int64     `bun:"id,pk,autoincrement"`
-					LLMConfigID           int64     `bun:"llm_config_id,notnull"`
-					URL                   string    `bun:"url,notnull"`
-					Weight                int       `bun:"weight,notnull,default:1"`
-					Enabled               bool      `bun:"enabled,notnull,default:true"`
-					ModelName             string    `bun:"model_name,nullzero"`
-					AuthHeader            string    `bun:"auth_header,nullzero"`
-					Provider              string    `bun:"provider,nullzero"`
+					ID                    int64             `bun:"id,pk,autoincrement"`
+					LLMConfigID           int64             `bun:"llm_config_id,notnull"`
+					URL                   string            `bun:"url,notnull"`
+					Weight                int               `bun:"weight,notnull,default:1"`
+					Enabled               bool              `bun:"enabled,notnull,default:true"`
+					ModelName             string            `bun:"model_name,nullzero"`
+					AuthHeader            string            `bun:"auth_header,nullzero"`
+					Provider              string            `bun:"provider,nullzero"`
 					HealthCheckEnabled    bool              `bun:"health_check_enabled,notnull,default:true"`
 					CircuitBreakerEnabled bool              `bun:"circuit_breaker_enabled,notnull,default:true"`
 					Tags                  map[string]string `bun:",type:jsonb,nullzero"`

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
@@ -15,6 +16,9 @@ import (
 const apiSecretHeaderName = "Gitlab-Shell-Api-Request"
 
 func parseGitlabShellJWTToken(signKey, tokenString string) (bool, error) {
+	if signKey == "" {
+		return false, errors.New("GitLab Shell signing key is not configured")
+	}
 	token, err := jwt.ParseWithClaims(tokenString, &jwt.RegisteredClaims{}, func(token *jwt.Token) (interface{}, error) {
 		return []byte(signKey), nil
 	})
@@ -32,8 +36,12 @@ func CheckGitlabShellJWTToken(config *config.Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		tokenString := c.Request.Header.Get(apiSecretHeaderName)
 		if tokenString == "" {
-			tokenString = c.Request.Header.Get(types.HeaderAuthorization)
-			tokenString = tokenString[len("Bearer "):]
+			var ok bool
+			tokenString, ok = strings.CutPrefix(c.GetHeader(types.HeaderAuthorization), types.HeaderBearerPrefix)
+			if !ok || tokenString == "" {
+				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "missing GitLab Shell token"})
+				return
+			}
 		}
 		pass, err := parseGitlabShellJWTToken(config.GitalyServer.JWTSecret, tokenString)
 		if err != nil {

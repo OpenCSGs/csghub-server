@@ -18,6 +18,8 @@ import (
 const (
 	HeaderRouterSessionID = "CSG-Router-Session-Id"
 	HeaderRouterTurnID    = "CSG-Router-Turn-Id"
+	// HeaderRouterAutoProfile is consumed by Gateway and never forwarded to providers.
+	HeaderRouterAutoProfile = "CSG-Router-Auto-Profile"
 	// HeaderSessionAlias lets a client that already sends X-Session-ID (the
 	// gateway's existing session-affinity header) carry the router-assigned
 	// session id without adding a second header.  CSG-Router-Session-Id, when
@@ -80,10 +82,18 @@ type AutoRouteMessage struct {
 // same context the upstream model would. SessionID and TurnID are the
 // routing identity supplied by the client and are forwarded as-is.
 type AutoRouteInput struct {
-	AvailableModelIDs *[]string // Trusted service-side scope; never parsed from client messages.
-	PreviousCall      *commontypes.RouterPreviousCall
-	CacheUpstreams    map[string]string // Server-only eligible upstream identity.
-	GenerationRaw     json.RawMessage   `json:"-"`
+	ResolveUpstreamProtocol func(Model, commontypes.UpstreamConfig) (string, bool) `json:"-"`
+
+	// DefaultAutoFallback preserves the unweighted base Auto's unranked cache-loss fallback.
+	// Set only by the server after resolving the configured profile, never by the client.
+	DefaultAutoFallback bool   `json:"-"`
+	RequestedProfile    string `json:"-"` // Client header; empty selects balanced.
+	RoutingProfile      string
+	RoutingWeights      *commontypes.RoutingWeights
+	AvailableModelIDs   *[]string // Trusted service-side scope; never parsed from client messages.
+	PreviousCall        *commontypes.RouterPreviousCall
+	CacheUpstreams      map[string]string // Server-only eligible upstream identity.
+	GenerationRaw       json.RawMessage   `json:"-"`
 	// GenerationDecoded shares an immutable, request-local document decoded by the feedback flow.
 	// When nil, generationDocument decodes GenerationRaw. Never serialized.
 	GenerationDecoded  map[string]any `json:"-"`
@@ -100,6 +110,7 @@ type AutoRouteInput struct {
 // AutoRouteRequest is one request to resolve the virtual model.  It is a
 // struct so the inputs can grow without every caller changing.
 type AutoRouteRequest struct {
+	RequestedModel string
 	// TenantID is the namespace whose visible models may be chosen from.
 	TenantID string
 	// Input describes the turn to rank.
@@ -130,6 +141,13 @@ type AutoRouteCandidate struct {
 // is the ranking service's own candidate identifier, which is not a
 // usable upstream model name.
 type AutoRouteDecision struct {
+	RoutingProfile            string                   `json:"routing_profile,omitempty"` // Independent of requested/executed model IDs.
+	SupportsReasoningProtocol func(int64, string) bool `json:"-"`
+
+	RewriteReasoning func(int64, string, []byte) ([]byte, error) `json:"-"`
+
+	EligibleUpstreams map[int64]bool `json:"-"`
+
 	RoutingDecision         *commontypes.RouterDecision
 	SubmittedParametersHash *string
 	EndFeedback             func(context.Context)                                  `json:"-"`
@@ -320,6 +338,7 @@ func (r *ChatCompletionRequest) AutoRouteContext() AutoRouteInput {
 		})
 	}
 	input := newAutoRouteInput(messages)
+	input.RoutingWeights = r.RoutingWeights
 	input.GenerationRaw, input.GenerationProtocol = r.RawBody, "openai_chat"
 	for _, tool := range r.Tools {
 		if raw, err := json.Marshal(tool); err == nil {
@@ -362,6 +381,7 @@ func (r *ResponsesRequest) AutoRouteContext() AutoRouteInput {
 	}
 
 	input := newAutoRouteInput(messages)
+	input.RoutingWeights = r.RoutingWeights
 	input.GenerationRaw, input.GenerationProtocol = r.RawBody, "openai_responses"
 	if len(r.Tools) > 0 {
 		var tools []json.RawMessage
@@ -392,6 +412,7 @@ func (r *AnthropicMessagesRequest) AutoRouteContext() AutoRouteInput {
 		})
 	}
 	input := newAutoRouteInput(messages)
+	input.RoutingWeights = r.RoutingWeights
 	input.GenerationRaw, input.GenerationProtocol = r.RawBody, "anthropic_messages"
 	for _, tool := range r.Tools {
 		if raw, err := json.Marshal(tool); err == nil {

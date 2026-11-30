@@ -5,13 +5,24 @@ import (
 	"database/sql"
 	"errors"
 
+	"github.com/uptrace/bun"
 	"opencsg.com/csghub-server/common/errorx"
+	"opencsg.com/csghub-server/common/types"
 )
+
+// applyCurationTypeFilter restricts a curation list query to the given resource
+// types. column is a trusted SQL expression supplied by the caller.
+func applyCurationTypeFilter(q *bun.SelectQuery, column string, resourceTypes []string) *bun.SelectQuery {
+	if len(resourceTypes) == 0 {
+		return q
+	}
+	return q.Where(column+" IN (?)", bun.In(resourceTypes))
+}
 
 // AgentResourceCuration holds admin-managed curation state for a public
 // agent-domain resource: ordering weight, recommended badge, and unlisted
-// (hidden from public lists) flag. A missing row means the defaults: listed,
-// not recommended, ordered by the resource's own updated_at.
+// (hidden from public lists) flag. A missing row is listed by default, except
+// for quick-start templates, which must be explicitly selected.
 type AgentResourceCuration struct {
 	ID          int64  `bun:",pk,autoincrement" json:"id"`
 	EntityType  string `bun:",notnull" json:"entity_type"`         // 'agent_instance', etc.
@@ -64,6 +75,9 @@ func (s *agentResourceCurationStoreImpl) UpsertFields(ctx context.Context, entit
 	curation := &AgentResourceCuration{
 		EntityType: entityType,
 		EntityID:   normalizeEntityID(entityID),
+	}
+	if entityType == string(types.AgentCurationEntityTypeQuickstartTemplate) && fields.Unlisted == nil {
+		curation.Unlisted = true
 	}
 	q := s.db.Core.NewInsert().Model(curation).
 		On("CONFLICT (entity_type, entity_id) DO UPDATE")
@@ -121,6 +135,7 @@ func (s *agentResourceCurationStoreImpl) BatchUpsertWeights(ctx context.Context,
 			EntityType: entityType,
 			EntityID:   normalizeEntityID(entityID),
 			Weight:     weight,
+			Unlisted:   entityType == string(types.AgentCurationEntityTypeQuickstartTemplate),
 		})
 	}
 	_, err := s.db.Core.NewInsert().Model(&rows).
