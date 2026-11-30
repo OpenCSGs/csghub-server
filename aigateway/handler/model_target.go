@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"opencsg.com/csghub-server/aigateway/component/router"
 	"opencsg.com/csghub-server/aigateway/handler/plan"
+	"opencsg.com/csghub-server/aigateway/handler/protocol"
 	"opencsg.com/csghub-server/aigateway/types"
 	commonType "opencsg.com/csghub-server/common/types"
 )
@@ -237,6 +238,14 @@ func (h *OpenAIHandlerImpl) resolveModelTargetWithOptions(req resolveModelTarget
 			modelTargetErrorOptions{Model: model},
 		)
 	}
+	if decision := types.AutoRouteDecisionFromContext(ctx); decision != nil && decision.EligibleUpstreams != nil {
+		copyModel := *model
+		copyModel.Upstreams = autoReasoningUpstreams(model, decision, req.ClientProtocol)
+		if len(copyModel.Upstreams) == 0 {
+			return nil, newInvalidRequestModelTargetError(types.ErrCodeModelNotFound, "no upstream satisfies auto reasoning requirement", modelTargetErrorOptions{})
+		}
+		model = &copyModel
+	}
 	requiresSKUPrice, hasConfiguredSKUPrice := modelSKUPriceStatus(model)
 	if requiresSKUPrice && !hasConfiguredSKUPrice {
 		return nil, newServerModelTargetError(
@@ -391,12 +400,7 @@ func (h *OpenAIHandlerImpl) resolveEndpointModelTarget(
 	// that tier.
 	nativeCandidates := preferNativeUpstreams(router.TopPriorityTier(eligibleUpstreams), input.ClientProtocol)
 	// PickUpstream by router strategy
-	upstream, err := h.sessionRouter.PickUpstream(
-		input.Model.ID,
-		sessionKey,
-		nativeCandidates,
-		input.Model.RoutingPolicy,
-	)
+	upstream, err := h.pickUpstreamForRequest(ctx, input, sessionKey, nativeCandidates)
 	slog.InfoContext(
 		ctx,
 		"picked upstream",
@@ -577,8 +581,15 @@ func upstreamHostOverride(upstream commonType.UpstreamConfig) string {
 // protocol natively: its API-format declaration (or URL/metadata inference)
 // includes the protocol, or its format is unknown — unknown-format upstreams
 // keep the legacy behavior of a native passthrough for whatever protocol the
-// client speaks.
+// client speaks.  Realtime is the exception: an upstream that neither
+// declares nor infers as realtime must NOT be considered capable of serving
+// a realtime session (ResolveRouting rejects the pairing anyway — see its
+// realtime isolation guard — so excluding it here keeps candidate selection
+// and final routing consistent).
 func nativeCapableForClient(u commonType.UpstreamConfig, clientProtocol commonType.ApiFormat) bool {
+	if clientProtocol.Normalized() == commonType.ApiFormatRealtime {
+		return u.SupportsProtocol(commonType.ApiFormatRealtime)
+	}
 	return u.SupportsProtocol(clientProtocol) || !u.HasProtocolDeclaration()
 }
 
@@ -694,4 +705,26 @@ func handleModelTargetError(c *gin.Context, ctx context.Context, modelID, logMes
 	}
 
 	c.JSON(targetErr.Status, gin.H{"error": targetErr.APIError})
+}
+
+// autoReasoningUpstreams applies the same protocol decision used by the planner
+// before any selection, admission or fallback can use an upstream.
+func autoReasoningUpstreams(model *types.Model, decision *types.AutoRouteDecision, clientProtocol commonType.ApiFormat) []commonType.UpstreamConfig {
+	var eligible []commonType.UpstreamConfig
+	for _, u := range model.Upstreams {
+		if !decision.EligibleUpstreams[u.ID] {
+			continue
+		}
+		if decision.SupportsReasoningProtocol != nil {
+			route, err := protocol.ResolveRouting(types.Protocol(clientProtocol), protocol.RoutingTarget{
+				ModelID: model.ID, Target: u.URL, CSGHubHosted: model.SvcName != "", RuntimeFramework: model.RuntimeFramework, ImageID: model.ImageID,
+				ProtocolOverride: u.MetadataProtocol(), SupportedEndpoints: u.SupportedEndpoints, IsFullURL: u.IsFullURL,
+			})
+			if err != nil || route.Mode == protocol.ModeDisabled || !decision.SupportsReasoningProtocol(u.ID, string(route.WireProtocol())) {
+				continue
+			}
+		}
+		eligible = append(eligible, u)
+	}
+	return eligible
 }

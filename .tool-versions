@@ -1,6 +1,6 @@
 # Match the minimum patched toolchain required by go.mod.
-golang 1.26.10
-mockery 2.53.5
+golang 1.27.0
+mockery 2.53.8
 minikube 1.34.0
 kubectl 1.28.3
 argo 3.6.10

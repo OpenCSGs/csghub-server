@@ -11,25 +11,30 @@ import (
 	"github.com/stretchr/testify/require"
 	"opencsg.com/csghub-server/aigateway/types"
 	"opencsg.com/csghub-server/api/httpbase"
+	common "opencsg.com/csghub-server/common/types"
 )
 
 // mockAutoModelSelector records what the Planner asked for and returns a
 // canned decision.
 type mockAutoModelSelector struct {
-	autoID        string
-	decision      *types.AutoRouteDecision
-	err           error
-	called        bool
-	gotNsUUID     string
-	gotMessage    string
-	gotUpstreamID int64
-	gotModelScope []string
+	autoID            string
+	decision          *types.AutoRouteDecision
+	err               error
+	called            bool
+	gotNsUUID         string
+	gotRequestedModel string
+	gotMessage        string
+	gotUpstreamID     int64
+	gotModelScope     []string
+	gotInput          types.AutoRouteInput
 }
 
 func (m *mockAutoModelSelector) AutoModelID() string { return m.autoID }
 
 func (m *mockAutoModelSelector) ResolveAutoModel(_ context.Context, req types.AutoRouteRequest) (*types.AutoRouteDecision, error) {
 	m.called = true
+	m.gotInput = req.Input
+	m.gotRequestedModel = req.RequestedModel
 	m.gotNsUUID = req.TenantID
 	m.gotUpstreamID = req.RequiredUpstreamID
 	m.gotModelScope = req.ModelScope
@@ -370,4 +375,16 @@ func TestPlan_ModelScope_AutoAllowedByScopedCandidate(t *testing.T) {
 	assert.Equal(t, []string{"model-b"}, selector.gotModelScope)
 	assert.Equal(t, 1, resolver.resolveCalls)
 	assert.Equal(t, "model-b", meta.Model)
+}
+
+func TestPlanAutoReasoningResolvesChatFallbackWireProtocol(t *testing.T) {
+	selector := &mockAutoModelSelector{autoID: "auto", decision: &types.AutoRouteDecision{ModelID: "glm-5.1"}}
+	_, err := NewPlanner(autoPlannerDeps(selector)).Plan(newTestGinContext(), autoRouteMeta("auto"))
+	require.NoError(t, err)
+	require.NotNil(t, selector.gotInput.ResolveUpstreamProtocol)
+	for _, endpoint := range []string{"https://example.com/v1/responses", "https://example.com/anthropic/messages"} {
+		wire, ok := selector.gotInput.ResolveUpstreamProtocol(types.Model{}, common.UpstreamConfig{URL: endpoint, IsFullURL: true})
+		require.True(t, ok)
+		require.Equal(t, "chat", wire)
+	}
 }

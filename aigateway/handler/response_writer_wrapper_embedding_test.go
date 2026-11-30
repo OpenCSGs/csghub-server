@@ -277,3 +277,128 @@ func TestResponseWriterWrapperEmbedding_SkipsUsageCaptureWhenTruncated(t *testin
 
 	assert.Equal(t, data, w.Body.Bytes())
 }
+
+func TestResponseWriterWrapperEmbedding_EmptyDataNotUsable(t *testing.T) {
+	w := httptest.NewRecorder()
+	counter := mocktoken.NewMockEmbeddingTokenCounter(t)
+	wrapper := NewResponseWriterWrapperEmbedding(w, counter)
+
+	// An empty success body delivers no vectors: it must not be treated as
+	// usable for estimate-based billing, and its usage must not seed the
+	// counter. The mock has no Embedding expectation on purpose.
+	data := []byte(`{"object":"list","data":[],"model":"text-embedding-ada-002","usage":{"prompt_tokens":5,"total_tokens":5}}`)
+	_, err := wrapper.Write(data)
+	assert.NoError(t, err)
+
+	wrapper.CaptureEmbeddingUsage()
+
+	assert.False(t, wrapper.EmbeddingUsable())
+}
+
+func TestResponseWriterWrapperEmbedding_ValidDataUsable(t *testing.T) {
+	w := httptest.NewRecorder()
+	counter := mocktoken.NewMockEmbeddingTokenCounter(t)
+	wrapper := NewResponseWriterWrapperEmbedding(w, counter)
+
+	data := []byte(`{"object":"list","data":[{"object":"embedding","embedding":[0.1,0.2],"index":0}],"model":"text-embedding-ada-002","usage":{"prompt_tokens":10,"total_tokens":10}}`)
+	counter.EXPECT().Embedding(mock.MatchedBy(func(usage openai.CreateEmbeddingResponseUsage) bool {
+		return usage.PromptTokens == 10 && usage.TotalTokens == 10
+	})).Return().Once()
+
+	_, err := wrapper.Write(data)
+	assert.NoError(t, err)
+
+	wrapper.CaptureEmbeddingUsage()
+
+	assert.True(t, wrapper.EmbeddingUsable())
+}
+
+func TestResponseWriterWrapperEmbedding_UnparseableBodyNotUsable(t *testing.T) {
+	w := httptest.NewRecorder()
+	counter := mocktoken.NewMockEmbeddingTokenCounter(t)
+	wrapper := NewResponseWriterWrapperEmbedding(w, counter)
+
+	_, err := wrapper.Write([]byte(`{"object":"list","data":[{"object":"emb`))
+	assert.NoError(t, err)
+
+	wrapper.CaptureEmbeddingUsage()
+
+	assert.False(t, wrapper.EmbeddingUsable())
+}
+
+func TestResponseWriterWrapperEmbedding_TruncatedCaptureNotUsable(t *testing.T) {
+	w := httptest.NewRecorder()
+	counter := mocktoken.NewMockEmbeddingTokenCounter(t)
+	wrapper := newResponseWriterWrapperEmbedding(w, counter, 8)
+
+	data := []byte(`{"object":"list","data":[{"object":"embedding","embedding":[0.1],"index":0}],"model":"m","usage":{"prompt_tokens":1,"total_tokens":1}}`)
+	_, err := wrapper.Write(data)
+	assert.NoError(t, err)
+
+	wrapper.CaptureEmbeddingUsage()
+
+	// A truncated capture cannot verify completeness, so without a data
+	// prefix it must not enable estimate-based billing.
+	assert.False(t, wrapper.EmbeddingUsable())
+}
+
+func TestResponseWriterWrapperEmbedding_TruncatedLargeResponseUsable(t *testing.T) {
+	w := httptest.NewRecorder()
+	counter := mocktoken.NewMockEmbeddingTokenCounter(t)
+	// A body that outgrows the capture limit but opens a non-empty data
+	// array is a complete large response: it must stay billable via the
+	// tokenizer estimate even though the capture cannot be re-parsed.
+	wrapper := newResponseWriterWrapperEmbedding(w, counter, 32)
+
+	pad := make([]byte, 256)
+	for i := range pad {
+		pad[i] = 'm'
+	}
+	big := `{"object":"list","data":[{"object":"embedding","embedding":[0.1],"index":0},{"object":"embedding","embedding":[0.2],"index":1}],"model":"` + string(pad) + `"}`
+	_, err := wrapper.Write([]byte(big))
+	assert.NoError(t, err)
+
+	wrapper.CaptureEmbeddingUsage()
+
+	assert.True(t, wrapper.EmbeddingUsable())
+}
+
+func TestResponseWriterWrapperEmbedding_TruncatedEmptyDataNotUsable(t *testing.T) {
+	w := httptest.NewRecorder()
+	counter := mocktoken.NewMockEmbeddingTokenCounter(t)
+	wrapper := newResponseWriterWrapperEmbedding(w, counter, 32)
+
+	// An over-limit body whose data array is empty (the bulk of the payload
+	// sits after it) must stay unbilled.
+	pad := make([]byte, 256)
+	for i := range pad {
+		pad[i] = 'm'
+	}
+	big := `{"object":"list","data":[],"model":"` + string(pad) + `"}`
+	_, err := wrapper.Write([]byte(big))
+	assert.NoError(t, err)
+
+	wrapper.CaptureEmbeddingUsage()
+
+	assert.False(t, wrapper.EmbeddingUsable())
+}
+
+func TestResponseWriterWrapperEmbedding_TruncatedDataBeyondPrefixNotUsable(t *testing.T) {
+	w := httptest.NewRecorder()
+	counter := mocktoken.NewMockEmbeddingTokenCounter(t)
+	// The capture limit is smaller than the padding before "data", so the
+	// bounded prefix cannot prove any vector was delivered.
+	wrapper := newResponseWriterWrapperEmbedding(w, counter, 16)
+
+	pad := make([]byte, 128)
+	for i := range pad {
+		pad[i] = 'm'
+	}
+	big := `{"object":"list","model":"` + string(pad) + `","data":[{"object":"embedding","embedding":[0.1],"index":0}]}`
+	_, err := wrapper.Write([]byte(big))
+	assert.NoError(t, err)
+
+	wrapper.CaptureEmbeddingUsage()
+
+	assert.False(t, wrapper.EmbeddingUsable())
+}

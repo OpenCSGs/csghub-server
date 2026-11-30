@@ -194,6 +194,40 @@ func (_c *MockClusterComponent_LabelNode_Call) RunAndReturn(run func(context.Con
 	return _c
 }
 
+// TriggerReport provides a mock function with given fields: clusterId, reason
+func (_m *MockClusterComponent) TriggerReport(clusterId string, reason string) {
+	_m.Called(clusterId, reason)
+}
+
+// MockClusterComponent_TriggerReport_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'TriggerReport'
+type MockClusterComponent_TriggerReport_Call struct {
+	*mock.Call
+}
+
+// TriggerReport is a helper method to define mock.On call
+//   - clusterId string
+//   - reason string
+func (_e *MockClusterComponent_Expecter) TriggerReport(clusterId interface{}, reason interface{}) *MockClusterComponent_TriggerReport_Call {
+	return &MockClusterComponent_TriggerReport_Call{Call: _e.mock.On("TriggerReport", clusterId, reason)}
+}
+
+func (_c *MockClusterComponent_TriggerReport_Call) Run(run func(clusterId string, reason string)) *MockClusterComponent_TriggerReport_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(string), args[1].(string))
+	})
+	return _c
+}
+
+func (_c *MockClusterComponent_TriggerReport_Call) Return() *MockClusterComponent_TriggerReport_Call {
+	_c.Call.Return()
+	return _c
+}
+
+func (_c *MockClusterComponent_TriggerReport_Call) RunAndReturn(run func(string, string)) *MockClusterComponent_TriggerReport_Call {
+	_c.Run(run)
+	return _c
+}
+
 // NewMockClusterComponent creates a new instance of MockClusterComponent. It also registers a testing interface on the mock and a cleanup function to assert the mocks expectations.
 // The first argument is typically a *testing.T value.
 func NewMockClusterComponent(t interface {

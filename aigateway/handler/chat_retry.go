@@ -25,6 +25,7 @@ const chatErrorBodyCaptureLimit = 4 * 1024
 type chatRetryResponseWriter struct {
 	downstream    CommonResponseWriter
 	headers       http.Header
+	routedModel   string
 	statusCode    int
 	buffering     bool
 	committed     bool
@@ -168,7 +169,12 @@ func (w *chatRetryResponseWriter) commit(statusCode int) {
 	if w.committed {
 		return
 	}
+	// Only Gateway's committed attempt can assert the routed model.
+	w.headers.Del(chatRoutedModelHeader)
 	copyHeader(w.downstream.Header(), w.headers)
+	if statusCode == http.StatusOK && w.routedModel != "" {
+		w.downstream.Header().Set(chatRoutedModelHeader, w.routedModel)
+	}
 	w.downstream.WriteHeader(statusCode)
 	w.committed = true
 	w.buffering = false

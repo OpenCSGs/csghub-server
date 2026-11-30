@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 )
 
@@ -92,7 +93,9 @@ func (s *licenseStoreImpl) List(ctx context.Context, req types.QueryLicenseReq) 
 func (s *licenseStoreImpl) Create(ctx context.Context, input License) error {
 	_, err := s.db.Operator.Core.NewInsert().Model(&input).Exec(ctx)
 	if err != nil {
-		return fmt.Errorf("insert license with error: %w", err)
+		// Keep the duplicate-key signal identifiable so callers can answer with
+		// a conflict instead of leaking the raw database error.
+		return errorx.HandleDBError(err, nil)
 	}
 	return nil
 }

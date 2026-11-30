@@ -37,9 +37,13 @@ func createAdminAccountAdminRoutes(apiGroup *gin.RouterGroup, mc middleware.Midd
 	group.POST("/me/permissions/check", admin.CheckPermissions)
 	group.GET("/roles", mc.Auth.PlatformAdmin(types.AdminPermissionAny), admin.Roles)
 	group.GET("/me/roles", mc.Auth.PlatformAdmin(types.AdminPermissionAny), admin.CurrentRoles)
-	group.GET("/users", mc.Auth.PlatformAdmin(types.AdminAccountAdmin), admin.Users)
-	group.PUT("/users/:user_id/roles/:role_code", mc.Auth.PlatformAdmin(types.AdminAccountAdmin), admin.AssignRole)
-	group.DELETE("/users/:user_id/roles/:role_code", mc.Auth.PlatformAdmin(types.AdminAccountAdmin), admin.RemoveRole)
+	group.POST("/roles", mc.Auth.PlatformAdmin(types.AdminAccountAdminSetRole), admin.CreateRole)
+	group.DELETE("/roles/:role_code", mc.Auth.PlatformAdmin(types.AdminAccountAdminSetRole), admin.DeleteRole)
+	group.PUT("/roles/:role_code", mc.Auth.PlatformAdmin(types.AdminAccountAdminSetRole), admin.UpdateRole)
+	group.GET("/users", mc.Auth.PlatformAdmin(types.AdminAccountAdminRead), admin.Users)
+	group.PATCH("/users/:user_id/roles", mc.Auth.PlatformAdmin(types.AdminAccountAdminSetUser), admin.UpdateUserRoles)
+	group.PUT("/users/:user_id/roles/:role_code", mc.Auth.PlatformAdmin(types.AdminAccountAdminSetUser), admin.AssignRole)
+	group.DELETE("/users/:user_id/roles/:role_code", mc.Auth.PlatformAdmin(types.AdminAccountAdminSetUser), admin.RemoveRole)
 }
 
 // createAdminCommonReadRoutes exposes broadcast and version reads to every administrator role.
@@ -410,23 +414,26 @@ type adminAccountOrganizationHandler struct {
 }
 
 // createAdminAccountUserRoutes registers user administration aliases for shared APIs.
-func createAdminAccountUserRoutes(apiGroup *gin.RouterGroup, middlewareCollection middleware.MiddlewareCollection, userProxy *handler.InternalServiceProxyHandler) {
+func createAdminAccountUserRoutes(apiGroup *gin.RouterGroup, middlewareCollection middleware.MiddlewareCollection, userProxy *handler.InternalServiceProxyHandler, verificationEnabled bool) {
 	h := &adminAccountUserHandler{
 		list:       userProxy.ProxyToApi("/api/v1/admin/account/user/users"),
 		show:       userProxy.ProxyToApi("/api/v1/admin/account/user/user/%s", "identifier"),
 		update:     userProxy.ProxyToApi("/api/v1/admin/account/user/user/%s", "identifier"),
-		verify:     userProxy.ProxyToApi("/api/v1/admin/account/user/user/verify/%s", "uuid"),
 		tags:       userProxy.ProxyToApi("/api/v1/admin/account/user/user/%s/tags", "identifier"),
 		updateTags: userProxy.ProxyToApi("/api/v1/admin/account/user/user/%s/tags", "identifier"),
 	}
-	user := apiGroup.Group("/admin/account/user", middlewareCollection.Auth.PlatformAdmin(types.AdminAccountUser))
-	user.GET("/users", h.List)
-	user.GET("/user/:identifier", h.Show)
-	user.PUT("/user/:identifier", h.Update)
-	user.GET("/user/verify/:uuid", h.Verify)
-	user.GET("/user/:identifier/tags", h.Tags)
-	user.PUT("/user/:identifier/tags", h.UpdateTags)
-	apiGroup.GET("/admin/account/admin/users/search", middlewareCollection.Auth.PlatformAdmin(types.AdminAccountAdmin), (&adminSharedRouteHandler{target: userProxy.ProxyToApi("/api/v1/admin/account/admin/users/search")}).AdminCandidateUsers)
+	user := apiGroup.Group("/admin/account/user")
+	user.GET("/users", middlewareCollection.Auth.PlatformAdmin(types.AdminAccountUserRead), h.List)
+	createAdminAccountStatusRoutes(apiGroup, middlewareCollection, userProxy)
+	user.GET("/user/:identifier", middlewareCollection.Auth.PlatformAdmin(types.AdminAccountUserRead), h.Show)
+	user.PUT("/user/:identifier", middlewareCollection.Auth.PlatformAdmin(types.AdminAccountUser), h.Update)
+	if verificationEnabled {
+		h.verify = userProxy.ProxyToApi("/api/v1/admin/account/user/user/verify/%s", "uuid")
+		user.GET("/user/verify/:uuid", middlewareCollection.Auth.PlatformAdmin(types.AdminAccountUser), h.Verify)
+	}
+	user.GET("/user/:identifier/tags", middlewareCollection.Auth.PlatformAdmin(types.AdminAccountUserRead), h.Tags)
+	user.PUT("/user/:identifier/tags", middlewareCollection.Auth.PlatformAdmin(types.AdminAccountUserSetTags), h.UpdateTags)
+	apiGroup.GET("/admin/account/admin/users/search", middlewareCollection.Auth.PlatformAdmin(types.AdminAccountAdminSetUser), (&adminSharedRouteHandler{target: userProxy.ProxyToApi("/api/v1/admin/account/admin/users/search")}).AdminCandidateUsers)
 }
 
 // createAdminAccountOrganizationRoutes registers organization administration aliases for shared APIs.
@@ -464,7 +471,7 @@ func createAdminAccountOrganizationHierarchyRoutes(apiGroup *gin.RouterGroup, mi
 // List returns the user list through the existing user service.
 // @Security ApiKey
 // @Summary List users for account administration
-// @Description Requires account/user administrator permission, independently checked by the user service.
+// @Description Requires account/user:read administrator permission, independently checked by the user service.
 // @Tags Admin Account User
 // @Produce json
 // @Param page query int false "Page number"
@@ -480,18 +487,13 @@ func (h *adminAccountUserHandler) List(ctx *gin.Context) { h.list(ctx) }
 // AdminCandidateUsers searches users eligible for administrator role assignment.
 // @Security ApiKey
 // @Summary Search users for administrator role assignment
-// @Description Requires account/admin permission, independently checked by the user service. Searches all users, including users without administrator roles, and preserves the nested user-list response with numeric user IDs.
+// @Description Requires account/admin:set_user permission, independently checked by the user service. Searches all users, including users without administrator roles, and returns only id, uuid, username, nickname, and avatar.
 // @Tags Admin Account Admin
 // @Produce json
 // @Param page query int false "Page number"
 // @Param per query int false "Page size"
-// @Param search query string false "Search text"
-// @Param verify_status query string false "Verification status"
-// @Param labels query []string false "User labels"
-// @Param exact_match query bool false "Match the search text exactly"
-// @Param sort_by query string false "Sort field; defaults to id" Enums(id, last_login_at)
-// @Param sort_order query string false "Sort direction, case-insensitive; defaults to asc" Enums(asc, desc)
-// @Success 200 {object} types.Response{}
+// @Param search query string false "Case-insensitive substring of username or nickname; results are ordered by ascending user ID"
+// @Success 200 {object} types.Response{data=types.UserChoiceList}
 // @Failure 400 {object} types.APIBadRequest
 // @Failure 401 {object} types.APIUnauthorized
 // @Failure 403 {object} types.APIForbidden
@@ -502,7 +504,7 @@ func (h *adminSharedRouteHandler) AdminCandidateUsers(ctx *gin.Context) { h.targ
 // Show returns a user through the existing user service.
 // @Security ApiKey
 // @Summary Get a user for account administration
-// @Description Requires account/user administrator permission.
+// @Description Requires account/user:read administrator permission.
 // @Tags Admin Account User
 // @Produce json
 // @Param identifier path string true "Username"
@@ -543,7 +545,7 @@ func (h *adminAccountUserHandler) Verify(ctx *gin.Context) { h.verify(ctx) }
 // Tags lists a user's user-scope tags through the user service.
 // @Security ApiKey
 // @Summary List a user's tags for account administration
-// @Description Requires account/user administrator permission. Routing tags (low_priority / priority:<n>) are included; the public profile hides them.
+// @Description Requires account/user:read administrator permission. Routing tags (low_priority / priority:<n>) are included; the public profile hides them.
 // @Tags Admin Account User
 // @Produce json
 // @Param identifier path string true "User UUID or username"
@@ -557,7 +559,7 @@ func (h *adminAccountUserHandler) Tags(ctx *gin.Context) { h.tags(ctx) }
 // UpdateTags replaces a user's user-scope tags through the user service.
 // @Security ApiKey
 // @Summary Replace a user's tags for account administration
-// @Description Requires account/user administrator permission. Routing tags (low_priority / priority:<n>) are writable; tags of other scopes are preserved.
+// @Description Requires account/user:set_tags administrator permission (global * in CE). Routing tags (low_priority / priority:<n>) are writable; tags of other scopes are preserved.
 // @Tags Admin Account User
 // @Accept json
 // @Produce json
@@ -738,10 +740,10 @@ func createAdminSharedResourceRoutes(apiGroup *gin.RouterGroup, middlewareCollec
 	apiGroup.GET("/admin/compute/spec/space_resources/hardware_types", middlewareCollection.Auth.PlatformAdmin(types.AdminComputeSpec), (&adminSharedRouteHandler{target: resource.ListHardwareTypes}).ComputeSpecHardware)
 	apiGroup.GET("/admin/compute/spec/space_resources/scenarios", middlewareCollection.Auth.PlatformAdmin(types.AdminComputeSpec), (&adminSharedRouteHandler{target: resource.ListScenarios}).ComputeSpecScenarios)
 	apiGroup.GET("/admin/compute/scenario/space_resources/scenarios", middlewareCollection.Auth.PlatformAdmin(types.AdminComputeScenario), (&adminSharedRouteHandler{target: resource.ListScenarios}).ComputeScenarioScenarios)
-	apiGroup.GET("/admin/compute/node/space_resources", middlewareCollection.Auth.PlatformAdmin(types.AdminComputeNode), (&adminSharedRouteHandler{target: resource.Index}).ComputeNodeResources)
+	apiGroup.GET("/admin/compute/node/space_resources", middlewareCollection.Auth.PlatformAdmin(types.AdminComputeNode), middlewareCollection.License.FeatureGate(types.FeatureComputeManagement), (&adminSharedRouteHandler{target: resource.Index}).ComputeNodeResources)
 	apiGroup.GET("/admin/apigateway/public_inference/space_resources", middlewareCollection.Auth.PlatformAdmin(types.AdminAPIGatewayPublicInference), (&adminSharedRouteHandler{target: resource.Index}).PublicInferenceResources)
 	createAdminBillingResourceRoutes(apiGroup, middlewareCollection, resource)
-	apiGroup.GET("/admin/compute/node/space_resources/hardware_types", middlewareCollection.Auth.PlatformAdmin(types.AdminComputeNode), (&adminSharedRouteHandler{target: resource.ListHardwareTypes}).ComputeNodeHardware)
+	apiGroup.GET("/admin/compute/node/space_resources/hardware_types", middlewareCollection.Auth.PlatformAdmin(types.AdminComputeNode), middlewareCollection.License.FeatureGate(types.FeatureComputeManagement), (&adminSharedRouteHandler{target: resource.ListHardwareTypes}).ComputeNodeHardware)
 }
 
 // createAdminSharedClusterRoutes registers shared selectors with their calling submodule permissions.
@@ -749,18 +751,18 @@ func createAdminSharedClusterRoutes(apiGroup *gin.RouterGroup, middlewareCollect
 	apiGroup.GET("/admin/compute/overview/cluster/usage", middlewareCollection.Auth.PlatformAdmin(types.AdminComputeOverview), (&adminSharedRouteHandler{target: cluster.GetClusterUsage}).ComputeOverviewUsage)
 	apiGroup.GET("/admin/compute/spec/cluster", middlewareCollection.Auth.PlatformAdmin(types.AdminComputeSpec), (&adminSharedRouteHandler{target: cluster.Index}).ComputeSpecCluster)
 	apiGroup.GET("/admin/compute/spec/cluster/usage", middlewareCollection.Auth.PlatformAdmin(types.AdminComputeSpec), (&adminSharedRouteHandler{target: cluster.GetClusterUsage}).ComputeSpecUsage)
-	apiGroup.GET("/admin/compute/cluster/cluster/usage", middlewareCollection.Auth.PlatformAdmin(types.AdminComputeCluster), (&adminSharedRouteHandler{target: cluster.GetClusterUsage}).ComputeClusterUsage)
-	apiGroup.GET("/admin/compute/cluster/cluster/:id", middlewareCollection.Auth.PlatformAdmin(types.AdminComputeCluster), (&adminSharedRouteHandler{target: cluster.GetClusterById}).ComputeClusterDetail)
+	apiGroup.GET("/admin/compute/cluster/cluster/usage", middlewareCollection.Auth.PlatformAdmin(types.AdminComputeCluster), middlewareCollection.License.FeatureGate(types.FeatureComputeManagement), (&adminSharedRouteHandler{target: cluster.GetClusterUsage}).ComputeClusterUsage)
+	apiGroup.GET("/admin/compute/cluster/cluster/:id", middlewareCollection.Auth.PlatformAdmin(types.AdminComputeCluster), middlewareCollection.License.FeatureGate(types.FeatureComputeManagement), (&adminSharedRouteHandler{target: cluster.GetClusterById}).ComputeClusterDetail)
 	apiGroup.GET("/admin/apigateway/public_inference/cluster", middlewareCollection.Auth.PlatformAdmin(types.AdminAPIGatewayPublicInference), (&adminSharedRouteHandler{target: cluster.Index}).PublicInferenceCluster)
 	apiGroup.GET("/admin/apigateway/public_inference/cluster/:id", middlewareCollection.Auth.PlatformAdmin(types.AdminAPIGatewayPublicInference), (&adminSharedRouteHandler{target: cluster.GetClusterById}).PublicInferenceClusterDetail)
 	createAdminBillingClusterRoutes(apiGroup, middlewareCollection, cluster)
-	apiGroup.GET("/admin/compute/node/cluster", middlewareCollection.Auth.PlatformAdmin(types.AdminComputeNode), (&adminSharedRouteHandler{target: cluster.Index}).ComputeNodeCluster)
+	apiGroup.GET("/admin/compute/node/cluster", middlewareCollection.Auth.PlatformAdmin(types.AdminComputeNode), middlewareCollection.License.FeatureGate(types.FeatureComputeManagement), (&adminSharedRouteHandler{target: cluster.Index}).ComputeNodeCluster)
 }
 
 // createAdminSharedUserProxyRoutes registers shared selectors with their calling submodule permissions.
 func createAdminSharedUserProxyRoutes(apiGroup *gin.RouterGroup, middlewareCollection middleware.MiddlewareCollection, userProxy *handler.InternalServiceProxyHandler) {
-	apiGroup.GET("/admin/compute/node/users", middlewareCollection.Auth.PlatformAdmin(types.AdminComputeNode), (&adminSharedRouteHandler{target: userProxy.ProxyToApi("/api/v1/admin/compute/node/users")}).ComputeNodeUsers)
-	apiGroup.GET("/admin/compute/node/organizations", middlewareCollection.Auth.PlatformAdmin(types.AdminComputeNode), middlewareCollection.License.Check, (&adminSharedRouteHandler{target: userProxy.ProxyToApi("/api/v1/admin/compute/node/organizations")}).ComputeNodeOrganizations)
+	apiGroup.GET("/admin/compute/node/users", middlewareCollection.Auth.PlatformAdmin(types.AdminComputeNode), middlewareCollection.License.FeatureGate(types.FeatureComputeManagement), (&adminSharedRouteHandler{target: userProxy.ProxyToApi("/api/v1/admin/compute/node/users")}).ComputeNodeUsers)
+	apiGroup.GET("/admin/compute/node/organizations", middlewareCollection.Auth.PlatformAdmin(types.AdminComputeNode), middlewareCollection.License.FeatureGate(types.FeatureComputeManagement), (&adminSharedRouteHandler{target: userProxy.ProxyToApi("/api/v1/admin/compute/node/organizations")}).ComputeNodeOrganizations)
 	apiGroup.GET("/admin/asset/model/users", middlewareCollection.Auth.PlatformAdmin(types.AdminAssetModel), (&adminSharedRouteHandler{target: userProxy.ProxyToApi("/api/v1/admin/asset/model/users")}).ModelOwnerUsers)
 	apiGroup.GET("/admin/asset/dataset/users", middlewareCollection.Auth.PlatformAdmin(types.AdminAssetDataset), (&adminSharedRouteHandler{target: userProxy.ProxyToApi("/api/v1/admin/asset/dataset/users")}).DatasetOwnerUsers)
 	apiGroup.GET("/admin/academy/user_permission/users", middlewareCollection.Auth.PlatformAdmin(types.AdminAcademyUserPermission), (&adminSharedRouteHandler{target: userProxy.ProxyToApi("/api/v1/admin/academy/user_permission/users")}).AcademyPermissionUsers)
@@ -1776,7 +1778,7 @@ func adminMirrorResources() []adminMirrorResource {
 
 // createAdminAssetMirrorRoutes separates mirror administration from the ordinary repository permission gates.
 func createAdminAssetMirrorRoutes(apiGroup *gin.RouterGroup, mc middleware.MiddlewareCollection, repo *handler.RepoHandler) {
-	group := apiGroup.Group("/admin/asset/mirror", mc.Auth.PlatformAdmin(types.AdminAssetMirror))
+	group := apiGroup.Group("/admin/asset/mirror", mc.Auth.PlatformAdmin(types.AdminAssetMirror), mc.License.FeatureGate(types.FeatureAssetMirror))
 	for _, resource := range adminMirrorResources() {
 		mirror := group.Group("/"+resource.path+"/:namespace/:name/mirror", middleware.RepoType(resource.repoType), mc.Repo.RepoExists)
 		mirror.GET("", (&adminSharedRouteHandler{target: repo.GetMirror}).AssetMirrorGet)
@@ -1821,10 +1823,10 @@ func createAdminAssetSyncRoutes(apiGroup *gin.RouterGroup, middlewareCollection 
 // @Router /admin/asset/sync/skills/{namespace}/{name}/mirror/sync [post]
 func (h *adminSharedRouteHandler) AssetSyncMirror(ctx *gin.Context) { h.target(ctx) }
 
-// AssetSyncCancel delegates cancellation to the original LFS synchronization service endpoint.
+// AssetSyncCancel delegates cancellation to the Mirror service's asset/sync endpoint.
 // @Security ApiKey
 // @Summary Cancel a task from multi-source synchronization administration
-// @Description Requires asset/sync administrator permission. The request is forwarded to /api/v1/lfs_sync/cancel.
+// @Description Requires asset/sync administrator permission. The request is forwarded to /api/v1/admin/asset/sync/lfs_sync/cancel.
 // @Tags Admin Asset Sync
 // @Accept json
 // @Produce json
@@ -2411,5 +2413,5 @@ func (h *adminSharedRouteHandler) TokenPlanNamespaces(ctx *gin.Context) { h.targ
 // createMirrorMetricsRoute applies module authorization before the legacy
 // license response, without inheriting the old global-only admin group.
 func createMirrorMetricsRoute(apiGroup *gin.RouterGroup, mc middleware.MiddlewareCollection, read gin.HandlerFunc) {
-	apiGroup.GET("/admin/asset/mirror/metrics", func(ctx *gin.Context) { ctx.Header("Cache-Control", "no-store"); ctx.Next() }, mc.Auth.PlatformAdmin(types.AdminAssetMirror), mc.License.Check, read)
+	apiGroup.GET("/admin/asset/mirror/metrics", func(ctx *gin.Context) { ctx.Header("Cache-Control", "no-store"); ctx.Next() }, mc.Auth.PlatformAdmin(types.AdminAssetMirror), mc.License.FeatureGate(types.FeatureAssetMirror), read)
 }

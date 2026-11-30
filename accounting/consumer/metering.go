@@ -189,6 +189,7 @@ func (m *MeteringImpl) handleMsgData(ctx context.Context, raw []byte) (*types.Me
 		Duration:          duration,
 		SkuUnitType:       utils.GetSkuUnitTypeByScene(types.SceneType(event.Scene)),
 		APIKey:            extraMap[types.ConsumeApiKey],
+		RequestModel:      strings.TrimSpace(extraMap[types.MeterRequestModel]),
 	}
 
 	err = m.meterComp.SaveMeteringEventRecord(ctx, event, extra)

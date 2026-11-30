@@ -26,6 +26,7 @@ type VideoGenerationRequest struct {
 	Size           string                    `json:"size,omitempty"`
 	Seconds        int64                     `json:"seconds,omitempty"`
 	InputReference *ImageInputReferenceParam `json:"input_reference,omitempty"`
+	Seedance       *json.RawMessage          `json:"seedance,omitempty" swaggertype:"object"`
 
 	// RawJSON preserves unknown OpenAI-compatible request fields so the default
 	// OpenAI-compatible adapter can forward them instead of silently dropping
@@ -54,6 +55,7 @@ func (r *VideoGenerationRequest) UnmarshalJSON(data []byte) error {
 	delete(allFields, "size")
 	delete(allFields, "seconds")
 	delete(allFields, "input_reference")
+	delete(allFields, "seedance")
 
 	*r = VideoGenerationRequest(temp)
 	if len(allFields) > 0 {

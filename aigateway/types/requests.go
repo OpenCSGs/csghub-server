@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/openai/openai-go/v3"
+
+	commonweights "opencsg.com/csghub-server/common/types"
 )
 
 // ChatCompletionRequest represents a chat completion request
@@ -12,8 +14,9 @@ import (
 // refer to openai.ChatCompletionNewParams in
 // https://github.com/openai/openai-go/blob/main/chatcompletion.go#L2902
 type ChatCompletionRequest struct {
-	Model    string                                   `json:"model"`
-	Messages []openai.ChatCompletionMessageParamUnion `json:"messages"`
+	RoutingWeights *commonweights.RoutingWeights            `json:"-"`
+	Model          string                                   `json:"model"`
+	Messages       []openai.ChatCompletionMessageParamUnion `json:"messages"`
 	// Controls which (if any) tool is called by the model. `none` means the model will
 	// not call any tool and instead generates a message. `auto` means the model can
 	// pick between generating a message or calling one or more tools. `required` means
@@ -68,7 +71,6 @@ type ChatCompletionRequest struct {
 // the chat messages, joining all message content with newlines.  This
 // satisfies types.PromptTextProvider so the Planner can perform
 // sensitive-content checks without depending on the concrete message type.
-// The extraction mirrors the logic in moderation.CheckChatPrompts.
 func (r *ChatCompletionRequest) PromptText() string {
 	if r == nil || len(r.Messages) == 0 {
 		return ""
@@ -150,6 +152,11 @@ func (r *ChatCompletionRequest) HasMultimodalContent() bool {
 
 // UnmarshalJSON implements json.Unmarshaler interface
 func (r *ChatCompletionRequest) UnmarshalJSON(data []byte) error {
+	clean, weights, weightsErr := extractRoutingWeights(data)
+	if weightsErr != nil {
+		return weightsErr
+	}
+	data = clean
 	// Create a temporary struct to hold the known fields
 	type TempChatCompletionRequest ChatCompletionRequest
 
@@ -192,6 +199,7 @@ func (r *ChatCompletionRequest) UnmarshalJSON(data []byte) error {
 
 	// Assign the temporary struct to the original and set RawJSON
 	*r = ChatCompletionRequest(temp)
+	r.RoutingWeights = weights
 	r.RawJSON = rawJSON
 	// Copy the original bytes: the decoder may reuse its internal buffer,
 	// and the raw body is proxied to the upstream after the request body

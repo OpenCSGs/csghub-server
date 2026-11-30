@@ -2,12 +2,15 @@ package component
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
 
 	"github.com/google/uuid"
 	"opencsg.com/csghub-server/builder/store/database"
+	"opencsg.com/csghub-server/common/errorx"
 )
 
 // ensureMirrorOrgNamespace creates a single-level target organization when it does not
@@ -60,6 +63,16 @@ func (m *mirrorComponentImpl) createMirrorOrgNamespace(ctx context.Context, name
 		// requests proceed instead of failing the slower one.
 		if created, raceErr := m.namespaceStore.Exists(ctx, namespacePath); raceErr == nil && created {
 			return m.reconcileMirrorOrgNamespace(ctx, namespacePath)
+		}
+		// Historical data can keep an active organization whose namespace row
+		// is missing or soft-deleted. Restore that row instead of failing the
+		// mirror with a duplicate organization path.
+		if errors.Is(err, errorx.ErrDatabaseDuplicateKey) {
+			if _, repairErr := m.orgStore.EnsureOrganizationNamespace(ctx, namespacePath); repairErr == nil {
+				return m.reconcileMirrorOrgNamespace(ctx, namespacePath)
+			} else if !errors.Is(repairErr, sql.ErrNoRows) {
+				return fmt.Errorf("failed to repair mirror target organization namespace: %w", repairErr)
+			}
 		}
 		return fmt.Errorf("failed to create mirror target organization: %w", err)
 	}

@@ -80,7 +80,7 @@ LLMWiki struct {
 
 The deployment configures the llmservice management endpoint through these environment variables. No static management API path list is configured because the API service forwards the authorized per-KB subresource path. Per-KB MCP endpoints are supplied during KB registration rather than through this shared configuration.
 
-The public management entry point returned as `metadata.base_url` uses the same API origin as CSGClaw's `CSGHUB_API_BASE_URL`: `Model.DownloadEndpoint` (`STARHUB_SERVER_MODEL_DOWNLOAD_ENDPOINT`). It is independent from `APIServer.PublicDomain`, which may point to the portal, and from `AIGateway.PublicAIGatewayURL`, which is used only for the public MCP URL.
+The public management entry point returned as `metadata.base_url` uses the same API origin as CSGClaw's `CSGHUB_API_BASE_URL`: `Model.DownloadEndpoint` (`STARHUB_SERVER_MODEL_DOWNLOAD_ENDPOINT`). It is independent from `APIServer.PublicDomain`, which may point to the portal, and from the AI Gateway origin (`OPENCSG_AIGATEWAY_ORIGIN`, defaulting to `AIGateway.PublicAIGatewayURL` without `/v1`), which is used only for the public MCP URL.
 
 ## Management API Proxy
 
@@ -273,7 +273,7 @@ An LLM-Wiki KB is created in one of two modes. In registry mode the caller suppl
 LLM-Wiki create, list, and detail responses expose two client entry points:
 
 - `metadata.base_url` is the absolute management-proxy base URL: `{Model.DownloadEndpoint}/api/v1/llmwikis/{content_id}`;
-- `metadata.mcp_endpoint_url` is the public AIGateway route: `{AIGateway.PublicAIGatewayURL}/llmwikis/{content_id}/mcp`.
+- `metadata.mcp_endpoint_url` is the public AIGateway route: `{AIGatewayOrigin()}/v1/llmwikis/{content_id}/mcp`. The origin is `OPENCSG_AIGATEWAY_ORIGIN`, or `AIGateway.PublicAIGatewayURL` without `/v1` when unset. The route needs an access token, so on Agent Substrate it must not be on the inference host, which gets the API key.
 
 The stored private MCP endpoint is never returned to API clients. If live `resource_state` contains `mcp_endpoint_url`, that duplicate field is omitted from the public projection; clients use the stable top-level `metadata.mcp_endpoint_url` entry point.
 

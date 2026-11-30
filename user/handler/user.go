@@ -45,11 +45,6 @@ type UserHandler struct {
 	uv                             component.UserVerifyComponent
 }
 
-// CanAdmin reports whether the specified user has platform administrator privileges.
-func (h *UserHandler) CanAdmin(ctx context.Context, username string) (bool, error) {
-	return h.c.CanAdmin(ctx, username)
-}
-
 const (
 	VSCODE    = "vscode"
 	JETBRAINS = "jetbrains"
@@ -98,11 +93,20 @@ func NewUserHandler(config *config.Config) (*UserHandler, error) {
 		return nil, fmt.Errorf("failed to parse user flow redirects: %w", err)
 	}
 	h.config = config
-	h.uv, err = component.NewUserVerifyComponent(config)
-	if err != nil {
+	if err := h.initUserVerification(config); err != nil {
 		return nil, fmt.Errorf("failed to create user verify component: %w", err)
 	}
-	return h, err
+	return h, nil
+}
+
+// initUserVerification creates the component only when its routes can be registered.
+func (h *UserHandler) initUserVerification(cfg *config.Config) error {
+	if !cfg.RealNameVerificationEnabled() {
+		return nil
+	}
+	var err error
+	h.uv, err = component.NewUserVerifyComponent(cfg)
+	return err
 }
 
 // CreateUser godoc
@@ -198,7 +202,7 @@ func (h *UserHandler) Update(ctx *gin.Context) {
 // DeleteUser godoc
 // @Security     ApiKey
 // @Summary      Delete user
-// @Description  Active administrator roles must be revoked before deletion. This endpoint schedules an asynchronous workflow; administrator membership is checked again in the deletion transaction before related data is removed.
+// @Description  Requires account/user:delete (global * in CE). Active administrator roles must be revoked before deletion. This endpoint schedules an asynchronous workflow; administrator membership is checked again in the deletion transaction before related data is removed.
 // @Tags         User
 // @Accept       json
 // @Produce      json
@@ -374,6 +378,37 @@ func (h *UserHandler) Index(ctx *gin.Context) {
 
 	slog.InfoContext(ctx.Request.Context(), "Get users succeed")
 	httpbase.OK(ctx, respData)
+}
+
+// AdminCandidateUsers searches users after independent administrator-assignment authorization.
+// @Security ApiKey
+// @Summary Search users for administrator role assignment
+// @Description Requires account/admin:set_user permission independently of the API server. Searches all users, including users without administrator roles, and returns only id, uuid, username, nickname, and avatar.
+// @Tags Admin account admin
+// @Produce json
+// @Param page query int false "Page number"
+// @Param per query int false "Page size"
+// @Param search query string false "Case-insensitive substring of username or nickname; results are ordered by ascending user ID"
+// @Success 200 {object} types.Response{data=types.UserChoiceList}
+// @Failure 400 {object} types.APIBadRequest
+// @Failure 401 {object} types.APIUnauthorized
+// @Failure 403 {object} types.APIForbidden
+// @Failure 500 {object} types.APIInternalServerError
+// @Router /admin/account/admin/users/search [get]
+func (h *UserHandler) AdminCandidateUsers(ctx *gin.Context) {
+	per, page, err := common.GetPerAndPageFromContext(ctx)
+	if err != nil {
+		httpbase.BadRequestWithExt(ctx, err)
+		return
+	}
+	req := types.AdminCandidateSearch{Search: ctx.Query("search"), Per: per, Page: page}
+	users, total, err := h.c.SearchAdminCandidates(ctx.Request.Context(), req)
+	if err != nil {
+		slog.ErrorContext(ctx.Request.Context(), "Failed to search administrator role candidates", slog.Any("error", err))
+		httpbase.ServerError(ctx, err)
+		return
+	}
+	httpbase.OK(ctx, types.UserChoiceList{Data: users, Total: total})
 }
 
 // UserChoices serves minimal candidates through independently documented submodule route handlers.
@@ -598,9 +633,9 @@ func (h *UserHandler) handleSigninCallback(ctx *gin.Context, code, oauthState, r
 	} else if routingState == CASDOOR {
 		targetUrl = fmt.Sprintf("%s?jwt=%s", h.signinSuccessRedirectURL, signed)
 	} else {
-		flowTarget, ok := h.resolveFlowRedirectURL(routingState, signed)
+		flowTarget, ok := h.resolveFlowRedirectURL(ctx.Request.Context(), routingState, signed)
 		if !ok {
-			errMsg := "untrusted signin callback target for 'flows'"
+			errMsg := "untrusted signin callback target"
 			slog.ErrorContext(ctx.Request.Context(), errMsg, slog.String("code_fingerprint", commonlog.CredentialFingerprint("oauth_code", code)), slog.String("state_fingerprint", commonlog.CredentialFingerprint("oauth_state", routingState)))
 			h.redirectToSigninFailure(ctx, errMsg)
 			return
@@ -621,13 +656,15 @@ func (h *UserHandler) redirectToSigninFailure(ctx *gin.Context, errMsg string) {
 }
 
 // resolveFlowRedirectURL resolves the legacy "flows" signin state to a
-// redirect target built exclusively from configured flow callbacks. The state
-// is accepted only as a registered flow name, or as a URL whose parsed
-// scheme, host, port, and path exactly match a registered callback URL.
-// Client-provided userinfo, host, port, path, and fragment never reach the
-// redirect target, so host-confusion forms like "https://trusted@evil.com"
-// are rejected or discarded by construction.
-func (h *UserHandler) resolveFlowRedirectURL(state, signed string) (string, bool) {
+// redirect target built exclusively from trusted parts: configured flow
+// callbacks, or (in EE and SaaS) a verified CSGClaw custom-UI host. The state
+// is accepted only as a registered flow name, as a URL whose parsed scheme,
+// host, port, and path exactly match a registered callback URL, or as the
+// dynamic host of a public agent with a custom-UI binding. Client-provided
+// userinfo, host, port, path, and fragment never reach the redirect target, so
+// host-confusion forms like "https://trusted@evil.com" are rejected or
+// discarded by construction.
+func (h *UserHandler) resolveFlowRedirectURL(ctx context.Context, state, signed string) (string, bool) {
 	if registered, ok := h.flowRedirects[state]; ok {
 		return flowCallbackWithJWT(registered, nil, signed), true
 	}
@@ -639,6 +676,9 @@ func (h *UserHandler) resolveFlowRedirectURL(state, signed string) (string, bool
 		if sameCallbackTarget(stateURL, registered) {
 			return flowCallbackWithJWT(registered, stateURL.Query(), signed), true
 		}
+	}
+	if target, ok := h.agentCustomUIRedirectURL(ctx, stateURL, signed); ok {
+		return target, true
 	}
 	return "", false
 }
@@ -851,7 +891,7 @@ func (h *UserHandler) GetVerify(ctx *gin.Context) {
 // UpdateUserLabels godoc
 // @Security     ApiKey
 // @Summary      Update user labels
-// @Description  Update the labels of a specified user
+// @Description  Requires account/user:set_tags (global * in CE) to update the labels of a specified user.
 // @Tags         User
 // @Accept       json
 // @Produce      json
@@ -886,42 +926,6 @@ func (h *UserHandler) UpdateUserLabels(ctx *gin.Context) {
 
 	slog.InfoContext(ctx.Request.Context(), "Update labels by uuid succeed", slog.String("uid", req.UUID), slog.String("current_user", currentUser))
 	httpbase.OK(ctx, nil)
-}
-
-// GetEmails godoc
-// @Security     ApiKey
-// @Summary      Get all user emails
-// @Description  Retrieve all user email addresses
-// @Tags         User
-// @Accept       json
-// @Produce      json
-// @Param        per query int false "per" default(50)
-// @Param        page query int false "per page" default(1)
-// @Success      200  {object}  types.Response{data=[]string,total=int} "OK"
-// @Failure      400  {object}  types.APIBadRequest "Bad request"
-// @Failure      500  {object}  types.APIInternalServerError "Internal server error"
-// @Router       /user/emails [get]
-func (h *UserHandler) GetEmails(ctx *gin.Context) {
-	per, page, err := common.GetPerAndPageFromContext(ctx)
-	if err != nil {
-		slog.ErrorContext(ctx.Request.Context(), "Failed to get per and page", slog.Any("error", err))
-		httpbase.BadRequestWithExt(ctx, err)
-		return
-	}
-
-	visitorName := httpbase.GetCurrentUser(ctx)
-	emails, count, err := h.c.GetEmails(ctx, visitorName, per, page)
-	if err != nil {
-		if errors.Is(err, errorx.ErrForbidden) {
-			httpbase.ForbiddenError(ctx, err)
-			return
-		}
-		slog.ErrorContext(ctx.Request.Context(), "Failed to get all user emails", slog.Any("error", err))
-		httpbase.ServerError(ctx, err)
-		return
-	}
-
-	httpbase.OKWithTotal(ctx, emails, count)
 }
 
 // GetEmailsInternal godoc
@@ -1208,7 +1212,7 @@ func (h *UserHandler) AdminGetUserTags(ctx *gin.Context) {
 // AdminResetUserTags godoc
 // @Security     ApiKey
 // @Summary      Reset a user's tags as an administrator
-// @Description  Replaces the user-scope tags of the user identified by the path parameter (a username or a uuid). Routing tags (low_priority / priority:<n>) are writable here because they are operator-managed.
+// @Description  Requires account/user:set_tags (global * in CE). Replaces the user-scope tags of the user identified by the path parameter (a username or a uuid). Routing tags (low_priority / priority:<n>) are writable here because they are operator-managed.
 // @Tags         User
 // @Accept       json
 // @Produce      json
@@ -1392,4 +1396,85 @@ func redirectWithoutBody(ctx *gin.Context, code int, url string) {
 	ctx.Header("Cache-Control", "no-store")
 	ctx.Header("Location", url)
 	ctx.AbortWithStatus(code)
+}
+
+// BanAccount disables personal account authorization, revokes bound organization API keys, and enqueues resource shutdown.
+// @Security ApiKey
+// @Summary Ban a user account
+// @Description EE/SaaS only. Requires account/user:ban permission. Asynchronously stops or deletes captured personal runtime resources and may delete owned Agent definitions.
+// @Description A new ban atomically commits the account restriction, bound organization API key revocation, and applicable shutdown jobs. Resource shutdown runs asynchronously.
+// @Description Banning an already banned account does not rescan resources or enqueue duplicate jobs. Unbanning does not restore stopped or deleted resources or cancel queued shutdown jobs.
+// @Tags Admin account user
+// @Accept json
+// @Produce json
+// @Param uuid path string true "User UUID"
+// @Param body body types.BanUserRequest true "Optional ban reason"
+// @Success 200 {object} types.Response{data=types.UserAccountStatusResult}
+// @Failure 400 {object} types.APIBadRequest
+// @Failure 401 {object} types.APIUnauthorized
+// @Failure 403 {object} types.APIForbidden
+// @Failure 404 {object} types.APINotFound
+// @Failure 500 {object} types.APIInternalServerError
+// @Failure 409 {object} types.APIBadRequest "The last administrator able to manage administrators cannot be banned"
+// @Router /admin/account/user/{uuid}/ban [post]
+func (h *UserHandler) BanAccount(ctx *gin.Context) {
+	var req types.BanUserRequest
+	if err := ctx.ShouldBindJSON(&req); err != nil {
+		httpbase.BadRequestWithExt(ctx, errorx.ReqBodyFormat(err, nil))
+		return
+	}
+	h.changeAccountStatus(ctx, types.AccountStatusBanned, req.Reason)
+}
+
+// UnbanAccount restores authorization for credentials that remain valid.
+// @Security ApiKey
+// @Summary Unban a user account
+// @Description EE/SaaS only. Requires account/user:ban permission. Retains the revoked audit record.
+// @Description Revoked organization API keys stay revoked. Stopped or deleted resources and Agent definitions stay stopped or deleted, and queued shutdown jobs continue.
+// @Tags Admin account user
+// @Accept json
+// @Produce json
+// @Param uuid path string true "User UUID"
+// @Param body body types.UnbanUserRequest true "Optional revocation reason"
+// @Success 200 {object} types.Response{data=types.UserAccountStatusResult}
+// @Failure 400 {object} types.APIBadRequest
+// @Failure 401 {object} types.APIUnauthorized
+// @Failure 403 {object} types.APIForbidden
+// @Failure 404 {object} types.APINotFound
+// @Failure 500 {object} types.APIInternalServerError
+// @Router /admin/account/user/{uuid}/unban [post]
+func (h *UserHandler) UnbanAccount(ctx *gin.Context) {
+	var req types.UnbanUserRequest
+	if err := ctx.ShouldBindJSON(&req); err != nil {
+		httpbase.BadRequestWithExt(ctx, errorx.ReqBodyFormat(err, nil))
+		return
+	}
+	h.changeAccountStatus(ctx, types.AccountStatusActive, req.RevokeReason)
+}
+
+// changeAccountStatus takes the operator from verified context, never from client input.
+func (h *UserHandler) changeAccountStatus(ctx *gin.Context, status types.AccountStatus, reason string) {
+	operator := httpbase.GetCurrentUserUUID(ctx)
+	if operator == "" {
+		httpbase.UnauthorizedError(ctx, errorx.ErrUnauthorized)
+		return
+	}
+	result, err := h.c.ChangeAccountStatus(ctx.Request.Context(), types.ChangeUserAccountStatusReq{
+		UserUUID: ctx.Param("uuid"), OperatorUUID: operator, AccountStatus: status, Reason: reason,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, errorx.ErrLastAccountAdmin):
+			httpbase.ConflictError(ctx, err)
+		case errors.Is(err, errorx.ErrForbidden):
+			httpbase.ForbiddenError(ctx, err)
+		case errors.Is(err, errorx.ErrDatabaseNoRows), errors.Is(err, errorx.ErrNotFound):
+			httpbase.NotFoundError(ctx, err)
+		default:
+			slog.ErrorContext(ctx.Request.Context(), "failed to change account status", "user_uuid", ctx.Param("uuid"), "operator_uuid", operator, "error", err)
+			httpbase.ServerError(ctx, errorx.ErrInternalServerError)
+		}
+		return
+	}
+	httpbase.OK(ctx, result)
 }

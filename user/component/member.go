@@ -25,6 +25,7 @@ import (
 
 type memberComponentImpl struct {
 	memberStore           database.MemberStore
+	directMemberStore     database.OrganizationUnitMemberStore
 	orgStore              database.OrgStore
 	userStore             database.UserStore
 	gitServer             gitserver.GitServer
@@ -35,6 +36,8 @@ type memberComponentImpl struct {
 
 type MemberComponent interface {
 	OrgMembers(ctx context.Context, orgName, currentUser string, pageSize, page int) ([]types.Member, int, error)
+	// ListDirectMembers searches one organization in legacy mode.
+	ListDirectMembers(ctx context.Context, req types.ListOrganizationMembersReq) (*types.OrganizationMemberListResp, error)
 	ChangeMemberRole(ctx context.Context, orgName, userName, operatorName, oldRole, newRole string) error
 	GetMemberRole(ctx context.Context, orgName, userName string) (types.UserRole, error)
 	AddMembers(ctx context.Context, orgName string, users []string, operatorName string, role string) error
@@ -62,6 +65,7 @@ func NewMemberComponent(config *config.Config) (MemberComponent, error) {
 	}
 	return &memberComponentImpl{
 		memberStore:           database.NewMemberStoreWithRebacTupleJobClient(database.GetDB(), tupleJobs),
+		directMemberStore:     database.NewOrganizationUnitMemberStore(),
 		orgStore:              database.NewOrgStore(config.IsHierarchicalOrganization(), nil),
 		userStore:             database.NewUserStore(),
 		gitServer:             gs,
@@ -125,6 +129,64 @@ func (c *memberComponentImpl) OrgMembers(ctx context.Context, orgName, currentUs
 		members = append(members, m)
 	}
 	return members, total, nil
+}
+
+// ListDirectMembers checks the direct organization admin relation through ReBAC before searching members.
+func (c *memberComponentImpl) ListDirectMembers(ctx context.Context, req types.ListOrganizationMembersReq) (*types.OrganizationMemberListResp, error) {
+	role, err := parseOrganizationMemberRoleFilter(req.Role)
+	if err != nil {
+		return nil, err
+	}
+	org, err := c.orgStore.FindByUUID(ctx, req.OrganizationUUID)
+	if err != nil {
+		return nil, err
+	}
+	if org == nil || org.IsHierarchical {
+		return nil, errorx.ErrDatabaseNoRows
+	}
+	user, err := c.userStore.FindByUsername(ctx, req.CurrentUser)
+	if err != nil {
+		return nil, err
+	}
+	if c.rebac == nil {
+		return nil, fmt.Errorf("organization ReBAC authorizer is required")
+	}
+	decision, err := c.rebac.Check(ctx, rebac.CheckRequest{
+		Subject:     rebac.UserSubject(user.UUID),
+		Relation:    rebac.RelationAdmin,
+		Object:      rebac.OrganizationObject(org.UUID.String()),
+		Consistency: rebac.ConsistencyHigher,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("check direct organization admin relation: %w", err)
+	}
+	if !decision.Allowed {
+		return nil, errorx.ErrOrganizationAccessForbidden
+	}
+
+	data, total, err := c.directMemberStore.ListMembers(ctx, database.ListOrganizationMembersInput{
+		OrganizationID: org.ID, Search: req.Search, Role: role, Per: req.Per, Page: req.Page,
+	})
+	if err != nil {
+		return nil, err
+	}
+	// Legacy member lists do not expose email addresses.
+	for i := range data {
+		data[i].Email = ""
+	}
+	return &types.OrganizationMemberListResp{Data: data, Total: total}, nil
+}
+
+// parseOrganizationMemberRoleFilter normalizes the public filter in either organization mode.
+func parseOrganizationMemberRoleFilter(role string) (types.UserRole, error) {
+	switch types.UserRole(role) {
+	case "", "all":
+		return "", nil
+	case types.UserAdmin, types.UserWrite, types.UserRead:
+		return types.UserRole(role), nil
+	default:
+		return "", errorx.ReqParamInvalid(fmt.Errorf("unsupported organization role filter %q", role), nil)
+	}
 }
 
 func (c *memberComponentImpl) ChangeMemberRole(ctx context.Context, orgName, userName, operatorName, oldRole, newRole string) error {
@@ -419,10 +481,14 @@ func (c *memberComponentImpl) allowMagnageMember(u *database.Member) bool {
 	return u != nil && u.Role == string(types.UserAdmin)
 }
 
+// GetMemberRoleByUUID returns a user's direct role in either organization mode.
 func (c *memberComponentImpl) GetMemberRoleByUUID(ctx context.Context, orgUUID, userName string) (types.UserRole, error) {
 	org, err := c.orgStore.FindByUUID(ctx, orgUUID)
 	if err != nil {
 		return "", fmt.Errorf("failed to find org by uuid,caused by:%w", err)
+	}
+	if org == nil {
+		return "", errorx.ErrDatabaseNoRows
 	}
 	user, err := c.userStore.FindByUsername(ctx, userName)
 	if err != nil {

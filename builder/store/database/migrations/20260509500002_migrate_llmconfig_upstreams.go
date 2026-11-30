@@ -133,7 +133,9 @@ func init() {
 		},
 		func(ctx context.Context, db *bun.DB) error {
 			_, _ = db.NewDropIndex().
-				Model((*struct{ bun.BaseModel `bun:"table:llm_configs"` })(nil)).
+				Model((*struct {
+					bun.BaseModel `bun:"table:llm_configs"`
+				})(nil)).
 				Index("idx_llm_configs_model_name_unique").
 				IfExists().
 				Exec(ctx)

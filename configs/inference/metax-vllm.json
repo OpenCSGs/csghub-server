@@ -6,8 +6,75 @@
   "engine_images": [
     {
       "compute_type": "gpgpu",
+      "image": "opencsghq/metax-vllm:0.29.0",
+      "engine_version": "v0.29.0",
+      "extra_archs": [
+        "BailingMoeV3ForCausalLM",
+        "BailingMoeV3MTPModel",
+        "BertForMaskedLM",
+        "Cosmos3EdgeForConditionalGeneration",
+        "DFlash2DraftModel",
+        "DFlashMuseGlimmerAssistantModel",
+        "DeepseekV32MTPModel",
+        "DeepseekV3BidirectionalModel",
+        "Dots3NoteForCausalLM",
+        "Dots3NoteMTPModel",
+        "ExaoneMoeForCausalLM",
+        "Gemma4DSparkModel",
+        "GraniteMoeSWAForCausalLM",
+        "GraniteSWAForCausalLM",
+        "HYV4ForCausalLM",
+        "HYV4MTPModel",
+        "InklingForCausalLM",
+        "InklingForConditionalGeneration",
+        "InklingMTPModel",
+        "InternS2MobiusForConditionalGeneration",
+        "InternS2MobiusMTP",
+        "K3DSparkModel",
+        "KimiK3ForConditionalGeneration",
+        "KimiK3MTPModel",
+        "LongcatFlashNgramForCausalLM",
+        "MuseGlimmerAssistantModel",
+        "MuseGlimmerForCausalLM",
+        "MuseGlimmerForConditionalGeneration",
+        "NemotronH_Omni_Reasoning_V3",
+        "Qwen3OmniDSparkModel",
+        "Qwen3_5ForCausalLM",
+        "Qwen3_5MoeForCausalLM",
+        "Qwen4ExpForCausalLM",
+        "Qwen4ExpForConditionalGeneration",
+        "Qwen4ExpMTP",
+        "RobertaForTokenClassification",
+        "VaultGemmaForCausalLM",
+        "VibeVoiceAsrForConditionalGeneration",
+        "XLMRobertaForTokenClassification"
+      ]
+    },
+    {
+      "compute_type": "gpgpu",
       "image": "opencsghq/metax-vllm:0.25.0",
-      "engine_version": "v0.25.0"
+      "engine_version": "v0.25.0",
+      "extra_archs": [
+        "ArcticForCausalLM",
+        "ChameleonForConditionalGeneration",
+        "Cheers",
+        "CheersForConditionalGeneration",
+        "ExaoneMoEForCausalLM",
+        "Fairseq2LlamaForCausalLM",
+        "FireRedLIDForConditionalGeneration",
+        "FuyuForCausalLM",
+        "GritLM",
+        "HCXVisionForCausalLM",
+        "MPTForCausalLM",
+        "MptForCausalLM",
+        "OuroForCausalLM",
+        "PersimmonForCausalLM",
+        "Plamo2ForCausalLM",
+        "PrithviGeoSpatialMAE",
+        "RWForCausalLM",
+        "StableLMEpochForCausalLM",
+        "TeleChatForCausalLM"
+      ]
     }
   ],
   "engine_args": [
@@ -19,17 +86,26 @@
     {
       "name": "dtype",
       "value": "auto",
-      "format": "--dtype %s"
+      "format": "--dtype %s",
+      "omit_for_tasks": [
+        "text-to-speech"
+      ]
     },
     {
       "name": "gpu-memory-utilization",
       "value": "0.9",
-      "format": "--gpu-memory-utilization %s"
+      "format": "--gpu-memory-utilization %s",
+      "omit_for_tasks": [
+        "text-to-speech"
+      ]
     },
     {
       "name": "max-model-len",
       "value": "8192",
-      "format": "--max-model-len %s"
+      "format": "--max-model-len %s",
+      "omit_for_tasks": [
+        "text-to-speech"
+      ]
     },
     {
       "name": "tensor-parallel-size",
@@ -39,7 +115,10 @@
     {
       "name": "max-num-seqs",
       "value": "256",
-      "format": "--max-num-seqs %s"
+      "format": "--max-num-seqs %s",
+      "omit_for_tasks": [
+        "text-to-speech"
+      ]
     },
     {
       "name": "scheduling-policy",
@@ -59,12 +138,18 @@
     {
       "name": "max-num-batched-tokens",
       "value": "4096",
-      "format": "--max-num-batched-tokens %s"
+      "format": "--max-num-batched-tokens %s",
+      "omit_for_tasks": [
+        "text-to-speech"
+      ]
     },
     {
       "name": "enable-prefix-caching",
       "value": "enable",
-      "format": "--enable-prefix-caching"
+      "format": "--enable-prefix-caching",
+      "omit_for_tasks": [
+        "text-to-speech"
+      ]
     },
     {
       "name": "enable-prompt-tokens-details",
@@ -74,7 +159,10 @@
     {
       "name": "enable-chunked-prefill",
       "value": "enable",
-      "format": "--enable-chunked-prefill"
+      "format": "--enable-chunked-prefill",
+      "omit_for_tasks": [
+        "text-to-speech"
+      ]
     },
     {
       "name": "enforce-eager",
@@ -102,7 +190,6 @@
     "AfmoeForCausalLM",
     "ApertusForCausalLM",
     "ArceeForCausalLM",
-    "ArcticForCausalLM",
     "AriaForConditionalGeneration",
     "AudioFlamingo3ForConditionalGeneration",
     "BagelForConditionalGeneration",
@@ -119,11 +206,8 @@
     "Blip2ForConditionalGeneration",
     "BloomForCausalLM",
     "CLIPModel",
-    "ChameleonForConditionalGeneration",
     "ChatGLMForConditionalGeneration",
     "ChatGLMModel",
-    "Cheers",
-    "CheersForConditionalGeneration",
     "Cohere2ForCausalLM",
     "Cohere2MoeForCausalLM",
     "Cohere2VisionForConditionalGeneration",
@@ -179,19 +263,15 @@
     "Exaone4_5_ForConditionalGeneration",
     "Exaone4_5_MTP",
     "ExaoneForCausalLM",
-    "ExaoneMoEForCausalLM",
     "ExaoneMoeMTP",
     "ExtractHiddenStatesModel",
-    "Fairseq2LlamaForCausalLM",
     "FalconForCausalLM",
     "FalconH1ForCausalLM",
     "FalconMambaForCausalLM",
     "FireRedASR2ForConditionalGeneration",
-    "FireRedLIDForConditionalGeneration",
     "FlexOlmoForCausalLM",
     "FunASRForConditionalGeneration",
     "FunAudioChatForConditionalGeneration",
-    "FuyuForCausalLM",
     "GLM4VForCausalLM",
     "GPT2ForSequenceClassification",
     "GPT2LMHeadModel",
@@ -230,12 +310,10 @@
     "GraniteMoeSharedForCausalLM",
     "GraniteSpeechForConditionalGeneration",
     "GraniteSpeechPlusForConditionalGeneration",
-    "GritLM",
     "GteModel",
     "GteNewForSequenceClassification",
     "GteNewModel",
     "H2OVLChatModel",
-    "HCXVisionForCausalLM",
     "HCXVisionV2ForCausalLM",
     "HF_ColBERT",
     "HYV3ForCausalLM",
@@ -293,7 +371,6 @@
     "LlavaOnevisionForConditionalGeneration",
     "LongCatFlashMTPModel",
     "LongcatFlashForCausalLM",
-    "MPTForCausalLM",
     "Mamba2ForCausalLM",
     "MambaForCausalLM",
     "MedusaModel",
@@ -330,7 +407,6 @@
     "MoonshotKimiaForCausalLM",
     "MossAudioModel",
     "MossTranscribeDiarizeForConditionalGeneration",
-    "MptForCausalLM",
     "NVLM_D",
     "NemotronForCausalLM",
     "NemotronHForCausalLM",
@@ -354,7 +430,6 @@
     "OpenVLAForActionPrediction",
     "OpsColQwen3Model",
     "OrionForCausalLM",
-    "OuroForCausalLM",
     "Ovis",
     "Ovis2_5",
     "Ovis2_6ForCausalLM",
@@ -368,7 +443,6 @@
     "Param2MoEForCausalLM",
     "PeagleLlamaForCausalLM",
     "PeagleQwen3ForCausalLM",
-    "PersimmonForCausalLM",
     "Phi3ForCausalLM",
     "Phi3VForCausalLM",
     "Phi4ForCausalLMV",
@@ -376,9 +450,7 @@
     "PhiForCausalLM",
     "PhiMoEForCausalLM",
     "PixtralForConditionalGeneration",
-    "Plamo2ForCausalLM",
     "Plamo3ForCausalLM",
-    "PrithviGeoSpatialMAE",
     "QianfanOCRForConditionalGeneration",
     "Qwen2AudioForConditionalGeneration",
     "Qwen2ForCausalLM",
@@ -407,7 +479,6 @@
     "Qwen3_5MoeForConditionalGeneration",
     "Qwen3_5MoeMTP",
     "RForConditionalGeneration",
-    "RWForCausalLM",
     "Rnj1ForCausalLM",
     "RobertaForMaskedLM",
     "RobertaForSequenceClassification",
@@ -420,7 +491,6 @@
     "SmolLM3ForCausalLM",
     "SmolVLMForConditionalGeneration",
     "SolarForCausalLM",
-    "StableLMEpochForCausalLM",
     "StableLmForCausalLM",
     "Starcoder2ForCausalLM",
     "Step1ForCausalLM",
@@ -432,7 +502,6 @@
     "StepVLForConditionalGeneration",
     "TeleChat2ForCausalLM",
     "TeleChat3ForCausalLM",
-    "TeleChatForCausalLM",
     "TeleFLMForCausalLM",
     "Terratorch",
     "TransformersEmbeddingModel",

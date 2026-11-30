@@ -114,6 +114,9 @@ func (rf *runtimeFrameworksStoreImpl) FindEnabledByID(ctx context.Context, id in
 	return &res, err
 }
 
+// FindEnabledByName returns the first enabled row for the engine name. Several
+// images share one name, so a caller that must choose a version has to use
+// FindByFrameName instead.
 func (rf *runtimeFrameworksStoreImpl) FindEnabledByName(ctx context.Context, name string) (*RuntimeFramework, error) {
 	var res RuntimeFramework
 	_, err := rf.db.Core.NewSelect().Model(&res).Where("LOWER(frame_name) = LOWER(?)", name).Where("enabled = 1").Exec(ctx, &res)
@@ -206,6 +209,8 @@ func (rf *runtimeFrameworksStoreImpl) RemoveRuntimeFrameworkAndArch(ctx context.
 	})
 }
 
+// FindByFrameName looks a frame up by engine name. It returns every variant of
+// the engine so callers can pick by compute type and version.
 func (rf *runtimeFrameworksStoreImpl) FindByFrameName(ctx context.Context, name string) ([]RuntimeFramework, error) {
 	var result []RuntimeFramework
 	_, err := rf.db.Core.NewSelect().Model(&result).Where("frame_name = ?", name).Exec(ctx, &result)

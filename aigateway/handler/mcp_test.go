@@ -45,6 +45,9 @@ func TestMCPHandler_ResourceList(t *testing.T) {
 		{
 			ID:   1,
 			Name: "mcp1",
+			Url:  "https://mcp1.example.com/sse",
+			// Internal deployment name: it must never reach API clients.
+			SvcName: "space-internal-svc",
 		},
 	}
 
@@ -63,6 +66,8 @@ func TestMCPHandler_ResourceList(t *testing.T) {
 	handler.Resources(c)
 
 	assert.Equal(t, http.StatusOK, w.Code)
+	assert.NotContains(t, w.Body.String(), "svc_name")
+	assert.NotContains(t, w.Body.String(), "space-internal-svc")
 
 	type Resp struct {
 		Total int                    `json:"total"`
@@ -72,7 +77,12 @@ func TestMCPHandler_ResourceList(t *testing.T) {
 	err = json.Unmarshal(w.Body.Bytes(), &response)
 	require.Nil(t, err)
 	require.Equal(t, 1, response.Total)
-	require.Equal(t, mcps, response.Data)
+	require.Len(t, response.Data, 1)
+	require.Equal(t, mcps[0].ID, response.Data[0].ID)
+	require.Equal(t, mcps[0].Name, response.Data[0].Name)
+	// The client-facing URL is still returned unchanged.
+	require.Equal(t, "https://mcp1.example.com/sse", response.Data[0].Url)
+	require.Empty(t, response.Data[0].SvcName)
 }
 
 func TestMCPHandler_ProxyToApi_UsesHTTPEndpointAsIs(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"opencsg.com/csghub-server/builder/moderationpolicy"
 	"path"
 	"slices"
 	"strings"
@@ -22,6 +23,9 @@ import (
 )
 
 type GitCallbackComponent interface {
+	PublishedPush(ctx context.Context, pub types.PublishedPackage) (*types.GiteaCallbackPushReq, error)
+	ReconcilePublishedAgent(ctx context.Context, publication types.PublishedPackage) error
+	SyncPublishedPackage(ctx context.Context, publication types.PublishedPackage) error
 	SetRepoVisibility(yes bool)
 	WatchSpaceChange(ctx context.Context, req *types.GiteaCallbackPushReq) error
 	WatchAgentChange(ctx context.Context, req *types.GiteaCallbackPushReq) error
@@ -100,7 +104,7 @@ func NewGitCallback(config *config.Config) (*gitCallbackComponentImpl, error) {
 	rfs := database.NewRuntimeFrameworksStore()
 	ts := database.NewTagStore()
 	var modSvcClient rpc.ModerationSvcClient
-	if config.SensitiveCheck.Enable {
+	if moderationpolicy.CanEnable(config) {
 		modSvcClient = rpc.NewModerationSvcHttpClient(fmt.Sprintf("%s:%d", config.Moderation.Host, config.Moderation.Port))
 	}
 	dt := database.NewTagRuleStore()
@@ -351,8 +355,39 @@ func withoutRootReadme(fileNames []string) []string {
 	return slices.DeleteFunc(slices.Clone(fileNames), types.IsRootReadme)
 }
 
+// SyncPublishedPackage runs from a durable finalize task. Resolve the current
+// path by ID so that retries survive a repository rename.
+// PublishedPush resolves a receipt against the repository that issued it.
+func (c *gitCallbackComponentImpl) PublishedPush(ctx context.Context, pub types.PublishedPackage) (*types.GiteaCallbackPushReq, error) {
+	repo, err := c.repoStore.FindById(ctx, pub.RepoID)
+	if err != nil {
+		return nil, err
+	}
+	return c.publicationDiff(ctx, repo, pub)
+}
+
+func (c *gitCallbackComponentImpl) publicationDiff(ctx context.Context, repo *database.Repository, pub types.PublishedPackage) (*types.GiteaCallbackPushReq, error) {
+	namespace, name, ok := strings.Cut(repo.Path, "/")
+	if !ok {
+		return nil, fmt.Errorf("invalid repository path %q", repo.Path)
+	}
+	return c.gitServer.GetDiffBetweenTwoCommits(ctx, gitserver.GetDiffBetweenTwoCommitsReq{
+		Namespace: namespace, Name: name, RepoType: repo.RepositoryType, Ref: "refs/heads/" + pub.Branch,
+		ExpectedRepoID: repo.ID, LeftCommitId: pub.BaseSHA, RightCommitId: pub.CommitSHA,
+		Private: repo.Private, DefaultBranch: repo.DefaultBranch,
+	})
+}
+
+func (c *gitCallbackComponentImpl) SyncPublishedPackage(ctx context.Context, publication types.PublishedPackage) error {
+	repo, err := c.repoStore.FindById(ctx, publication.RepoID)
+	if err != nil {
+		return err
+	}
+	return c.repositoryPackageSyncer.SyncPublishedCommit(ctx, repo.RepositoryType, repo.Path, publication)
+}
+
 func (c *gitCallbackComponentImpl) SyncRepositoryPackage(ctx context.Context, req *types.GiteaCallbackPushReq) error {
-	if req.HeadCommit.Id == "" {
+	if req.Publication != nil || req.HeadCommit.Id == "" {
 		return nil
 	}
 	splits := strings.Split(req.Repository.FullName, "/")
@@ -371,7 +406,7 @@ func (c *gitCallbackComponentImpl) SyncRepositoryPackage(ctx context.Context, re
 }
 
 func (c *gitCallbackComponentImpl) SensitiveCheck(ctx context.Context, req *types.GiteaCallbackPushReq) error {
-	if c.modSvcClient == nil {
+	if c.modSvcClient == nil || !moderationpolicy.Enabled(c.config) {
 		return nil
 	}
 	// split req.Repository.FullName by '/'

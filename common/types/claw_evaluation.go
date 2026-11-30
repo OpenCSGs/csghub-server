@@ -57,14 +57,14 @@ type ClawEvaluationReq struct {
 	JudgeBaseURL string `json:"-"`
 	JudgeApiKey  string `json:"-"`
 
-	Token          string   `json:"-"`
-	Hardware       HardWare `json:"-"`
-	UserUUID       string   `json:"-"`
-	ClusterID      string   `json:"-"`
-	Image          string   `json:"-"`
-	RepoType       string   `json:"-"`
-	TaskType       TaskType `json:"-"`
-	ResourceName   string   `json:"-"`
-	Nodes          []Node   `json:"-"`
+	Token        string   `json:"-"`
+	Hardware     HardWare `json:"-"`
+	UserUUID     string   `json:"-"`
+	ClusterID    string   `json:"-"`
+	Image        string   `json:"-"`
+	RepoType     string   `json:"-"`
+	TaskType     TaskType `json:"-"`
+	ResourceName string   `json:"-"`
+	Nodes        []Node   `json:"-"`
 	DeployExtend
 }

@@ -1406,6 +1406,29 @@ func TestUserHandler_UserChoicesResponse(t *testing.T) {
 	}
 }
 
+// TestAdminCandidateUsers verifies that extra account filters cannot influence selector results.
+func TestAdminCandidateUsers(t *testing.T) {
+	for _, suffix := range []string{"", "&labels=staff&verify_status=verified&sort_by=last_login_at&sort_order=desc&exact_match=true"} {
+		c := component.NewMockUserComponent(t)
+		req := types.AdminCandidateSearch{Search: "alice", Per: 10, Page: 2}
+		c.EXPECT().SearchAdminCandidates(mock.Anything, req).
+			Return([]types.UserChoice{{ID: 42, UUID: "alice-uuid", Username: "alice", Nickname: "Alice", Avatar: "avatar.png"}}, 11, nil).Once()
+		engine := gin.New()
+		engine.GET("/candidates", (&UserHandler{c: c}).AdminCandidateUsers)
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/candidates?page=2&per=10&search=alice"+suffix, nil))
+		require.Equal(t, http.StatusOK, response.Code)
+		require.JSONEq(t, `{"msg":"OK","data":{"data":[{"id":42,"uuid":"alice-uuid","username":"alice","nickname":"Alice","avatar":"avatar.png"}],"total":11}}`, response.Body.String())
+	}
+	for _, key := range []string{"page", "per"} {
+		c := component.NewMockUserComponent(t)
+		tester := testutil.NewGinTester()
+		tester.Handler((&UserHandler{c: c}).AdminCandidateUsers)
+		tester.WithQuery(key, "invalid").Execute()
+		tester.ResponseEqCode(t, http.StatusBadRequest)
+	}
+}
+
 // TestUserHandler_UserListValidation keeps ordinary and selector validation consistent before component calls.
 func TestUserHandler_UserListValidation(t *testing.T) {
 	for _, query := range []struct{ key, value string }{
@@ -1553,6 +1576,57 @@ func TestUserHandler_UserListSorting(t *testing.T) {
 				tester.WithUser().AddPagination(2, 10).
 					WithQuery("sort_by", tc.by).WithQuery("sort_order", tc.order).Execute()
 				tester.ResponseEqCode(t, http.StatusOK)
+			})
+		}
+	}
+}
+
+// TestUserHandlerAccountStatus verifies trusted actor attribution, optional reasons, and error contracts.
+func TestUserHandlerAccountStatus(t *testing.T) {
+	for _, action := range []string{"ban", "unban"} {
+		for _, tc := range []struct {
+			name, body, actor string
+			err               error
+			code              int
+		}{
+			{"empty reason", `{}`, "trusted-admin", nil, 200},
+			{"forged actor ignored", `{"reason":"abuse","revoke_reason":"appeal","operator_uuid":"forged"}`, "trusted-admin", nil, 200},
+			{"missing identity", `{}`, "", nil, 401},
+			{"invalid body", `{"reason":`, "trusted-admin", nil, 400},
+			{"missing user", `{}`, "trusted-admin", errorx.ErrDatabaseNoRows, 404},
+			{"unauthorized", `{}`, "trusted-admin", errorx.ErrForbidden, 403},
+			{"last manager", `{}`, "trusted-admin", errorx.ErrLastAccountAdmin, 409},
+			{"transaction failure", `{}`, "trusted-admin", errors.New("private database error"), 500},
+		} {
+			t.Run(action+"/"+tc.name, func(t *testing.T) {
+				comp := component.NewMockUserComponent(t)
+				state, reason := types.AccountStatusBanned, ""
+				if action == "unban" {
+					state = types.AccountStatusActive
+				}
+				if tc.name == "forged actor ignored" {
+					reason = "abuse"
+					if action == "unban" {
+						reason = "appeal"
+					}
+				}
+				if tc.code != 401 && tc.code != 400 {
+					comp.EXPECT().ChangeAccountStatus(mock.Anything, types.ChangeUserAccountStatusReq{UserUUID: "target", OperatorUUID: tc.actor, AccountStatus: state, Reason: reason}).Return(&types.UserAccountStatusResult{UUID: "target", AccountStatus: state}, tc.err).Once()
+				}
+				handler := &UserHandler{c: comp}
+				engine := gin.New()
+				engine.Use(func(c *gin.Context) { httpbase.SetCurrentUserUUID(c, tc.actor) })
+				engine.POST("/:uuid/ban", handler.BanAccount)
+				engine.POST("/:uuid/unban", handler.UnbanAccount)
+				res := httptest.NewRecorder()
+				req := httptest.NewRequest(http.MethodPost, "/target/"+action, strings.NewReader(tc.body))
+				req.Header.Set("Content-Type", "application/json")
+				engine.ServeHTTP(res, req)
+				require.Equal(t, tc.code, res.Code, res.Body.String())
+				if errors.Is(tc.err, errorx.ErrLastAccountAdmin) {
+					require.Contains(t, res.Body.String(), errorx.ErrLastAccountAdmin.Code())
+				}
+				require.NotContains(t, res.Body.String(), "private database error")
 			})
 		}
 	}

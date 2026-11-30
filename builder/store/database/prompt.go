@@ -101,7 +101,6 @@ func (s *promptStoreImpl) FindByPath(ctx context.Context, namespace string, repo
 		NewSelect().
 		Model(resPrompt).
 		Relation("Repository.User").
-		Relation("Repository.Statistics").
 		Where("LOWER(repository.path) = LOWER(?)", fmt.Sprintf("%s/%s", namespace, repoPath)).
 		Scan(ctx)
 	if err != nil {

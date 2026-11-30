@@ -31,11 +31,13 @@ type ClusterInfoStore interface {
 	BatchUpdateStatus(ctx context.Context, statusEvent []*types.ClusterRes, cutoffTime time.Time) error
 	GetClusterResources(ctx context.Context, clusterID string) (*types.ClusterRes, error)
 	FindNodeByClusterID(ctx context.Context, clusterID string) ([]ClusterNode, error)
+	FindSchedulableNodesByClusterID(ctx context.Context, clusterID string) ([]ClusterNode, error)
 	ListAllNodes(ctx context.Context) ([]ClusterNodeWithRegion, error)
 	GetNodeByID(ctx context.Context, id int64) (*ClusterNodeWithRegion, error)
 	UpdateNode(ctx context.Context, id int64, enableVXPU bool) (*ClusterNode, error)
+	UpdateNodeSchedulable(ctx context.Context, id int64, schedulable bool) (*ClusterNode, error)
+	UpdateNodeExclusive(ctx context.Context, id int64, exclusive bool) error
 	GetClusterNodeByID(ctx context.Context, id int64) (*ClusterNode, error)
-	UpdateClusterNodeByNode(ctx context.Context, node ClusterNode) error
 	AddNodeOwnership(ctx context.Context, ownership ClusterNodeOwnership) error
 	DeleteNodeOwnership(ctx context.Context, clusterNodeID int64) error
 	DeleteClusterNodeByID(ctx context.Context, id int64) error
@@ -89,7 +91,25 @@ type ClusterNode struct {
 	Processes   []types.ProcessInfo `bun:",type:jsonb,nullzero" json:"processes"`
 	Exclusive   bool                `bun:",default:false" json:"exclusive"`
 	XPUType     string              `bun:",nullzero" json:"xpu_type"`
+	// Schedulable is the admin intent for scheduling deploy/workflow workloads
+	// to this node. It is written only by the admin API and must survive the
+	// heartbeat upsert in BatchUpdateStatus, which never touches this column.
+	// The notnull+default:true tags make bun omit the zero value on INSERT so
+	// heartbeat-discovered nodes get the DB default (schedulable).
+	Schedulable bool `bun:",notnull,default:true" json:"schedulable"`
 	times
+}
+
+// ToSchedulingNode converts the stored node into the scheduling descriptor sent
+// to the runner. Unschedulable mirrors the inverse of the persisted Schedulable
+// flag, which the runner uses to keep workloads off admin-disabled nodes.
+func (n ClusterNode) ToSchedulingNode() types.Node {
+	return types.Node{
+		Name:          n.Name,
+		EnableVXPU:    n.EnableVXPU,
+		HasXPU:        n.Hardware.HasXPU() || n.EnableVXPU,
+		Unschedulable: !n.Schedulable,
+	}
 }
 
 type ClusterNodeOwnership struct {
@@ -155,9 +175,10 @@ func (r *clusterInfoStoreImpl) AddByClusterID(ctx context.Context, clusterID str
 	return &cluster, err
 }
 
+// Update checks and updates the cluster using the same transaction connection.
 func (r *clusterInfoStoreImpl) Update(ctx context.Context, clusterInfo ClusterInfo) error {
 	err := r.db.Operator.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		_, err := r.ByClusterConfig(ctx, clusterInfo.ClusterConfig)
+		_, err := clusterByConfig(ctx, tx, clusterInfo.ClusterConfig)
 		if err == nil {
 			return assertAffectedOneRow(tx.NewUpdate().Model(&clusterInfo).WherePK().Exec(ctx))
 		}
@@ -166,6 +187,7 @@ func (r *clusterInfoStoreImpl) Update(ctx context.Context, clusterInfo ClusterIn
 	return err
 }
 
+// UpdateByClusterID reads and persists the event within one transaction.
 func (r *clusterInfoStoreImpl) UpdateByClusterID(ctx context.Context, event types.ClusterEvent) error {
 	event2clusterFunc := func(event types.ClusterEvent, clusterInfo *ClusterInfo) {
 		clusterInfo.Region = event.Region
@@ -180,7 +202,7 @@ func (r *clusterInfoStoreImpl) UpdateByClusterID(ctx context.Context, event type
 	}
 
 	err := r.db.Operator.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		clusterInfo, err := r.ByClusterID(ctx, event.ClusterID)
+		clusterInfo, err := clusterByID(ctx, tx, event.ClusterID)
 		if err == nil {
 			clusterInfo.Region = event.Region
 			clusterInfo.ClusterConfig = event.ClusterConfig
@@ -191,7 +213,7 @@ func (r *clusterInfoStoreImpl) UpdateByClusterID(ctx context.Context, event type
 			clusterInfo.NetworkInterface = event.NetworkInterface
 			clusterInfo.Mode = event.Mode
 			clusterInfo.AppEndpoint = event.AppEndpoint
-			return assertAffectedOneRow(r.db.Operator.Core.NewUpdate().Model(&clusterInfo).WherePK().Exec(ctx))
+			return assertAffectedOneRow(tx.NewUpdate().Model(&clusterInfo).WherePK().Exec(ctx))
 		} else if errors.Is(err, sql.ErrNoRows) {
 			clusterInfo = ClusterInfo{}
 			clusterInfo.ClusterID = event.ClusterID
@@ -206,15 +228,27 @@ func (r *clusterInfoStoreImpl) UpdateByClusterID(ctx context.Context, event type
 	return err
 }
 
-func (s *clusterInfoStoreImpl) ByClusterID(ctx context.Context, clusterId string) (clusterInfo ClusterInfo, err error) {
-	clusterInfo.ClusterID = clusterId
-	err = s.db.Operator.Core.NewSelect().Model(&clusterInfo).Where("cluster_id = ?", clusterId).Scan(ctx)
+// ByClusterID looks up a cluster on the store's configured connection.
+func (s *clusterInfoStoreImpl) ByClusterID(ctx context.Context, clusterId string) (ClusterInfo, error) {
+	return clusterByID(ctx, s.db.Operator.Core, clusterId)
+}
+
+// clusterByID preserves lookup behavior for both pooled and transactional callers.
+func clusterByID(ctx context.Context, core bun.IDB, clusterID string) (clusterInfo ClusterInfo, err error) {
+	clusterInfo.ClusterID = clusterID
+	err = core.NewSelect().Model(&clusterInfo).Where("cluster_id = ?", clusterID).Scan(ctx)
 	return
 }
 
-func (s *clusterInfoStoreImpl) ByClusterConfig(ctx context.Context, clusterConfig string) (clusterInfo ClusterInfo, err error) {
+// ByClusterConfig looks up a cluster using its configured connection string.
+func (s *clusterInfoStoreImpl) ByClusterConfig(ctx context.Context, clusterConfig string) (ClusterInfo, error) {
+	return clusterByConfig(ctx, s.db.Operator.Core, clusterConfig)
+}
+
+// clusterByConfig permits transaction callers to reuse their active connection.
+func clusterByConfig(ctx context.Context, core bun.IDB, clusterConfig string) (clusterInfo ClusterInfo, err error) {
 	clusterInfo.ClusterConfig = clusterConfig
-	err = s.db.Operator.Core.NewSelect().Model(&clusterInfo).Where("cluster_config = ?", clusterConfig).Scan(ctx)
+	err = core.NewSelect().Model(&clusterInfo).Where("cluster_config = ?", clusterConfig).Scan(ctx)
 	return
 }
 
@@ -409,12 +443,13 @@ func (s *clusterInfoStoreImpl) GetClusterResources(ctx context.Context, clusterI
 
 	for _, node := range clusterNodes {
 		resources = append(resources, types.NodeResourceInfo{
-			NodeName:     node.Name,
-			NodeStatus:   node.Status,
-			NodeHardware: node.Hardware,
-			Processes:    node.Processes,
-			EnableVXPU:   node.EnableVXPU,
-			UpdateAt:     node.UpdatedAt.Unix(),
+			NodeName:      node.Name,
+			NodeStatus:    node.Status,
+			NodeHardware:  node.Hardware,
+			Processes:     node.Processes,
+			EnableVXPU:    node.EnableVXPU,
+			UpdateAt:      node.UpdatedAt.Unix(),
+			Unschedulable: !node.Schedulable,
 		})
 	}
 
@@ -437,6 +472,22 @@ func (s *clusterInfoStoreImpl) GetClusterResources(ctx context.Context, clusterI
 func (s *clusterInfoStoreImpl) FindNodeByClusterID(ctx context.Context, clusterID string) ([]ClusterNode, error) {
 	var result []ClusterNode
 	err := s.db.Operator.Core.NewSelect().Model(&result).Where("cluster_id = ?", clusterID).Scan(ctx, &result)
+	if err != nil {
+		return nil, errorx.HandleDBError(err, nil)
+	}
+	return result, nil
+}
+
+// FindSchedulableNodesByClusterID returns only nodes an admin has not disabled
+// for scheduling. Deploy/workflow submitters use it to build the node list
+// sent to the runner, whose node-affinity generation must never include a
+// disabled node.
+func (s *clusterInfoStoreImpl) FindSchedulableNodesByClusterID(ctx context.Context, clusterID string) ([]ClusterNode, error) {
+	var result []ClusterNode
+	err := s.db.Operator.Core.NewSelect().Model(&result).
+		Where("cluster_id = ?", clusterID).
+		Where("schedulable = ?", true).
+		Scan(ctx, &result)
 	if err != nil {
 		return nil, errorx.HandleDBError(err, nil)
 	}
@@ -486,12 +537,46 @@ func (s *clusterInfoStoreImpl) UpdateNode(ctx context.Context, id int64, enableV
 		return nil, errorx.HandleDBError(err, nil)
 	}
 
-	node.EnableVXPU = enableVXPU
-	_, err = s.db.Operator.Core.NewUpdate().Model(node).WherePK().Exec(ctx)
+	// Column-scoped update: only touch enable_vxpu so a concurrent admin
+	// toggle (e.g. schedulable) or heartbeat write landing between the read
+	// above and this write is never clobbered by a stale full-model write-back.
+	_, err = s.db.Operator.Core.NewUpdate().Model(&ClusterNode{}).
+		Set("enable_vxpu = ?", enableVXPU).
+		Where("id = ?", id).
+		Exec(ctx)
 	if err != nil {
 		return nil, errorx.HandleDBError(err, nil)
 	}
 
+	node.EnableVXPU = enableVXPU
+	return node, nil
+}
+
+func (s *clusterInfoStoreImpl) UpdateNodeSchedulable(ctx context.Context, id int64, schedulable bool) (*ClusterNode, error) {
+	node := &ClusterNode{ID: id}
+	err := s.db.Operator.Core.NewSelect().Model(node).WherePK().Scan(ctx)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, errorx.HandleDBError(err, nil)
+	}
+
+	// Column-scoped update: only touch schedulable so concurrent heartbeat
+	// writes to status/hardware/processes are never clobbered. updated_at is
+	// deliberately NOT refreshed: it is the heartbeat freshness signal used by
+	// the offline scan in BatchUpdateStatus and the NodeOfflines usage count,
+	// and an admin toggle must not mask a truly offline node for a heartbeat
+	// window.
+	_, err = s.db.Operator.Core.NewUpdate().Model(&ClusterNode{}).
+		Set("schedulable = ?", schedulable).
+		Where("id = ?", id).
+		Exec(ctx)
+	if err != nil {
+		return nil, errorx.HandleDBError(err, nil)
+	}
+
+	node.Schedulable = schedulable
 	return node, nil
 }
 
@@ -504,8 +589,17 @@ func (s *clusterInfoStoreImpl) GetClusterNodeByID(ctx context.Context, id int64)
 	return &node, nil
 }
 
-func (s *clusterInfoStoreImpl) UpdateClusterNodeByNode(ctx context.Context, node ClusterNode) error {
-	_, err := s.db.Operator.Core.NewUpdate().Model(&node).WherePK().Exec(ctx)
+// UpdateNodeExclusive toggles the exclusive flag with a column-scoped update.
+// It replaces the former full-model write-back (UpdateClusterNodeByNode), whose
+// caller-supplied struct was read before the slow LabelNode RPC: a concurrent
+// admin change landing in between — e.g. disabling scheduling — was silently
+// reverted by the stale write-back. Column-scoped updates make that
+// interleaving safe and never clobber heartbeat-owned columns.
+func (s *clusterInfoStoreImpl) UpdateNodeExclusive(ctx context.Context, id int64, exclusive bool) error {
+	_, err := s.db.Operator.Core.NewUpdate().Model(&ClusterNode{}).
+		Set("exclusive = ?", exclusive).
+		Where("id = ?", id).
+		Exec(ctx)
 	return errorx.HandleDBError(err, nil)
 }
 

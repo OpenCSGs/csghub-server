@@ -481,3 +481,94 @@ func TestNonStreamResponseWriter_NoModerationPreservesReasoning(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, body, w.Body.String())
 }
+
+func TestNonStreamResponseWriter_SensitiveReplacesEveryChoice(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	w := httptest.NewRecorder()
+	w.Header().Set("Content-Encoding", "")
+	ctx, _ := gin.CreateTestContext(w)
+	mockMod := component.NewMockModeration(t)
+	nsw := newNonStreamResponseWriter(ChatWriterParams{InternalWriter: ctx.Writer, ModerationComponent: mockMod, TokenCounter: nil, Recorder: nil, RequestCtx: context.Background()})
+
+	completion := types.ChatCompletion{
+		ChatCompletion: openai.ChatCompletion{
+			Choices: []openai.ChatCompletionChoice{
+				{
+					Message: openai.ChatCompletionMessage{
+						Content: "clean choice",
+						ToolCalls: []openai.ChatCompletionMessageToolCallUnion{{
+							ID:       "call_1",
+							Type:     "function",
+							Function: openai.ChatCompletionMessageFunctionToolCallFunction{Name: "get_weather", Arguments: `{"city":"SF"}`},
+						}},
+					},
+					FinishReason: "tool_calls",
+				},
+				{
+					Message: openai.ChatCompletionMessage{
+						Content: "sensitive choice",
+					},
+				},
+			},
+		},
+	}
+	data, _ := json.Marshal(completion)
+	mockMod.EXPECT().CheckChatNonStreamResponse(mock.Anything, mock.Anything).
+		Return(&rpc.CheckResult{IsSensitive: true}, nil)
+
+	_, err := nsw.Write(data)
+	require.NoError(t, err)
+
+	var got types.ChatCompletion
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+	require.Len(t, got.Choices, 2)
+	blockMessage := "The message includes inappropriate content and has been blocked. We appreciate your understanding and cooperation."
+	for i, choice := range got.Choices {
+		assert.Equal(t, blockMessage, choice.Message.Content, "choice %d must be replaced", i)
+		assert.Empty(t, choice.Message.ToolCalls, "choice %d must not carry executable tool calls", i)
+	}
+}
+
+func TestNonStreamResponseWriter_SensitiveClearsRefusal(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	w := httptest.NewRecorder()
+	w.Header().Set("Content-Encoding", "")
+	ctx, _ := gin.CreateTestContext(w)
+	mockMod := component.NewMockModeration(t)
+	nsw := newNonStreamResponseWriter(ChatWriterParams{InternalWriter: ctx.Writer, ModerationComponent: mockMod, TokenCounter: nil, Recorder: nil, RequestCtx: context.Background()})
+
+	// Refusal is an audited named field: a blocked response must not carry
+	// the refused text back to the client.
+	completion := types.ChatCompletion{
+		ChatCompletion: openai.ChatCompletion{
+			Choices: []openai.ChatCompletionChoice{
+				{
+					Message: openai.ChatCompletionMessage{Content: "clean"},
+				},
+				{
+					Message: openai.ChatCompletionMessage{
+						Content: "",
+						Refusal: "the rejected secret text",
+						Role:    "assistant",
+					},
+				},
+			},
+		},
+	}
+	data, _ := json.Marshal(completion)
+	mockMod.EXPECT().CheckChatNonStreamResponse(mock.Anything, mock.Anything).
+		Return(&rpc.CheckResult{IsSensitive: true, Reason: "toxic"}, nil)
+
+	_, err := nsw.Write(data)
+	require.NoError(t, err)
+
+	var got types.ChatCompletion
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+	require.Len(t, got.Choices, 2)
+	for i, choice := range got.Choices {
+		assert.Empty(t, choice.Message.Refusal, "choice %d must not carry the refused text", i)
+		assert.NotContains(t, w.Body.String(), "the rejected secret text")
+	}
+}

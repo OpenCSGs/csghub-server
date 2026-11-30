@@ -109,7 +109,7 @@ func (m *monitorComponentImpl) CPUUsage(ctx context.Context, req *types.MonitorR
 	if err != nil {
 		slog.Warn("failed to get cpu limit", slog.Any("err", err))
 	}
-	if limit <= 0 {
+	if !usableCPULimit(limit) {
 		// no usable limit: avoid dividing by zero (+Inf/NaN)
 		limit = 1
 	}
@@ -153,10 +153,17 @@ func (m *monitorComponentImpl) CPULimit(ctx context.Context, req *types.MonitorR
 	if err != nil {
 		return 0, fmt.Errorf("failed to convert cpu limit value %v to float64, error: %w", valueArray[1], err)
 	}
-	if v <= 0 {
-		return 1, fmt.Errorf("failed to get cpu limit, value %v is less than 0", v)
+	if !usableCPULimit(v) {
+		return 1, fmt.Errorf("failed to get cpu limit, value %v is not a usable positive number", v)
 	}
 	return v, nil
+}
+
+// usableCPULimit reports whether v can be the denominator of the usage percent
+// computation. NaN and the infinities parse out of Prometheus string values but
+// poison it: NaN comparisons are all false and +Inf flattens finite usage to 0.
+func usableCPULimit(v float64) bool {
+	return v > 0 && !math.IsNaN(v) && !math.IsInf(v, 0)
 }
 
 func (m *monitorComponentImpl) MemoryUsage(ctx context.Context, req *types.MonitorReq) (*types.MonitorMemoryResp, error) {
@@ -393,7 +400,7 @@ func (m *monitorComponentImpl) hasPermission(ctx context.Context, req *types.Mon
 	}
 }
 
-// hasPermissionForDeploy allows global administrators or the deployment's owner to read its metrics.
+// hasPermissionForDeploy checks repository, instance, and owner before granting access to deployment metrics.
 func (m *monitorComponentImpl) hasPermissionForDeploy(ctx context.Context, req *types.MonitorReq) (bool, error, string, string) {
 	namespace := m.k8sNameSpace
 	container := rtypes.UserContainerName
@@ -403,9 +410,6 @@ func (m *monitorComponentImpl) hasPermissionForDeploy(ctx context.Context, req *
 	}
 	if user == nil {
 		return false, fmt.Errorf("user %s not found", req.CurrentUser), "", ""
-	}
-	if user.IsSuperAdmin() {
-		return true, nil, namespace, container
 	}
 	repo, err := m.repoStore.FindByPath(ctx, req.RepoType, req.Namespace, req.Name)
 	if err != nil {
@@ -439,6 +443,14 @@ func (m *monitorComponentImpl) hasPermissionForEval(ctx context.Context, req *ty
 	_, err = checkOwnerOrOrgMemberPermission(ctx, m.userSvcClient, m.rebac, req.CurrentUser, wf.UserUUID)
 	if err != nil {
 		return false, errorx.ErrForbidden, "", ""
+	}
+
+	// The instance is client-supplied and workflows of different tenants share
+	// this namespace, so bind the queried pod to the authorized workflow.
+	// Evaluation pods are named after the workflow task id, matching the log
+	// path (req.PodName = wf.TaskId).
+	if req.Instance != wf.TaskId {
+		return false, fmt.Errorf("instance %s does not belong to workflow %d", req.Instance, req.DeployID), "", ""
 	}
 
 	return true, nil, wf.Namespace, rtypes.MainContainerName

@@ -44,6 +44,9 @@ const (
 	agentDefaultModelUnavailable
 	agentAIGatewayURLInvalid
 	agentModelLookupFailed
+	agentRuntimeTemplatePreparing
+	agentRuntimeTemplateUnavailable
+	agentRuntimeTemplateFailed
 )
 
 var (
@@ -71,6 +74,45 @@ var (
 	// zh-CN: 无法获取 {{.instance_type}} 的 AI Gateway 模型
 	// zh-HK: 無法取得 {{.instance_type}} 的 AI Gateway 模型
 	ErrAgentModelLookupFailed error = CustomError{prefix: errAgentPrefix, code: agentModelLookupFailed}
+
+	// agent runtime template is still being prepared
+	//
+	// Description: The Agent Substrate base template for the agent's runtime profile is still capturing its golden snapshot. The create succeeds when retried after it is ready; the response carries Retry-After.
+	//
+	// Description_ZH: 智能体运行配置对应的 Agent Substrate 基础模板仍在生成黄金快照，就绪后重试即可创建；响应带有 Retry-After。
+	//
+	// en-US: The agent runtime {{.template}} is still being prepared, please try again shortly
+	//
+	// zh-CN: 智能体运行环境 {{.template}} 正在准备中，请稍后重试
+	//
+	// zh-HK: 智能體運行環境 {{.template}} 正在準備中，請稍後重試
+	ErrAgentRuntimeTemplatePreparing error = CustomError{prefix: errAgentPrefix, code: agentRuntimeTemplatePreparing}
+
+	// agent runtime template is not available
+	//
+	// Description: The Agent Substrate base template for the agent's runtime profile does not exist on the cluster. A runner that just started may not have created it yet; otherwise the deployment is missing it (for example a profile without image_digest, or an API newer than its runner), and retrying does not help.
+	//
+	// Description_ZH: 集群上不存在智能体运行配置对应的 Agent Substrate 基础模板。可能是刚启动的 Runner 尚未创建；否则是部署缺少该模板（例如运行配置缺少 image_digest，或 API 版本新于 Runner），重试无效。
+	//
+	// en-US: The agent runtime {{.template}} is not available on this cluster
+	//
+	// zh-CN: 智能体运行环境 {{.template}} 在当前集群不可用
+	//
+	// zh-HK: 智能體運行環境 {{.template}} 在當前集群不可用
+	ErrAgentRuntimeTemplateUnavailable error = CustomError{prefix: errAgentPrefix, code: agentRuntimeTemplateUnavailable}
+
+	// agent runtime template failed to build
+	//
+	// Description: The Agent Substrate base template for the agent's runtime profile failed its golden snapshot capture. An operator has to fix or replace the template; retrying does not help.
+	//
+	// Description_ZH: 智能体运行配置对应的 Agent Substrate 基础模板生成黄金快照失败，需要运维修复或替换模板，重试无效。
+	//
+	// en-US: The agent runtime {{.template}} failed to build
+	//
+	// zh-CN: 智能体运行环境 {{.template}} 构建失败
+	//
+	// zh-HK: 智能體運行環境 {{.template}} 構建失敗
+	ErrAgentRuntimeTemplateFailed error = CustomError{prefix: errAgentPrefix, code: agentRuntimeTemplateFailed}
 
 	// CSGClaw subdomain is invalid. Subdomains must be 1-63 lowercase letters,
 	// digits, or hyphens and start/end with a letter or digit.
@@ -816,4 +858,16 @@ func AgentAIGatewayURLInvalid(err error, ctx context) error {
 
 func AgentModelLookupFailed(err error, ctx context) error {
 	return CustomError{prefix: errAgentPrefix, code: agentModelLookupFailed, err: err, context: ctx}
+}
+
+func AgentRuntimeTemplatePreparing(err error, ctx context) error {
+	return CustomError{prefix: errAgentPrefix, code: agentRuntimeTemplatePreparing, err: err, context: ctx}
+}
+
+func AgentRuntimeTemplateUnavailable(err error, ctx context) error {
+	return CustomError{prefix: errAgentPrefix, code: agentRuntimeTemplateUnavailable, err: err, context: ctx}
+}
+
+func AgentRuntimeTemplateFailed(err error, ctx context) error {
+	return CustomError{prefix: errAgentPrefix, code: agentRuntimeTemplateFailed, err: err, context: ctx}
 }

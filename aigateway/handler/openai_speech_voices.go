@@ -44,7 +44,7 @@ func (h *OpenAIHandlerImpl) ListVoices(c *gin.Context) {
 // UploadVoice godoc
 // @Security     ApiKey
 // @Summary      Upload a voice sample for voice cloning
-// @Description  Proxies the multipart voice upload request to the backend TTS model. Only the deploy owner or platform admins are allowed.
+// @Description  Proxies the multipart voice upload request to the backend TTS model. Requires deployment ownership.
 // @Tags         AIGateway
 // @Accept       multipart/form-data
 // @Produce      json
@@ -65,7 +65,7 @@ func (h *OpenAIHandlerImpl) UploadVoice(c *gin.Context) {
 // UpdateVoice godoc
 // @Security     ApiKey
 // @Summary      Update an uploaded voice sample
-// @Description  Overwrites an existing uploaded voice by name (the backend voice upload has overwrite semantics). Only the deploy owner or platform admins are allowed.
+// @Description  Overwrites an existing uploaded voice by name (the backend voice upload has overwrite semantics). Requires deployment ownership.
 // @Tags         AIGateway
 // @Accept       multipart/form-data
 // @Produce      json
@@ -150,7 +150,7 @@ func (h *OpenAIHandlerImpl) uploadOrUpdateVoice(c *gin.Context) {
 // DeleteVoice godoc
 // @Security     ApiKey
 // @Summary      Delete an uploaded voice sample
-// @Description  Proxies the voice deletion request to the backend TTS model. Only the deploy owner or platform admins are allowed.
+// @Description  Proxies the voice deletion request to the backend TTS model. Requires deployment ownership.
 // @Tags         AIGateway
 // @Produce      json
 // @Param        name path string true "Name of the voice to delete"
@@ -190,8 +190,7 @@ func (h *OpenAIHandlerImpl) DeleteVoice(c *gin.Context) {
 }
 
 // resolveVoicesTarget resolves the model target for voices management
-// requests. When requireManage is true, only the deploy owner or platform
-// admins are allowed; other users get 403.
+// requests. Mutations require ownership by the caller or its namespace.
 func (h *OpenAIHandlerImpl) resolveVoicesTarget(c *gin.Context, modelID string, requireManage bool) (*resolvedModelTarget, bool) {
 	username := httpbase.GetCurrentUser(c)
 	nsUUID := httpbase.GetCurrentNamespaceUUID(c)
@@ -214,7 +213,7 @@ func (h *OpenAIHandlerImpl) resolveVoicesTarget(c *gin.Context, modelID string, 
 		}
 		if !allowed {
 			c.JSON(http.StatusForbidden, gin.H{"error": types.Error{
-				Code: types.ErrCodeInsufficientPermissions, Message: "only the model owner or admins can manage voices", Type: types.ErrTypeInvalidRequest,
+				Code: types.ErrCodeInsufficientPermissions, Message: "only the model owner can manage voices", Type: types.ErrTypeInvalidRequest,
 			}})
 			return nil, false
 		}
@@ -231,7 +230,11 @@ func (h *OpenAIHandlerImpl) proxyVoicesRequest(c *gin.Context, modelID string, m
 	ctx := c.Request.Context()
 
 	if err := applyModelAuthHeaders(c.Request.Header, modelTarget.Model); err != nil {
-		slog.WarnContext(ctx, "invalid auth head", slog.String("model", modelTarget.ModelName), slog.Any("error", err))
+		slog.ErrorContext(ctx, "invalid auth head", slog.String("model", modelTarget.ModelName), slog.Any("error", err))
+		c.JSON(http.StatusInternalServerError, gin.H{"error": types.Error{
+			Code: types.ErrCodeInternal, Message: types.MsgInternalError, Type: types.ErrTypeServer,
+		}})
+		return
 	}
 
 	rp, err := newArchiveProxy(modelTarget.Target, proxy.WithoutAcceptEncoding())

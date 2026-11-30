@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/mock"
 
 	"github.com/stretchr/testify/require"
+	mockrebac "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/rebac"
 	"opencsg.com/csghub-server/builder/git/gitserver"
 	"opencsg.com/csghub-server/builder/rebac"
 	"opencsg.com/csghub-server/builder/rpc"
@@ -385,6 +386,7 @@ func TestMCPServerComponent_PropertiesAdminAuthorized(t *testing.T) {
 	require.Zero(t, total)
 }
 
+// TestMCPServerComponent_Properties verifies an ordinary super-admin request lists tools within its readable repositories.
 func TestMCPServerComponent_Properties(t *testing.T) {
 	ctx := context.TODO()
 	mc := initializeTestMCPServerComponent(ctx, t)
@@ -396,9 +398,14 @@ func TestMCPServerComponent_Properties(t *testing.T) {
 
 	mc.mocks.userSvcClient.EXPECT().GetUserInfo(ctx, "user", "user").Return(&rpc.User{
 		Username:   "user",
+		UUID:       "user-uuid",
 		Roles:      []string{"maintainer"},
 		SuperAdmin: true,
 	}, nil)
+	mc.rebac.(*mockrebac.MockAuthorizer).EXPECT().ListObjects(ctx, rebac.ListObjectsRequest{
+		Subject: rebac.UserSubject("user-uuid"), Relation: rebac.RepositoryCanRead,
+		ObjectType: rebac.ObjectTypeRepository, Consistency: rebac.ConsistencyHigher,
+	}).Return(rebac.ListObjectsResult{Objects: []rebac.Object{rebac.RepositoryObject(1)}}, nil).Once()
 
 	mc.mocks.stores.MCPServerMock().EXPECT().ListProperties(ctx, req).Return([]database.MCPServerProperty{
 		{
@@ -414,6 +421,8 @@ func TestMCPServerComponent_Properties(t *testing.T) {
 
 	res, total, err := mc.Properties(ctx, req)
 	require.Nil(t, err)
+	require.False(t, req.IsAdmin)
+	require.Equal(t, []int64{1}, req.AccessibleRepositoryIDs)
 	require.NotNil(t, res)
 	require.Equal(t, total, 1)
 }
@@ -505,22 +514,24 @@ func TestMCPServerComponent_updateSpaceMetaTag(t *testing.T) {
 	require.Nil(t, err)
 }
 
-// TestMCPServerComponent_DeploySuperAdminAuthorization stops at persistence after checking the namespace gate.
-func TestMCPServerComponent_DeploySuperAdminAuthorization(t *testing.T) {
+// TestMCPServerComponent_DeployNamespaceWritePermission verifies deployment follows the destination namespace permission decision for every role.
+func TestMCPServerComponent_DeployNamespaceWritePermission(t *testing.T) {
 	for _, tc := range []struct {
 		name, role string
 		superAdmin bool
+		canWrite   bool
 	}{
 		{name: "module administrator", role: "asset_admin"},
 		{name: "legacy administrator", role: "admin"},
-		{name: "custom global administrator", role: "maintainer", superAdmin: true},
+		{name: "global administrator denied", role: "maintainer", superAdmin: true},
+		{name: "global administrator allowed", role: "maintainer", superAdmin: true, canWrite: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			mc := initializeTestMCPServerComponent(ctx, t)
 			req := &types.DeployMCPServerReq{
 				CurrentUser: "alice", MCPRepo: types.RepoRequest{Namespace: "source", Name: "mcp"},
-				CreateRepoReq: types.CreateRepoReq{Username: "alice", Namespace: "target", Name: "space"},
+				CreateRepoReq: types.CreateRepoReq{Namespace: "target", Name: "space"},
 				ResourceID:    1, ClusterID: "cluster",
 			}
 			source := &database.Repository{ID: 4, DefaultBranch: "main"}
@@ -537,16 +548,14 @@ func TestMCPServerComponent_DeploySuperAdminAuthorization(t *testing.T) {
 				Roles: []string{tc.role}, SuperAdmin: tc.superAdmin,
 			}, nil).Once()
 			persistErr := fmt.Errorf("stop at persistence")
-			if tc.superAdmin {
+			mc.mocks.components.repo.EXPECT().CheckCurrentUserPermission(ctx, "alice", "target", rebac.NamespaceCanWrite).Return(tc.canWrite, nil).Once()
+			if tc.canWrite {
 				mc.mocks.stores.MCPServerMock().EXPECT().CreateSpaceAndRepoForDeploy(ctx, mock.Anything, mock.Anything).Return(rebac.Relationship{}, persistErr).Once()
-			} else {
-				mc.mocks.components.repo.EXPECT().CheckCurrentUserPermission(ctx, "alice", "target", rebac.NamespaceCanWrite).Return(false, nil).Once()
 			}
 			result, err := mc.Deploy(ctx, req)
 			require.Nil(t, result)
-			if tc.superAdmin {
+			if tc.canWrite {
 				require.ErrorIs(t, err, persistErr)
-				mc.mocks.components.repo.AssertNotCalled(t, "CheckCurrentUserPermission", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 			} else {
 				require.ErrorIs(t, err, errorx.ErrForbidden)
 				mc.mocks.stores.MCPServerMock().AssertNotCalled(t, "CreateSpaceAndRepoForDeploy", mock.Anything, mock.Anything, mock.Anything)

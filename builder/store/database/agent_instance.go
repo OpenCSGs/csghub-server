@@ -14,55 +14,63 @@ import (
 
 // AgentTemplate represents the template for an agent
 type AgentTemplate struct {
-	ID             int64          `bun:",pk,autoincrement" json:"id"`
-	Type           string         `bun:",notnull" json:"type"`         // Possible values: langflow, agno, code, etc.
-	UserUUID       string         `bun:",notnull" json:"user_uuid"`    // Associated with the corresponding field in the User table
-	Name           string         `bun:",notnull" json:"name"`         // Agent template name
-	Nickname       string         `bun:",nullzero" json:"nickname"`    // Agent template display name
-	Description    string         `bun:",nullzero" json:"description"` // Agent template description
-	Content        string         `bun:",type:text" json:"content"`    // Used to store the complete content of the template
-	Public         bool           `bun:",notnull" json:"public"`       // Whether the template is public
-	IsInternal     bool           `bun:",notnull,default:false" json:"is_internal"`
-	Metadata       map[string]any `bun:",type:jsonb" json:"metadata"` // Template metadata
-	DeletedAt      time.Time      `bun:",soft_delete,nullzero" json:"deleted_at"`
-	IsPinned       bool           `bun:",scanonly" json:"is_pinned"`       // Whether the template is pinned (from LEFT JOIN)
-	PinnedAt       *time.Time     `bun:",scanonly" json:"pinned_at"`       // When the template was pinned (from LEFT JOIN)
-	Recommended    bool           `bun:",scanonly" json:"recommended"`     // Admin curation badge (from agent_resource_curations LEFT JOIN)
-	Unlisted       bool           `bun:",scanonly" json:"unlisted"`        // Hidden from non-owner public lists (admin list only)
-	CurationWeight int64          `bun:",scanonly" json:"curation_weight"` // Admin ordering weight (admin list only)
-	NamespacePath  string         `bun:",scanonly" json:"namespace_path"`
+	ID                int64          `bun:",pk,autoincrement" json:"id"`
+	Type              string         `bun:",notnull" json:"type"`      // Possible values: langflow, agno, code, etc.
+	UserUUID          string         `bun:",notnull" json:"user_uuid"` // Associated with the corresponding field in the User table
+	RepositoryID      *int64         `bun:"repository_id" json:"repository_id,omitempty"`
+	Name              string         `bun:",notnull" json:"name"`         // Agent template name
+	Nickname          string         `bun:",nullzero" json:"nickname"`    // Agent template display name
+	Description       string         `bun:",nullzero" json:"description"` // Agent template description
+	Content           string         `bun:",type:text" json:"content"`    // Used to store the complete content of the template
+	Public            bool           `bun:",notnull" json:"public"`       // Whether the template is public
+	IsInternal        bool           `bun:",notnull,default:false" json:"is_internal"`
+	Metadata          map[string]any `bun:",type:jsonb" json:"metadata"` // Template metadata
+	DeletedAt         time.Time      `bun:",soft_delete,nullzero" json:"deleted_at"`
+	IsPinned          bool           `bun:",scanonly" json:"is_pinned"`       // Whether the template is pinned (from LEFT JOIN)
+	PinnedAt          *time.Time     `bun:",scanonly" json:"pinned_at"`       // When the template was pinned (from LEFT JOIN)
+	Recommended       bool           `bun:",scanonly" json:"recommended"`     // Admin curation badge (from agent_resource_curations LEFT JOIN)
+	Unlisted          bool           `bun:",scanonly" json:"unlisted"`        // Hidden from non-owner public lists (admin list only)
+	CurationWeight    int64          `bun:",scanonly" json:"curation_weight"` // Admin ordering weight (admin list only)
+	NamespacePath     string         `bun:",scanonly" json:"namespace_path"`
+	Owner             string         `bun:",scanonly" json:"-"` // Namespace path (code templates) or creator username
+	OwnerAvatar       string         `bun:",scanonly" json:"-"` // Namespace avatar (org logo or user avatar)
+	RepositoryPrivate bool           `bun:",scanonly" json:"-"`
+	RepositoryPath    string         `bun:",scanonly" json:"-"`
 	times
 }
 
 // AgentInstance represents an instance created from an agent template
 type AgentInstance struct {
-	ID                int64          `bun:",pk,autoincrement" json:"id"`
-	TemplateID        int64          `bun:"" json:"template_id"`          // Associated with the id in the template table
-	UserUUID          string         `bun:",notnull" json:"user_uuid"`    // Associated with the corresponding field in the User table
-	Type              string         `bun:",notnull" json:"type"`         // Possible values: langflow, agno, code, etc.
-	ContentID         string         `bun:",notnull" json:"content_id"`   // Used to specify the unique id of the instance resource
-	Public            bool           `bun:",notnull" json:"public"`       // Whether the instance is public
-	Name              string         `bun:",nullzero" json:"name"`        // Instance name
-	Description       string         `bun:",nullzero" json:"description"` // Instance description
-	BuiltIn           bool           `bun:",notnull" json:"built_in"`     // Whether the instance is built-in
-	Metadata          map[string]any `bun:",type:jsonb" json:"metadata"`  // Instance metadata
-	DeletedAt         time.Time      `bun:",soft_delete,nullzero" json:"deleted_at"`
-	IsPinned          bool           `bun:",scanonly" json:"is_pinned"`       // Whether the instance is pinned (from LEFT JOIN, scanonly means not used in INSERT/UPDATE)
-	PinnedAt          *time.Time     `bun:",scanonly" json:"pinned_at"`       // When the instance was pinned (from LEFT JOIN)
-	Config            map[string]any `bun:",scanonly" json:"config"`          // Per-user config from agent_user_preferences (config-instance action)
-	IsShared          bool           `bun:",scanonly" json:"is_shared"`       // Whether the instance has an agent_shares record (from EXISTS subquery)
-	Recommended       bool           `bun:",scanonly" json:"recommended"`     // Admin curation badge (from agent_resource_curations LEFT JOIN)
-	Unlisted          bool           `bun:",scanonly" json:"unlisted"`        // Hidden from non-owner public lists (admin list only)
-	CurationWeight    int64          `bun:",scanonly" json:"curation_weight"` // Admin ordering weight (admin list only)
-	NamespacePath     string         `bun:",scanonly" json:"namespace_path"`
-	Kind              string         `bun:",notnull,default:'runtime'" json:"kind"`
-	Source            string         `bun:",notnull,default:'platform'" json:"source"`
-	RelayAgentID      string         `bun:",nullzero" json:"relay_agent_id"`
-	DeletionStartedAt *time.Time     `bun:"deletion_started_at" json:"-"`
-	EffectiveMode     *string        `bun:"effective_mode" json:"effective_mode,omitempty"`
-	StoragePolicy     *string        `bun:"storage_policy" json:"storage_policy,omitempty"`
-	Blueprint         map[string]any `bun:",type:jsonb,nullzero" json:"blueprint,omitempty"`
-	BlueprintSHA256   string         `bun:",nullzero" json:"blueprint_sha256,omitempty"`
+	ID                int64                       `bun:",pk,autoincrement" json:"id"`
+	TemplateID        int64                       `bun:"" json:"template_id"`        // Associated with the id in the template table
+	UserUUID          string                      `bun:",notnull" json:"user_uuid"`  // Associated with the corresponding field in the User table
+	Type              string                      `bun:",notnull" json:"type"`       // Possible values: langflow, agno, code, etc.
+	ContentID         string                      `bun:",notnull" json:"content_id"` // Used to specify the unique id of the instance resource
+	PublicationState  types.AgentPublicationState `bun:",notnull,default:'deployed'" json:"publication_state"`
+	DraftPublic       bool                        `bun:",notnull" json:"-"`
+	Public            bool                        `bun:",notnull" json:"public"`       // Whether the instance is public
+	Name              string                      `bun:",nullzero" json:"name"`        // Instance name
+	Description       string                      `bun:",nullzero" json:"description"` // Instance description
+	BuiltIn           bool                        `bun:",notnull" json:"built_in"`     // Whether the instance is built-in
+	Metadata          map[string]any              `bun:",type:jsonb" json:"metadata"`  // Instance metadata
+	DeletedAt         time.Time                   `bun:",soft_delete,nullzero" json:"deleted_at"`
+	IsPinned          bool                        `bun:",scanonly" json:"is_pinned"`       // Whether the instance is pinned (from LEFT JOIN, scanonly means not used in INSERT/UPDATE)
+	PinnedAt          *time.Time                  `bun:",scanonly" json:"pinned_at"`       // When the instance was pinned (from LEFT JOIN)
+	Config            map[string]any              `bun:",scanonly" json:"config"`          // Per-user config from agent_user_preferences (config-instance action)
+	IsShared          bool                        `bun:",scanonly" json:"is_shared"`       // Whether the instance has an agent_shares record (from EXISTS subquery)
+	Recommended       bool                        `bun:",scanonly" json:"recommended"`     // Admin curation badge (from agent_resource_curations LEFT JOIN)
+	Unlisted          bool                        `bun:",scanonly" json:"unlisted"`        // Hidden from non-owner public lists (admin list only)
+	CurationWeight    int64                       `bun:",scanonly" json:"curation_weight"` // Admin ordering weight (admin list only)
+	NamespacePath     string                      `bun:",scanonly" json:"namespace_path"`
+	Kind              string                      `bun:",notnull,default:'runtime'" json:"kind"`
+	Source            string                      `bun:",notnull,default:'platform'" json:"source"`
+	RelayAgentID      string                      `bun:",nullzero" json:"relay_agent_id"`
+	DeletionStartedAt *time.Time                  `bun:"deletion_started_at" json:"-"`
+	EffectiveMode     *string                     `bun:"effective_mode" json:"effective_mode,omitempty"`
+	StoragePolicy     *string                     `bun:"storage_policy" json:"storage_policy,omitempty"`
+	Blueprint         map[string]any              `bun:",type:jsonb,nullzero" json:"blueprint,omitempty"`
+	BlueprintSHA256   string                      `bun:",nullzero" json:"blueprint_sha256,omitempty"`
+	SandboxProvider   *string                     `bun:"sandbox_provider" json:"sandbox_provider,omitempty"`
 	times
 }
 
@@ -71,8 +79,10 @@ type AgentTemplateStore interface {
 	Create(ctx context.Context, template *AgentTemplate) (*AgentTemplate, error)
 	FindByID(ctx context.Context, id int64) (*AgentTemplate, error)
 	FindByTypeAndName(ctx context.Context, agentType, name string) ([]AgentTemplate, error)
+	FindByRepositoryID(ctx context.Context, repositoryID int64) ([]AgentTemplate, error)
 	ListByUserUUID(ctx context.Context, userUUID string, filter types.AgentTemplateFilter, per int, page int) ([]AgentTemplate, int, error)
-	ListPublicWithCuration(ctx context.Context, search string, per int, page int) ([]AgentTemplate, int, error)
+	ListAccessible(ctx context.Context, userUUID string, filter types.AgentTemplateFilter, scope types.AgentTemplateRepositoryScope, per, page int) ([]AgentTemplate, int, error)
+	ListPublicWithCuration(ctx context.Context, filter types.AgentCurationListFilter, per int, page int) ([]AgentTemplate, int, error)
 	ListVisiblePublicOrder(ctx context.Context) ([]types.AgentCurationOrderItem, error)
 	Update(ctx context.Context, template *AgentTemplate) error
 	Delete(ctx context.Context, id int64) error
@@ -87,7 +97,7 @@ type AgentInstanceStore interface {
 	FindByContentID(ctx context.Context, instanceType string, contentID string) (*AgentInstance, error)
 	IsInstanceExistsByContentID(ctx context.Context, instanceType string, contentID string) (bool, error)
 	ListByUserUUID(ctx context.Context, userUUID string, filter types.AgentInstanceFilter, per int, page int) ([]AgentInstance, int, error)
-	ListPublicWithCuration(ctx context.Context, search string, per int, page int) ([]AgentInstance, int, error)
+	ListPublicWithCuration(ctx context.Context, filter types.AgentCurationListFilter, per int, page int) ([]AgentInstance, int, error)
 	ListVisiblePublicOrder(ctx context.Context) ([]types.AgentCurationOrderItem, error)
 	Update(ctx context.Context, instance *AgentInstance) error
 	Delete(ctx context.Context, id int64) error
@@ -168,6 +178,36 @@ func (s *agentTemplateStoreImpl) FindByTypeAndName(ctx context.Context, agentTyp
 	return templates, nil
 }
 
+// FindByRepositoryID returns the non-deleted templates backed by a code repository.
+func (s *agentTemplateStoreImpl) FindByRepositoryID(ctx context.Context, repositoryID int64) ([]AgentTemplate, error) {
+	var templates []AgentTemplate
+	err := s.db.Core.NewSelect().Model(&templates).
+		Where("repository_id = ?", repositoryID).
+		Scan(ctx)
+	if err != nil {
+		return nil, errorx.HandleDBError(err, map[string]any{"repository_id": repositoryID})
+	}
+	return templates, nil
+}
+
+// applyAgentTemplateScope narrows the list to public templates or the caller's own namespace.
+// Code templates take their visibility and namespace from the repository.
+func applyAgentTemplateScope(query *bun.SelectQuery, userUUID, scope string, withRepo bool) *bun.SelectQuery {
+	switch scope {
+	case types.AgentSkillScopePublic:
+		if withRepo {
+			return query.Where("(at.repository_id IS NULL AND at.public = TRUE) OR (r.id IS NOT NULL AND r.private = FALSE)")
+		}
+		return query.Where("at.public = TRUE")
+	case types.AgentSkillScopePersonal:
+		if withRepo {
+			return query.Where("(at.repository_id IS NULL AND at.user_uuid = ?) OR (r.id IS NOT NULL AND split_part(r.path, '/', 1) = (SELECT username FROM users WHERE uuid = ?))", userUUID, userUUID)
+		}
+		return query.Where("at.user_uuid = ?", userUUID)
+	}
+	return query
+}
+
 func (s *agentTemplateStoreImpl) applyAgentTemplateFilters(query *bun.SelectQuery, userUUID string, filter types.AgentTemplateFilter) *bun.SelectQuery {
 	filter.Search = strings.TrimSpace(filter.Search)
 	if filter.Search != "" {
@@ -192,7 +232,19 @@ func (s *agentTemplateStoreImpl) applyAgentTemplateFilters(query *bun.SelectQuer
 
 // ListByUserUUID retrieves all AgentTemplates for a specific user
 func (s *agentTemplateStoreImpl) ListByUserUUID(ctx context.Context, userUUID string, filter types.AgentTemplateFilter, per int, page int) ([]AgentTemplate, int, error) {
+	return s.listTemplates(ctx, userUUID, filter, nil, per, page)
+}
+
+func (s *agentTemplateStoreImpl) ListAccessible(ctx context.Context, userUUID string, filter types.AgentTemplateFilter, scope types.AgentTemplateRepositoryScope, per, page int) ([]AgentTemplate, int, error) {
+	return s.listTemplates(ctx, userUUID, filter, &scope, per, page)
+}
+
+func (s *agentTemplateStoreImpl) listTemplates(ctx context.Context, userUUID string, filter types.AgentTemplateFilter, scope *types.AgentTemplateRepositoryScope, per int, page int) ([]AgentTemplate, int, error) {
 	var templates []AgentTemplate
+	recommendation := "COALESCE(cur.recommended, false) AS recommended"
+	if filter.Quickstart {
+		recommendation = "COALESCE(quick.recommended, false) AS recommended"
+	}
 
 	// Create query with LEFT JOIN to agent_user_preferences
 	query := s.db.Core.NewSelect().
@@ -200,7 +252,7 @@ func (s *agentTemplateStoreImpl) ListByUserUUID(ctx context.Context, userUUID st
 		ColumnExpr("at.*").
 		ColumnExpr("(pin_pref.id IS NOT NULL) AS is_pinned").
 		ColumnExpr("pin_pref.created_at AS pinned_at").
-		ColumnExpr("COALESCE(cur.recommended, false) AS recommended").
+		ColumnExpr(recommendation).
 		Join(`
          LEFT JOIN agent_user_preferences pin_pref
            ON pin_pref.user_uuid = ?
@@ -214,9 +266,67 @@ func (s *agentTemplateStoreImpl) ListByUserUUID(ctx context.Context, userUUID st
          AND cur.entity_id = CAST(at.id AS TEXT)
     `, string(types.AgentCurationEntityTypeAgentTemplate)).
 		Where("at.deleted_at IS NULL").
-		Where("at.is_internal = ?", false).
-		Where("at.user_uuid = ? OR (at.public = ? AND COALESCE(cur.unlisted, false) = ?)", userUUID, true, false)
+		Where("at.is_internal = ?", false)
+	if scope == nil {
+		query.Where("at.user_uuid = ? OR (at.public = ? AND COALESCE(cur.unlisted, false) = ?)", userUUID, true, false)
+	} else {
+		query.Join("LEFT JOIN repositories AS r ON r.id = at.repository_id AND r.deleted_at IS NULL AND r.repository_type = ?", types.CodeRepo).
+			Join("LEFT JOIN users AS creator ON creator.uuid = at.user_uuid").
+			Join("LEFT JOIN users AS ns_user ON ns_user.username = split_part(r.path, '/', 1)").
+			Join("LEFT JOIN organizations AS ns_org ON ns_org.path = split_part(r.path, '/', 1) AND ns_org.deleted_at IS NULL").
+			ColumnExpr("COALESCE(r.private, false) AS repository_private").
+			ColumnExpr("COALESCE(r.path, '') AS repository_path").
+			// owner/owner_avatar describe the namespace: the repo namespace for code templates, the creator otherwise.
+			ColumnExpr("COALESCE(NULLIF(split_part(r.path, '/', 1), ''), creator.username, '') AS owner").
+			ColumnExpr("(CASE WHEN r.id IS NOT NULL THEN COALESCE(NULLIF(ns_org.logo, ''), ns_user.avatar, '') ELSE COALESCE(creator.avatar, '') END) AS owner_avatar")
+		query.WhereGroup(" AND ", func(q *bun.SelectQuery) *bun.SelectQuery {
+			q.Where("at.repository_id IS NULL AND (at.user_uuid = ? OR (at.public = TRUE AND COALESCE(cur.unlisted, false) = FALSE))", userUUID)
+			q.WhereOr("r.id IS NOT NULL AND r.private = FALSE AND COALESCE(cur.unlisted, false) = FALSE")
+			// Readable repositories include every public one, so these access paths must
+			// still hide unlisted public templates; private repositories, the template
+			// creator and repository admins are unaffected by curation.
+			if scope.IsAdmin {
+				q.WhereOr("r.id IS NOT NULL AND (r.private = TRUE OR COALESCE(cur.unlisted, false) = FALSE OR at.user_uuid = ?)", userUUID)
+			} else if len(scope.ReadableIDs) > 0 {
+				if len(scope.AdminIDs) > 0 {
+					q.WhereOr("r.id IN (?) AND (r.private = TRUE OR COALESCE(cur.unlisted, false) = FALSE OR at.user_uuid = ? OR r.id IN (?))", bun.In(scope.ReadableIDs), userUUID, bun.In(scope.AdminIDs))
+				} else {
+					q.WhereOr("r.id IN (?) AND (r.private = TRUE OR COALESCE(cur.unlisted, false) = FALSE OR at.user_uuid = ?)", bun.In(scope.ReadableIDs), userUUID)
+				}
+			}
+			return q
+		})
+		if filter.Editable != nil {
+			query.WhereGroup(" AND ", func(q *bun.SelectQuery) *bun.SelectQuery {
+				if *filter.Editable {
+					q.Where("at.repository_id IS NULL AND at.user_uuid = ?", userUUID)
+					if scope.IsAdmin {
+						q.WhereOr("r.id IS NOT NULL")
+					} else if len(scope.AdminIDs) > 0 {
+						q.WhereOr("r.id IN (?)", bun.In(scope.AdminIDs))
+					}
+				} else {
+					q.Where("at.repository_id IS NULL AND at.user_uuid <> ?", userUUID)
+					if !scope.IsAdmin {
+						if len(scope.AdminIDs) > 0 {
+							q.WhereOr("r.id IS NOT NULL AND r.id NOT IN (?)", bun.In(scope.AdminIDs))
+						} else {
+							q.WhereOr("r.id IS NOT NULL")
+						}
+					}
+				}
+				return q
+			})
+		}
+		filter.Editable = nil
+	}
 
+	if filter.Quickstart {
+		query.Join("JOIN agent_resource_curations AS quick ON quick.entity_type = ? AND quick.entity_id = CAST(at.id AS TEXT) AND quick.unlisted = FALSE", string(types.AgentCurationEntityTypeQuickstartTemplate)).
+			Where("COALESCE(cur.unlisted, false) = FALSE")
+		query = applyAgentTemplateScope(query, userUUID, types.AgentSkillScopePublic, scope != nil)
+	}
+	query = applyAgentTemplateScope(query, userUUID, filter.Scope, scope != nil)
 	query = s.applyAgentTemplateFilters(query, userUUID, filter)
 
 	total, err := query.Count(ctx)
@@ -226,8 +336,12 @@ func (s *agentTemplateStoreImpl) ListByUserUUID(ctx context.Context, userUUID st
 		})
 	}
 
+	if filter.Quickstart {
+		query.OrderExpr("recommended DESC, quick.weight DESC NULLS LAST, at.updated_at DESC, at.id DESC")
+	} else {
+		query.OrderExpr("pin_pref.created_at DESC NULLS LAST, recommended DESC, cur.weight DESC NULLS LAST, at.updated_at DESC")
+	}
 	err = query.
-		OrderExpr("pin_pref.created_at DESC NULLS LAST, recommended DESC, cur.weight DESC NULLS LAST, at.updated_at DESC").
 		Limit(per).
 		Offset((page-1)*per).
 		Scan(ctx, &templates)
@@ -241,13 +355,15 @@ func (s *agentTemplateStoreImpl) ListByUserUUID(ctx context.Context, userUUID st
 
 // ListPublicWithCuration lists public templates with their admin curation state
 // (including unlisted ones) in canonical curation order for the admin console.
-func (s *agentTemplateStoreImpl) ListPublicWithCuration(ctx context.Context, search string, per int, page int) ([]AgentTemplate, int, error) {
+func (s *agentTemplateStoreImpl) ListPublicWithCuration(ctx context.Context, filter types.AgentCurationListFilter, per int, page int) ([]AgentTemplate, int, error) {
 	var templates []AgentTemplate
 
 	query := s.db.Core.NewSelect().
 		TableExpr("agent_templates AS at").
 		ColumnExpr("at.*").
-		ColumnExpr("COALESCE(owner_ns.path, '') AS namespace_path").
+		// Code templates belong to the repository namespace (possibly an organization); others to the creator.
+		ColumnExpr("COALESCE(NULLIF(split_part(repo.path, '/', 1), ''), owner_ns.path, '') AS namespace_path").
+		Join("LEFT JOIN repositories AS repo ON repo.id = at.repository_id AND repo.deleted_at IS NULL").
 		Join("LEFT JOIN users AS owner_u ON owner_u.uuid = at.user_uuid").
 		Join("LEFT JOIN namespaces AS owner_ns ON owner_ns.user_id = owner_u.id AND owner_ns.namespace_type = ? AND owner_ns.deleted_at IS NULL", UserNamespace).
 		ColumnExpr("COALESCE(cur.weight, 0) AS curation_weight").
@@ -261,9 +377,9 @@ func (s *agentTemplateStoreImpl) ListPublicWithCuration(ctx context.Context, sea
 		Where("at.deleted_at IS NULL").
 		Where("at.is_internal = ?", false).
 		Where("at.public = ?", true)
+	query = applyCurationTypeFilter(query, "at.type", filter.Types)
 
-	search = strings.TrimSpace(search)
-	if search != "" {
+	if search := strings.TrimSpace(filter.Search); search != "" {
 		searchPattern := "%" + search + "%"
 		query = query.Where("LOWER(at.name) LIKE LOWER(?) OR LOWER(at.description) LIKE LOWER(?)", searchPattern, searchPattern)
 	}
@@ -327,7 +443,7 @@ func (s *agentTemplateStoreImpl) Delete(ctx context.Context, id int64) error {
 	return s.db.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		_, err := tx.NewDelete().
 			Model((*AgentResourceCuration)(nil)).
-			Where("entity_type = ?", string(types.AgentCurationEntityTypeAgentTemplate)).
+			Where("entity_type IN (?)", bun.In([]string{string(types.AgentCurationEntityTypeAgentTemplate), string(types.AgentCurationEntityTypeQuickstartTemplate)})).
 			Where("entity_id = ?", normalizeEntityID(strconv.FormatInt(id, 10))).
 			Exec(ctx)
 		if err != nil {
@@ -533,6 +649,11 @@ func (s *agentInstanceStoreImpl) ListByUserUUID(ctx context.Context, userUUID st
 		Where("ai.user_uuid = ? OR (ai.public = ? AND COALESCE(cur.unlisted, false) = ?)", userUUID, true, false)
 
 	query = s.applyAgentInstanceFilters(query, userUUID, filter)
+	if filter.IncludeUndeployed {
+		query = query.Where("ai.publication_state = ? OR ai.user_uuid = ?", types.AgentPublicationStateDeployed, userUUID)
+	} else {
+		query = query.Where("ai.publication_state = ?", types.AgentPublicationStateDeployed)
+	}
 
 	total, err := query.Count(ctx)
 	if err != nil {
@@ -556,7 +677,7 @@ func (s *agentInstanceStoreImpl) ListByUserUUID(ctx context.Context, userUUID st
 
 // ListPublicWithCuration lists public instances with their admin curation state
 // (including unlisted ones) in canonical curation order for the admin console.
-func (s *agentInstanceStoreImpl) ListPublicWithCuration(ctx context.Context, search string, per int, page int) ([]AgentInstance, int, error) {
+func (s *agentInstanceStoreImpl) ListPublicWithCuration(ctx context.Context, filter types.AgentCurationListFilter, per int, page int) ([]AgentInstance, int, error) {
 	var instances []AgentInstance
 
 	query := s.db.Core.NewSelect().
@@ -576,9 +697,9 @@ func (s *agentInstanceStoreImpl) ListPublicWithCuration(ctx context.Context, sea
 		Where("ai.deleted_at IS NULL").
 		Where("ai.public = ?", true).
 		Where("ai.built_in = ? AND ai.source = ?", false, AgentInstanceSourcePlatform)
+	query = applyCurationTypeFilter(query, "ai.type", filter.Types)
 
-	search = strings.TrimSpace(search)
-	if search != "" {
+	if search := strings.TrimSpace(filter.Search); search != "" {
 		searchPattern := "%" + search + "%"
 		query = query.Where("LOWER(ai.name) LIKE LOWER(?) OR LOWER(ai.description) LIKE LOWER(?)", searchPattern, searchPattern)
 	}
@@ -728,6 +849,7 @@ func (s *agentInstanceStoreImpl) CountByUserAndType(ctx context.Context, userUUI
 	count, err := s.db.Core.NewSelect().
 		Model((*AgentInstance)(nil)).
 		Where("user_uuid = ? AND type = ? AND kind = ? AND built_in = ? AND source = ?", userUUID, instanceType, AgentInstanceKindRuntime, false, AgentInstanceSourcePlatform).
+		Where("publication_state NOT IN (?, ?)", types.AgentPublicationStateUndeployed, types.AgentPublicationStateDeleting).
 		Count(ctx)
 	if err != nil {
 		return 0, errorx.HandleDBError(err, map[string]any{

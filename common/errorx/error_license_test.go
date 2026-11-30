@@ -16,3 +16,9 @@ func TestCustomerLicenseNotFound(t *testing.T) {
 	require.Equal(t, "LICENSE-ERR-5", custom.Code())
 	require.Equal(t, "CSGLite", custom.Context()["product"])
 }
+
+func TestErrLicenseAlreadyImportedCode(t *testing.T) {
+	custom, ok := ErrLicenseAlreadyImported.(CustomError)
+	require.True(t, ok)
+	require.Equal(t, "LICENSE-ERR-8", custom.Code())
+}

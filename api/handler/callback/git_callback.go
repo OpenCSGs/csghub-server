@@ -48,6 +48,8 @@ func (h *GitCallbackHandler) handlePush(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"message": err.Error()})
 		return
 	}
+	// Only the internal Gitaly publisher can delegate packaging to finalize.
+	req.Publication = nil
 	//start workflow to handle push request
 	workflowClient := temporal.GetClient()
 	workflowOptions := client.StartWorkflowOptions{

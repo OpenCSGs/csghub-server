@@ -6,10 +6,12 @@ import (
 	"net/url"
 
 	"opencsg.com/csghub-server/aigateway/types"
+	commontypes "opencsg.com/csghub-server/common/types"
 )
 
 type Capabilities struct {
 	SupportsCreate                  bool
+	SupportsSeedanceOptions         bool
 	SupportsImageReference          bool
 	SupportsMultipartInputReference bool
 	SupportsAudioReference          bool
@@ -21,9 +23,10 @@ type Capabilities struct {
 }
 
 type CreateRequestInput struct {
-	Request     types.VideoGenerationRequest
-	Multipart   *multipart.Form
-	IsMultipart bool
+	Request          types.VideoGenerationRequest
+	Multipart        *multipart.Form
+	IsMultipart      bool
+	UpstreamMetadata *commontypes.UpstreamMetadata
 }
 
 type T2VAdapter interface {
@@ -44,6 +47,13 @@ type ProviderRequest struct {
 	Query       url.Values
 	Body        []byte
 	ContentType string
+	// ContainsInlineMedia identifies requests whose exchange must bypass HTTP archiving.
+	ContainsInlineMedia bool
+	// BilledSize and BilledSeconds are the output spec the provider generates
+	// when the caller left size or seconds to the adapter's defaults; metering
+	// must record them instead of the empty request values.
+	BilledSize    string
+	BilledSeconds int64
 }
 
 type ProviderResponse struct {

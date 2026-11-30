@@ -115,14 +115,12 @@ func (c *evaluationComponentImpl) CreateEvaluation(ctx context.Context, req type
 		return nil, fmt.Errorf("failed to get current user %s, error:%w", req.Username, err)
 	}
 
-	if !user.CanAdmin() {
-		canWrite, err := c.repoComponent.CheckCurrentUserPermission(ctx, operatorUsername, req.OwnerNamespace, rebac.NamespaceCanWrite)
-		if err != nil {
-			return nil, fmt.Errorf("failed to check namespace permission, error: %w", err)
-		}
-		if !canWrite {
-			return nil, errorx.ErrForbiddenMsg("users do not have permission to create evaluation in this namespace")
-		}
+	canWrite, err := c.repoComponent.CheckCurrentUserPermission(ctx, operatorUsername, req.OwnerNamespace, rebac.NamespaceCanWrite)
+	if err != nil {
+		return nil, fmt.Errorf("failed to check namespace permission, error: %w", err)
+	}
+	if !canWrite {
+		return nil, errorx.ErrForbiddenMsg("users do not have permission to create evaluation in this namespace")
 	}
 
 	frame, err := c.runtimeFrameworkStore.FindEnabledByID(ctx, req.RuntimeFrameworkId)
@@ -210,11 +208,7 @@ func (c *evaluationComponentImpl) CreateEvaluation(ctx context.Context, req type
 	}
 
 	for _, node := range clusterNodes {
-		req.Nodes = append(req.Nodes, types.Node{
-			Name:       node.Name,
-			EnableVXPU: node.EnableVXPU,
-			HasXPU:     node.Hardware.HasXPU() || node.EnableVXPU,
-		})
+		req.Nodes = append(req.Nodes, node.ToSchedulingNode())
 	}
 
 	req.Hardware = hardware
@@ -680,11 +674,7 @@ func (c *evaluationComponentImpl) createClawEvaluation(ctx context.Context, req 
 		return nil, fmt.Errorf("failed to find nodes by cluster id, clusterID: %s, error: %w", req.ClusterID, err)
 	}
 	for _, node := range clusterNodes {
-		req.Nodes = append(req.Nodes, types.Node{
-			Name:       node.Name,
-			EnableVXPU: node.EnableVXPU,
-			HasXPU:     node.Hardware.HasXPU() || node.EnableVXPU,
-		})
+		req.Nodes = append(req.Nodes, node.ToSchedulingNode())
 	}
 
 	req.UserUUID = billingUUID

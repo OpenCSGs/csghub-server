@@ -16,13 +16,8 @@ import (
 	"opencsg.com/csghub-server/common/types"
 )
 
-// needAdminMock returns a test version of NeedAdmin middleware that does not
-// require a real user-service RPC. It behaves identically to the real
-// middleware.NeedAdmin:
-//   - empty currentUser → 401 Unauthorized
-//   - non-admin user    → 403 Forbidden
-//   - admin user        → next()
-func needAdminMock() gin.HandlerFunc {
+// platformAdminMock grants access to the administrator test identity.
+func platformAdminMock(...types.AdminPermission) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		currentUser := httpbase.GetCurrentUser(c)
 		if currentUser == "" {
@@ -37,11 +32,6 @@ func needAdminMock() gin.HandlerFunc {
 		}
 		c.Next()
 	}
-}
-
-// platformAdminMock applies the same test identities to route-specific administrator grants.
-func platformAdminMock(...types.AdminPermission) gin.HandlerFunc {
-	return needAdminMock()
 }
 
 // setTestUser is a middleware that reads the X-Test-User header and sets it as
@@ -76,14 +66,13 @@ func newUserRoutesTestRouter(t *testing.T) *gin.Engine {
 
 	mc := middleware.MiddlewareCollection{}
 	mc.Auth.NeedLogin = middleware.MustLogin()
-	mc.Auth.NeedAdmin = needAdminMock()
 	mc.Auth.PlatformAdmin = platformAdminMock
 
 	router := gin.New()
 	router.Use(setTestUser)
 
 	apiGroup := router.Group("/api/v1")
-	createUserRoutes(apiGroup, mc, proxyHandler, &handler.UserHandler{})
+	createUserRoutes(apiGroup, mc, proxyHandler, &handler.UserHandler{}, true)
 
 	return router
 }
@@ -286,7 +275,6 @@ func newOrgRoutesTestRouter(t *testing.T) *gin.Engine {
 
 	mc := middleware.MiddlewareCollection{}
 	mc.Auth.NeedLogin = middleware.MustLogin()
-	mc.Auth.NeedAdmin = needAdminMock()
 	mc.Auth.PlatformAdmin = platformAdminMock
 
 	router := gin.New()
@@ -320,6 +308,29 @@ func TestOrgRoutes_AnonymousWriteAccess_Returns401(t *testing.T) {
 			assert.Equal(t, http.StatusUnauthorized, resp.Code,
 				"anonymous %s %s should return 401", tc.method, tc.path)
 		})
+	}
+}
+
+// TestOrgRoutes_DirectMemberSearch verifies both member lookup routes are edition-gated and require login.
+func TestOrgRoutes_DirectMemberSearch(t *testing.T) {
+	router := newOrgRoutesTestRouter(t)
+	for _, tc := range []struct {
+		user string
+		code int
+	}{{"", http.StatusUnauthorized}, {"member", http.StatusOK}} {
+		if !(*config.Config)(nil).SupportsOrganizationKeyBinding() {
+			tc.code = http.StatusNotFound
+		}
+		for _, path := range []string{
+			"/api/v1/organizations/org-uuid/members?search=alice",
+			"/api/v1/organization/uuid/org-uuid/members/member",
+		} {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			req.Header.Set("X-Test-User", tc.user)
+			resp := httptest.NewRecorder()
+			router.ServeHTTP(resp, req)
+			assert.Equal(t, tc.code, resp.Code, "%s: %s", path, resp.Body.String())
+		}
 	}
 }
 
@@ -410,7 +421,7 @@ func newGetUsersTestRouter(t *testing.T) *gin.Engine {
 	router.Use(setTestUser)
 
 	apiGroup := router.Group("/api/v1")
-	createUserRoutes(apiGroup, mc, proxyHandler, &handler.UserHandler{})
+	createUserRoutes(apiGroup, mc, proxyHandler, &handler.UserHandler{}, true)
 
 	return router
 }
@@ -459,8 +470,13 @@ func TestUserRoutes_TokenDisplayProxy(t *testing.T) {
 	}
 }
 
-// TestUserRoutes_BuiltinKeyDisplayProxy verifies both JSON read routes are
-// registered behind login and forwarded without changing their paths.
+// TestUserRoutes_OrgBuiltinBrowserRouteRemoved locks the security boundary:
+// the organization builtin key is resolved server-side by the playground
+// proxy and must not be reachable from a browser.
+func TestUserRoutes_OrgBuiltinBrowserRouteRemoved(t *testing.T) {
+	router := newUserRoutesTestRouter(t)
+	assertNoRoute(t, router.Routes(), http.MethodGet, "/api/v1/namespaces/:uuid/apikeys/org-builtin")
+}
 func TestUserRoutes_BuiltinKeyDisplayProxy(t *testing.T) {
 	router := newUserRoutesTestRouter(t)
 	for _, suffix := range []string{"", "/display"} {

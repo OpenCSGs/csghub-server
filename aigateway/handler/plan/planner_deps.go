@@ -139,11 +139,11 @@ type ContentSafetyCheckRequest struct {
 // *rpc.CheckResult to this simplified contract so the Planner never
 // depends on the rpc package.
 //
-// The task parameter lets the adapter dispatch to the correct safety
-// policy path (e.g. "chat"/"responses"/"messages" go through the
-// SensitivePolicy gate, while "text-to-image"/"text-to-video" etc.
-// are skipped here because they use a separate CheckImagePrompts path
-// that bypasses the gate — those remain in each handler's Execute).
+// The task parameter identifies the protocol for the adapter, which delegates
+// to the policy for every task and lets the model configuration decide. Tasks
+// whose handler checks the prompt itself in Execute (speech, and the media
+// generation tasks that never reach this check) are skipped to avoid a
+// duplicate moderation call.
 type ContentSafetyChecker interface {
 	Check(ctx context.Context, req ContentSafetyCheckRequest) (bool, string, error)
 }

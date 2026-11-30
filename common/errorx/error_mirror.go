@@ -12,6 +12,7 @@ const (
 	sourceNamespaceMappingExists
 	sourceNamespaceMappingNotFound
 	mirrorSourceURLInvalid
+	mirrorTargetConflict
 )
 
 var (
@@ -131,6 +132,19 @@ var (
 	//
 	// zh-HK: 鏡像源地址無效或不受支持。
 	ErrMirrorSourceURLInvalid error = CustomError{prefix: errMirrorPrefix, code: mirrorSourceURLInvalid}
+
+	// ErrMirrorTargetConflict indicates that the target no longer satisfies the mirror import requirements.
+	//
+	// Description: The mirror target is incompatible with the requested import.
+	//
+	// Description_ZH: 镜像目标与请求的导入条件不符。
+	//
+	// en-US: The mirror target is incompatible with the requested import.
+	//
+	// zh-CN: 镜像目标与请求的导入条件不符。
+	//
+	// zh-HK: 鏡像目標與請求的匯入條件不符。
+	ErrMirrorTargetConflict error = CustomError{prefix: errMirrorPrefix, code: mirrorTargetConflict}
 )
 
 // MirrorSourceConflict wraps a mirror source conflict with optional context.

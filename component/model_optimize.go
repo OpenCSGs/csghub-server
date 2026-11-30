@@ -49,7 +49,15 @@ func (c *modelComponentImpl) OptimizeEngineArgs(ctx context.Context, namespace, 
 		return nil, fmt.Errorf("failed to parse hardware resources: %w", err)
 	}
 
-	xpuModel := hardware.GetResXPUMode()
+	// Partial-card resources (vGPU/vXPU) only expose a slice of the physical
+	// card's memory, so tiering them by the card model would over-estimate the
+	// available capacity. Treat them as an unsupported tier instead of guessing.
+	isPartialCard := strings.TrimSpace(hardware.Gpu.ResourceMemName) != ""
+
+	tier := ""
+	if !isPartialCard {
+		tier = gpuTier(hardware.GetResXPUMode())
+	}
 	gpuNum, err := strconv.Atoi(strings.TrimSpace(hardware.Gpu.Num))
 	if err != nil || gpuNum < 1 {
 		gpuNum = 1
@@ -76,9 +84,9 @@ func (c *modelComponentImpl) OptimizeEngineArgs(ctx context.Context, namespace, 
 
 	switch {
 	case strings.Contains(frameNameLower, "vllm"):
-		optimized = optimizeVllmArgs(frame.FrameVersion, xpuModel, gpuCount, multiNode, req.EnablePD, maxPosEmb)
+		optimized = optimizeVllmArgs(frame.FrameVersion, tier, gpuCount, multiNode, req.EnablePD, maxPosEmb)
 	case strings.Contains(frameNameLower, "sglang"):
-		optimized = optimizeSglangArgs(frame.FrameVersion, xpuModel, gpuCount, multiNode, req.EnablePD, maxPosEmb)
+		optimized = optimizeSglangArgs(frame.FrameVersion, tier, gpuCount, multiNode, req.EnablePD, maxPosEmb)
 	default:
 		optimized = map[string]string{}
 	}
@@ -91,7 +99,19 @@ func (c *modelComponentImpl) OptimizeEngineArgs(ctx context.Context, namespace, 
 		}
 	}
 
-	return &types.OptimizeEngineArgsResp{EngineArgs: changed}, nil
+	reason := ""
+	if len(changed) == 0 {
+		switch {
+		case len(optimized) > 0:
+			reason = types.OptimizeReasonNoChange
+		case tier == "":
+			reason = types.OptimizeReasonUnsupportedGPU
+		case req.EnablePD:
+			reason = types.OptimizeReasonPDMode
+		}
+	}
+
+	return &types.OptimizeEngineArgsResp{EngineArgs: changed, Reason: reason}, nil
 }
 
 func (c *modelComponentImpl) readMaxPositionEmbeddings(ctx context.Context, namespace, name, ref string) int {
@@ -124,7 +144,8 @@ func gpuTier(xpuModel string) string {
 	switch {
 	case strings.Contains(lower, "h100") || strings.Contains(lower, "h200"):
 		return "h100"
-	case strings.Contains(lower, "a100"):
+	case strings.Contains(lower, "a100") || strings.Contains(lower, "a800"):
+		// A800 80GB is A100-class hardware: same memory and compute, only NVLink is reduced.
 		return "a100"
 	case strings.Contains(lower, "h20"):
 		return "h20"
@@ -161,7 +182,10 @@ func sglangVersionGate(version string) bool {
 	return major > 0 || minor > 4 || (minor == 4 && patch >= 4)
 }
 
-func optimizeVllmArgs(version, xpuModel string, gpuCount int, multiNode, isPD bool, maxPosEmb int) map[string]string {
+// optimizeVllmArgs returns vLLM engine args for the given tuning tier
+// (h100, a100 or h20). An empty tier means the hardware has no supported
+// tier, so nothing is returned.
+func optimizeVllmArgs(version, tier string, gpuCount int, multiNode, isPD bool, maxPosEmb int) map[string]string {
 	result := map[string]string{}
 
 	if isPD {
@@ -172,7 +196,6 @@ func optimizeVllmArgs(version, xpuModel string, gpuCount int, multiNode, isPD bo
 		return result
 	}
 
-	tier := gpuTier(xpuModel)
 	if tier == "" {
 		return result
 	}
@@ -212,14 +235,16 @@ func optimizeVllmArgs(version, xpuModel string, gpuCount int, multiNode, isPD bo
 	return result
 }
 
-func optimizeSglangArgs(version, xpuModel string, gpuCount int, multiNode, isPD bool, maxPosEmb int) map[string]string {
+// optimizeSglangArgs returns SGLang engine args for the given tuning tier
+// (h100 or a100). An empty tier means the hardware has no supported tier,
+// so nothing is returned.
+func optimizeSglangArgs(version, tier string, gpuCount int, multiNode, isPD bool, maxPosEmb int) map[string]string {
 	result := map[string]string{}
 
 	if !sglangVersionGate(version) {
 		return result
 	}
 
-	tier := gpuTier(xpuModel)
 	if tier == "h20" || tier == "" {
 		return result
 	}

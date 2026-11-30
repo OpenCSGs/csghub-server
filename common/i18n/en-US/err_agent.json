@@ -112,5 +112,14 @@
     },
     "error.AGENT-ERR-40": {
         "other": "Failed to retrieve AI Gateway models for {{.instance_type}}"
+    },
+    "error.AGENT-ERR-41": {
+        "other": "The agent runtime {{.template}} is still being prepared, please try again shortly"
+    },
+    "error.AGENT-ERR-42": {
+        "other": "The agent runtime {{.template}} is not available on this cluster"
+    },
+    "error.AGENT-ERR-43": {
+        "other": "The agent runtime {{.template}} failed to build"
     }
 }

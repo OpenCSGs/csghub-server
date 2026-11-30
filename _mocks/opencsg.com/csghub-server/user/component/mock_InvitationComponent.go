@@ -4,8 +4,10 @@ package component
 
 import (
 	context "context"
+	time "time"
 
 	mock "github.com/stretchr/testify/mock"
+
 	types "opencsg.com/csghub-server/common/types"
 )
 
@@ -344,6 +346,63 @@ func (_c *MockInvitationComponent_GetInvitationCode_Call) Return(_a0 string, _a1
 }
 
 func (_c *MockInvitationComponent_GetInvitationCode_Call) RunAndReturn(run func(context.Context, string) (string, error)) *MockInvitationComponent_GetInvitationCode_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// IsInvitationRewardReleaseDay provides a mock function with given fields: ctx, now
+func (_m *MockInvitationComponent) IsInvitationRewardReleaseDay(ctx context.Context, now time.Time) (bool, error) {
+	ret := _m.Called(ctx, now)
+
+	if len(ret) == 0 {
+		panic("no return value specified for IsInvitationRewardReleaseDay")
+	}
+
+	var r0 bool
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, time.Time) (bool, error)); ok {
+		return rf(ctx, now)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, time.Time) bool); ok {
+		r0 = rf(ctx, now)
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, time.Time) error); ok {
+		r1 = rf(ctx, now)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockInvitationComponent_IsInvitationRewardReleaseDay_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'IsInvitationRewardReleaseDay'
+type MockInvitationComponent_IsInvitationRewardReleaseDay_Call struct {
+	*mock.Call
+}
+
+// IsInvitationRewardReleaseDay is a helper method to define mock.On call
+//   - ctx context.Context
+//   - now time.Time
+func (_e *MockInvitationComponent_Expecter) IsInvitationRewardReleaseDay(ctx interface{}, now interface{}) *MockInvitationComponent_IsInvitationRewardReleaseDay_Call {
+	return &MockInvitationComponent_IsInvitationRewardReleaseDay_Call{Call: _e.mock.On("IsInvitationRewardReleaseDay", ctx, now)}
+}
+
+func (_c *MockInvitationComponent_IsInvitationRewardReleaseDay_Call) Run(run func(ctx context.Context, now time.Time)) *MockInvitationComponent_IsInvitationRewardReleaseDay_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(time.Time))
+	})
+	return _c
+}
+
+func (_c *MockInvitationComponent_IsInvitationRewardReleaseDay_Call) Return(_a0 bool, _a1 error) *MockInvitationComponent_IsInvitationRewardReleaseDay_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockInvitationComponent_IsInvitationRewardReleaseDay_Call) RunAndReturn(run func(context.Context, time.Time) (bool, error)) *MockInvitationComponent_IsInvitationRewardReleaseDay_Call {
 	_c.Call.Return(run)
 	return _c
 }

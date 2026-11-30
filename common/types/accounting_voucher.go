@@ -95,10 +95,32 @@ type VoucherBillReq struct {
 	InstanceName string    `json:"instance_name" form:"instance_name"`
 }
 
+// VoucherBillByIDReq is the administrator voucher usage query. The voucher
+// number and recipient namespace are resolved from the voucher ID on the
+// server, so an administrator call cannot read an arbitrary namespace's bills.
+type VoucherBillByIDReq struct {
+	CurrentUser  string    `json:"-" form:"-"`
+	StartDate    string    `json:"start_date" form:"start_date" binding:"required"`
+	EndDate      string    `json:"end_date" form:"end_date" binding:"required"`
+	Scene        SceneType `json:"scene" form:"scene"`
+	InstanceName string    `json:"instance_name" form:"instance_name"`
+}
+
 type VoucherBillGroupedRes struct {
 	Scene      SceneType `json:"scene"`
 	CustomerID string    `json:"customer_id"`
 	Value      float64   `json:"value"`
+}
+
+// VoucherBillGroupedRow is one grouped voucher usage row returned by the
+// accounting API. It is the component and handler contract, so storage
+// projections are converted at the component boundary instead of leaking the
+// database query result type.
+type VoucherBillGroupedRow struct {
+	Scene        SceneType `json:"scene"`
+	InstanceName string    `json:"instance_name"`
+	VoucherValue float64   `json:"voucher_value"`
+	Consumption  float64   `json:"consumption"`
 }
 
 type VoucherDashboardReq struct {

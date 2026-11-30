@@ -5,170 +5,176 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"opencsg.com/csghub-server/builder/deploy/common"
 	"opencsg.com/csghub-server/builder/store/database"
-	"opencsg.com/csghub-server/common/tests"
+	"opencsg.com/csghub-server/common/testutil"
 	"opencsg.com/csghub-server/common/types"
 )
 
+// TestAgentUIOptionStore_ListFiltersAndPaginates owns setup and SQL expectations for each selected scenario.
 func TestAgentUIOptionStore_ListFiltersAndPaginates(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
-	ctx := context.Background()
-	store := database.NewAgentUIOptionStoreWithDB(db)
-	spaceStore := database.NewSpaceStoreWithDB(db)
-	deployStore := database.NewDeployTaskStoreWithDB(db)
+	sqlFixturesAgentUiOption.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
+		var fixtureCases []testutil.SQLFixtureCase
 
-	tag := requireAgentUITag(t, ctx, db)
+		phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
+		db := newFixtureStoreDB(t, sqlFixturesAgentUiOption)
 
-	type spaceFixture struct {
-		id      int64
-		repoID  int64
-		svcName string
-	}
-	createSpace := func(ns, name string, private, withTag bool, latestStatus int) spaceFixture {
-		t.Helper()
-		uniqueName := name + "-" + uuid.NewString()[:8]
-		repo := &database.Repository{
-			UserID: 1, Path: ns + "/" + uniqueName, GitPath: ns + "/" + uniqueName,
-			Name: uniqueName, Nickname: uniqueName, DefaultBranch: "main", Private: private,
-			RepositoryType: types.SpaceRepo,
+		ctx := context.Background()
+		store := database.NewAgentUIOptionStoreWithDB(db)
+		spaceStore := database.NewSpaceStoreWithDB(db)
+		deployStore := database.NewDeployTaskStoreWithDB(db)
+
+		tag := requireAgentUITag(t, ctx, db)
+
+		type spaceFixture struct {
+			id      int64
+			repoID  int64
+			svcName string
 		}
-		insertErr := db.Core.NewInsert().Model(repo).Scan(ctx, repo)
-		require.NoError(t, insertErr)
-		_, createErr := spaceStore.Create(ctx, database.Space{RepositoryID: repo.ID, Sdk: types.GRADIO.Name})
-		require.NoError(t, createErr)
-		space, createErr := spaceStore.ByRepoID(ctx, repo.ID)
-		require.NoError(t, createErr)
-		if withTag {
-			_, insertErr = db.Core.NewInsert().Model(&database.RepositoryTag{RepositoryID: repo.ID, TagID: tag.ID, Count: 1}).Exec(ctx)
+		createSpace := func(ns, name string, private, withTag bool, latestStatus int) spaceFixture {
+			t.Helper()
+			uniqueName := name + "-" + phase4UUID().String()[:8]
+			repo := &database.Repository{
+				UserID: 1, Path: ns + "/" + uniqueName, GitPath: ns + "/" + uniqueName,
+				Name: uniqueName, Nickname: uniqueName, DefaultBranch: "main", Private: private,
+				RepositoryType: types.SpaceRepo,
+			}
+			insertErr := db.Core.NewInsert().Model(repo).Scan(ctx, repo)
 			require.NoError(t, insertErr)
+			_, createErr := spaceStore.Create(ctx, database.Space{RepositoryID: repo.ID, Sdk: types.GRADIO.Name})
+			require.NoError(t, createErr)
+			space, createErr := spaceStore.ByRepoID(ctx, repo.ID)
+			require.NoError(t, createErr)
+			if withTag {
+				_, insertErr = db.Core.NewInsert().Model(&database.RepositoryTag{RepositoryID: repo.ID, TagID: tag.ID, Count: 1}).Exec(ctx)
+				require.NoError(t, insertErr)
+			}
+			deploy := &database.Deploy{DeployName: "deploy-" + uniqueName, SvcName: "svc-" + uniqueName, RepoID: repo.ID, UserID: 1, SpaceID: space.ID, Type: types.SpaceType, Status: common.Running}
+			if latestStatus != common.Running {
+				older := *deploy
+				older.DeployName += "-old"
+				older.SvcName += "-old"
+				require.NoError(t, deployStore.CreateDeploy(ctx, &older))
+				_, updateErr := db.Core.NewUpdate().Table("deploys").Set("created_at = ?", time.Now().Add(-time.Minute)).Where("deploy_name = ?", older.DeployName).Exec(ctx)
+				require.NoError(t, updateErr)
+				deploy.Status = common.Stopped
+			}
+			require.NoError(t, deployStore.CreateDeploy(ctx, deploy))
+			if latestStatus != common.Running {
+				_, updateErr := db.Core.NewUpdate().Table("deploys").Set("created_at = ?", time.Now()).Where("deploy_name = ?", deploy.DeployName).Exec(ctx)
+				require.NoError(t, updateErr)
+			}
+			return spaceFixture{id: space.ID, repoID: repo.ID, svcName: deploy.SvcName}
 		}
-		deploy := &database.Deploy{DeployName: "deploy-" + uniqueName, SvcName: "svc-" + uniqueName, RepoID: repo.ID, UserID: 1, SpaceID: space.ID, Type: types.SpaceType, Status: common.Running}
-		if latestStatus != common.Running {
-			older := *deploy
-			older.DeployName += "-old"
-			older.SvcName += "-old"
-			require.NoError(t, deployStore.CreateDeploy(ctx, &older))
-			_, updateErr := db.Core.NewUpdate().Table("deploys").Set("created_at = ?", time.Now().Add(-time.Minute)).Where("deploy_name = ?", older.DeployName).Exec(ctx)
-			require.NoError(t, updateErr)
-			deploy.Status = common.Stopped
-		}
-		require.NoError(t, deployStore.CreateDeploy(ctx, deploy))
-		if latestStatus != common.Running {
-			_, updateErr := db.Core.NewUpdate().Table("deploys").Set("created_at = ?", time.Now()).Where("deploy_name = ?", deploy.DeployName).Exec(ctx)
-			require.NoError(t, updateErr)
-		}
-		return spaceFixture{id: space.ID, repoID: repo.ID, svcName: deploy.SvcName}
-	}
-	// createSpaceNoDeploy creates a tagged, public space with no deploy rows.
-	createSpaceNoDeploy := func(ns, name string) spaceFixture {
-		t.Helper()
-		uniqueName := name + "-" + uuid.NewString()[:8]
-		repo := &database.Repository{
-			UserID: 1, Path: ns + "/" + uniqueName, GitPath: ns + "/" + uniqueName,
-			Name: uniqueName, Nickname: uniqueName, DefaultBranch: "main",
-			RepositoryType: types.SpaceRepo,
-		}
-		require.NoError(t, db.Core.NewInsert().Model(repo).Scan(ctx, repo))
-		_, err := spaceStore.Create(ctx, database.Space{RepositoryID: repo.ID, Sdk: types.GRADIO.Name})
-		require.NoError(t, err)
-		space, err := spaceStore.ByRepoID(ctx, repo.ID)
-		require.NoError(t, err)
-		_, err = db.Core.NewInsert().Model(&database.RepositoryTag{RepositoryID: repo.ID, TagID: tag.ID, Count: 1}).Exec(ctx)
-		require.NoError(t, err)
-		return spaceFixture{id: space.ID, repoID: repo.ID}
-	}
-
-	createSpace("ui-test", "first", false, true, common.Running)
-	second := createSpace("ui-test", "second", false, true, common.Running)
-	private := createSpace("ui-test", "private", true, true, common.Running)
-	createSpace("ui-test", "untagged", false, false, common.Running)
-	stopped := createSpace("ui-test", "stopped", false, true, common.Stopped)
-	noDeploy := createSpaceNoDeploy("ui-test", "nodeploy")
-
-	t.Run("public spaces are listed regardless of read scope or deploy status", func(t *testing.T) {
-		// an empty granted-ID set simulates a read-scope cache that has not
-		// caught up yet: public spaces must still appear immediately
-		options, total, err := store.List(ctx, database.NewRepositoryAccessScope(database.RepositoryAccessReadable, nil), "", 10, 1)
-		require.NoError(t, err)
-		require.Equal(t, 4, total)
-		require.Len(t, options, 4)
-		byID := make(map[int64]types.AgentUIOption)
-		for _, o := range options {
-			byID[o.SpaceID] = o
-		}
-		// raw deploy status and svc name are returned for the component to aggregate
-		require.Equal(t, common.Running, *byID[second.id].DeployStatus)
-		require.Equal(t, second.svcName, byID[second.id].SvcName)
-		require.Equal(t, common.Stopped, *byID[stopped.id].DeployStatus)
-		require.Nil(t, byID[noDeploy.id].DeployStatus)
-		require.Empty(t, byID[noDeploy.id].SvcName)
-		// without a grant, the private space is not listed
-		require.NotContains(t, byID, private.id)
-	})
-
-	t.Run("granted private space is listed alongside public ones", func(t *testing.T) {
-		options, total, err := store.List(ctx, database.NewRepositoryAccessScope(database.RepositoryAccessReadable, []int64{private.repoID}), "", 10, 1)
-		require.NoError(t, err)
-		require.Equal(t, 5, total)
-		byID := make(map[int64]types.AgentUIOption)
-		for _, o := range options {
-			byID[o.SpaceID] = o
-		}
-		require.Contains(t, byID, private.id)
-		require.True(t, byID[private.id].Private)
-	})
-
-	t.Run("admin scope lists all tagged including private", func(t *testing.T) {
-		_, total, err := store.List(ctx, database.NewRepositoryAccessScope(database.RepositoryAccessAdmin, nil), "", 10, 1)
-		require.NoError(t, err)
-		require.Equal(t, 5, total)
-	})
-
-	t.Run("ordering is space id DESC", func(t *testing.T) {
-		options, total, err := store.List(ctx, database.NewRepositoryAccessScope(database.RepositoryAccessReadable, nil), "", 1, 1)
-		require.NoError(t, err)
-		require.Equal(t, 4, total)
-		require.Len(t, options, 1)
-		require.Equal(t, noDeploy.id, options[0].SpaceID)
-	})
-
-	t.Run("namespace filter returns only that namespace's spaces", func(t *testing.T) {
-		other1 := createSpace("ui-other", "other1", false, true, common.Running)
-		other2 := createSpaceNoDeploy("ui-other", "other2")
-		scope := database.NewRepositoryAccessScope(database.RepositoryAccessReadable, nil)
-
-		options, total, err := store.List(ctx, scope, "ui-other", 10, 1)
-		require.NoError(t, err)
-		require.Equal(t, 2, total)
-		require.Len(t, options, 2)
-		for _, o := range options {
-			require.True(t, o.SpaceID == other1.id || o.SpaceID == other2.id)
-			require.Contains(t, o.Path, "ui-other/")
+		// createSpaceNoDeploy creates a tagged, public space with no deploy rows.
+		createSpaceNoDeploy := func(ns, name string) spaceFixture {
+			t.Helper()
+			uniqueName := name + "-" + phase4UUID().String()[:8]
+			repo := &database.Repository{
+				UserID: 1, Path: ns + "/" + uniqueName, GitPath: ns + "/" + uniqueName,
+				Name: uniqueName, Nickname: uniqueName, DefaultBranch: "main",
+				RepositoryType: types.SpaceRepo,
+			}
+			require.NoError(t, db.Core.NewInsert().Model(repo).Scan(ctx, repo))
+			_, err := spaceStore.Create(ctx, database.Space{RepositoryID: repo.ID, Sdk: types.GRADIO.Name})
+			require.NoError(t, err)
+			space, err := spaceStore.ByRepoID(ctx, repo.ID)
+			require.NoError(t, err)
+			_, err = db.Core.NewInsert().Model(&database.RepositoryTag{RepositoryID: repo.ID, TagID: tag.ID, Count: 1}).Exec(ctx)
+			require.NoError(t, err)
+			return spaceFixture{id: space.ID, repoID: repo.ID}
 		}
 
-		_, total, err = store.List(ctx, scope, "ui-test", 10, 1)
-		require.NoError(t, err)
-		require.Equal(t, 4, total)
+		createSpace("ui-test", "first", false, true, common.Running)
+		second := createSpace("ui-test", "second", false, true, common.Running)
+		private := createSpace("ui-test", "private", true, true, common.Running)
+		createSpace("ui-test", "untagged", false, false, common.Running)
+		stopped := createSpace("ui-test", "stopped", false, true, common.Stopped)
+		noDeploy := createSpaceNoDeploy("ui-test", "nodeploy")
 
-		// empty namespace returns all namespaces
-		_, total, err = store.List(ctx, scope, "", 10, 1)
-		require.NoError(t, err)
-		require.Equal(t, 6, total)
+		fixtureCases = append(fixtureCases, testutil.SQLFixtureCase{Name: "public spaces are listed regardless of read scope or deploy status", Run: func() {
+			// an empty granted-ID set simulates a read-scope cache that has not
+			// caught up yet: public spaces must still appear immediately
+			options, total, err := store.List(ctx, database.NewRepositoryAccessScope(database.RepositoryAccessReadable, nil), "", types.AgentUIOptionFilter{}, 10, 1)
+			require.NoError(t, err)
+			require.Equal(t, 4, total)
+			require.Len(t, options, 4)
+			byID := make(map[int64]types.AgentUIOption)
+			for _, o := range options {
+				byID[o.SpaceID] = o
+			}
+			// raw deploy status and svc name are returned for the component to aggregate
+			require.Equal(t, common.Running, *byID[second.id].DeployStatus)
+			require.Equal(t, second.svcName, byID[second.id].SvcName)
+			require.Equal(t, common.Stopped, *byID[stopped.id].DeployStatus)
+			require.Nil(t, byID[noDeploy.id].DeployStatus)
+			require.Empty(t, byID[noDeploy.id].SvcName)
+			// without a grant, the private space is not listed
+			require.NotContains(t, byID, private.id)
+		}})
+
+		fixtureCases = append(fixtureCases, testutil.SQLFixtureCase{Name: "granted private space is listed alongside public ones", Run: func() {
+			options, total, err := store.List(ctx, database.NewRepositoryAccessScope(database.RepositoryAccessReadable, []int64{private.repoID}), "", types.AgentUIOptionFilter{}, 10, 1)
+			require.NoError(t, err)
+			require.Equal(t, 5, total)
+			byID := make(map[int64]types.AgentUIOption)
+			for _, o := range options {
+				byID[o.SpaceID] = o
+			}
+			require.Contains(t, byID, private.id)
+			require.True(t, byID[private.id].Private)
+		}})
+
+		fixtureCases = append(fixtureCases, testutil.SQLFixtureCase{Name: "admin scope lists all tagged including private", Run: func() {
+			_, total, err := store.List(ctx, database.NewRepositoryAccessScope(database.RepositoryAccessAdmin, nil), "", types.AgentUIOptionFilter{}, 10, 1)
+			require.NoError(t, err)
+			require.Equal(t, 5, total)
+		}})
+
+		fixtureCases = append(fixtureCases, testutil.SQLFixtureCase{Name: "ordering is space id DESC", Run: func() {
+			options, total, err := store.List(ctx, database.NewRepositoryAccessScope(database.RepositoryAccessReadable, nil), "", types.AgentUIOptionFilter{}, 1, 1)
+			require.NoError(t, err)
+			require.Equal(t, 4, total)
+			require.Len(t, options, 1)
+			require.Equal(t, noDeploy.id, options[0].SpaceID)
+		}})
+
+		fixtureCases = append(fixtureCases, testutil.SQLFixtureCase{Name: "namespace filter returns only that namespace's spaces", Run: func() {
+			other1 := createSpace("ui-other", "other1", false, true, common.Running)
+			other2 := createSpaceNoDeploy("ui-other", "other2")
+			scope := database.NewRepositoryAccessScope(database.RepositoryAccessReadable, nil)
+
+			options, total, err := store.List(ctx, scope, "", types.AgentUIOptionFilter{Namespace: "ui-other"}, 10, 1)
+			require.NoError(t, err)
+			require.Equal(t, 2, total)
+			require.Len(t, options, 2)
+			for _, o := range options {
+				require.True(t, o.SpaceID == other1.id || o.SpaceID == other2.id)
+				require.Contains(t, o.Path, "ui-other/")
+			}
+
+			_, total, err = store.List(ctx, scope, "", types.AgentUIOptionFilter{Namespace: "ui-test"}, 10, 1)
+			require.NoError(t, err)
+			require.Equal(t, 4, total)
+
+			// empty namespace returns all namespaces
+			_, total, err = store.List(ctx, scope, "", types.AgentUIOptionFilter{}, 10, 1)
+			require.NoError(t, err)
+			require.Equal(t, 6, total)
+		}})
+		return fixtureCases
 	})
 }
 
 func TestAgentUIOptionStore_HasAgentUITag(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+	db := newFixtureStoreDB(t, sqlFixturesAgentUiOption)
+	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.Background()
 	store := database.NewAgentUIOptionStoreWithDB(db)
 
 	tag := requireAgentUITag(t, ctx, db)
-	uniqueName := "test-" + uuid.NewString()[:8]
+	uniqueName := "test-" + fixtureUUID().String()[:8]
 	repo := &database.Repository{UserID: 1, Path: "ui-tag/" + uniqueName, GitPath: "ui-tag/" + uniqueName, Name: uniqueName, Nickname: uniqueName, DefaultBranch: "main", RepositoryType: types.SpaceRepo}
 	err := db.Core.NewInsert().Model(repo).Scan(ctx, repo)
 	require.NoError(t, err)
@@ -198,3 +204,977 @@ func requireAgentUITag(t *testing.T, ctx context.Context, db *database.DB) *data
 	require.NoError(t, err)
 	return tag
 }
+
+// sqlFixturesAgentUiOption shares exact SQL and columns and decodes only the selected test.
+var sqlFixturesAgentUiOption = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitions{
+	Queries: map[string]string{
+		"selectTags_6296757":                     `SELECT "tag"."id", "tag"."name", "tag"."category", "tag"."group", "tag"."scope", "tag"."built_in", "tag"."show_name", "tag"."i18n_key", "tag"."created_at", "tag"."updated_at" FROM "tags" AS "tag" WHERE (name = 'agent-ui' AND category = 'task' AND scope = 'space')`,
+		"insertSpaces_d535482":                   `INSERT INTO "spaces" ("id", "repository_id", "sdk", "sdk_version", "driver_version", "template", "cover_image_url", "env", "hardware", "secrets", "has_app_file", "sku", "order_detail_id", "variables", "cluster_id", "min_replica", "created_at", "updated_at") VALUES (DEFAULT, 1, 'gradio', '', '', '', '', '', '', '', FALSE, '', 0, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "variables", "cluster_id", "min_replica", "created_at", "updated_at"`,
+		"selectSpaces_066c26b":                   `SELECT "space"."id", "space"."repository_id", "space"."sdk", "space"."sdk_version", "space"."driver_version", "space"."template", "space"."cover_image_url", "space"."env", "space"."hardware", "space"."secrets", "space"."has_app_file", "space"."sku", "space"."order_detail_id", "space"."variables", "space"."cluster_id", "space"."min_replica", "space"."created_at", "space"."updated_at" FROM "spaces" AS "space" WHERE (repository_id = 1)`,
+		"insertRepositoryTags_682d950":           `INSERT INTO "repository_tags" ("id", "repository_id", "tag_id", "source", "count") VALUES (DEFAULT, 1, 138, DEFAULT, 1) RETURNING "id", "source"`,
+		"insertSpaces_6ba0d3f":                   `INSERT INTO "spaces" ("id", "repository_id", "sdk", "sdk_version", "driver_version", "template", "cover_image_url", "env", "hardware", "secrets", "has_app_file", "sku", "order_detail_id", "variables", "cluster_id", "min_replica", "created_at", "updated_at") VALUES (DEFAULT, 2, 'gradio', '', '', '', '', '', '', '', FALSE, '', 0, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "variables", "cluster_id", "min_replica", "created_at", "updated_at"`,
+		"selectSpaces_31a8da0":                   `SELECT "space"."id", "space"."repository_id", "space"."sdk", "space"."sdk_version", "space"."driver_version", "space"."template", "space"."cover_image_url", "space"."env", "space"."hardware", "space"."secrets", "space"."has_app_file", "space"."sku", "space"."order_detail_id", "space"."variables", "space"."cluster_id", "space"."min_replica", "space"."created_at", "space"."updated_at" FROM "spaces" AS "space" WHERE (repository_id = 2)`,
+		"insertRepositoryTags_80b4264":           `INSERT INTO "repository_tags" ("id", "repository_id", "tag_id", "source", "count") VALUES (DEFAULT, 2, 138, DEFAULT, 1) RETURNING "id", "source"`,
+		"insertSpaces_59e201a":                   `INSERT INTO "spaces" ("id", "repository_id", "sdk", "sdk_version", "driver_version", "template", "cover_image_url", "env", "hardware", "secrets", "has_app_file", "sku", "order_detail_id", "variables", "cluster_id", "min_replica", "created_at", "updated_at") VALUES (DEFAULT, 3, 'gradio', '', '', '', '', '', '', '', FALSE, '', 0, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "variables", "cluster_id", "min_replica", "created_at", "updated_at"`,
+		"selectSpaces_408ed02":                   `SELECT "space"."id", "space"."repository_id", "space"."sdk", "space"."sdk_version", "space"."driver_version", "space"."template", "space"."cover_image_url", "space"."env", "space"."hardware", "space"."secrets", "space"."has_app_file", "space"."sku", "space"."order_detail_id", "space"."variables", "space"."cluster_id", "space"."min_replica", "space"."created_at", "space"."updated_at" FROM "spaces" AS "space" WHERE (repository_id = 3)`,
+		"insertRepositoryTags_54cf6cb":           `INSERT INTO "repository_tags" ("id", "repository_id", "tag_id", "source", "count") VALUES (DEFAULT, 3, 138, DEFAULT, 1) RETURNING "id", "source"`,
+		"insertSpaces_d7ab77a":                   `INSERT INTO "spaces" ("id", "repository_id", "sdk", "sdk_version", "driver_version", "template", "cover_image_url", "env", "hardware", "secrets", "has_app_file", "sku", "order_detail_id", "variables", "cluster_id", "min_replica", "created_at", "updated_at") VALUES (DEFAULT, 4, 'gradio', '', '', '', '', '', '', '', FALSE, '', 0, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "variables", "cluster_id", "min_replica", "created_at", "updated_at"`,
+		"selectSpaces_d075fa7":                   `SELECT "space"."id", "space"."repository_id", "space"."sdk", "space"."sdk_version", "space"."driver_version", "space"."template", "space"."cover_image_url", "space"."env", "space"."hardware", "space"."secrets", "space"."has_app_file", "space"."sku", "space"."order_detail_id", "space"."variables", "space"."cluster_id", "space"."min_replica", "space"."created_at", "space"."updated_at" FROM "spaces" AS "space" WHERE (repository_id = 4)`,
+		"insertSpaces_de5ddf3":                   `INSERT INTO "spaces" ("id", "repository_id", "sdk", "sdk_version", "driver_version", "template", "cover_image_url", "env", "hardware", "secrets", "has_app_file", "sku", "order_detail_id", "variables", "cluster_id", "min_replica", "created_at", "updated_at") VALUES (DEFAULT, 5, 'gradio', '', '', '', '', '', '', '', FALSE, '', 0, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "variables", "cluster_id", "min_replica", "created_at", "updated_at"`,
+		"selectSpaces_5b01722":                   `SELECT "space"."id", "space"."repository_id", "space"."sdk", "space"."sdk_version", "space"."driver_version", "space"."template", "space"."cover_image_url", "space"."env", "space"."hardware", "space"."secrets", "space"."has_app_file", "space"."sku", "space"."order_detail_id", "space"."variables", "space"."cluster_id", "space"."min_replica", "space"."created_at", "space"."updated_at" FROM "spaces" AS "space" WHERE (repository_id = 5)`,
+		"insertRepositoryTags_d540779":           `INSERT INTO "repository_tags" ("id", "repository_id", "tag_id", "source", "count") VALUES (DEFAULT, 5, 138, DEFAULT, 1) RETURNING "id", "source"`,
+		"insertSpaces_94a6b69":                   `INSERT INTO "spaces" ("id", "repository_id", "sdk", "sdk_version", "driver_version", "template", "cover_image_url", "env", "hardware", "secrets", "has_app_file", "sku", "order_detail_id", "variables", "cluster_id", "min_replica", "created_at", "updated_at") VALUES (DEFAULT, 6, 'gradio', '', '', '', '', '', '', '', FALSE, '', 0, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "variables", "cluster_id", "min_replica", "created_at", "updated_at"`,
+		"selectSpaces_dbc6c9f":                   `SELECT "space"."id", "space"."repository_id", "space"."sdk", "space"."sdk_version", "space"."driver_version", "space"."template", "space"."cover_image_url", "space"."env", "space"."hardware", "space"."secrets", "space"."has_app_file", "space"."sku", "space"."order_detail_id", "space"."variables", "space"."cluster_id", "space"."min_replica", "space"."created_at", "space"."updated_at" FROM "spaces" AS "space" WHERE (repository_id = 6)`,
+		"insertRepositoryTags_4d1da4b":           `INSERT INTO "repository_tags" ("id", "repository_id", "tag_id", "source", "count") VALUES (DEFAULT, 6, 138, DEFAULT, 1) RETURNING "id", "source"`,
+		"selectStatement_028b60e":                `SELECT count(*) FROM spaces AS s JOIN repositories AS r ON r.id = s.repository_id LEFT JOIN LATERAL (SELECT status, svc_name FROM deploys WHERE space_id = s.id ORDER BY created_at DESC LIMIT 1) AS d ON TRUE WHERE (r.repository_type = 'space' AND r.deleted_at IS NULL) AND (EXISTS (SELECT 1 FROM repository_tags AS rt JOIN tags AS t ON t.id = rt.tag_id WHERE rt.repository_id = r.id AND rt.count > 0 AND t.scope = 'space' AND t.category = 'task' AND t.name = 'agent-ui')) AND ((r.private = FALSE))`,
+		"selectStatement_26b6bf1":                `SELECT s.id AS space_id, r.path, r.name, r.private, s.sdk, d.svc_name, d.status AS deploy_status, split_part(r.path, '/', 1) AS owner, COALESCE(NULLIF(ns_org.logo, ''), ns_user.avatar, '') AS owner_avatar FROM spaces AS s JOIN repositories AS r ON r.id = s.repository_id LEFT JOIN LATERAL (SELECT status, svc_name FROM deploys WHERE space_id = s.id ORDER BY created_at DESC LIMIT 1) AS d ON TRUE LEFT JOIN users AS ns_user ON ns_user.username = split_part(r.path, '/', 1) LEFT JOIN organizations AS ns_org ON ns_org.path = split_part(r.path, '/', 1) AND ns_org.deleted_at IS NULL WHERE (r.repository_type = 'space' AND r.deleted_at IS NULL) AND (EXISTS (SELECT 1 FROM repository_tags AS rt JOIN tags AS t ON t.id = rt.tag_id WHERE rt.repository_id = r.id AND rt.count > 0 AND t.scope = 'space' AND t.category = 'task' AND t.name = 'agent-ui')) AND ((r.private = FALSE)) ORDER BY s.id DESC LIMIT 10`,
+		"selectStatement_f3541e3":                `SELECT count(*) FROM spaces AS s JOIN repositories AS r ON r.id = s.repository_id LEFT JOIN LATERAL (SELECT status, svc_name FROM deploys WHERE space_id = s.id ORDER BY created_at DESC LIMIT 1) AS d ON TRUE WHERE (r.repository_type = 'space' AND r.deleted_at IS NULL) AND (EXISTS (SELECT 1 FROM repository_tags AS rt JOIN tags AS t ON t.id = rt.tag_id WHERE rt.repository_id = r.id AND rt.count > 0 AND t.scope = 'space' AND t.category = 'task' AND t.name = 'agent-ui')) AND ((r.private = FALSE) OR (r.id = ANY('{3}'::bigint[])))`,
+		"selectStatement_1233658":                `SELECT s.id AS space_id, r.path, r.name, r.private, s.sdk, d.svc_name, d.status AS deploy_status, split_part(r.path, '/', 1) AS owner, COALESCE(NULLIF(ns_org.logo, ''), ns_user.avatar, '') AS owner_avatar FROM spaces AS s JOIN repositories AS r ON r.id = s.repository_id LEFT JOIN LATERAL (SELECT status, svc_name FROM deploys WHERE space_id = s.id ORDER BY created_at DESC LIMIT 1) AS d ON TRUE LEFT JOIN users AS ns_user ON ns_user.username = split_part(r.path, '/', 1) LEFT JOIN organizations AS ns_org ON ns_org.path = split_part(r.path, '/', 1) AND ns_org.deleted_at IS NULL WHERE (r.repository_type = 'space' AND r.deleted_at IS NULL) AND (EXISTS (SELECT 1 FROM repository_tags AS rt JOIN tags AS t ON t.id = rt.tag_id WHERE rt.repository_id = r.id AND rt.count > 0 AND t.scope = 'space' AND t.category = 'task' AND t.name = 'agent-ui')) AND ((r.private = FALSE) OR (r.id = ANY('{3}'::bigint[]))) ORDER BY s.id DESC LIMIT 10`,
+		"selectStatement_3d8f3c8":                `SELECT count(*) FROM spaces AS s JOIN repositories AS r ON r.id = s.repository_id LEFT JOIN LATERAL (SELECT status, svc_name FROM deploys WHERE space_id = s.id ORDER BY created_at DESC LIMIT 1) AS d ON TRUE WHERE (r.repository_type = 'space' AND r.deleted_at IS NULL) AND (EXISTS (SELECT 1 FROM repository_tags AS rt JOIN tags AS t ON t.id = rt.tag_id WHERE rt.repository_id = r.id AND rt.count > 0 AND t.scope = 'space' AND t.category = 'task' AND t.name = 'agent-ui'))`,
+		"selectStatement_71dae23":                `SELECT s.id AS space_id, r.path, r.name, r.private, s.sdk, d.svc_name, d.status AS deploy_status, split_part(r.path, '/', 1) AS owner, COALESCE(NULLIF(ns_org.logo, ''), ns_user.avatar, '') AS owner_avatar FROM spaces AS s JOIN repositories AS r ON r.id = s.repository_id LEFT JOIN LATERAL (SELECT status, svc_name FROM deploys WHERE space_id = s.id ORDER BY created_at DESC LIMIT 1) AS d ON TRUE LEFT JOIN users AS ns_user ON ns_user.username = split_part(r.path, '/', 1) LEFT JOIN organizations AS ns_org ON ns_org.path = split_part(r.path, '/', 1) AND ns_org.deleted_at IS NULL WHERE (r.repository_type = 'space' AND r.deleted_at IS NULL) AND (EXISTS (SELECT 1 FROM repository_tags AS rt JOIN tags AS t ON t.id = rt.tag_id WHERE rt.repository_id = r.id AND rt.count > 0 AND t.scope = 'space' AND t.category = 'task' AND t.name = 'agent-ui')) ORDER BY s.id DESC LIMIT 10`,
+		"selectStatement_90736fb":                `SELECT s.id AS space_id, r.path, r.name, r.private, s.sdk, d.svc_name, d.status AS deploy_status, split_part(r.path, '/', 1) AS owner, COALESCE(NULLIF(ns_org.logo, ''), ns_user.avatar, '') AS owner_avatar FROM spaces AS s JOIN repositories AS r ON r.id = s.repository_id LEFT JOIN LATERAL (SELECT status, svc_name FROM deploys WHERE space_id = s.id ORDER BY created_at DESC LIMIT 1) AS d ON TRUE LEFT JOIN users AS ns_user ON ns_user.username = split_part(r.path, '/', 1) LEFT JOIN organizations AS ns_org ON ns_org.path = split_part(r.path, '/', 1) AND ns_org.deleted_at IS NULL WHERE (r.repository_type = 'space' AND r.deleted_at IS NULL) AND (EXISTS (SELECT 1 FROM repository_tags AS rt JOIN tags AS t ON t.id = rt.tag_id WHERE rt.repository_id = r.id AND rt.count > 0 AND t.scope = 'space' AND t.category = 'task' AND t.name = 'agent-ui')) AND ((r.private = FALSE)) ORDER BY s.id DESC LIMIT 1`,
+		"insertSpaces_0d08a2d":                   `INSERT INTO "spaces" ("id", "repository_id", "sdk", "sdk_version", "driver_version", "template", "cover_image_url", "env", "hardware", "secrets", "has_app_file", "sku", "order_detail_id", "variables", "cluster_id", "min_replica", "created_at", "updated_at") VALUES (DEFAULT, 7, 'gradio', '', '', '', '', '', '', '', FALSE, '', 0, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "variables", "cluster_id", "min_replica", "created_at", "updated_at"`,
+		"selectSpaces_13c2275":                   `SELECT "space"."id", "space"."repository_id", "space"."sdk", "space"."sdk_version", "space"."driver_version", "space"."template", "space"."cover_image_url", "space"."env", "space"."hardware", "space"."secrets", "space"."has_app_file", "space"."sku", "space"."order_detail_id", "space"."variables", "space"."cluster_id", "space"."min_replica", "space"."created_at", "space"."updated_at" FROM "spaces" AS "space" WHERE (repository_id = 7)`,
+		"insertRepositoryTags_a951f76":           `INSERT INTO "repository_tags" ("id", "repository_id", "tag_id", "source", "count") VALUES (DEFAULT, 7, 138, DEFAULT, 1) RETURNING "id", "source"`,
+		"insertSpaces_d7ac385":                   `INSERT INTO "spaces" ("id", "repository_id", "sdk", "sdk_version", "driver_version", "template", "cover_image_url", "env", "hardware", "secrets", "has_app_file", "sku", "order_detail_id", "variables", "cluster_id", "min_replica", "created_at", "updated_at") VALUES (DEFAULT, 8, 'gradio', '', '', '', '', '', '', '', FALSE, '', 0, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "variables", "cluster_id", "min_replica", "created_at", "updated_at"`,
+		"selectSpaces_950b049":                   `SELECT "space"."id", "space"."repository_id", "space"."sdk", "space"."sdk_version", "space"."driver_version", "space"."template", "space"."cover_image_url", "space"."env", "space"."hardware", "space"."secrets", "space"."has_app_file", "space"."sku", "space"."order_detail_id", "space"."variables", "space"."cluster_id", "space"."min_replica", "space"."created_at", "space"."updated_at" FROM "spaces" AS "space" WHERE (repository_id = 8)`,
+		"insertRepositoryTags_3f6a6d4":           `INSERT INTO "repository_tags" ("id", "repository_id", "tag_id", "source", "count") VALUES (DEFAULT, 8, 138, DEFAULT, 1) RETURNING "id", "source"`,
+		"selectStatement_47d547d":                `SELECT count(*) FROM spaces AS s JOIN repositories AS r ON r.id = s.repository_id LEFT JOIN LATERAL (SELECT status, svc_name FROM deploys WHERE space_id = s.id ORDER BY created_at DESC LIMIT 1) AS d ON TRUE WHERE (r.repository_type = 'space' AND r.deleted_at IS NULL) AND (EXISTS (SELECT 1 FROM repository_tags AS rt JOIN tags AS t ON t.id = rt.tag_id WHERE rt.repository_id = r.id AND rt.count > 0 AND t.scope = 'space' AND t.category = 'task' AND t.name = 'agent-ui')) AND (r.path LIKE 'ui-other/%' ESCAPE '\') AND ((r.private = FALSE))`,
+		"selectStatement_13ec6da":                `SELECT s.id AS space_id, r.path, r.name, r.private, s.sdk, d.svc_name, d.status AS deploy_status, split_part(r.path, '/', 1) AS owner, COALESCE(NULLIF(ns_org.logo, ''), ns_user.avatar, '') AS owner_avatar FROM spaces AS s JOIN repositories AS r ON r.id = s.repository_id LEFT JOIN LATERAL (SELECT status, svc_name FROM deploys WHERE space_id = s.id ORDER BY created_at DESC LIMIT 1) AS d ON TRUE LEFT JOIN users AS ns_user ON ns_user.username = split_part(r.path, '/', 1) LEFT JOIN organizations AS ns_org ON ns_org.path = split_part(r.path, '/', 1) AND ns_org.deleted_at IS NULL WHERE (r.repository_type = 'space' AND r.deleted_at IS NULL) AND (EXISTS (SELECT 1 FROM repository_tags AS rt JOIN tags AS t ON t.id = rt.tag_id WHERE rt.repository_id = r.id AND rt.count > 0 AND t.scope = 'space' AND t.category = 'task' AND t.name = 'agent-ui')) AND (r.path LIKE 'ui-other/%' ESCAPE '\') AND ((r.private = FALSE)) ORDER BY s.id DESC LIMIT 10`,
+		"selectStatement_506b1d0":                `SELECT count(*) FROM spaces AS s JOIN repositories AS r ON r.id = s.repository_id LEFT JOIN LATERAL (SELECT status, svc_name FROM deploys WHERE space_id = s.id ORDER BY created_at DESC LIMIT 1) AS d ON TRUE WHERE (r.repository_type = 'space' AND r.deleted_at IS NULL) AND (EXISTS (SELECT 1 FROM repository_tags AS rt JOIN tags AS t ON t.id = rt.tag_id WHERE rt.repository_id = r.id AND rt.count > 0 AND t.scope = 'space' AND t.category = 'task' AND t.name = 'agent-ui')) AND (r.path LIKE 'ui-test/%' ESCAPE '\') AND ((r.private = FALSE))`,
+		"selectStatement_5b087bc":                `SELECT s.id AS space_id, r.path, r.name, r.private, s.sdk, d.svc_name, d.status AS deploy_status, split_part(r.path, '/', 1) AS owner, COALESCE(NULLIF(ns_org.logo, ''), ns_user.avatar, '') AS owner_avatar FROM spaces AS s JOIN repositories AS r ON r.id = s.repository_id LEFT JOIN LATERAL (SELECT status, svc_name FROM deploys WHERE space_id = s.id ORDER BY created_at DESC LIMIT 1) AS d ON TRUE LEFT JOIN users AS ns_user ON ns_user.username = split_part(r.path, '/', 1) LEFT JOIN organizations AS ns_org ON ns_org.path = split_part(r.path, '/', 1) AND ns_org.deleted_at IS NULL WHERE (r.repository_type = 'space' AND r.deleted_at IS NULL) AND (EXISTS (SELECT 1 FROM repository_tags AS rt JOIN tags AS t ON t.id = rt.tag_id WHERE rt.repository_id = r.id AND rt.count > 0 AND t.scope = 'space' AND t.category = 'task' AND t.name = 'agent-ui')) AND (r.path LIKE 'ui-test/%' ESCAPE '\') AND ((r.private = FALSE)) ORDER BY s.id DESC LIMIT 10`,
+		"selectUsers_29dac4e":                    `SELECT "user"."login_frozen" FROM "users" AS "user" WHERE (id = 1) FOR SHARE`,
+		"selectNamespaces_cd12703":               `SELECT EXISTS (SELECT "namespace"."id", "namespace"."path", "namespace"."user_id", "namespace"."namespace_type", "namespace"."mirrored", "namespace"."deleted_at", "namespace"."uuid", "namespace"."created_at", "namespace"."updated_at" FROM "namespaces" AS "namespace" WHERE (namespace_type = 'user') AND (user_id = 1) AND "namespace"."deleted_at" IS NOT NULL)`,
+		"insertDeploys_1f9f4bc_casea3c4ce4":      `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 3, 23, '', '', DEFAULT, DEFAULT, '', '', DEFAULT, 'deploy-private-9295361e', 1, 0, 3, DEFAULT, 0, DEFAULT, 0, 0, 'svc-private-9295361e', '', '', 0, 0, DEFAULT, '', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_1f9f4bc_caseca46996":      `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 3, 23, '', '', DEFAULT, DEFAULT, '', '', DEFAULT, 'deploy-private-bb6cd89d', 1, 0, 3, DEFAULT, 0, DEFAULT, 0, 0, 'svc-private-bb6cd89d', '', '', 0, 0, DEFAULT, '', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_1f9f4bc_casecc55b42":      `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 3, 23, '', '', DEFAULT, DEFAULT, '', '', DEFAULT, 'deploy-private-c4dce488', 1, 0, 3, DEFAULT, 0, DEFAULT, 0, 0, 'svc-private-c4dce488', '', '', 0, 0, DEFAULT, '', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_1f9f4bc_cased771b80":      `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 3, 23, '', '', DEFAULT, DEFAULT, '', '', DEFAULT, 'deploy-private-5c07f252', 1, 0, 3, DEFAULT, 0, DEFAULT, 0, 0, 'svc-private-5c07f252', '', '', 0, 0, DEFAULT, '', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_1f9f4bc_casee0072be":      `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 3, 23, '', '', DEFAULT, DEFAULT, '', '', DEFAULT, 'deploy-private-718406a4', 1, 0, 3, DEFAULT, 0, DEFAULT, 0, 0, 'svc-private-718406a4', '', '', 0, 0, DEFAULT, '', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_3f64053_case1b3ce61":      `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 4, 23, '', '', DEFAULT, DEFAULT, '', '', DEFAULT, 'deploy-untagged-24454b1e', 1, 0, 4, DEFAULT, 0, DEFAULT, 0, 0, 'svc-untagged-24454b1e', '', '', 0, 0, DEFAULT, '', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_3f64053_case463cc92":      `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 4, 23, '', '', DEFAULT, DEFAULT, '', '', DEFAULT, 'deploy-untagged-d5ab89a0', 1, 0, 4, DEFAULT, 0, DEFAULT, 0, 0, 'svc-untagged-d5ab89a0', '', '', 0, 0, DEFAULT, '', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_3f64053_casea320250":      `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 4, 23, '', '', DEFAULT, DEFAULT, '', '', DEFAULT, 'deploy-untagged-26edc3ef', 1, 0, 4, DEFAULT, 0, DEFAULT, 0, 0, 'svc-untagged-26edc3ef', '', '', 0, 0, DEFAULT, '', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_3f64053_casedd2c1bd":      `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 4, 23, '', '', DEFAULT, DEFAULT, '', '', DEFAULT, 'deploy-untagged-c514b793', 1, 0, 4, DEFAULT, 0, DEFAULT, 0, 0, 'svc-untagged-c514b793', '', '', 0, 0, DEFAULT, '', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_3f64053_casee056fda":      `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 4, 23, '', '', DEFAULT, DEFAULT, '', '', DEFAULT, 'deploy-untagged-cdb8a612', 1, 0, 4, DEFAULT, 0, DEFAULT, 0, 0, 'svc-untagged-cdb8a612', '', '', 0, 0, DEFAULT, '', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_4161187_cased2a8cb8":      `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 7, 23, '', '', DEFAULT, DEFAULT, '', '', DEFAULT, 'deploy-other1-495092c7', 1, 0, 7, DEFAULT, 0, DEFAULT, 0, 0, 'svc-other1-495092c7', '', '', 0, 0, DEFAULT, '', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_6394d93_case055a291":      `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 5, 26, '', '', DEFAULT, DEFAULT, '', '', DEFAULT, 'deploy-stopped-a3e5861e', 1, 0, 5, DEFAULT, 0, DEFAULT, 0, 0, 'svc-stopped-a3e5861e', '', '', 0, 0, DEFAULT, '', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_6394d93_case1013c77":      `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 5, 26, '', '', DEFAULT, DEFAULT, '', '', DEFAULT, 'deploy-stopped-53094ba7', 1, 0, 5, DEFAULT, 0, DEFAULT, 0, 0, 'svc-stopped-53094ba7', '', '', 0, 0, DEFAULT, '', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_6394d93_case112cad5":      `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 5, 26, '', '', DEFAULT, DEFAULT, '', '', DEFAULT, 'deploy-stopped-292f0cf2', 1, 0, 5, DEFAULT, 0, DEFAULT, 0, 0, 'svc-stopped-292f0cf2', '', '', 0, 0, DEFAULT, '', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_6394d93_case4f76607":      `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 5, 26, '', '', DEFAULT, DEFAULT, '', '', DEFAULT, 'deploy-stopped-db2c3495', 1, 0, 5, DEFAULT, 0, DEFAULT, 0, 0, 'svc-stopped-db2c3495', '', '', 0, 0, DEFAULT, '', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_6394d93_case6f70ae2":      `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 5, 26, '', '', DEFAULT, DEFAULT, '', '', DEFAULT, 'deploy-stopped-ab3765b5', 1, 0, 5, DEFAULT, 0, DEFAULT, 0, 0, 'svc-stopped-ab3765b5', '', '', 0, 0, DEFAULT, '', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_9e39688_case2a77db9":      `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 1, 23, '', '', DEFAULT, DEFAULT, '', '', DEFAULT, 'deploy-first-65b2de16', 1, 0, 1, DEFAULT, 0, DEFAULT, 0, 0, 'svc-first-65b2de16', '', '', 0, 0, DEFAULT, '', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_9e39688_case843ab61":      `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 1, 23, '', '', DEFAULT, DEFAULT, '', '', DEFAULT, 'deploy-first-76c55614', 1, 0, 1, DEFAULT, 0, DEFAULT, 0, 0, 'svc-first-76c55614', '', '', 0, 0, DEFAULT, '', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_9e39688_casebb24334":      `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 1, 23, '', '', DEFAULT, DEFAULT, '', '', DEFAULT, 'deploy-first-8500eda1', 1, 0, 1, DEFAULT, 0, DEFAULT, 0, 0, 'svc-first-8500eda1', '', '', 0, 0, DEFAULT, '', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_9e39688_casec521476":      `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 1, 23, '', '', DEFAULT, DEFAULT, '', '', DEFAULT, 'deploy-first-ecab68b5', 1, 0, 1, DEFAULT, 0, DEFAULT, 0, 0, 'svc-first-ecab68b5', '', '', 0, 0, DEFAULT, '', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_9e39688_casecdd2b9e":      `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 1, 23, '', '', DEFAULT, DEFAULT, '', '', DEFAULT, 'deploy-first-1d986bab', 1, 0, 1, DEFAULT, 0, DEFAULT, 0, 0, 'svc-first-1d986bab', '', '', 0, 0, DEFAULT, '', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_b88c75d_case1a4cb0c":      `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 2, 23, '', '', DEFAULT, DEFAULT, '', '', DEFAULT, 'deploy-second-cf0f35e8', 1, 0, 2, DEFAULT, 0, DEFAULT, 0, 0, 'svc-second-cf0f35e8', '', '', 0, 0, DEFAULT, '', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_b88c75d_case20829d9":      `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 2, 23, '', '', DEFAULT, DEFAULT, '', '', DEFAULT, 'deploy-second-0c72286a', 1, 0, 2, DEFAULT, 0, DEFAULT, 0, 0, 'svc-second-0c72286a', '', '', 0, 0, DEFAULT, '', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_b88c75d_case752671c":      `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 2, 23, '', '', DEFAULT, DEFAULT, '', '', DEFAULT, 'deploy-second-22742308', 1, 0, 2, DEFAULT, 0, DEFAULT, 0, 0, 'svc-second-22742308', '', '', 0, 0, DEFAULT, '', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_b88c75d_caseb5300f2":      `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 2, 23, '', '', DEFAULT, DEFAULT, '', '', DEFAULT, 'deploy-second-3fd48f9b', 1, 0, 2, DEFAULT, 0, DEFAULT, 0, 0, 'svc-second-3fd48f9b', '', '', 0, 0, DEFAULT, '', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_b88c75d_casefb9c142":      `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 2, 23, '', '', DEFAULT, DEFAULT, '', '', DEFAULT, 'deploy-second-bf101a07', 1, 0, 2, DEFAULT, 0, DEFAULT, 0, 0, 'svc-second-bf101a07', '', '', 0, 0, DEFAULT, '', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_d0df0ec_case1eb4540":      `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 5, 23, '', '', DEFAULT, DEFAULT, '', '', DEFAULT, 'deploy-stopped-db2c3495-old', 1, 0, 5, DEFAULT, 0, DEFAULT, 0, 0, 'svc-stopped-db2c3495-old', '', '', 0, 0, DEFAULT, '', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_d0df0ec_case26dcf06":      `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 5, 23, '', '', DEFAULT, DEFAULT, '', '', DEFAULT, 'deploy-stopped-ab3765b5-old', 1, 0, 5, DEFAULT, 0, DEFAULT, 0, 0, 'svc-stopped-ab3765b5-old', '', '', 0, 0, DEFAULT, '', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_d0df0ec_case3bfc8f5":      `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 5, 23, '', '', DEFAULT, DEFAULT, '', '', DEFAULT, 'deploy-stopped-292f0cf2-old', 1, 0, 5, DEFAULT, 0, DEFAULT, 0, 0, 'svc-stopped-292f0cf2-old', '', '', 0, 0, DEFAULT, '', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_d0df0ec_case6bb8350":      `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 5, 23, '', '', DEFAULT, DEFAULT, '', '', DEFAULT, 'deploy-stopped-a3e5861e-old', 1, 0, 5, DEFAULT, 0, DEFAULT, 0, 0, 'svc-stopped-a3e5861e-old', '', '', 0, 0, DEFAULT, '', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_d0df0ec_caseeea1863":      `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 5, 23, '', '', DEFAULT, DEFAULT, '', '', DEFAULT, 'deploy-stopped-53094ba7-old', 1, 0, 5, DEFAULT, 0, DEFAULT, 0, 0, 'svc-stopped-53094ba7-old', '', '', 0, 0, DEFAULT, '', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertRepositories_0f44b5d_case240f8f9": `INSERT INTO "repositories" ("id", "user_id", "path", "git_path", "name", "nickname", "description", "private", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "default_branch", "likes", "download_count", "repository_type", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "migrated", "hashed", "org_inherit_blocked", "xnet_enabled", "current_xnet_migration_task_id", "xnet_migration_intent", "created_at", "updated_at") VALUES (DEFAULT, 1, 'ui-test/first-1d986bab', 'ui-test/first-1d986bab', 'first-1d986bab', 'first-1d986bab', DEFAULT, FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 'main', DEFAULT, DEFAULT, 'space', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, FALSE, FALSE, DEFAULT, FALSE, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "description", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "likes", "download_count", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "org_inherit_blocked", "xnet_migration_intent", "created_at", "updated_at"`,
+		"insertRepositories_0f44b5d_case28806c3": `INSERT INTO "repositories" ("id", "user_id", "path", "git_path", "name", "nickname", "description", "private", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "default_branch", "likes", "download_count", "repository_type", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "migrated", "hashed", "org_inherit_blocked", "xnet_enabled", "current_xnet_migration_task_id", "xnet_migration_intent", "created_at", "updated_at") VALUES (DEFAULT, 1, 'ui-test/first-76c55614', 'ui-test/first-76c55614', 'first-76c55614', 'first-76c55614', DEFAULT, FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 'main', DEFAULT, DEFAULT, 'space', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, FALSE, FALSE, DEFAULT, FALSE, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "description", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "likes", "download_count", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "org_inherit_blocked", "xnet_migration_intent", "created_at", "updated_at"`,
+		"insertRepositories_0f44b5d_case537db53": `INSERT INTO "repositories" ("id", "user_id", "path", "git_path", "name", "nickname", "description", "private", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "default_branch", "likes", "download_count", "repository_type", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "migrated", "hashed", "org_inherit_blocked", "xnet_enabled", "current_xnet_migration_task_id", "xnet_migration_intent", "created_at", "updated_at") VALUES (DEFAULT, 1, 'ui-test/first-ecab68b5', 'ui-test/first-ecab68b5', 'first-ecab68b5', 'first-ecab68b5', DEFAULT, FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 'main', DEFAULT, DEFAULT, 'space', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, FALSE, FALSE, DEFAULT, FALSE, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "description", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "likes", "download_count", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "org_inherit_blocked", "xnet_migration_intent", "created_at", "updated_at"`,
+		"insertRepositories_0f44b5d_case96d04e6": `INSERT INTO "repositories" ("id", "user_id", "path", "git_path", "name", "nickname", "description", "private", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "default_branch", "likes", "download_count", "repository_type", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "migrated", "hashed", "org_inherit_blocked", "xnet_enabled", "current_xnet_migration_task_id", "xnet_migration_intent", "created_at", "updated_at") VALUES (DEFAULT, 1, 'ui-test/first-8500eda1', 'ui-test/first-8500eda1', 'first-8500eda1', 'first-8500eda1', DEFAULT, FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 'main', DEFAULT, DEFAULT, 'space', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, FALSE, FALSE, DEFAULT, FALSE, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "description", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "likes", "download_count", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "org_inherit_blocked", "xnet_migration_intent", "created_at", "updated_at"`,
+		"insertRepositories_0f44b5d_cased160b98": `INSERT INTO "repositories" ("id", "user_id", "path", "git_path", "name", "nickname", "description", "private", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "default_branch", "likes", "download_count", "repository_type", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "migrated", "hashed", "org_inherit_blocked", "xnet_enabled", "current_xnet_migration_task_id", "xnet_migration_intent", "created_at", "updated_at") VALUES (DEFAULT, 1, 'ui-test/first-65b2de16', 'ui-test/first-65b2de16', 'first-65b2de16', 'first-65b2de16', DEFAULT, FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 'main', DEFAULT, DEFAULT, 'space', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, FALSE, FALSE, DEFAULT, FALSE, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "description", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "likes", "download_count", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "org_inherit_blocked", "xnet_migration_intent", "created_at", "updated_at"`,
+		"insertRepositories_2b771df_case00aad73": `INSERT INTO "repositories" ("id", "user_id", "path", "git_path", "name", "nickname", "description", "private", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "default_branch", "likes", "download_count", "repository_type", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "migrated", "hashed", "org_inherit_blocked", "xnet_enabled", "current_xnet_migration_task_id", "xnet_migration_intent", "created_at", "updated_at") VALUES (DEFAULT, 1, 'ui-test/untagged-24454b1e', 'ui-test/untagged-24454b1e', 'untagged-24454b1e', 'untagged-24454b1e', DEFAULT, FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 'main', DEFAULT, DEFAULT, 'space', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, FALSE, FALSE, DEFAULT, FALSE, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "description", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "likes", "download_count", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "org_inherit_blocked", "xnet_migration_intent", "created_at", "updated_at"`,
+		"insertRepositories_2b771df_case16b98a9": `INSERT INTO "repositories" ("id", "user_id", "path", "git_path", "name", "nickname", "description", "private", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "default_branch", "likes", "download_count", "repository_type", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "migrated", "hashed", "org_inherit_blocked", "xnet_enabled", "current_xnet_migration_task_id", "xnet_migration_intent", "created_at", "updated_at") VALUES (DEFAULT, 1, 'ui-test/untagged-d5ab89a0', 'ui-test/untagged-d5ab89a0', 'untagged-d5ab89a0', 'untagged-d5ab89a0', DEFAULT, FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 'main', DEFAULT, DEFAULT, 'space', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, FALSE, FALSE, DEFAULT, FALSE, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "description", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "likes", "download_count", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "org_inherit_blocked", "xnet_migration_intent", "created_at", "updated_at"`,
+		"insertRepositories_2b771df_case25614ba": `INSERT INTO "repositories" ("id", "user_id", "path", "git_path", "name", "nickname", "description", "private", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "default_branch", "likes", "download_count", "repository_type", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "migrated", "hashed", "org_inherit_blocked", "xnet_enabled", "current_xnet_migration_task_id", "xnet_migration_intent", "created_at", "updated_at") VALUES (DEFAULT, 1, 'ui-test/untagged-cdb8a612', 'ui-test/untagged-cdb8a612', 'untagged-cdb8a612', 'untagged-cdb8a612', DEFAULT, FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 'main', DEFAULT, DEFAULT, 'space', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, FALSE, FALSE, DEFAULT, FALSE, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "description", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "likes", "download_count", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "org_inherit_blocked", "xnet_migration_intent", "created_at", "updated_at"`,
+		"insertRepositories_2b771df_case59dac06": `INSERT INTO "repositories" ("id", "user_id", "path", "git_path", "name", "nickname", "description", "private", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "default_branch", "likes", "download_count", "repository_type", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "migrated", "hashed", "org_inherit_blocked", "xnet_enabled", "current_xnet_migration_task_id", "xnet_migration_intent", "created_at", "updated_at") VALUES (DEFAULT, 1, 'ui-test/untagged-c514b793', 'ui-test/untagged-c514b793', 'untagged-c514b793', 'untagged-c514b793', DEFAULT, FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 'main', DEFAULT, DEFAULT, 'space', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, FALSE, FALSE, DEFAULT, FALSE, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "description", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "likes", "download_count", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "org_inherit_blocked", "xnet_migration_intent", "created_at", "updated_at"`,
+		"insertRepositories_2b771df_casecd3fc22": `INSERT INTO "repositories" ("id", "user_id", "path", "git_path", "name", "nickname", "description", "private", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "default_branch", "likes", "download_count", "repository_type", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "migrated", "hashed", "org_inherit_blocked", "xnet_enabled", "current_xnet_migration_task_id", "xnet_migration_intent", "created_at", "updated_at") VALUES (DEFAULT, 1, 'ui-test/untagged-26edc3ef', 'ui-test/untagged-26edc3ef', 'untagged-26edc3ef', 'untagged-26edc3ef', DEFAULT, FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 'main', DEFAULT, DEFAULT, 'space', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, FALSE, FALSE, DEFAULT, FALSE, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "description", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "likes", "download_count", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "org_inherit_blocked", "xnet_migration_intent", "created_at", "updated_at"`,
+		"insertRepositories_8420a03_case6136796": `INSERT INTO "repositories" ("id", "user_id", "path", "git_path", "name", "nickname", "description", "private", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "default_branch", "likes", "download_count", "repository_type", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "migrated", "hashed", "org_inherit_blocked", "xnet_enabled", "current_xnet_migration_task_id", "xnet_migration_intent", "created_at", "updated_at") VALUES (DEFAULT, 1, 'ui-test/stopped-db2c3495', 'ui-test/stopped-db2c3495', 'stopped-db2c3495', 'stopped-db2c3495', DEFAULT, FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 'main', DEFAULT, DEFAULT, 'space', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, FALSE, FALSE, DEFAULT, FALSE, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "description", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "likes", "download_count", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "org_inherit_blocked", "xnet_migration_intent", "created_at", "updated_at"`,
+		"insertRepositories_8420a03_case64d42c3": `INSERT INTO "repositories" ("id", "user_id", "path", "git_path", "name", "nickname", "description", "private", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "default_branch", "likes", "download_count", "repository_type", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "migrated", "hashed", "org_inherit_blocked", "xnet_enabled", "current_xnet_migration_task_id", "xnet_migration_intent", "created_at", "updated_at") VALUES (DEFAULT, 1, 'ui-test/stopped-292f0cf2', 'ui-test/stopped-292f0cf2', 'stopped-292f0cf2', 'stopped-292f0cf2', DEFAULT, FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 'main', DEFAULT, DEFAULT, 'space', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, FALSE, FALSE, DEFAULT, FALSE, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "description", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "likes", "download_count", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "org_inherit_blocked", "xnet_migration_intent", "created_at", "updated_at"`,
+		"insertRepositories_8420a03_case73ab08c": `INSERT INTO "repositories" ("id", "user_id", "path", "git_path", "name", "nickname", "description", "private", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "default_branch", "likes", "download_count", "repository_type", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "migrated", "hashed", "org_inherit_blocked", "xnet_enabled", "current_xnet_migration_task_id", "xnet_migration_intent", "created_at", "updated_at") VALUES (DEFAULT, 1, 'ui-test/stopped-a3e5861e', 'ui-test/stopped-a3e5861e', 'stopped-a3e5861e', 'stopped-a3e5861e', DEFAULT, FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 'main', DEFAULT, DEFAULT, 'space', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, FALSE, FALSE, DEFAULT, FALSE, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "description", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "likes", "download_count", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "org_inherit_blocked", "xnet_migration_intent", "created_at", "updated_at"`,
+		"insertRepositories_8420a03_casec95161e": `INSERT INTO "repositories" ("id", "user_id", "path", "git_path", "name", "nickname", "description", "private", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "default_branch", "likes", "download_count", "repository_type", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "migrated", "hashed", "org_inherit_blocked", "xnet_enabled", "current_xnet_migration_task_id", "xnet_migration_intent", "created_at", "updated_at") VALUES (DEFAULT, 1, 'ui-test/stopped-ab3765b5', 'ui-test/stopped-ab3765b5', 'stopped-ab3765b5', 'stopped-ab3765b5', DEFAULT, FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 'main', DEFAULT, DEFAULT, 'space', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, FALSE, FALSE, DEFAULT, FALSE, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "description", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "likes", "download_count", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "org_inherit_blocked", "xnet_migration_intent", "created_at", "updated_at"`,
+		"insertRepositories_8420a03_casee3087ec": `INSERT INTO "repositories" ("id", "user_id", "path", "git_path", "name", "nickname", "description", "private", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "default_branch", "likes", "download_count", "repository_type", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "migrated", "hashed", "org_inherit_blocked", "xnet_enabled", "current_xnet_migration_task_id", "xnet_migration_intent", "created_at", "updated_at") VALUES (DEFAULT, 1, 'ui-test/stopped-53094ba7', 'ui-test/stopped-53094ba7', 'stopped-53094ba7', 'stopped-53094ba7', DEFAULT, FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 'main', DEFAULT, DEFAULT, 'space', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, FALSE, FALSE, DEFAULT, FALSE, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "description", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "likes", "download_count", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "org_inherit_blocked", "xnet_migration_intent", "created_at", "updated_at"`,
+		"insertRepositories_b689f90_casec331b26": `INSERT INTO "repositories" ("id", "user_id", "path", "git_path", "name", "nickname", "description", "private", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "default_branch", "likes", "download_count", "repository_type", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "migrated", "hashed", "org_inherit_blocked", "xnet_enabled", "current_xnet_migration_task_id", "xnet_migration_intent", "created_at", "updated_at") VALUES (DEFAULT, 1, 'ui-other/other2-860ee4c1', 'ui-other/other2-860ee4c1', 'other2-860ee4c1', 'other2-860ee4c1', DEFAULT, FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 'main', DEFAULT, DEFAULT, 'space', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, FALSE, FALSE, DEFAULT, FALSE, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "description", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "likes", "download_count", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "org_inherit_blocked", "xnet_migration_intent", "created_at", "updated_at"`,
+		"insertRepositories_bdddf2a_caseb0f7a88": `INSERT INTO "repositories" ("id", "user_id", "path", "git_path", "name", "nickname", "description", "private", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "default_branch", "likes", "download_count", "repository_type", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "migrated", "hashed", "org_inherit_blocked", "xnet_enabled", "current_xnet_migration_task_id", "xnet_migration_intent", "created_at", "updated_at") VALUES (DEFAULT, 1, 'ui-other/other1-495092c7', 'ui-other/other1-495092c7', 'other1-495092c7', 'other1-495092c7', DEFAULT, FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 'main', DEFAULT, DEFAULT, 'space', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, FALSE, FALSE, DEFAULT, FALSE, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "description", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "likes", "download_count", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "org_inherit_blocked", "xnet_migration_intent", "created_at", "updated_at"`,
+		"insertRepositories_e78a821_case09801d8": `INSERT INTO "repositories" ("id", "user_id", "path", "git_path", "name", "nickname", "description", "private", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "default_branch", "likes", "download_count", "repository_type", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "migrated", "hashed", "org_inherit_blocked", "xnet_enabled", "current_xnet_migration_task_id", "xnet_migration_intent", "created_at", "updated_at") VALUES (DEFAULT, 1, 'ui-test/second-bf101a07', 'ui-test/second-bf101a07', 'second-bf101a07', 'second-bf101a07', DEFAULT, FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 'main', DEFAULT, DEFAULT, 'space', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, FALSE, FALSE, DEFAULT, FALSE, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "description", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "likes", "download_count", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "org_inherit_blocked", "xnet_migration_intent", "created_at", "updated_at"`,
+		"insertRepositories_e78a821_case1bc7da4": `INSERT INTO "repositories" ("id", "user_id", "path", "git_path", "name", "nickname", "description", "private", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "default_branch", "likes", "download_count", "repository_type", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "migrated", "hashed", "org_inherit_blocked", "xnet_enabled", "current_xnet_migration_task_id", "xnet_migration_intent", "created_at", "updated_at") VALUES (DEFAULT, 1, 'ui-test/second-0c72286a', 'ui-test/second-0c72286a', 'second-0c72286a', 'second-0c72286a', DEFAULT, FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 'main', DEFAULT, DEFAULT, 'space', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, FALSE, FALSE, DEFAULT, FALSE, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "description", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "likes", "download_count", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "org_inherit_blocked", "xnet_migration_intent", "created_at", "updated_at"`,
+		"insertRepositories_e78a821_case4f02532": `INSERT INTO "repositories" ("id", "user_id", "path", "git_path", "name", "nickname", "description", "private", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "default_branch", "likes", "download_count", "repository_type", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "migrated", "hashed", "org_inherit_blocked", "xnet_enabled", "current_xnet_migration_task_id", "xnet_migration_intent", "created_at", "updated_at") VALUES (DEFAULT, 1, 'ui-test/second-cf0f35e8', 'ui-test/second-cf0f35e8', 'second-cf0f35e8', 'second-cf0f35e8', DEFAULT, FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 'main', DEFAULT, DEFAULT, 'space', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, FALSE, FALSE, DEFAULT, FALSE, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "description", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "likes", "download_count", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "org_inherit_blocked", "xnet_migration_intent", "created_at", "updated_at"`,
+		"insertRepositories_e78a821_case5e9010f": `INSERT INTO "repositories" ("id", "user_id", "path", "git_path", "name", "nickname", "description", "private", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "default_branch", "likes", "download_count", "repository_type", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "migrated", "hashed", "org_inherit_blocked", "xnet_enabled", "current_xnet_migration_task_id", "xnet_migration_intent", "created_at", "updated_at") VALUES (DEFAULT, 1, 'ui-test/second-22742308', 'ui-test/second-22742308', 'second-22742308', 'second-22742308', DEFAULT, FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 'main', DEFAULT, DEFAULT, 'space', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, FALSE, FALSE, DEFAULT, FALSE, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "description", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "likes", "download_count", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "org_inherit_blocked", "xnet_migration_intent", "created_at", "updated_at"`,
+		"insertRepositories_e78a821_caseafb99cd": `INSERT INTO "repositories" ("id", "user_id", "path", "git_path", "name", "nickname", "description", "private", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "default_branch", "likes", "download_count", "repository_type", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "migrated", "hashed", "org_inherit_blocked", "xnet_enabled", "current_xnet_migration_task_id", "xnet_migration_intent", "created_at", "updated_at") VALUES (DEFAULT, 1, 'ui-test/second-3fd48f9b', 'ui-test/second-3fd48f9b', 'second-3fd48f9b', 'second-3fd48f9b', DEFAULT, FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 'main', DEFAULT, DEFAULT, 'space', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, FALSE, FALSE, DEFAULT, FALSE, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "description", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "likes", "download_count", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "org_inherit_blocked", "xnet_migration_intent", "created_at", "updated_at"`,
+		"insertRepositories_eedf31c_case07a3904": `INSERT INTO "repositories" ("id", "user_id", "path", "git_path", "name", "nickname", "description", "private", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "default_branch", "likes", "download_count", "repository_type", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "migrated", "hashed", "org_inherit_blocked", "xnet_enabled", "current_xnet_migration_task_id", "xnet_migration_intent", "created_at", "updated_at") VALUES (DEFAULT, 1, 'ui-test/nodeploy-2cfb0fec', 'ui-test/nodeploy-2cfb0fec', 'nodeploy-2cfb0fec', 'nodeploy-2cfb0fec', DEFAULT, FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 'main', DEFAULT, DEFAULT, 'space', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, FALSE, FALSE, DEFAULT, FALSE, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "description", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "likes", "download_count", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "org_inherit_blocked", "xnet_migration_intent", "created_at", "updated_at"`,
+		"insertRepositories_eedf31c_case12800c5": `INSERT INTO "repositories" ("id", "user_id", "path", "git_path", "name", "nickname", "description", "private", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "default_branch", "likes", "download_count", "repository_type", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "migrated", "hashed", "org_inherit_blocked", "xnet_enabled", "current_xnet_migration_task_id", "xnet_migration_intent", "created_at", "updated_at") VALUES (DEFAULT, 1, 'ui-test/nodeploy-a1b0de04', 'ui-test/nodeploy-a1b0de04', 'nodeploy-a1b0de04', 'nodeploy-a1b0de04', DEFAULT, FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 'main', DEFAULT, DEFAULT, 'space', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, FALSE, FALSE, DEFAULT, FALSE, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "description", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "likes", "download_count", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "org_inherit_blocked", "xnet_migration_intent", "created_at", "updated_at"`,
+		"insertRepositories_eedf31c_case3c6bbf2": `INSERT INTO "repositories" ("id", "user_id", "path", "git_path", "name", "nickname", "description", "private", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "default_branch", "likes", "download_count", "repository_type", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "migrated", "hashed", "org_inherit_blocked", "xnet_enabled", "current_xnet_migration_task_id", "xnet_migration_intent", "created_at", "updated_at") VALUES (DEFAULT, 1, 'ui-test/nodeploy-bdbb5c07', 'ui-test/nodeploy-bdbb5c07', 'nodeploy-bdbb5c07', 'nodeploy-bdbb5c07', DEFAULT, FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 'main', DEFAULT, DEFAULT, 'space', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, FALSE, FALSE, DEFAULT, FALSE, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "description", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "likes", "download_count", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "org_inherit_blocked", "xnet_migration_intent", "created_at", "updated_at"`,
+		"insertRepositories_eedf31c_case67a454b": `INSERT INTO "repositories" ("id", "user_id", "path", "git_path", "name", "nickname", "description", "private", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "default_branch", "likes", "download_count", "repository_type", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "migrated", "hashed", "org_inherit_blocked", "xnet_enabled", "current_xnet_migration_task_id", "xnet_migration_intent", "created_at", "updated_at") VALUES (DEFAULT, 1, 'ui-test/nodeploy-b18ce99c', 'ui-test/nodeploy-b18ce99c', 'nodeploy-b18ce99c', 'nodeploy-b18ce99c', DEFAULT, FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 'main', DEFAULT, DEFAULT, 'space', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, FALSE, FALSE, DEFAULT, FALSE, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "description", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "likes", "download_count", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "org_inherit_blocked", "xnet_migration_intent", "created_at", "updated_at"`,
+		"insertRepositories_eedf31c_caseb9a30b8": `INSERT INTO "repositories" ("id", "user_id", "path", "git_path", "name", "nickname", "description", "private", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "default_branch", "likes", "download_count", "repository_type", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "migrated", "hashed", "org_inherit_blocked", "xnet_enabled", "current_xnet_migration_task_id", "xnet_migration_intent", "created_at", "updated_at") VALUES (DEFAULT, 1, 'ui-test/nodeploy-f9a9c650', 'ui-test/nodeploy-f9a9c650', 'nodeploy-f9a9c650', 'nodeploy-f9a9c650', DEFAULT, FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 'main', DEFAULT, DEFAULT, 'space', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, FALSE, FALSE, DEFAULT, FALSE, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "description", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "likes", "download_count", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "org_inherit_blocked", "xnet_migration_intent", "created_at", "updated_at"`,
+		"insertRepositories_f9a6ce2_case1293b30": `INSERT INTO "repositories" ("id", "user_id", "path", "git_path", "name", "nickname", "description", "private", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "default_branch", "likes", "download_count", "repository_type", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "migrated", "hashed", "org_inherit_blocked", "xnet_enabled", "current_xnet_migration_task_id", "xnet_migration_intent", "created_at", "updated_at") VALUES (DEFAULT, 1, 'ui-test/private-5c07f252', 'ui-test/private-5c07f252', 'private-5c07f252', 'private-5c07f252', DEFAULT, TRUE, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 'main', DEFAULT, DEFAULT, 'space', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, FALSE, FALSE, DEFAULT, FALSE, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "description", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "likes", "download_count", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "org_inherit_blocked", "xnet_migration_intent", "created_at", "updated_at"`,
+		"insertRepositories_f9a6ce2_case3e1d9fe": `INSERT INTO "repositories" ("id", "user_id", "path", "git_path", "name", "nickname", "description", "private", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "default_branch", "likes", "download_count", "repository_type", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "migrated", "hashed", "org_inherit_blocked", "xnet_enabled", "current_xnet_migration_task_id", "xnet_migration_intent", "created_at", "updated_at") VALUES (DEFAULT, 1, 'ui-test/private-bb6cd89d', 'ui-test/private-bb6cd89d', 'private-bb6cd89d', 'private-bb6cd89d', DEFAULT, TRUE, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 'main', DEFAULT, DEFAULT, 'space', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, FALSE, FALSE, DEFAULT, FALSE, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "description", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "likes", "download_count", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "org_inherit_blocked", "xnet_migration_intent", "created_at", "updated_at"`,
+		"insertRepositories_f9a6ce2_case40ec5c6": `INSERT INTO "repositories" ("id", "user_id", "path", "git_path", "name", "nickname", "description", "private", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "default_branch", "likes", "download_count", "repository_type", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "migrated", "hashed", "org_inherit_blocked", "xnet_enabled", "current_xnet_migration_task_id", "xnet_migration_intent", "created_at", "updated_at") VALUES (DEFAULT, 1, 'ui-test/private-c4dce488', 'ui-test/private-c4dce488', 'private-c4dce488', 'private-c4dce488', DEFAULT, TRUE, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 'main', DEFAULT, DEFAULT, 'space', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, FALSE, FALSE, DEFAULT, FALSE, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "description", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "likes", "download_count", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "org_inherit_blocked", "xnet_migration_intent", "created_at", "updated_at"`,
+		"insertRepositories_f9a6ce2_case7276953": `INSERT INTO "repositories" ("id", "user_id", "path", "git_path", "name", "nickname", "description", "private", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "default_branch", "likes", "download_count", "repository_type", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "migrated", "hashed", "org_inherit_blocked", "xnet_enabled", "current_xnet_migration_task_id", "xnet_migration_intent", "created_at", "updated_at") VALUES (DEFAULT, 1, 'ui-test/private-9295361e', 'ui-test/private-9295361e', 'private-9295361e', 'private-9295361e', DEFAULT, TRUE, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 'main', DEFAULT, DEFAULT, 'space', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, FALSE, FALSE, DEFAULT, FALSE, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "description", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "likes", "download_count", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "org_inherit_blocked", "xnet_migration_intent", "created_at", "updated_at"`,
+		"insertRepositories_f9a6ce2_casea157876": `INSERT INTO "repositories" ("id", "user_id", "path", "git_path", "name", "nickname", "description", "private", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "default_branch", "likes", "download_count", "repository_type", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "migrated", "hashed", "org_inherit_blocked", "xnet_enabled", "current_xnet_migration_task_id", "xnet_migration_intent", "created_at", "updated_at") VALUES (DEFAULT, 1, 'ui-test/private-718406a4', 'ui-test/private-718406a4', 'private-718406a4', 'private-718406a4', DEFAULT, TRUE, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 'main', DEFAULT, DEFAULT, 'space', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, FALSE, FALSE, DEFAULT, FALSE, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "description", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "likes", "download_count", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "org_inherit_blocked", "xnet_migration_intent", "created_at", "updated_at"`,
+		"updateDeploys_6a170a2_case1cc4836":      `UPDATE "deploys" SET created_at = '{{timestamp}}' WHERE (deploy_name = 'deploy-stopped-292f0cf2-old')`,
+		"updateDeploys_6a170a2_case52332c1":      `UPDATE "deploys" SET created_at = '{{timestamp}}' WHERE (deploy_name = 'deploy-stopped-53094ba7-old')`,
+		"updateDeploys_6a170a2_caseaa106cd":      `UPDATE "deploys" SET created_at = '{{timestamp}}' WHERE (deploy_name = 'deploy-stopped-db2c3495-old')`,
+		"updateDeploys_6a170a2_casec69cce5":      `UPDATE "deploys" SET created_at = '{{timestamp}}' WHERE (deploy_name = 'deploy-stopped-a3e5861e-old')`,
+		"updateDeploys_6a170a2_cased9aa03b":      `UPDATE "deploys" SET created_at = '{{timestamp}}' WHERE (deploy_name = 'deploy-stopped-ab3765b5-old')`,
+		"updateDeploys_c6fc348_case0ad6caa":      `UPDATE "deploys" SET created_at = '{{timestamp}}' WHERE (deploy_name = 'deploy-stopped-292f0cf2')`,
+		"updateDeploys_c6fc348_case3544827":      `UPDATE "deploys" SET created_at = '{{timestamp}}' WHERE (deploy_name = 'deploy-stopped-53094ba7')`,
+		"updateDeploys_c6fc348_case6b4505d":      `UPDATE "deploys" SET created_at = '{{timestamp}}' WHERE (deploy_name = 'deploy-stopped-ab3765b5')`,
+		"updateDeploys_c6fc348_casefa36afb":      `UPDATE "deploys" SET created_at = '{{timestamp}}' WHERE (deploy_name = 'deploy-stopped-a3e5861e')`,
+		"updateDeploys_c6fc348_casefd3a94b":      `UPDATE "deploys" SET created_at = '{{timestamp}}' WHERE (deploy_name = 'deploy-stopped-db2c3495')`,
+	},
+	Columns: map[string][]string{
+		"tagsFields_e59c01e":         {"id", "name", "category", "group", "scope", "built_in", "show_name", "i18n_key", "created_at", "updated_at"},
+		"repositoriesFields_18939ad": {"id", "description", "pending_publish", "labels", "license", "compliance_status", "commercial_permission", "readme", "likes", "download_count", "http_clone_url", "ssh_clone_url", "source", "sync_status", "sensitive_check_status", "ms_path", "csg_path", "hf_path", "github_path", "lfs_objects_size", "star_count", "deleted_at", "org_inherit_blocked", "xnet_migration_intent", "created_at", "updated_at"},
+		"spacesFields_d2a3d14":       {"id", "variables", "cluster_id", "min_replica", "created_at", "updated_at"},
+		"spacesFields_3f3bf4e":       {"id", "repository_id", "sdk", "sdk_version", "driver_version", "template", "cover_image_url", "env", "hardware", "secrets", "has_app_file", "sku", "order_detail_id", "variables", "cluster_id", "min_replica", "created_at", "updated_at"},
+		"deploysFields_37cd377":      {"id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"},
+		"statementFields_5199a0c":    {"space_id", "path", "name", "private", "sdk", "svc_name", "deploy_status"},
+	},
+	Tests: map[string]map[string]string{
+		"TestAgentUIOptionStore_ListFiltersAndPaginates/public_spaces_are_listed_regardless_of_read_scope_or_deploy_status": {
+			"default": `[
+{"rows":[[138,"agent-ui","task","","space",true,"Agent UI","Agent UI",{"time":"2026-11-04T17:38:06.418183Z"},{"time":"2026-11-04T17:38:06.418183Z"}]],"sql_ref":"selectTags_6296757","columns_ref":"tagsFields_e59c01e"},
+{"rows":[[1,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertRepositories_0f44b5d_case537db53","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[1,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertSpaces_d535482","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[1,1,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"selectSpaces_066c26b","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[1,"auto"]],"sql_ref":"insertRepositoryTags_682d950"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertDeploys_9e39688_casec521476","columns_ref":"deploysFields_37cd377"},
+{"rows":[[2,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertRepositories_e78a821_caseafb99cd","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[2,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertSpaces_6ba0d3f","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[2,2,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"selectSpaces_31a8da0","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[2,"auto"]],"sql_ref":"insertRepositoryTags_80b4264"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertDeploys_b88c75d_caseb5300f2","columns_ref":"deploysFields_37cd377"},
+{"rows":[[3,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertRepositories_f9a6ce2_casea157876","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[3,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertSpaces_59e201a","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[3,3,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"selectSpaces_408ed02","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[3,"auto"]],"sql_ref":"insertRepositoryTags_54cf6cb"},
+{"rows":[[4,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertDeploys_1f9f4bc_casee0072be","columns_ref":"deploysFields_37cd377"},
+{"rows":[[4,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertRepositories_2b771df_casecd3fc22","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[4,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertSpaces_d7ab77a","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[4,4,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"selectSpaces_d075fa7","columns_ref":"spacesFields_3f3bf4e"},
+{"rows":[[5,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertDeploys_3f64053_casea320250","columns_ref":"deploysFields_37cd377"},
+{"rows":[[5,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertRepositories_8420a03_case64d42c3","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[5,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertSpaces_de5ddf3","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[5,5,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"selectSpaces_5b01722","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[4,"auto"]],"sql_ref":"insertRepositoryTags_d540779"},
+{"rows":[[6,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertDeploys_d0df0ec_case3bfc8f5","columns_ref":"deploysFields_37cd377"},
+{"affected":1,"sql_ref":"updateDeploys_6a170a2_case1cc4836"},
+{"rows":[[7,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertDeploys_6394d93_case112cad5","columns_ref":"deploysFields_37cd377"},
+{"affected":1,"sql_ref":"updateDeploys_c6fc348_case0ad6caa"},
+{"rows":[[6,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertRepositories_eedf31c_caseb9a30b8","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[6,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertSpaces_94a6b69","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[6,6,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"selectSpaces_dbc6c9f","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[5,"auto"]],"sql_ref":"insertRepositoryTags_4d1da4b"},
+{"columns":["count"],"rows":[[4]],"sql_ref":"selectStatement_028b60e"},
+{"sql_ref":"selectStatement_26b6bf1","columns_ref":"statementFields_5199a0c","rows":[[6,"ui-test/nodeploy-f9a9c650","nodeploy-f9a9c650",false,"gradio",null,null],[5,"ui-test/stopped-292f0cf2","stopped-292f0cf2",false,"gradio","svc-stopped-292f0cf2",26],[2,"ui-test/second-3fd48f9b","second-3fd48f9b",false,"gradio","svc-second-3fd48f9b",23],[1,"ui-test/first-ecab68b5","first-ecab68b5",false,"gradio","svc-first-ecab68b5",23]]}
+]`,
+			"ee": `[
+{"rows":[[138,"agent-ui","task","","space",true,"Agent UI","Agent UI",{"time":"2026-11-04T17:38:33.057109Z"},{"time":"2026-11-04T17:38:33.057109Z"}]],"sql_ref":"selectTags_6296757","columns_ref":"tagsFields_e59c01e"},
+{"rows":[[1,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertRepositories_0f44b5d_case537db53","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[1,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertSpaces_d535482","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[1,1,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"selectSpaces_066c26b","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[1,"auto"]],"sql_ref":"insertRepositoryTags_682d950"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertDeploys_9e39688_casec521476","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[2,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertRepositories_e78a821_caseafb99cd","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[2,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertSpaces_6ba0d3f","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[2,2,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"selectSpaces_31a8da0","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[2,"auto"]],"sql_ref":"insertRepositoryTags_80b4264"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertDeploys_b88c75d_caseb5300f2","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[3,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertRepositories_f9a6ce2_casea157876","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[3,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertSpaces_59e201a","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[3,3,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"selectSpaces_408ed02","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[3,"auto"]],"sql_ref":"insertRepositoryTags_54cf6cb"},
+{"tx":"begin"},
+{"rows":[[4,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertDeploys_1f9f4bc_casee0072be","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[4,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertRepositories_2b771df_casecd3fc22","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[4,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertSpaces_d7ab77a","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[4,4,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"selectSpaces_d075fa7","columns_ref":"spacesFields_3f3bf4e"},
+{"tx":"begin"},
+{"rows":[[5,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertDeploys_3f64053_casea320250","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[5,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertRepositories_8420a03_case64d42c3","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[5,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertSpaces_de5ddf3","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[5,5,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"selectSpaces_5b01722","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[4,"auto"]],"sql_ref":"insertRepositoryTags_d540779"},
+{"tx":"begin"},
+{"rows":[[6,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertDeploys_d0df0ec_case3bfc8f5","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"affected":1,"sql_ref":"updateDeploys_6a170a2_case1cc4836"},
+{"tx":"begin"},
+{"rows":[[7,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertDeploys_6394d93_case112cad5","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"affected":1,"sql_ref":"updateDeploys_c6fc348_case0ad6caa"},
+{"rows":[[6,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertRepositories_eedf31c_caseb9a30b8","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[6,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertSpaces_94a6b69","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[6,6,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"selectSpaces_dbc6c9f","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[5,"auto"]],"sql_ref":"insertRepositoryTags_4d1da4b"},
+{"columns":["count"],"rows":[[4]],"sql_ref":"selectStatement_028b60e"},
+{"sql_ref":"selectStatement_26b6bf1","columns_ref":"statementFields_5199a0c","rows":[[6,"ui-test/nodeploy-f9a9c650","nodeploy-f9a9c650",false,"gradio",null,null],[5,"ui-test/stopped-292f0cf2","stopped-292f0cf2",false,"gradio","svc-stopped-292f0cf2",26],[2,"ui-test/second-3fd48f9b","second-3fd48f9b",false,"gradio","svc-second-3fd48f9b",23],[1,"ui-test/first-ecab68b5","first-ecab68b5",false,"gradio","svc-first-ecab68b5",23]]}
+]`,
+			"saas": `[
+{"rows":[[138,"agent-ui","task","","space",true,"Agent UI","Agent UI",{"time":"2026-11-04T17:38:59.624701Z"},{"time":"2026-11-04T17:38:59.624701Z"}]],"sql_ref":"selectTags_6296757","columns_ref":"tagsFields_e59c01e"},
+{"rows":[[1,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertRepositories_0f44b5d_case537db53","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[1,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertSpaces_d535482","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[1,1,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"selectSpaces_066c26b","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[1,"auto"]],"sql_ref":"insertRepositoryTags_682d950"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertDeploys_9e39688_casec521476","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[2,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertRepositories_e78a821_caseafb99cd","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[2,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertSpaces_6ba0d3f","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[2,2,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"selectSpaces_31a8da0","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[2,"auto"]],"sql_ref":"insertRepositoryTags_80b4264"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertDeploys_b88c75d_caseb5300f2","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[3,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertRepositories_f9a6ce2_casea157876","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[3,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertSpaces_59e201a","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[3,3,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"selectSpaces_408ed02","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[3,"auto"]],"sql_ref":"insertRepositoryTags_54cf6cb"},
+{"tx":"begin"},
+{"rows":[[4,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertDeploys_1f9f4bc_casee0072be","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[4,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertRepositories_2b771df_casecd3fc22","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[4,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertSpaces_d7ab77a","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[4,4,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"selectSpaces_d075fa7","columns_ref":"spacesFields_3f3bf4e"},
+{"tx":"begin"},
+{"rows":[[5,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertDeploys_3f64053_casea320250","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[5,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertRepositories_8420a03_case64d42c3","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[5,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertSpaces_de5ddf3","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[5,5,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"selectSpaces_5b01722","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[4,"auto"]],"sql_ref":"insertRepositoryTags_d540779"},
+{"tx":"begin"},
+{"rows":[[6,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertDeploys_d0df0ec_case3bfc8f5","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"affected":1,"sql_ref":"updateDeploys_6a170a2_case1cc4836"},
+{"tx":"begin"},
+{"rows":[[7,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertDeploys_6394d93_case112cad5","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"affected":1,"sql_ref":"updateDeploys_c6fc348_case0ad6caa"},
+{"rows":[[6,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertRepositories_eedf31c_caseb9a30b8","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[6,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertSpaces_94a6b69","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[6,6,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"selectSpaces_dbc6c9f","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[5,"auto"]],"sql_ref":"insertRepositoryTags_4d1da4b"},
+{"columns":["count"],"rows":[[4]],"sql_ref":"selectStatement_028b60e"},
+{"sql_ref":"selectStatement_26b6bf1","columns_ref":"statementFields_5199a0c","rows":[[6,"ui-test/nodeploy-f9a9c650","nodeploy-f9a9c650",false,"gradio",null,null],[5,"ui-test/stopped-292f0cf2","stopped-292f0cf2",false,"gradio","svc-stopped-292f0cf2",26],[2,"ui-test/second-3fd48f9b","second-3fd48f9b",false,"gradio","svc-second-3fd48f9b",23],[1,"ui-test/first-ecab68b5","first-ecab68b5",false,"gradio","svc-first-ecab68b5",23]]}
+]`,
+		},
+		"TestAgentUIOptionStore_ListFiltersAndPaginates/granted_private_space_is_listed_alongside_public_ones": {
+			"default": `[
+{"rows":[[138,"agent-ui","task","","space",true,"Agent UI","Agent UI",{"time":"2026-11-04T17:38:06.418183Z"},{"time":"2026-11-04T17:38:06.418183Z"}]],"sql_ref":"selectTags_6296757","columns_ref":"tagsFields_e59c01e"},
+{"rows":[[1,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertRepositories_0f44b5d_case28806c3","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[1,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertSpaces_d535482","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[1,1,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"selectSpaces_066c26b","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[1,"auto"]],"sql_ref":"insertRepositoryTags_682d950"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertDeploys_9e39688_case843ab61","columns_ref":"deploysFields_37cd377"},
+{"rows":[[2,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertRepositories_e78a821_case09801d8","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[2,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertSpaces_6ba0d3f","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[2,2,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"selectSpaces_31a8da0","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[2,"auto"]],"sql_ref":"insertRepositoryTags_80b4264"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertDeploys_b88c75d_casefb9c142","columns_ref":"deploysFields_37cd377"},
+{"rows":[[3,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertRepositories_f9a6ce2_case40ec5c6","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[3,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertSpaces_59e201a","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[3,3,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"selectSpaces_408ed02","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[3,"auto"]],"sql_ref":"insertRepositoryTags_54cf6cb"},
+{"rows":[[4,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertDeploys_1f9f4bc_casecc55b42","columns_ref":"deploysFields_37cd377"},
+{"rows":[[4,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertRepositories_2b771df_case59dac06","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[4,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertSpaces_d7ab77a","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[4,4,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"selectSpaces_d075fa7","columns_ref":"spacesFields_3f3bf4e"},
+{"rows":[[5,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertDeploys_3f64053_casedd2c1bd","columns_ref":"deploysFields_37cd377"},
+{"rows":[[5,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertRepositories_8420a03_casec95161e","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[5,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertSpaces_de5ddf3","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[5,5,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"selectSpaces_5b01722","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[4,"auto"]],"sql_ref":"insertRepositoryTags_d540779"},
+{"rows":[[6,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertDeploys_d0df0ec_case26dcf06","columns_ref":"deploysFields_37cd377"},
+{"affected":1,"sql_ref":"updateDeploys_6a170a2_cased9aa03b"},
+{"rows":[[7,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertDeploys_6394d93_case6f70ae2","columns_ref":"deploysFields_37cd377"},
+{"affected":1,"sql_ref":"updateDeploys_c6fc348_case6b4505d"},
+{"rows":[[6,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertRepositories_eedf31c_case12800c5","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[6,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertSpaces_94a6b69","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[6,6,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"selectSpaces_dbc6c9f","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[5,"auto"]],"sql_ref":"insertRepositoryTags_4d1da4b"},
+{"columns":["count"],"rows":[[5]],"sql_ref":"selectStatement_f3541e3"},
+{"sql_ref":"selectStatement_1233658","columns_ref":"statementFields_5199a0c","rows":[[6,"ui-test/nodeploy-a1b0de04","nodeploy-a1b0de04",false,"gradio",null,null],[5,"ui-test/stopped-ab3765b5","stopped-ab3765b5",false,"gradio","svc-stopped-ab3765b5",26],[3,"ui-test/private-c4dce488","private-c4dce488",true,"gradio","svc-private-c4dce488",23],[2,"ui-test/second-bf101a07","second-bf101a07",false,"gradio","svc-second-bf101a07",23],[1,"ui-test/first-76c55614","first-76c55614",false,"gradio","svc-first-76c55614",23]]}
+]`,
+			"ee": `[
+{"rows":[[138,"agent-ui","task","","space",true,"Agent UI","Agent UI",{"time":"2026-11-04T17:38:33.057109Z"},{"time":"2026-11-04T17:38:33.057109Z"}]],"sql_ref":"selectTags_6296757","columns_ref":"tagsFields_e59c01e"},
+{"rows":[[1,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertRepositories_0f44b5d_case28806c3","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[1,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertSpaces_d535482","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[1,1,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"selectSpaces_066c26b","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[1,"auto"]],"sql_ref":"insertRepositoryTags_682d950"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertDeploys_9e39688_case843ab61","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[2,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertRepositories_e78a821_case09801d8","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[2,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertSpaces_6ba0d3f","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[2,2,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"selectSpaces_31a8da0","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[2,"auto"]],"sql_ref":"insertRepositoryTags_80b4264"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertDeploys_b88c75d_casefb9c142","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[3,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertRepositories_f9a6ce2_case40ec5c6","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[3,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertSpaces_59e201a","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[3,3,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"selectSpaces_408ed02","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[3,"auto"]],"sql_ref":"insertRepositoryTags_54cf6cb"},
+{"tx":"begin"},
+{"rows":[[4,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertDeploys_1f9f4bc_casecc55b42","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[4,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertRepositories_2b771df_case59dac06","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[4,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertSpaces_d7ab77a","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[4,4,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"selectSpaces_d075fa7","columns_ref":"spacesFields_3f3bf4e"},
+{"tx":"begin"},
+{"rows":[[5,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertDeploys_3f64053_casedd2c1bd","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[5,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertRepositories_8420a03_casec95161e","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[5,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertSpaces_de5ddf3","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[5,5,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"selectSpaces_5b01722","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[4,"auto"]],"sql_ref":"insertRepositoryTags_d540779"},
+{"tx":"begin"},
+{"rows":[[6,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertDeploys_d0df0ec_case26dcf06","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"affected":1,"sql_ref":"updateDeploys_6a170a2_cased9aa03b"},
+{"tx":"begin"},
+{"rows":[[7,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertDeploys_6394d93_case6f70ae2","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"affected":1,"sql_ref":"updateDeploys_c6fc348_case6b4505d"},
+{"rows":[[6,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertRepositories_eedf31c_case12800c5","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[6,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertSpaces_94a6b69","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[6,6,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"selectSpaces_dbc6c9f","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[5,"auto"]],"sql_ref":"insertRepositoryTags_4d1da4b"},
+{"columns":["count"],"rows":[[5]],"sql_ref":"selectStatement_f3541e3"},
+{"sql_ref":"selectStatement_1233658","columns_ref":"statementFields_5199a0c","rows":[[6,"ui-test/nodeploy-a1b0de04","nodeploy-a1b0de04",false,"gradio",null,null],[5,"ui-test/stopped-ab3765b5","stopped-ab3765b5",false,"gradio","svc-stopped-ab3765b5",26],[3,"ui-test/private-c4dce488","private-c4dce488",true,"gradio","svc-private-c4dce488",23],[2,"ui-test/second-bf101a07","second-bf101a07",false,"gradio","svc-second-bf101a07",23],[1,"ui-test/first-76c55614","first-76c55614",false,"gradio","svc-first-76c55614",23]]}
+]`,
+			"saas": `[
+{"rows":[[138,"agent-ui","task","","space",true,"Agent UI","Agent UI",{"time":"2026-11-04T17:38:59.624701Z"},{"time":"2026-11-04T17:38:59.624701Z"}]],"sql_ref":"selectTags_6296757","columns_ref":"tagsFields_e59c01e"},
+{"rows":[[1,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertRepositories_0f44b5d_case28806c3","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[1,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertSpaces_d535482","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[1,1,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"selectSpaces_066c26b","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[1,"auto"]],"sql_ref":"insertRepositoryTags_682d950"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertDeploys_9e39688_case843ab61","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[2,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertRepositories_e78a821_case09801d8","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[2,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertSpaces_6ba0d3f","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[2,2,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"selectSpaces_31a8da0","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[2,"auto"]],"sql_ref":"insertRepositoryTags_80b4264"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertDeploys_b88c75d_casefb9c142","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[3,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertRepositories_f9a6ce2_case40ec5c6","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[3,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertSpaces_59e201a","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[3,3,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"selectSpaces_408ed02","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[3,"auto"]],"sql_ref":"insertRepositoryTags_54cf6cb"},
+{"tx":"begin"},
+{"rows":[[4,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertDeploys_1f9f4bc_casecc55b42","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[4,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertRepositories_2b771df_case59dac06","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[4,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertSpaces_d7ab77a","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[4,4,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"selectSpaces_d075fa7","columns_ref":"spacesFields_3f3bf4e"},
+{"tx":"begin"},
+{"rows":[[5,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertDeploys_3f64053_casedd2c1bd","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[5,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertRepositories_8420a03_casec95161e","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[5,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertSpaces_de5ddf3","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[5,5,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"selectSpaces_5b01722","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[4,"auto"]],"sql_ref":"insertRepositoryTags_d540779"},
+{"tx":"begin"},
+{"rows":[[6,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertDeploys_d0df0ec_case26dcf06","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"affected":1,"sql_ref":"updateDeploys_6a170a2_cased9aa03b"},
+{"tx":"begin"},
+{"rows":[[7,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertDeploys_6394d93_case6f70ae2","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"affected":1,"sql_ref":"updateDeploys_c6fc348_case6b4505d"},
+{"rows":[[6,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertRepositories_eedf31c_case12800c5","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[6,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertSpaces_94a6b69","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[6,6,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"selectSpaces_dbc6c9f","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[5,"auto"]],"sql_ref":"insertRepositoryTags_4d1da4b"},
+{"columns":["count"],"rows":[[5]],"sql_ref":"selectStatement_f3541e3"},
+{"sql_ref":"selectStatement_1233658","columns_ref":"statementFields_5199a0c","rows":[[6,"ui-test/nodeploy-a1b0de04","nodeploy-a1b0de04",false,"gradio",null,null],[5,"ui-test/stopped-ab3765b5","stopped-ab3765b5",false,"gradio","svc-stopped-ab3765b5",26],[3,"ui-test/private-c4dce488","private-c4dce488",true,"gradio","svc-private-c4dce488",23],[2,"ui-test/second-bf101a07","second-bf101a07",false,"gradio","svc-second-bf101a07",23],[1,"ui-test/first-76c55614","first-76c55614",false,"gradio","svc-first-76c55614",23]]}
+]`,
+		},
+		"TestAgentUIOptionStore_ListFiltersAndPaginates/admin_scope_lists_all_tagged_including_private": {
+			"default": `[
+{"rows":[[138,"agent-ui","task","","space",true,"Agent UI","Agent UI",{"time":"2026-11-04T17:38:06.418183Z"},{"time":"2026-11-04T17:38:06.418183Z"}]],"sql_ref":"selectTags_6296757","columns_ref":"tagsFields_e59c01e"},
+{"rows":[[1,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertRepositories_0f44b5d_cased160b98","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[1,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertSpaces_d535482","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[1,1,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"selectSpaces_066c26b","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[1,"auto"]],"sql_ref":"insertRepositoryTags_682d950"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertDeploys_9e39688_case2a77db9","columns_ref":"deploysFields_37cd377"},
+{"rows":[[2,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertRepositories_e78a821_case1bc7da4","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[2,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertSpaces_6ba0d3f","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[2,2,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"selectSpaces_31a8da0","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[2,"auto"]],"sql_ref":"insertRepositoryTags_80b4264"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertDeploys_b88c75d_case20829d9","columns_ref":"deploysFields_37cd377"},
+{"rows":[[3,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertRepositories_f9a6ce2_case7276953","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[3,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertSpaces_59e201a","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[3,3,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"selectSpaces_408ed02","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[3,"auto"]],"sql_ref":"insertRepositoryTags_54cf6cb"},
+{"rows":[[4,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertDeploys_1f9f4bc_casea3c4ce4","columns_ref":"deploysFields_37cd377"},
+{"rows":[[4,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertRepositories_2b771df_case00aad73","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[4,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertSpaces_d7ab77a","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[4,4,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"selectSpaces_d075fa7","columns_ref":"spacesFields_3f3bf4e"},
+{"rows":[[5,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertDeploys_3f64053_case1b3ce61","columns_ref":"deploysFields_37cd377"},
+{"rows":[[5,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertRepositories_8420a03_casee3087ec","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[5,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertSpaces_de5ddf3","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[5,5,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"selectSpaces_5b01722","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[4,"auto"]],"sql_ref":"insertRepositoryTags_d540779"},
+{"rows":[[6,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertDeploys_d0df0ec_caseeea1863","columns_ref":"deploysFields_37cd377"},
+{"affected":1,"sql_ref":"updateDeploys_6a170a2_case52332c1"},
+{"rows":[[7,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertDeploys_6394d93_case1013c77","columns_ref":"deploysFields_37cd377"},
+{"affected":1,"sql_ref":"updateDeploys_c6fc348_case3544827"},
+{"rows":[[6,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertRepositories_eedf31c_case07a3904","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[6,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertSpaces_94a6b69","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[6,6,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"selectSpaces_dbc6c9f","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[5,"auto"]],"sql_ref":"insertRepositoryTags_4d1da4b"},
+{"columns":["count"],"rows":[[5]],"sql_ref":"selectStatement_3d8f3c8"},
+{"sql_ref":"selectStatement_71dae23","columns_ref":"statementFields_5199a0c","rows":[[6,"ui-test/nodeploy-2cfb0fec","nodeploy-2cfb0fec",false,"gradio",null,null],[5,"ui-test/stopped-53094ba7","stopped-53094ba7",false,"gradio","svc-stopped-53094ba7",26],[3,"ui-test/private-9295361e","private-9295361e",true,"gradio","svc-private-9295361e",23],[2,"ui-test/second-0c72286a","second-0c72286a",false,"gradio","svc-second-0c72286a",23],[1,"ui-test/first-65b2de16","first-65b2de16",false,"gradio","svc-first-65b2de16",23]]}
+]`,
+			"ee": `[
+{"rows":[[138,"agent-ui","task","","space",true,"Agent UI","Agent UI",{"time":"2026-11-04T17:38:33.057109Z"},{"time":"2026-11-04T17:38:33.057109Z"}]],"sql_ref":"selectTags_6296757","columns_ref":"tagsFields_e59c01e"},
+{"rows":[[1,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertRepositories_0f44b5d_cased160b98","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[1,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertSpaces_d535482","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[1,1,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"selectSpaces_066c26b","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[1,"auto"]],"sql_ref":"insertRepositoryTags_682d950"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertDeploys_9e39688_case2a77db9","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[2,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertRepositories_e78a821_case1bc7da4","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[2,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertSpaces_6ba0d3f","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[2,2,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"selectSpaces_31a8da0","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[2,"auto"]],"sql_ref":"insertRepositoryTags_80b4264"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertDeploys_b88c75d_case20829d9","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[3,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertRepositories_f9a6ce2_case7276953","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[3,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertSpaces_59e201a","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[3,3,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"selectSpaces_408ed02","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[3,"auto"]],"sql_ref":"insertRepositoryTags_54cf6cb"},
+{"tx":"begin"},
+{"rows":[[4,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertDeploys_1f9f4bc_casea3c4ce4","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[4,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertRepositories_2b771df_case00aad73","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[4,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertSpaces_d7ab77a","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[4,4,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"selectSpaces_d075fa7","columns_ref":"spacesFields_3f3bf4e"},
+{"tx":"begin"},
+{"rows":[[5,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertDeploys_3f64053_case1b3ce61","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[5,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertRepositories_8420a03_casee3087ec","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[5,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertSpaces_de5ddf3","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[5,5,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"selectSpaces_5b01722","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[4,"auto"]],"sql_ref":"insertRepositoryTags_d540779"},
+{"tx":"begin"},
+{"rows":[[6,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertDeploys_d0df0ec_caseeea1863","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"affected":1,"sql_ref":"updateDeploys_6a170a2_case52332c1"},
+{"tx":"begin"},
+{"rows":[[7,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertDeploys_6394d93_case1013c77","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"affected":1,"sql_ref":"updateDeploys_c6fc348_case3544827"},
+{"rows":[[6,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertRepositories_eedf31c_case07a3904","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[6,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertSpaces_94a6b69","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[6,6,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"selectSpaces_dbc6c9f","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[5,"auto"]],"sql_ref":"insertRepositoryTags_4d1da4b"},
+{"columns":["count"],"rows":[[5]],"sql_ref":"selectStatement_3d8f3c8"},
+{"sql_ref":"selectStatement_71dae23","columns_ref":"statementFields_5199a0c","rows":[[6,"ui-test/nodeploy-2cfb0fec","nodeploy-2cfb0fec",false,"gradio",null,null],[5,"ui-test/stopped-53094ba7","stopped-53094ba7",false,"gradio","svc-stopped-53094ba7",26],[3,"ui-test/private-9295361e","private-9295361e",true,"gradio","svc-private-9295361e",23],[2,"ui-test/second-0c72286a","second-0c72286a",false,"gradio","svc-second-0c72286a",23],[1,"ui-test/first-65b2de16","first-65b2de16",false,"gradio","svc-first-65b2de16",23]]}
+]`,
+			"saas": `[
+{"rows":[[138,"agent-ui","task","","space",true,"Agent UI","Agent UI",{"time":"2026-11-04T17:38:59.624701Z"},{"time":"2026-11-04T17:38:59.624701Z"}]],"sql_ref":"selectTags_6296757","columns_ref":"tagsFields_e59c01e"},
+{"rows":[[1,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertRepositories_0f44b5d_cased160b98","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[1,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertSpaces_d535482","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[1,1,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"selectSpaces_066c26b","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[1,"auto"]],"sql_ref":"insertRepositoryTags_682d950"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertDeploys_9e39688_case2a77db9","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[2,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertRepositories_e78a821_case1bc7da4","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[2,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertSpaces_6ba0d3f","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[2,2,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"selectSpaces_31a8da0","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[2,"auto"]],"sql_ref":"insertRepositoryTags_80b4264"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertDeploys_b88c75d_case20829d9","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[3,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertRepositories_f9a6ce2_case7276953","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[3,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertSpaces_59e201a","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[3,3,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"selectSpaces_408ed02","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[3,"auto"]],"sql_ref":"insertRepositoryTags_54cf6cb"},
+{"tx":"begin"},
+{"rows":[[4,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertDeploys_1f9f4bc_casea3c4ce4","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[4,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertRepositories_2b771df_case00aad73","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[4,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertSpaces_d7ab77a","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[4,4,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"selectSpaces_d075fa7","columns_ref":"spacesFields_3f3bf4e"},
+{"tx":"begin"},
+{"rows":[[5,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertDeploys_3f64053_case1b3ce61","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[5,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertRepositories_8420a03_casee3087ec","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[5,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertSpaces_de5ddf3","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[5,5,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"selectSpaces_5b01722","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[4,"auto"]],"sql_ref":"insertRepositoryTags_d540779"},
+{"tx":"begin"},
+{"rows":[[6,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertDeploys_d0df0ec_caseeea1863","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"affected":1,"sql_ref":"updateDeploys_6a170a2_case52332c1"},
+{"tx":"begin"},
+{"rows":[[7,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertDeploys_6394d93_case1013c77","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"affected":1,"sql_ref":"updateDeploys_c6fc348_case3544827"},
+{"rows":[[6,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertRepositories_eedf31c_case07a3904","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[6,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertSpaces_94a6b69","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[6,6,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"selectSpaces_dbc6c9f","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[5,"auto"]],"sql_ref":"insertRepositoryTags_4d1da4b"},
+{"columns":["count"],"rows":[[5]],"sql_ref":"selectStatement_3d8f3c8"},
+{"sql_ref":"selectStatement_71dae23","columns_ref":"statementFields_5199a0c","rows":[[6,"ui-test/nodeploy-2cfb0fec","nodeploy-2cfb0fec",false,"gradio",null,null],[5,"ui-test/stopped-53094ba7","stopped-53094ba7",false,"gradio","svc-stopped-53094ba7",26],[3,"ui-test/private-9295361e","private-9295361e",true,"gradio","svc-private-9295361e",23],[2,"ui-test/second-0c72286a","second-0c72286a",false,"gradio","svc-second-0c72286a",23],[1,"ui-test/first-65b2de16","first-65b2de16",false,"gradio","svc-first-65b2de16",23]]}
+]`,
+		},
+		"TestAgentUIOptionStore_ListFiltersAndPaginates/ordering_is_space_id_DESC": {
+			"default": `[
+{"rows":[[138,"agent-ui","task","","space",true,"Agent UI","Agent UI",{"time":"2026-11-04T17:38:06.418183Z"},{"time":"2026-11-04T17:38:06.418183Z"}]],"sql_ref":"selectTags_6296757","columns_ref":"tagsFields_e59c01e"},
+{"rows":[[1,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertRepositories_0f44b5d_case96d04e6","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[1,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertSpaces_d535482","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[1,1,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"selectSpaces_066c26b","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[1,"auto"]],"sql_ref":"insertRepositoryTags_682d950"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertDeploys_9e39688_casebb24334","columns_ref":"deploysFields_37cd377"},
+{"rows":[[2,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertRepositories_e78a821_case5e9010f","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[2,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertSpaces_6ba0d3f","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[2,2,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"selectSpaces_31a8da0","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[2,"auto"]],"sql_ref":"insertRepositoryTags_80b4264"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertDeploys_b88c75d_case752671c","columns_ref":"deploysFields_37cd377"},
+{"rows":[[3,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertRepositories_f9a6ce2_case3e1d9fe","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[3,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertSpaces_59e201a","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[3,3,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"selectSpaces_408ed02","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[3,"auto"]],"sql_ref":"insertRepositoryTags_54cf6cb"},
+{"rows":[[4,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertDeploys_1f9f4bc_caseca46996","columns_ref":"deploysFields_37cd377"},
+{"rows":[[4,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertRepositories_2b771df_case16b98a9","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[4,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertSpaces_d7ab77a","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[4,4,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"selectSpaces_d075fa7","columns_ref":"spacesFields_3f3bf4e"},
+{"rows":[[5,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertDeploys_3f64053_case463cc92","columns_ref":"deploysFields_37cd377"},
+{"rows":[[5,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertRepositories_8420a03_case6136796","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[5,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertSpaces_de5ddf3","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[5,5,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"selectSpaces_5b01722","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[4,"auto"]],"sql_ref":"insertRepositoryTags_d540779"},
+{"rows":[[6,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertDeploys_d0df0ec_case1eb4540","columns_ref":"deploysFields_37cd377"},
+{"affected":1,"sql_ref":"updateDeploys_6a170a2_caseaa106cd"},
+{"rows":[[7,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertDeploys_6394d93_case4f76607","columns_ref":"deploysFields_37cd377"},
+{"affected":1,"sql_ref":"updateDeploys_c6fc348_casefd3a94b"},
+{"rows":[[6,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertRepositories_eedf31c_case67a454b","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[6,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertSpaces_94a6b69","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[6,6,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"selectSpaces_dbc6c9f","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[5,"auto"]],"sql_ref":"insertRepositoryTags_4d1da4b"},
+{"columns":["count"],"rows":[[4]],"sql_ref":"selectStatement_028b60e"},
+{"rows":[[6,"ui-test/nodeploy-b18ce99c","nodeploy-b18ce99c",false,"gradio",null,null]],"sql_ref":"selectStatement_90736fb","columns_ref":"statementFields_5199a0c"}
+]`,
+			"ee": `[
+{"rows":[[138,"agent-ui","task","","space",true,"Agent UI","Agent UI",{"time":"2026-11-04T17:38:33.057109Z"},{"time":"2026-11-04T17:38:33.057109Z"}]],"sql_ref":"selectTags_6296757","columns_ref":"tagsFields_e59c01e"},
+{"rows":[[1,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertRepositories_0f44b5d_case96d04e6","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[1,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertSpaces_d535482","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[1,1,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"selectSpaces_066c26b","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[1,"auto"]],"sql_ref":"insertRepositoryTags_682d950"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertDeploys_9e39688_casebb24334","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[2,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertRepositories_e78a821_case5e9010f","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[2,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertSpaces_6ba0d3f","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[2,2,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"selectSpaces_31a8da0","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[2,"auto"]],"sql_ref":"insertRepositoryTags_80b4264"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertDeploys_b88c75d_case752671c","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[3,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertRepositories_f9a6ce2_case3e1d9fe","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[3,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertSpaces_59e201a","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[3,3,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"selectSpaces_408ed02","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[3,"auto"]],"sql_ref":"insertRepositoryTags_54cf6cb"},
+{"tx":"begin"},
+{"rows":[[4,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertDeploys_1f9f4bc_caseca46996","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[4,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertRepositories_2b771df_case16b98a9","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[4,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertSpaces_d7ab77a","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[4,4,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"selectSpaces_d075fa7","columns_ref":"spacesFields_3f3bf4e"},
+{"tx":"begin"},
+{"rows":[[5,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertDeploys_3f64053_case463cc92","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[5,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertRepositories_8420a03_case6136796","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[5,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertSpaces_de5ddf3","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[5,5,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"selectSpaces_5b01722","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[4,"auto"]],"sql_ref":"insertRepositoryTags_d540779"},
+{"tx":"begin"},
+{"rows":[[6,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertDeploys_d0df0ec_case1eb4540","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"affected":1,"sql_ref":"updateDeploys_6a170a2_caseaa106cd"},
+{"tx":"begin"},
+{"rows":[[7,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertDeploys_6394d93_case4f76607","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"affected":1,"sql_ref":"updateDeploys_c6fc348_casefd3a94b"},
+{"rows":[[6,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertRepositories_eedf31c_case67a454b","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[6,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertSpaces_94a6b69","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[6,6,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"selectSpaces_dbc6c9f","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[5,"auto"]],"sql_ref":"insertRepositoryTags_4d1da4b"},
+{"columns":["count"],"rows":[[4]],"sql_ref":"selectStatement_028b60e"},
+{"rows":[[6,"ui-test/nodeploy-b18ce99c","nodeploy-b18ce99c",false,"gradio",null,null]],"sql_ref":"selectStatement_90736fb","columns_ref":"statementFields_5199a0c"}
+]`,
+			"saas": `[
+{"rows":[[138,"agent-ui","task","","space",true,"Agent UI","Agent UI",{"time":"2026-11-04T17:38:59.624701Z"},{"time":"2026-11-04T17:38:59.624701Z"}]],"sql_ref":"selectTags_6296757","columns_ref":"tagsFields_e59c01e"},
+{"rows":[[1,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertRepositories_0f44b5d_case96d04e6","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[1,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertSpaces_d535482","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[1,1,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"selectSpaces_066c26b","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[1,"auto"]],"sql_ref":"insertRepositoryTags_682d950"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertDeploys_9e39688_casebb24334","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[2,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertRepositories_e78a821_case5e9010f","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[2,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertSpaces_6ba0d3f","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[2,2,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"selectSpaces_31a8da0","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[2,"auto"]],"sql_ref":"insertRepositoryTags_80b4264"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertDeploys_b88c75d_case752671c","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[3,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertRepositories_f9a6ce2_case3e1d9fe","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[3,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertSpaces_59e201a","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[3,3,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"selectSpaces_408ed02","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[3,"auto"]],"sql_ref":"insertRepositoryTags_54cf6cb"},
+{"tx":"begin"},
+{"rows":[[4,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertDeploys_1f9f4bc_caseca46996","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[4,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertRepositories_2b771df_case16b98a9","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[4,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertSpaces_d7ab77a","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[4,4,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"selectSpaces_d075fa7","columns_ref":"spacesFields_3f3bf4e"},
+{"tx":"begin"},
+{"rows":[[5,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertDeploys_3f64053_case463cc92","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[5,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertRepositories_8420a03_case6136796","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[5,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertSpaces_de5ddf3","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[5,5,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"selectSpaces_5b01722","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[4,"auto"]],"sql_ref":"insertRepositoryTags_d540779"},
+{"tx":"begin"},
+{"rows":[[6,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertDeploys_d0df0ec_case1eb4540","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"affected":1,"sql_ref":"updateDeploys_6a170a2_caseaa106cd"},
+{"tx":"begin"},
+{"rows":[[7,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertDeploys_6394d93_case4f76607","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"affected":1,"sql_ref":"updateDeploys_c6fc348_casefd3a94b"},
+{"rows":[[6,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertRepositories_eedf31c_case67a454b","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[6,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertSpaces_94a6b69","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[6,6,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"selectSpaces_dbc6c9f","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[5,"auto"]],"sql_ref":"insertRepositoryTags_4d1da4b"},
+{"columns":["count"],"rows":[[4]],"sql_ref":"selectStatement_028b60e"},
+{"rows":[[6,"ui-test/nodeploy-b18ce99c","nodeploy-b18ce99c",false,"gradio",null,null]],"sql_ref":"selectStatement_90736fb","columns_ref":"statementFields_5199a0c"}
+]`,
+		},
+		"TestAgentUIOptionStore_ListFiltersAndPaginates/namespace_filter_returns_only_that_namespace's_spaces": {
+			"default": `[
+{"rows":[[138,"agent-ui","task","","space",true,"Agent UI","Agent UI",{"time":"2026-11-04T17:38:06.418183Z"},{"time":"2026-11-04T17:38:06.418183Z"}]],"sql_ref":"selectTags_6296757","columns_ref":"tagsFields_e59c01e"},
+{"rows":[[1,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertRepositories_0f44b5d_case240f8f9","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[1,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertSpaces_d535482","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[1,1,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"selectSpaces_066c26b","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[1,"auto"]],"sql_ref":"insertRepositoryTags_682d950"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertDeploys_9e39688_casecdd2b9e","columns_ref":"deploysFields_37cd377"},
+{"rows":[[2,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertRepositories_e78a821_case4f02532","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[2,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertSpaces_6ba0d3f","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[2,2,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"selectSpaces_31a8da0","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[2,"auto"]],"sql_ref":"insertRepositoryTags_80b4264"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertDeploys_b88c75d_case1a4cb0c","columns_ref":"deploysFields_37cd377"},
+{"rows":[[3,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertRepositories_f9a6ce2_case1293b30","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[3,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertSpaces_59e201a","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[3,3,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"selectSpaces_408ed02","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[3,"auto"]],"sql_ref":"insertRepositoryTags_54cf6cb"},
+{"rows":[[4,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertDeploys_1f9f4bc_cased771b80","columns_ref":"deploysFields_37cd377"},
+{"rows":[[4,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertRepositories_2b771df_case25614ba","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[4,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertSpaces_d7ab77a","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[4,4,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"selectSpaces_d075fa7","columns_ref":"spacesFields_3f3bf4e"},
+{"rows":[[5,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertDeploys_3f64053_casee056fda","columns_ref":"deploysFields_37cd377"},
+{"rows":[[5,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertRepositories_8420a03_case73ab08c","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[5,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertSpaces_de5ddf3","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[5,5,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"selectSpaces_5b01722","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[4,"auto"]],"sql_ref":"insertRepositoryTags_d540779"},
+{"rows":[[6,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertDeploys_d0df0ec_case6bb8350","columns_ref":"deploysFields_37cd377"},
+{"affected":1,"sql_ref":"updateDeploys_6a170a2_casec69cce5"},
+{"rows":[[7,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertDeploys_6394d93_case055a291","columns_ref":"deploysFields_37cd377"},
+{"affected":1,"sql_ref":"updateDeploys_c6fc348_casefa36afb"},
+{"rows":[[6,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertRepositories_eedf31c_case3c6bbf2","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[6,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertSpaces_94a6b69","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[6,6,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"selectSpaces_dbc6c9f","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[5,"auto"]],"sql_ref":"insertRepositoryTags_4d1da4b"},
+{"rows":[[7,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertRepositories_bdddf2a_caseb0f7a88","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[7,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertSpaces_0d08a2d","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[7,7,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"selectSpaces_13c2275","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[6,"auto"]],"sql_ref":"insertRepositoryTags_a951f76"},
+{"rows":[[8,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertDeploys_4161187_cased2a8cb8","columns_ref":"deploysFields_37cd377"},
+{"rows":[[8,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertRepositories_b689f90_casec331b26","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[8,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"insertSpaces_d7ac385","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[8,8,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:13.474504Z"},{"time":"2026-11-04T17:38:13.474504Z"}]],"sql_ref":"selectSpaces_950b049","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[7,"auto"]],"sql_ref":"insertRepositoryTags_3f6a6d4"},
+{"columns":["count"],"rows":[[2]],"sql_ref":"selectStatement_47d547d"},
+{"sql_ref":"selectStatement_13ec6da","columns_ref":"statementFields_5199a0c","rows":[[8,"ui-other/other2-860ee4c1","other2-860ee4c1",false,"gradio",null,null],[7,"ui-other/other1-495092c7","other1-495092c7",false,"gradio","svc-other1-495092c7",23]]},
+{"columns":["count"],"rows":[[4]],"sql_ref":"selectStatement_506b1d0"},
+{"sql_ref":"selectStatement_5b087bc","columns_ref":"statementFields_5199a0c","rows":[[6,"ui-test/nodeploy-bdbb5c07","nodeploy-bdbb5c07",false,"gradio",null,null],[5,"ui-test/stopped-a3e5861e","stopped-a3e5861e",false,"gradio","svc-stopped-a3e5861e",26],[2,"ui-test/second-cf0f35e8","second-cf0f35e8",false,"gradio","svc-second-cf0f35e8",23],[1,"ui-test/first-1d986bab","first-1d986bab",false,"gradio","svc-first-1d986bab",23]]},
+{"columns":["count"],"rows":[[6]],"sql_ref":"selectStatement_028b60e"},
+{"sql_ref":"selectStatement_26b6bf1","columns_ref":"statementFields_5199a0c","rows":[[8,"ui-other/other2-860ee4c1","other2-860ee4c1",false,"gradio",null,null],[7,"ui-other/other1-495092c7","other1-495092c7",false,"gradio","svc-other1-495092c7",23],[6,"ui-test/nodeploy-bdbb5c07","nodeploy-bdbb5c07",false,"gradio",null,null],[5,"ui-test/stopped-a3e5861e","stopped-a3e5861e",false,"gradio","svc-stopped-a3e5861e",26],[2,"ui-test/second-cf0f35e8","second-cf0f35e8",false,"gradio","svc-second-cf0f35e8",23],[1,"ui-test/first-1d986bab","first-1d986bab",false,"gradio","svc-first-1d986bab",23]]}
+]`,
+			"ee": `[
+{"rows":[[138,"agent-ui","task","","space",true,"Agent UI","Agent UI",{"time":"2026-11-04T17:38:33.057109Z"},{"time":"2026-11-04T17:38:33.057109Z"}]],"sql_ref":"selectTags_6296757","columns_ref":"tagsFields_e59c01e"},
+{"rows":[[1,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertRepositories_0f44b5d_case240f8f9","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[1,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertSpaces_d535482","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[1,1,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"selectSpaces_066c26b","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[1,"auto"]],"sql_ref":"insertRepositoryTags_682d950"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertDeploys_9e39688_casecdd2b9e","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[2,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertRepositories_e78a821_case4f02532","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[2,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertSpaces_6ba0d3f","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[2,2,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"selectSpaces_31a8da0","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[2,"auto"]],"sql_ref":"insertRepositoryTags_80b4264"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertDeploys_b88c75d_case1a4cb0c","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[3,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertRepositories_f9a6ce2_case1293b30","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[3,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertSpaces_59e201a","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[3,3,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"selectSpaces_408ed02","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[3,"auto"]],"sql_ref":"insertRepositoryTags_54cf6cb"},
+{"tx":"begin"},
+{"rows":[[4,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertDeploys_1f9f4bc_cased771b80","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[4,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertRepositories_2b771df_case25614ba","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[4,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertSpaces_d7ab77a","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[4,4,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"selectSpaces_d075fa7","columns_ref":"spacesFields_3f3bf4e"},
+{"tx":"begin"},
+{"rows":[[5,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertDeploys_3f64053_casee056fda","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[5,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertRepositories_8420a03_case73ab08c","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[5,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertSpaces_de5ddf3","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[5,5,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"selectSpaces_5b01722","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[4,"auto"]],"sql_ref":"insertRepositoryTags_d540779"},
+{"tx":"begin"},
+{"rows":[[6,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertDeploys_d0df0ec_case6bb8350","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"affected":1,"sql_ref":"updateDeploys_6a170a2_casec69cce5"},
+{"tx":"begin"},
+{"rows":[[7,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertDeploys_6394d93_case055a291","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"affected":1,"sql_ref":"updateDeploys_c6fc348_casefa36afb"},
+{"rows":[[6,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertRepositories_eedf31c_case3c6bbf2","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[6,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertSpaces_94a6b69","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[6,6,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"selectSpaces_dbc6c9f","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[5,"auto"]],"sql_ref":"insertRepositoryTags_4d1da4b"},
+{"rows":[[7,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertRepositories_bdddf2a_caseb0f7a88","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[7,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertSpaces_0d08a2d","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[7,7,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"selectSpaces_13c2275","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[6,"auto"]],"sql_ref":"insertRepositoryTags_a951f76"},
+{"tx":"begin"},
+{"rows":[[8,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertDeploys_4161187_cased2a8cb8","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[8,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertRepositories_b689f90_casec331b26","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[8,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"insertSpaces_d7ac385","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[8,8,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:38:40.239511Z"},{"time":"2026-11-04T17:38:40.239511Z"}]],"sql_ref":"selectSpaces_950b049","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[7,"auto"]],"sql_ref":"insertRepositoryTags_3f6a6d4"},
+{"columns":["count"],"rows":[[2]],"sql_ref":"selectStatement_47d547d"},
+{"sql_ref":"selectStatement_13ec6da","columns_ref":"statementFields_5199a0c","rows":[[8,"ui-other/other2-860ee4c1","other2-860ee4c1",false,"gradio",null,null],[7,"ui-other/other1-495092c7","other1-495092c7",false,"gradio","svc-other1-495092c7",23]]},
+{"columns":["count"],"rows":[[4]],"sql_ref":"selectStatement_506b1d0"},
+{"sql_ref":"selectStatement_5b087bc","columns_ref":"statementFields_5199a0c","rows":[[6,"ui-test/nodeploy-bdbb5c07","nodeploy-bdbb5c07",false,"gradio",null,null],[5,"ui-test/stopped-a3e5861e","stopped-a3e5861e",false,"gradio","svc-stopped-a3e5861e",26],[2,"ui-test/second-cf0f35e8","second-cf0f35e8",false,"gradio","svc-second-cf0f35e8",23],[1,"ui-test/first-1d986bab","first-1d986bab",false,"gradio","svc-first-1d986bab",23]]},
+{"columns":["count"],"rows":[[6]],"sql_ref":"selectStatement_028b60e"},
+{"sql_ref":"selectStatement_26b6bf1","columns_ref":"statementFields_5199a0c","rows":[[8,"ui-other/other2-860ee4c1","other2-860ee4c1",false,"gradio",null,null],[7,"ui-other/other1-495092c7","other1-495092c7",false,"gradio","svc-other1-495092c7",23],[6,"ui-test/nodeploy-bdbb5c07","nodeploy-bdbb5c07",false,"gradio",null,null],[5,"ui-test/stopped-a3e5861e","stopped-a3e5861e",false,"gradio","svc-stopped-a3e5861e",26],[2,"ui-test/second-cf0f35e8","second-cf0f35e8",false,"gradio","svc-second-cf0f35e8",23],[1,"ui-test/first-1d986bab","first-1d986bab",false,"gradio","svc-first-1d986bab",23]]}
+]`,
+			"saas": `[
+{"rows":[[138,"agent-ui","task","","space",true,"Agent UI","Agent UI",{"time":"2026-11-04T17:38:59.624701Z"},{"time":"2026-11-04T17:38:59.624701Z"}]],"sql_ref":"selectTags_6296757","columns_ref":"tagsFields_e59c01e"},
+{"rows":[[1,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertRepositories_0f44b5d_case240f8f9","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[1,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertSpaces_d535482","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[1,1,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"selectSpaces_066c26b","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[1,"auto"]],"sql_ref":"insertRepositoryTags_682d950"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertDeploys_9e39688_casecdd2b9e","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[2,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertRepositories_e78a821_case4f02532","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[2,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertSpaces_6ba0d3f","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[2,2,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"selectSpaces_31a8da0","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[2,"auto"]],"sql_ref":"insertRepositoryTags_80b4264"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertDeploys_b88c75d_case1a4cb0c","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[3,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertRepositories_f9a6ce2_case1293b30","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[3,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertSpaces_59e201a","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[3,3,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"selectSpaces_408ed02","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[3,"auto"]],"sql_ref":"insertRepositoryTags_54cf6cb"},
+{"tx":"begin"},
+{"rows":[[4,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertDeploys_1f9f4bc_cased771b80","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[4,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertRepositories_2b771df_case25614ba","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[4,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertSpaces_d7ab77a","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[4,4,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"selectSpaces_d075fa7","columns_ref":"spacesFields_3f3bf4e"},
+{"tx":"begin"},
+{"rows":[[5,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertDeploys_3f64053_casee056fda","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[5,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertRepositories_8420a03_case73ab08c","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[5,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertSpaces_de5ddf3","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[5,5,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"selectSpaces_5b01722","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[4,"auto"]],"sql_ref":"insertRepositoryTags_d540779"},
+{"tx":"begin"},
+{"rows":[[6,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertDeploys_d0df0ec_case6bb8350","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"affected":1,"sql_ref":"updateDeploys_6a170a2_casec69cce5"},
+{"tx":"begin"},
+{"rows":[[7,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertDeploys_6394d93_case055a291","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"affected":1,"sql_ref":"updateDeploys_c6fc348_casefa36afb"},
+{"rows":[[6,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertRepositories_eedf31c_case3c6bbf2","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[6,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertSpaces_94a6b69","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[6,6,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"selectSpaces_dbc6c9f","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[5,"auto"]],"sql_ref":"insertRepositoryTags_4d1da4b"},
+{"rows":[[7,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertRepositories_bdddf2a_caseb0f7a88","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[7,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertSpaces_0d08a2d","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[7,7,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"selectSpaces_13c2275","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[6,"auto"]],"sql_ref":"insertRepositoryTags_a951f76"},
+{"tx":"begin"},
+{"rows":[[8,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertDeploys_4161187_cased2a8cb8","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"sql_ref":"selectUsers_29dac4e"},
+{"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_cd12703"},
+{"tx":"commit"},
+{"rows":[[8,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertRepositories_b689f90_casec331b26","columns_ref":"repositoriesFields_18939ad"},
+{"rows":[[8,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"insertSpaces_d7ac385","columns_ref":"spacesFields_d2a3d14"},
+{"rows":[[8,8,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:39:08.584756Z"},{"time":"2026-11-04T17:39:08.584756Z"}]],"sql_ref":"selectSpaces_950b049","columns_ref":"spacesFields_3f3bf4e"},
+{"columns":["id","source"],"rows":[[7,"auto"]],"sql_ref":"insertRepositoryTags_3f6a6d4"},
+{"columns":["count"],"rows":[[2]],"sql_ref":"selectStatement_47d547d"},
+{"sql_ref":"selectStatement_13ec6da","columns_ref":"statementFields_5199a0c","rows":[[8,"ui-other/other2-860ee4c1","other2-860ee4c1",false,"gradio",null,null],[7,"ui-other/other1-495092c7","other1-495092c7",false,"gradio","svc-other1-495092c7",23]]},
+{"columns":["count"],"rows":[[4]],"sql_ref":"selectStatement_506b1d0"},
+{"sql_ref":"selectStatement_5b087bc","columns_ref":"statementFields_5199a0c","rows":[[6,"ui-test/nodeploy-bdbb5c07","nodeploy-bdbb5c07",false,"gradio",null,null],[5,"ui-test/stopped-a3e5861e","stopped-a3e5861e",false,"gradio","svc-stopped-a3e5861e",26],[2,"ui-test/second-cf0f35e8","second-cf0f35e8",false,"gradio","svc-second-cf0f35e8",23],[1,"ui-test/first-1d986bab","first-1d986bab",false,"gradio","svc-first-1d986bab",23]]},
+{"columns":["count"],"rows":[[6]],"sql_ref":"selectStatement_028b60e"},
+{"sql_ref":"selectStatement_26b6bf1","columns_ref":"statementFields_5199a0c","rows":[[8,"ui-other/other2-860ee4c1","other2-860ee4c1",false,"gradio",null,null],[7,"ui-other/other1-495092c7","other1-495092c7",false,"gradio","svc-other1-495092c7",23],[6,"ui-test/nodeploy-bdbb5c07","nodeploy-bdbb5c07",false,"gradio",null,null],[5,"ui-test/stopped-a3e5861e","stopped-a3e5861e",false,"gradio","svc-stopped-a3e5861e",26],[2,"ui-test/second-cf0f35e8","second-cf0f35e8",false,"gradio","svc-second-cf0f35e8",23],[1,"ui-test/first-1d986bab","first-1d986bab",false,"gradio","svc-first-1d986bab",23]]}
+]`,
+		},
+		"TestAgentUIOptionStore_HasAgentUITag": {
+			"default": `[
+{"rows":[[138,"agent-ui","task","","space",true,"Agent UI","Agent UI",{"time":"2026-11-04T17:18:35.436922Z"},{"time":"2026-11-04T17:18:35.436922Z"}]],"sql_ref":"selectTags_6296757","columns_ref":"tagsFields_e59c01e"},
+{"sql":"INSERT INTO \"repositories\" (\"id\", \"user_id\", \"path\", \"git_path\", \"name\", \"nickname\", \"description\", \"private\", \"pending_publish\", \"labels\", \"license\", \"compliance_status\", \"commercial_permission\", \"readme\", \"default_branch\", \"likes\", \"download_count\", \"repository_type\", \"http_clone_url\", \"ssh_clone_url\", \"source\", \"sync_status\", \"sensitive_check_status\", \"ms_path\", \"csg_path\", \"hf_path\", \"github_path\", \"lfs_objects_size\", \"star_count\", \"deleted_at\", \"migrated\", \"hashed\", \"org_inherit_blocked\", \"xnet_enabled\", \"current_xnet_migration_task_id\", \"xnet_migration_intent\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 1, 'ui-tag/test-919123b4', 'ui-tag/test-919123b4', 'test-919123b4', 'test-919123b4', DEFAULT, FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 'main', DEFAULT, DEFAULT, 'space', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, FALSE, FALSE, DEFAULT, FALSE, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"description\", \"pending_publish\", \"labels\", \"license\", \"compliance_status\", \"commercial_permission\", \"readme\", \"likes\", \"download_count\", \"http_clone_url\", \"ssh_clone_url\", \"source\", \"sync_status\", \"sensitive_check_status\", \"ms_path\", \"csg_path\", \"hf_path\", \"github_path\", \"lfs_objects_size\", \"star_count\", \"deleted_at\", \"org_inherit_blocked\", \"xnet_migration_intent\", \"created_at\", \"updated_at\"","rows":[[9,null,false,null,null,"pending_review","custom_terms",null,null,null,null,null,"local",null,0,null,null,null,null,null,null,null,false,"inactive",{"time":"2026-11-04T17:18:40.518128Z"},{"time":"2026-11-04T17:18:40.518128Z"}]],"columns_ref":"repositoriesFields_18939ad"},
+{"sql":"INSERT INTO \"spaces\" (\"id\", \"repository_id\", \"sdk\", \"sdk_version\", \"driver_version\", \"template\", \"cover_image_url\", \"env\", \"hardware\", \"secrets\", \"has_app_file\", \"sku\", \"order_detail_id\", \"variables\", \"cluster_id\", \"min_replica\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 9, 'gradio', '', '', '', '', '', '', '', FALSE, '', 0, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"variables\", \"cluster_id\", \"min_replica\", \"created_at\", \"updated_at\"","rows":[[9,null,null,0,{"time":"2026-11-04T17:18:40.518128Z"},{"time":"2026-11-04T17:18:40.518128Z"}]],"columns_ref":"spacesFields_d2a3d14"},
+{"sql":"SELECT \"space\".\"id\", \"space\".\"repository_id\", \"space\".\"sdk\", \"space\".\"sdk_version\", \"space\".\"driver_version\", \"space\".\"template\", \"space\".\"cover_image_url\", \"space\".\"env\", \"space\".\"hardware\", \"space\".\"secrets\", \"space\".\"has_app_file\", \"space\".\"sku\", \"space\".\"order_detail_id\", \"space\".\"variables\", \"space\".\"cluster_id\", \"space\".\"min_replica\", \"space\".\"created_at\", \"space\".\"updated_at\" FROM \"spaces\" AS \"space\" WHERE (repository_id = 9)","rows":[[9,9,"gradio","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:18:40.518128Z"},{"time":"2026-11-04T17:18:40.518128Z"}]],"columns_ref":"spacesFields_3f3bf4e"},
+{"sql":"INSERT INTO \"repository_tags\" (\"id\", \"repository_id\", \"tag_id\", \"source\", \"count\") VALUES (DEFAULT, 9, 138, DEFAULT, 1) RETURNING \"id\", \"source\"","columns":["id","source"],"rows":[[8,"auto"]]},
+{"sql":"SELECT EXISTS (SELECT * FROM repository_tags AS rt JOIN tags AS t ON t.id = rt.tag_id JOIN spaces AS s ON s.repository_id = rt.repository_id WHERE (s.id = 9) AND (rt.count > 0 AND t.scope = 'space' AND t.category = 'task' AND t.name = 'agent-ui'))","columns":["exists"],"rows":[[true]]},
+{"sql":"SELECT EXISTS (SELECT * FROM repository_tags AS rt JOIN tags AS t ON t.id = rt.tag_id JOIN spaces AS s ON s.repository_id = rt.repository_id WHERE (s.id = 1009) AND (rt.count > 0 AND t.scope = 'space' AND t.category = 'task' AND t.name = 'agent-ui'))","columns":["exists"],"rows":[[false]]}
+]`,
+		},
+	},
+})

@@ -52,6 +52,7 @@ func NewOcrHandler(openai *OpenAIHandlerImpl) *OcrHandlerImpl {
 // @Produce      json
 // @Param        model formData string true "Model ID"
 // @Param        file formData file true "Image or PDF file"
+// @Param        lang formData string false "Comma-separated language list for EasyOCR models, e.g. ch_sim,en (ignored by PaddleOCR models)"
 // @Success      200  {object}  types.OCRResponse "OK"
 // @Failure      400  {object}  error "Bad request"
 // @Failure      404  {object}  error "Model not found"
@@ -158,6 +159,7 @@ func (h *ocrPipelineHandler) Extract(c *gin.Context) (*types.RequestMetadata, er
 		UseTextlineOrientation:    optionalMultipartBool(form, "use_textline_orientation"),
 		ReturnImage:               strings.EqualFold(firstMultipartValue(form, "return_image"), "true"),
 		RawResponse:               strings.EqualFold(firstMultipartValue(form, "raw_response"), "true"),
+		Lang:                      firstMultipartValue(form, "lang"),
 	}
 
 	return &types.RequestMetadata{
@@ -235,7 +237,7 @@ func (h *ocrPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetadata
 		return nil
 	}
 
-	bodyBytes, err := adapter.BuildUpstreamRequest(&ocr.UpstreamInput{
+	bodyBytes, upstreamContentType, err := adapter.BuildUpstreamRequest(&ocr.UpstreamInput{
 		FileBytes:                 fileBytes,
 		FileType:                  fileType,
 		UseDocOrientationClassify: ocrReq.UseDocOrientationClassify,
@@ -243,18 +245,19 @@ func (h *ocrPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetadata
 		UseTextlineOrientation:    ocrReq.UseTextlineOrientation,
 		Visualize:                 ocrReq.ReturnImage,
 		ReturnMarkdownImages:      ocrReq.ReturnImage,
+		Lang:                      ocrReq.Lang,
 	})
 	if err != nil {
-		if errors.Is(err, ocr.ErrUnsupportedOption) {
-			finishModalGenerationTraceWithError(generationRecorder, err, types.TraceErrUpstreamUnavailable)
-			c.JSON(http.StatusBadRequest, gin.H{"error": types.Error{
+		finishModalGenerationTraceWithError(generationRecorder, err, types.TraceErrUpstreamUnavailable)
+		status := ocrBuildErrorStatus(err)
+		if status == http.StatusBadRequest {
+			c.JSON(status, gin.H{"error": types.Error{
 				Code: types.ErrCodeInvalidRequest, Message: err.Error(), Type: types.ErrTypeInvalidRequest,
 			}})
 			return nil
 		}
-		finishModalGenerationTraceWithError(generationRecorder, err, types.TraceErrUpstreamUnavailable)
 		slog.ErrorContext(ctx, "failed to build ocr upstream request", slog.Any("error", err))
-		c.JSON(http.StatusInternalServerError, gin.H{"error": types.Error{
+		c.JSON(status, gin.H{"error": types.Error{
 			Code: types.ErrCodeInternal, Message: err.Error(), Type: types.ErrTypeServer,
 		}})
 		return nil
@@ -262,7 +265,7 @@ func (h *ocrPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetadata
 
 	c.Request.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 	c.Request.ContentLength = int64(len(bodyBytes))
-	c.Request.Header.Set("Content-Type", "application/json")
+	c.Request.Header.Set("Content-Type", upstreamContentType)
 	c.Request.Header.Del("Content-Length")
 
 	if err := applyModelAuthHeaders(c.Request.Header, mt.Model); err != nil {
@@ -294,6 +297,7 @@ func (h *ocrPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetadata
 		slog.Any("user", meta.UserID), slog.Any("model_id", meta.Model))
 
 	ocrCounter := token.NewOCRUsageCounter()
+	setOCRResolution(ctx, ocrCounter, adapter, fileType, fileBytes)
 	w := wrapper.NewOCR(c.Writer, adapter, ocrCounter, &ocr.ResponseOptions{
 		ModelID:     meta.Model,
 		RawResponse: ocrReq.RawResponse,
@@ -350,6 +354,33 @@ func (h *ocrPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetadata
 	}()
 
 	return nil
+}
+
+// ocrBuildErrorStatus maps an adapter build error to the HTTP status: invalid
+// client input (an unsupported option, or an empty upload on an engine that
+// rejects it) is a 400, anything else is a gateway-side 500. PaddleX and
+// PaddleX-VL keep their historical 500 for an empty upload because their
+// adapters do not return ErrEmptyFile.
+func ocrBuildErrorStatus(err error) int {
+	if errors.Is(err, ocr.ErrUnsupportedOption) || errors.Is(err, ocr.ErrEmptyFile) {
+		return http.StatusBadRequest
+	}
+	return http.StatusInternalServerError
+}
+
+// setOCRResolution records the request image size for the EasyOCR adapter only.
+// PaddleX / PaddleX-VL keep their historical empty resolution (billed at the
+// lowest tier), so the image header is not even read for them.
+func setOCRResolution(ctx context.Context, counter *token.OCRUsageCounter, adapter ocr.Adapter, fileType int, fileBytes []byte) {
+	if counter == nil || adapter == nil || adapter.Name() != "easyocr" || fileType != ocr.FileTypeImage {
+		return
+	}
+	width, height, err := imageResolution(fileBytes)
+	if err != nil {
+		slog.WarnContext(ctx, "failed to read ocr image size, resolution stays empty", slog.Any("error", err))
+		return
+	}
+	counter.SetResolution(width, height)
 }
 
 // --- Error handling ---

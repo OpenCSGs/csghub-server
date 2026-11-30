@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strings"
 
 	"github.com/gin-contrib/sessions"
@@ -14,6 +15,7 @@ import (
 	"opencsg.com/csghub-server/api/httpbase"
 	"opencsg.com/csghub-server/builder/rpc"
 	"opencsg.com/csghub-server/builder/store/cache"
+	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
@@ -23,12 +25,20 @@ const (
 	jwtBlacklistKey = "jwt_blacklist"
 )
 
+// delegatedAuthPathPrefixes contains handler-owned authentication routes.
+// Entries ending in / match a path prefix; all other entries require an exact match.
 var delegatedAuthPathPrefixes = []string{
 	"/api/v1/agent/credentials/runtime/",
+	"/api/v1/oauth/exchange",
 }
 
-// BuildJwtSession create and save session with jwt from query string
+// BuildJwtSession exchanges a verified query JWT for a browser session using the configured user store.
 func BuildJwtSession(jwtSignKey string) gin.HandlerFunc {
+	return buildJwtSession(jwtSignKey, database.NewUserStore())
+}
+
+// buildJwtSession binds the injected user store before handling any JWT exchange requests.
+func buildJwtSession(jwtSignKey string, users database.UserStore) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		token := c.Query("jwt")
 		// If no JWT provided, continue with the next middleware
@@ -41,6 +51,11 @@ func BuildJwtSession(jwtSignKey string) gin.HandlerFunc {
 			slog.Debug("fail to parse jwt token", slog.Any("error", err))
 			httpbase.UnauthorizedError(c, errorx.InvalidAuthHeader(err, nil))
 			c.Abort()
+			return
+		}
+
+		if err := checkAccountIdentity(c, users, claims.UUID); err != nil {
+			abortAuthentication(c, err)
 			return
 		}
 
@@ -58,23 +73,59 @@ func BuildJwtSession(jwtSignKey string) gin.HandlerFunc {
 	}
 }
 
-// AuthSession verify user login by session, ans save user name into context if login
+// AuthSession restores session identity using the edition's account authorization policy.
 func AuthSession() gin.HandlerFunc {
+	return authSession(database.NewUserStore())
+}
+
+// authSession binds the injected user store before restoring browser session identities.
+func authSession(users database.UserStore) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		session := sessions.Default(c)
 		userName := session.Get(httpbase.CurrentUserCtxVar)
 		uuid := session.Get(httpbase.CurrentUserUUIDCtxVar)
 		if userName != nil && httpbase.GetCurrentUser(c) == "" {
+			name, ok := userName.(string)
+			if !ok {
+				abortAuthentication(c, errorx.ErrInvalidAuthHeader)
+				return
+			}
+			userUUID, _ := uuid.(string)
+			if err := checkAccountIdentity(c, users, userUUID); err != nil {
+				abortAuthentication(c, err)
+				return
+			}
 			httpbase.SetAuthType(c, httpbase.AuthTypeJwt)
-			httpbase.SetCurrentUser(c, userName.(string))
-			httpbase.SetCurrentUserUUID(c, uuid.(string))
+			httpbase.SetCurrentUser(c, name)
+			httpbase.SetCurrentUserUUID(c, userUUID)
 		}
 
 		c.Next()
 	}
 }
 
-func Authenticator(config *config.Config) gin.HandlerFunc {
+// authenticatorOptions controls which credential types a route accepts.
+type authenticatorOptions struct {
+	allowInferenceKey bool
+}
+
+// AuthenticatorOption configures optional authentication behavior for a route group.
+type AuthenticatorOption func(*authenticatorOptions)
+
+// WithAPIKey enables user/organization inference API keys in addition to ordinary credentials.
+// Inference operations must additionally use MustUserOrgApiKey; model discovery permits other identities.
+func WithAPIKey(options *authenticatorOptions) {
+	options.allowInferenceKey = true
+}
+
+// Authenticator verifies ordinary credentials; inference API keys require an explicit WithAPIKey option.
+func Authenticator(config *config.Config, authOpts ...AuthenticatorOption) gin.HandlerFunc {
+	return NewAuthenticator(config)(authOpts...)
+}
+
+// NewAuthenticator initializes shared clients once and returns a middleware builder.
+// Each middleware receives independent options; enabling API keys never changes another middleware.
+func NewAuthenticator(config *config.Config) func(...AuthenticatorOption) gin.HandlerFunc {
 	svcAddr := fmt.Sprintf("%s:%d", config.User.Host, config.User.Port)
 	userSvcClient := rpc.NewUserSvcHttpClient(svcAddr, rpc.AuthWithApiKey(config.APIToken))
 
@@ -87,96 +138,129 @@ func Authenticator(config *config.Config) gin.HandlerFunc {
 		slog.Error("failed to initialize redis client in authenticator", slog.Any("error", err))
 	}
 
-	return func(c *gin.Context) {
-		if usesDelegatedAuth(c.Request.URL.Path) {
-			c.Next()
-			return
+	deps := authenticatorDependencies{
+		users: userSvcClient, redis: redisClient, userStore: database.NewUserStore(),
+	}
+	return func(authOpts ...AuthenticatorOption) gin.HandlerFunc {
+		var options authenticatorOptions
+		for _, opt := range authOpts {
+			opt(&options)
 		}
-
-		httpbase.SetIPAddress(c, c.ClientIP())
-		result := isValidBrowserSession(c)
-		if result {
-			continueUserSession(c)
-			return
-		}
-
-		// Get Auzhorization token
-		authHeader := c.Request.Header.Get(types.HeaderAuthorization)
-		if authHeader == "" {
-			c.Next()
-			return
-		}
-
-		switch {
-		case strings.HasPrefix(authHeader, types.HeaderBearerPrefix):
-			token := strings.TrimPrefix(authHeader, types.HeaderBearerPrefix)
-			result = isValidApiToken(c, config, token)
-			if result {
-				c.Next()
-				return
-			}
-
-			result = isValidJWTToken(c, config, token, redisClient)
-			if result {
-				continueUserSession(c)
-				return
-			}
-
-			result = isValidAccessToken(c, userSvcClient, token)
-			if result {
-				c.Next()
-				return
-			}
-
-			slog.ErrorContext(c, "invalid Bearer token",
-				slog.String("ip", c.ClientIP()),
-				slog.String("method", c.Request.Method),
-				slog.String("path", c.Request.URL.Path),
-			)
-			httpbase.UnauthorizedError(c, errorx.ErrInvalidAuthHeader)
-			c.Abort()
-		case strings.HasPrefix(authHeader, types.HeaderOAuthPrefix):
-			token := strings.TrimPrefix(authHeader, types.HeaderOAuthPrefix)
-			result = isValidOAuthToken(c, userSvcClient, token)
-			if result {
-				c.Next()
-				return
-			}
-
-			slog.ErrorContext(c, "invalid OAuth token",
-				slog.String("ip", c.ClientIP()),
-				slog.String("method", c.Request.Method),
-				slog.String("path", c.Request.URL.Path),
-			)
-			httpbase.UnauthorizedError(c, errorx.ErrInvalidAuthHeader)
-			c.Abort()
-		case strings.HasPrefix(authHeader, types.HeaderBasicPrefix):
-			token := strings.TrimPrefix(authHeader, types.HeaderBasicPrefix)
-			result = isValidBasicToken(c, userSvcClient, token)
-			if result {
-				c.Next()
-				return
-			}
-
-			slog.ErrorContext(c, "invalid Basic token",
-				slog.String("ip", c.ClientIP()),
-				slog.String("method", c.Request.Method),
-				slog.String("path", c.Request.URL.Path),
-			)
-			httpbase.UnauthorizedError(c, errorx.ErrInvalidAuthHeader)
-			c.Abort()
-		default:
-			httpbase.UnauthorizedError(c, errorx.ErrInvalidAuthHeader)
-			c.Abort()
-		}
+		// Copy the dependency container so route options never mutate shared state.
+		handlerDeps := deps
+		handlerDeps.allowInferenceKey = options.allowInferenceKey
+		return newAuthenticator(config, handlerDeps)
 	}
 }
 
-func usesDelegatedAuth(path string) bool {
+// authenticatorDependencies keeps credential verification and account lookup independently testable.
+type authenticatorDependencies struct {
+	users     rpc.UserSvcClient
+	redis     cache.RedisClient
+	userStore database.UserStore
+	// allowInferenceKey is enabled only when the route opts in with WithAPIKey.
+	allowInferenceKey bool
+}
+
+// newAuthenticator authorizes the account only after a credential has established its identity.
+func newAuthenticator(cfg *config.Config, deps authenticatorDependencies) gin.HandlerFunc {
+	if deps.userStore == nil {
+		deps.userStore = database.NewUserStore()
+	}
+	return func(c *gin.Context) {
+		if usesDelegatedAuth(c.Request.Method, c.Request.URL.Path) {
+			c.Next()
+			return
+		}
+		httpbase.SetIPAddress(c, c.ClientIP())
+		matched, err := authenticateIdentity(c, cfg, deps)
+		if err != nil {
+			abortAuthentication(c, err)
+			return
+		}
+		if matched && httpbase.GetAuthType(c) != httpbase.AuthTypeSystemApiKey && !c.GetBool("verifiedOrganizationKey") {
+			if err := checkAccountIdentity(c, deps.userStore, httpbase.GetCurrentUserUUID(c)); err != nil {
+				abortAuthentication(c, err)
+				return
+			}
+		}
+		if matched && httpbase.GetAuthType(c) == httpbase.AuthTypeJwt {
+			// Revalidate session freezing and refresh the username only after the ban check passes.
+			continueUserSession(c, deps.users)
+			return
+		}
+		c.Next()
+	}
+}
+
+// authenticateIdentity distinguishes invalid credentials from terminal service or account errors.
+func authenticateIdentity(c *gin.Context, cfg *config.Config, deps authenticatorDependencies) (bool, error) {
+	if isValidBrowserSession(c) {
+		return true, nil
+	}
+	header := c.GetHeader(types.HeaderAuthorization)
+	if header == "" {
+		return false, nil
+	}
+	var matched bool
+	var err error
+	switch {
+	case strings.HasPrefix(header, types.HeaderBearerPrefix):
+		token := strings.TrimPrefix(header, types.HeaderBearerPrefix)
+		if isValidApiToken(c, cfg, token) {
+			return true, nil
+		}
+		matched, err = isValidJWTToken(c, cfg, token, deps.redis)
+		if matched || err != nil {
+			return matched, err
+		}
+		matched, err = isValidAccessToken(c, deps.users, token, deps.allowInferenceKey)
+	case strings.HasPrefix(header, types.HeaderOAuthPrefix):
+		matched, err = isValidOAuthToken(c, deps.users, strings.TrimPrefix(header, types.HeaderOAuthPrefix))
+	case strings.HasPrefix(header, types.HeaderBasicPrefix):
+		matched, err = isValidBasicToken(c, deps.users, strings.TrimPrefix(header, types.HeaderBasicPrefix))
+	}
+	if err != nil {
+		return false, err
+	}
+	if !matched {
+		return false, errorx.ErrInvalidAuthHeader
+	}
+	return true, nil
+}
+
+// abortAuthentication never downgrades a verified banned account to anonymous access.
+func abortAuthentication(c *gin.Context, err error) {
+	var remote *rpc.HTTPStatusError
+	switch {
+	case errors.Is(err, errorx.ErrAccountBanned):
+		httpbase.ForbiddenError(c, errorx.ErrAccountBanned)
+	case errors.Is(err, errorx.ErrInvalidAuthHeader), errors.Is(err, errorx.ErrUserNotFound), errors.Is(err, errorx.ErrDatabaseNoRows):
+		httpbase.UnauthorizedError(c, errorx.ErrInvalidAuthHeader)
+	case errors.As(err, &remote) && remote.StatusCode == 403:
+		httpbase.ForbiddenError(c, errorx.ErrForbidden)
+	case errors.As(err, &remote) && remote.StatusCode >= 400 && remote.StatusCode < 500:
+		httpbase.UnauthorizedError(c, errorx.ErrInvalidAuthHeader)
+	default:
+		httpbase.ServerError(c, err)
+	}
+	c.Abort()
+}
+
+// usesDelegatedAuth leaves authentication to handlers that validate their own credential format.
+func usesDelegatedAuth(method, path string) bool {
+	// These Gitaly callbacks authenticate the Bearer token with CheckGitlabShellJWTToken.
+	if method == http.MethodPost {
+		switch path {
+		case "/api/v1/internal/allowed", "/api/v1/internal/pre_receive", "/api/v1/internal/post_receive":
+			return true
+		}
+	}
+
 	// Some routes use Authorization for route-specific tokens instead of user/API/access tokens.
 	// The route handler or component must validate those tokens before doing work.
 	for _, prefix := range delegatedAuthPathPrefixes {
-		if strings.HasPrefix(path, prefix) {
+		if path == prefix || (strings.HasSuffix(prefix, "/") && strings.HasPrefix(path, prefix)) {
 			return true
 		}
 	}
@@ -224,13 +308,14 @@ func isValidApiToken(c *gin.Context, config *config.Config, token string) bool {
 	return false
 }
 
-func isValidJWTToken(c *gin.Context, config *config.Config, token string, rc cache.RedisClient) bool {
+// isValidJWTToken rejects verified JWTs without identity instead of falling back to access-token lookup.
+func isValidJWTToken(c *gin.Context, config *config.Config, token string, rc cache.RedisClient) (bool, error) {
 	if strings.Contains(token, ".") {
 		if rc != nil {
 			isMember, _ := rc.SIsMember(c.Request.Context(), jwtBlacklistKey, token)
 			if isMember {
 				slog.WarnContext(c.Request.Context(), "jwt token is in blacklist")
-				return false
+				return false, nil
 			}
 		}
 		claims, err := parseJWTToken(config.JWT.SigningKey, token)
@@ -239,20 +324,32 @@ func isValidJWTToken(c *gin.Context, config *config.Config, token string, rc cac
 			httpbase.SetCurrentUserUUID(c, claims.UUID)
 			httpbase.SetAuthType(c, httpbase.AuthTypeJwt)
 			httpbase.SetAccessToken(c, token)
-			return true
+			return true, nil
 		} else {
+			if errors.Is(err, errorx.ErrInvalidJWT) {
+				return false, errorx.ErrInvalidAuthHeader
+			}
 			slog.ErrorContext(c.Request.Context(), "verify jwt token error", slog.Any("error", err))
 		}
 	}
-	return false
+	return false, nil
 }
 
-func isValidAccessToken(c *gin.Context, userSvcClient rpc.UserSvcClient, token string) bool {
+// isValidAccessToken establishes identity only for tokens accepted by the route's authentication scope.
+func isValidAccessToken(c *gin.Context, userSvcClient rpc.UserSvcClient, token string, allowInferenceKey bool) (bool, error) {
 	user, err := userSvcClient.VerifyByAccessToken(c.Request.Context(), token)
 	if err != nil {
 		slog.ErrorContext(c, "verify access token error", slog.Any("error", err))
-		return false
+		return false, err
 	}
+	if user != nil && user.Application == types.AccessTokenAppAIGateway && !allowInferenceKey {
+		return false, nil
+	}
+	return setAccessTokenIdentity(c, user, token), nil
+}
+
+// setAccessTokenIdentity applies the same verified token identity for Bearer and Basic authentication.
+func setAccessTokenIdentity(c *gin.Context, user *types.CheckAccessTokenResp, token string) bool {
 	if user != nil {
 		switch user.Application {
 		case types.AccessTokenAppCSGHub:
@@ -278,6 +375,7 @@ func isValidAccessToken(c *gin.Context, userSvcClient rpc.UserSvcClient, token s
 			return true
 		case types.AccessTokenAppAIGateway:
 			// user and org level API key
+			c.Set("verifiedOrganizationKey", user.OrganizationKey)
 			httpbase.SetCurrentUser(c, user.Username)
 			httpbase.SetCurrentUserUUID(c, user.UserUUID)
 			httpbase.SetAccessToken(c, token)
@@ -291,6 +389,7 @@ func isValidAccessToken(c *gin.Context, userSvcClient rpc.UserSvcClient, token s
 	return false
 }
 
+// parseJWTToken validates the signature and claims before requiring an immutable user identity.
 func parseJWTToken(signKey, tokenString string) (*types.JWTClaims, error) {
 	token, err := jwt.ParseWithClaims(tokenString, &types.JWTClaims{}, func(token *jwt.Token) (interface{}, error) {
 		return []byte(signKey), nil
@@ -305,33 +404,55 @@ func parseJWTToken(signKey, tokenString string) (*types.JWTClaims, error) {
 
 	claims, ok := token.Claims.(*types.JWTClaims)
 	if ok {
+		if claims.UUID == "" {
+			return nil, errorx.ErrInvalidJWT
+		}
 		return claims, nil
 	}
 	err = errors.New("JWT token claims do not match expected claims type")
 	return nil, errorx.InvalidAuthHeader(err, nil)
 }
 
-func isValidBasicToken(c *gin.Context, userSvcClient rpc.UserSvcClient, token string) bool {
+// parseGitReadJWT verifies the signature, issuer, audience and mandatory expiry of a repository read JWT.
+func parseGitReadJWT(key, token string) (*types.GitReadJWTClaims, error) {
+	claims := new(types.GitReadJWTClaims)
+	_, err := jwt.ParseWithClaims(token, claims, func(*jwt.Token) (interface{}, error) { return []byte(key), nil },
+		jwt.WithValidMethods([]string{"HS256"}), jwt.WithIssuer("OpenCSG"), jwt.WithAudience(types.GitReadJWTAudience), jwt.WithExpirationRequired())
+	if err != nil {
+		return nil, err
+	}
+	if claims.Subject == "" {
+		return nil, fmt.Errorf("missing subject")
+	}
+	if err := claims.ValidateRepository(); err != nil {
+		return nil, err
+	}
+	return claims, nil
+}
+
+// isValidBasicToken rejects gateway keys and verifies other credentials without swallowing account denial.
+func isValidBasicToken(c *gin.Context, userSvcClient rpc.UserSvcClient, token string) (bool, error) {
 	authInfo, err := base64.StdEncoding.DecodeString(token)
 	if err != nil {
-		slog.ErrorContext(c, "Failed to decode basic auth header", slog.Any("error", err))
-		return false
+		return false, nil
 	}
 	username, accessToken, ok := strings.Cut(string(authInfo), ":")
 	if !ok || username == "" || accessToken == "" {
-		return false
+		return false, nil
 	}
 	user, err := userSvcClient.VerifyByAccessToken(c.Request.Context(), accessToken)
 	if err != nil {
-		slog.ErrorContext(c, "verify access token error", slog.Any("error", err))
-		return false
+		return false, err
 	}
-	if user != nil && user.Application != types.AccessTokenAppAIGateway && user.Username == username {
-		httpbase.SetCurrentUser(c, username)
+	if user == nil || user.Application == types.AccessTokenAppAIGateway || user.Username != username {
+		return false, nil
+	}
+	if !setAccessTokenIdentity(c, user, accessToken) {
+		// Preserve Basic authentication for other applications, such as CSGShip.
+		httpbase.SetCurrentUser(c, user.Username)
 		httpbase.SetCurrentUserUUID(c, user.UserUUID)
-		return true
 	}
-	return false
+	return true, nil
 }
 
 func NeedAPIKey(config *config.Config) gin.HandlerFunc {
@@ -376,37 +497,6 @@ func MustLogin() gin.HandlerFunc {
 			ctx.Abort()
 			return
 		}
-	}
-}
-
-// NeedAdmin requires the global administrator grant reported by the user service.
-func NeedAdmin(config *config.Config) gin.HandlerFunc {
-	userSvcClient := rpc.NewUserSvcHttpClient(fmt.Sprintf("%s:%d", config.User.Host, config.User.Port),
-		rpc.AuthWithApiKey(config.APIToken))
-
-	return func(ctx *gin.Context) {
-		currentUser := httpbase.GetCurrentUser(ctx)
-		if currentUser == "" {
-			httpbase.UnauthorizedError(ctx, errorx.ErrUserNotFound)
-			ctx.Abort()
-			return
-		}
-
-		user, err := userSvcClient.GetUserInfo(ctx, currentUser, currentUser)
-
-		if err != nil {
-			httpbase.ServerError(ctx, fmt.Errorf("failed to find user, cause:%w", err))
-			ctx.Abort()
-			return
-		}
-
-		if !user.IsSuperAdmin() {
-			httpbase.ForbiddenError(ctx, errorx.ErrUserNotAdmin)
-			ctx.Abort()
-			return
-		}
-
-		ctx.Next()
 	}
 }
 
@@ -471,8 +561,6 @@ type MiddlewareCollection struct {
 		NeedAPIKey gin.HandlerFunc
 		// user need to login first
 		NeedLogin gin.HandlerFunc
-		//user must be admin role to access
-		NeedAdmin gin.HandlerFunc
 		// PlatformAdmin validates administrator access for the supplied permission requirements.
 		// An empty list denies access. AdminPermissionAny preserves business authorization.
 		PlatformAdmin func(...types.AdminPermission) gin.HandlerFunc
@@ -500,4 +588,25 @@ type MiddlewareCollection struct {
 		// auth/authorization middlewares
 		FeatureGate func(def types.FeatureDefinition) gin.HandlerFunc
 	}
+}
+
+// resolveJWTUser refreshes names from immutable UUIDs after JWT or signed browser-session verification.
+// Session middleware later in the chain must see the same canonical name; never fall back to a reused old name.
+func resolveJWTUser(c *gin.Context, client rpc.UserSvcClient) bool {
+	uuid := httpbase.GetCurrentUserUUID(c)
+	if uuid == "" || client == nil {
+		return false
+	}
+	user, err := client.GetUserByUUID(c.Request.Context(), uuid)
+	if err != nil || user == nil || user.UUID != uuid || user.Username == "" {
+		return false
+	}
+	httpbase.SetCurrentUser(c, user.Username)
+	if session, exists := c.Get(sessions.DefaultKey); exists && session != nil {
+		current := sessions.Default(c)
+		if current.Get(httpbase.CurrentUserUUIDCtxVar) == uuid {
+			current.Set(httpbase.CurrentUserCtxVar, user.Username)
+		}
+	}
+	return true
 }

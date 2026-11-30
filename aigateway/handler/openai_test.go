@@ -372,6 +372,66 @@ func TestOpenAIHandler_ListModels(t *testing.T) {
 	})
 }
 
+func TestOpenAIHandler_ListModels_NamespaceSelection(t *testing.T) {
+	t.Run("namespace selection reaches the whitelist caller", func(t *testing.T) {
+		tester, c, w := setupTest(t)
+		tester.WithQuery("namespace_type", "organization").WithQuery("namespace_uuid", "org-ns-uuid")
+
+		tester.mocks.openAIComp.EXPECT().
+			ListModels(mock.Anything, types.ListModelsReq{Caller: &commontypes.GatewayWhitelistCaller{
+				NsUUID: "testuuid", SelectedNamespaceType: "organization", SelectedNamespaceUUID: "org-ns-uuid",
+			}}).
+			Return(types.ModelList{Object: "list"}, nil).Once()
+
+		tester.handler.ListModels(c)
+
+		assert.Equal(t, http.StatusOK, w.Code)
+	})
+
+	t.Run("namespace selection is trimmed", func(t *testing.T) {
+		tester, c, w := setupTest(t)
+		tester.WithQuery("namespace_type", "  user  ").WithQuery("namespace_uuid", "  ")
+
+		tester.mocks.openAIComp.EXPECT().
+			ListModels(mock.Anything, types.ListModelsReq{Caller: &commontypes.GatewayWhitelistCaller{
+				NsUUID: "testuuid", SelectedNamespaceType: "user",
+			}}).
+			Return(types.ModelList{Object: "list"}, nil).Once()
+
+		tester.handler.ListModels(c)
+
+		assert.Equal(t, http.StatusOK, w.Code)
+	})
+
+	t.Run("missing namespace query leaves the caller default", func(t *testing.T) {
+		tester, c, w := setupTest(t)
+
+		tester.mocks.openAIComp.EXPECT().
+			ListModels(mock.Anything, types.ListModelsReq{Caller: &commontypes.GatewayWhitelistCaller{NsUUID: "testuuid"}}).
+			Return(types.ModelList{Object: "list"}, nil).Once()
+
+		tester.handler.ListModels(c)
+
+		assert.Equal(t, http.StatusOK, w.Code)
+	})
+}
+
+func TestOpenAIHandler_GetModel_NamespaceSelection(t *testing.T) {
+	tester, c, w := setupTest(t)
+	tester.WithQuery("namespace_type", "organization").WithQuery("namespace_uuid", "org-ns-uuid")
+	c.Params = []gin.Param{{Key: "model", Value: "model1:svc1"}}
+	model := &types.Model{BaseModel: types.BaseModel{ID: "model1:svc1", Object: "model", OwnedBy: "testuser"}}
+	tester.mocks.openAIComp.EXPECT().
+		GetModelByID(mock.Anything, &types.GetModelByIDReq{Caller: &commontypes.GatewayWhitelistCaller{
+			NsUUID: "testuuid", SelectedNamespaceType: "organization", SelectedNamespaceUUID: "org-ns-uuid",
+		}, ModelID: "model1:svc1"}).
+		Return(model, nil).Once()
+
+	tester.handler.GetModel(c)
+
+	assert.Equal(t, http.StatusOK, w.Code)
+}
+
 func TestOpenAIHandler_ListModels_OpenaiSDK(t *testing.T) {
 	// Setup test with mock data
 	tester, _, _ := setupTest(t)

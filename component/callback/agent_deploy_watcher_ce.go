@@ -12,3 +12,7 @@ import (
 func (c *gitCallbackComponentImpl) WatchAgentChange(ctx context.Context, req *types.GiteaCallbackPushReq) error {
 	return nil
 }
+
+func (c *gitCallbackComponentImpl) ReconcilePublishedAgent(context.Context, types.PublishedPackage) error {
+	return nil
+}

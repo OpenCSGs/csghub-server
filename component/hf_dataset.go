@@ -126,7 +126,6 @@ func (h *hFDatasetComponentImpl) GetDatasetTree(ctx context.Context, req types.P
 	return treeFiles, nil
 }
 
-
 // getRecursiveDatasetTree returns all files in the dataset repo recursively using cursor-based pagination.
 func (h *hFDatasetComponentImpl) getRecursiveDatasetTree(ctx context.Context, req types.PathReq) ([]types.HFDSPathInfo, error) {
 	var treeFiles []types.HFDSPathInfo

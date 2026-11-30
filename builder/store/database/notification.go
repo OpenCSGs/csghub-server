@@ -64,10 +64,15 @@ type NotificationStoreImpl struct {
 
 var _ NotificationStore = (*NotificationStoreImpl)(nil)
 
-// GetSetting
+// GetSetting reads a user's notification preferences on the configured connection.
 func (s *NotificationStoreImpl) GetSetting(ctx context.Context, uid string) (*NotificationSetting, error) {
+	return notificationSetting(ctx, s.db.Operator.Core, uid)
+}
+
+// notificationSetting allows message creation to read preferences inside its transaction.
+func notificationSetting(ctx context.Context, core bun.IDB, uid string) (*NotificationSetting, error) {
 	var setting NotificationSetting
-	err := s.db.Operator.Core.NewSelect().
+	err := core.NewSelect().
 		Model(&setting).
 		Where("user_uuid = ?", uid).
 		Scan(ctx)
@@ -272,6 +277,7 @@ func (s *NotificationStoreImpl) ListNotificationMessages(ctx context.Context, pa
 	return notificationViews, total, nil
 }
 
+// CreateNotificationMessageForUsers creates messages and reads preferences on one transaction connection.
 func (s *NotificationStoreImpl) CreateNotificationMessageForUsers(ctx context.Context, msg *NotificationMessage, userUUIDs []string) error {
 	if msg == nil || len(userUUIDs) == 0 {
 		return fmt.Errorf("invalid input: msg or userUUIDs is empty")
@@ -295,7 +301,7 @@ func (s *NotificationStoreImpl) CreateNotificationMessageForUsers(ctx context.Co
 	}
 
 	for _, userUUID := range userUUIDs {
-		userSetting, err := s.GetSetting(ctx, userUUID)
+		userSetting, err := notificationSetting(ctx, tx, userUUID)
 		if err != nil {
 			err = tx.Rollback()
 			if err != nil {

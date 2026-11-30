@@ -2,11 +2,13 @@ package component
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"opencsg.com/csghub-server/builder/git/gitserver"
 	"opencsg.com/csghub-server/builder/store/database"
+	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 )
 
@@ -69,4 +71,37 @@ func TestHFDataset_GetDatasetTree(t *testing.T) {
 	require.Equal(t, []types.HFDSPathInfo{
 		{Type: "go", Path: "foo", Size: 5, OID: "sha"},
 	}, data)
+}
+
+func TestHFDataset_GetDatasetTreeGitFileNotFound(t *testing.T) {
+	ctx := context.TODO()
+	hc := initializeTestHFDatasetComponent(ctx, t)
+
+	dataset := &database.Dataset{}
+	hc.mocks.stores.DatasetMock().EXPECT().FindByPath(ctx, "ns", "n").Return(dataset, nil)
+	hc.mocks.components.repo.EXPECT().AllowReadAccessRepo(ctx, dataset.Repository, "user").Return(true, nil)
+	gitErr := errorx.GitFileNotFound(errors.New("rpc error: code = NotFound desc = invalid revision or path"), errorx.Ctx())
+	hc.mocks.gitServer.EXPECT().GetTree(ctx, types.GetTreeRequest{
+		Namespace: "ns",
+		Name:      "n",
+		Ref:       "main",
+		Path:      "data",
+		RepoType:  types.DatasetRepo,
+		Recursive: true,
+		Limit:     types.MaxFileTreeSize,
+		Cursor:    "",
+	}).Return(nil, gitErr)
+
+	_, err := hc.GetDatasetTree(ctx, types.PathReq{
+		Namespace:   "ns",
+		Name:        "n",
+		Ref:         "main",
+		Path:        "data",
+		Recursive:   true,
+		CurrentUser: "user",
+	})
+	require.Error(t, err)
+	// The handler turns this into an HF 404 by checking errors.Is, so the component
+	// must keep wrapping the git error with %w.
+	require.True(t, errors.Is(err, errorx.ErrGitFileNotFound))
 }

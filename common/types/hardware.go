@@ -24,8 +24,10 @@ const (
 	UnAvailableTypeDisableVXPU          ResourceReasonType = "disable_vxpu"
 	UnAvailableTypeDisableScheduling    ResourceReasonType = "disable_scheduling"
 	UnAvailableTypeNodeOffline          ResourceReasonType = "node_offline"
+	UnAvailableTypeNodeUnschedulable    ResourceReasonType = "node_unschedulable"
 	UnAvailableTypePriceUndefined       ResourceReasonType = "price_undefined"
 	UnAvailableTypeWrongMemResource     ResourceReasonType = "wrong_mem_resource"
+	UnAvailableTypeMismatchXPUResource  ResourceReasonType = "mismatch_xpu_resource"
 )
 
 type (
@@ -35,7 +37,7 @@ type (
 		ResourceName    string            `json:"resource_name,omitempty"`
 		Labels          map[string]string `json:"labels,omitempty"`
 		ResourceMemName string            `json:"resource_mem_name,omitempty"`
-		MemSize         string            `json:"mem_size,omitempty"` // MB
+		MemSize         string            `json:"mem_size,omitempty"` // MB, or a quantity such as "46Gi"
 	}
 
 	CPU struct {

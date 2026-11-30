@@ -215,12 +215,20 @@ func UnprocessableEntityWithExt(c *gin.Context, err error) {
 	})
 }
 
-// ServerError responds with a JSON-formatted error message.
+// ServerError responds with a JSON-formatted error message, preserving account denial as HTTP 403.
 //
 // Example:
 //
 //	ServerError(c, errors.New("internal server error"))
 func ServerError(c *gin.Context, err error) {
+	if errors.Is(err, errorx.ErrGitFileNotFound) {
+		NotFoundError(c, err)
+		return
+	}
+	if errors.Is(err, errorx.ErrAccountBanned) {
+		ForbiddenError(c, errorx.ErrAccountBanned)
+		return
+	}
 	err, ok := errorx.GetFirstCustomError(err)
 	if ok {
 		customErr := err.(errorx.CustomError)
@@ -237,12 +245,16 @@ func ServerError(c *gin.Context, err error) {
 }
 
 // UnauthorizedError if the client is not authenticated or the authentication is invalid.
-// Like user not login, for example.
+// An authenticated banned account remains HTTP 403 rather than becoming an authentication failure.
 //
 // Response Example:
 //
 //	UnauthorizedError(c, errors.New("permission denied"))
 func UnauthorizedError(c *gin.Context, err error) {
+	if errors.Is(err, errorx.ErrAccountBanned) {
+		ForbiddenError(c, errorx.ErrAccountBanned)
+		return
+	}
 	err, ok := errorx.GetFirstCustomError(err)
 	if ok {
 		customErr := err.(errorx.CustomError)

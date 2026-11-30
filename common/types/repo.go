@@ -123,6 +123,7 @@ const (
 	Image2Image                  PipelineTask = "image-to-image"
 	Text2Video                   PipelineTask = "text-to-video"
 	Image2Video                  PipelineTask = "image-to-video"
+	Reference2Video              PipelineTask = "reference-to-video"
 	AudioText2Video              PipelineTask = "audio-text-to-video"
 	AudioImageText2Video         PipelineTask = "audio-image-text-to-video"
 	AudioDrivenVideoContinuation PipelineTask = "audio-driven-video-continuation"
@@ -142,10 +143,13 @@ const (
 	AutomaticSpeechRecognition  PipelineTask    = "automatic-speech-recognition"
 	AutoSpeechRecognition       PipelineTask    = "auto-speech-recognition"
 	OpticalCharacterRecognition PipelineTask    = "optical-character-recognition"
+	ZeroShotObjectDetection     PipelineTask    = "zero-shot-object-detection"
+	MaskGeneration              PipelineTask    = "mask-generation"
 	TypedDecisions              PipelineTask    = "typed-decisions"
 	LlamaCpp                    InferenceEngine = "llama.cpp"
 	AMDLlamaCpp                 InferenceEngine = "amd-llama.cpp"
 	Laya                        InferenceEngine = "laya"
+	VLLM                        InferenceEngine = "vllm"
 	TEI                         InferenceEngine = "tei"
 	Ktransformers               InferenceEngine = "ktransformers"
 
@@ -385,6 +389,9 @@ type RepoFilter struct {
 	ModelParamsMax      *float64
 	RepoSizeMin         *int64
 	RepoSizeMax         *int64
+	// LocalModelFilter enables the three-state local inference filter on the new
+	// endpoint. Nil keeps every existing query byte-for-byte unchanged.
+	LocalModelFilter *LocalModelFilterCriteria
 }
 
 type BatchGetFilter struct {
@@ -581,8 +588,6 @@ const (
 	RepositoryAuthorizationSourceOrganization RepositoryAuthorizationSource = "organization"
 	// RepositoryAuthorizationSourceOwner identifies the repository owner relationship.
 	RepositoryAuthorizationSourceOwner RepositoryAuthorizationSource = "owner"
-	// RepositoryAuthorizationSourcePlatform identifies the platform administrator bypass.
-	RepositoryAuthorizationSourcePlatform RepositoryAuthorizationSource = "platform"
 )
 
 // RepositoryAuthorizationSearchUser is a user candidate with effective and direct repository authorization details.
@@ -596,7 +601,7 @@ type RepositoryAuthorizationSearchUser struct {
 	Authorized          bool                          `json:"authorized"`
 	Role                UserRole                      `json:"role,omitempty"`
 	DirectAuthorized    bool                          `json:"direct_authorized"`
-	AuthorizationSource RepositoryAuthorizationSource `json:"authorization_source,omitempty" enums:"direct,organization,owner,platform"`
+	AuthorizationSource RepositoryAuthorizationSource `json:"authorization_source,omitempty" enums:"direct,organization,owner"`
 }
 
 // RepositoryAuthorizationSearchOrganization is an organization candidate for direct authorization.

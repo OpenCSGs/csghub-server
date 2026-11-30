@@ -55,6 +55,37 @@ if grep -Eq '"model_id": *"FastVideo/FastVideo-FastH3-8-Step-V2"' "$MODEL_DIR/fa
     ENGINE_ARGS="$ENGINE_ARGS --backend sglang --model-id FastVideo-FastH3-8-Step-V2"
     # FastH3 ships a single t2va partition and rejects --model-variant.
     MODEL_VARIANT=""
+elif grep -Eq '"model_type": *"ref2va"' "$MODEL_DIR/fastvideo_inference.json" 2>/dev/null; then
+    # FastH3 Omni ships only its transformer; the overlay links the text encoder
+    # and VAEs from the base MiniMax-H3 Ref2VA partition, downloaded here.
+    FASTH3_OMNI_BASE_REPO=${FASTH3_OMNI_BASE_REPO:-MiniMaxAI/MiniMax-H3}
+    REPO_ID=$FASTH3_OMNI_BASE_REPO REVISION="" SPEC_DRAFT_REPO_ID="" \
+        DOWNLOAD_ALLOW_PATTERNS="Ref2VA/text_encoder/*,Ref2VA/tokenizer/*,Ref2VA/processor/*,Ref2VA/video_vae/*,Ref2VA/audio_vae/*" \
+        python3 /etc/csghub/entry.py
+    export FASTH3_OMNI_BASE_DIR=/workspace/$FASTH3_OMNI_BASE_REPO
+    if [[ ! -d $FASTH3_OMNI_BASE_DIR/Ref2VA ]]; then
+        echo "$FASTH3_OMNI_BASE_REPO on $HF_ENDPOINT has no Ref2VA partition" >&2
+        exit 1
+    fi
+    # A hub that fails an LFS download with an empty 200 leaves 0-byte weights
+    # the SDK reports as downloaded and never fetches again. Catch them before
+    # they reach the loaders, and drop the SDK's file list so a restart heals.
+    for repo_dir in "$MODEL_DIR" "$FASTH3_OMNI_BASE_DIR"; do
+        EMPTY_WEIGHTS=$(find "$repo_dir" -name '*.safetensors' -size 0)
+        if [[ -n $EMPTY_WEIGHTS ]]; then
+            echo "empty weights downloaded from $HF_ENDPOINT, check LFS on this repo:" >&2
+            echo "$EMPTY_WEIGHTS" >&2
+            find "$repo_dir" -name '*.safetensors' -size 0 -delete
+            rm -f "$repo_dir/.msc"
+            exit 1
+        fi
+    done
+    export SGLANG_VIDEO_REFERENCE_ONLY=1
+    export SGLANG_DIFFUSION_MODEL_OVERLAY_REGISTRY="{\"$MODEL_DIR\": {\"overlay_repo_id\": \"/etc/csghub/overlays/fasth3-omni-8step-v1\", \"overlay_revision\": \"953ede55daf20a70cc6f0b59464293e2f408608c\"}}"
+    export SGLANG_DIFFUSION_CACHE_ROOT=${SGLANG_DIFFUSION_CACHE_ROOT:-/workspace/.sgl_diffusion}
+    ENGINE_ARGS="$ENGINE_ARGS --backend sglang --model-id FastVideo-FastH3-Omni-8-Step-V1"
+    # FastH3 Omni ships a single ref2va partition and rejects --model-variant.
+    MODEL_VARIANT=""
 elif [[ ! $ENGINE_ARGS == *"--pipeline-class-name"* ]] && grep -Eq '"_class_name": *"MiniMaxH3ModularPipeline"' "$MODEL_DIR/model_index.json" 2>/dev/null; then
     # The H3 repo root's modular model_index.json also fails SGLang's local
     # check, so name the native pipeline instead of falling back to diffusers.

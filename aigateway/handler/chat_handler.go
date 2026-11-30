@@ -2,15 +2,14 @@ package handler
 
 import (
 	"fmt"
+	"log/slog"
+	"net/http"
 	"strings"
 	"time"
 	"unicode/utf8"
 
-	"log/slog"
-	"net/http"
-
 	"github.com/gin-gonic/gin"
-	"opencsg.com/csghub-server/aigateway/component"
+
 	"opencsg.com/csghub-server/aigateway/handler/plan"
 	"opencsg.com/csghub-server/aigateway/types"
 	"opencsg.com/csghub-server/api/httpbase"
@@ -123,7 +122,7 @@ func (h *chatPipelineHandler) Extract(c *gin.Context) (*types.RequestMetadata, e
 	if err := c.BindJSON(chatReq); err != nil {
 		slog.ErrorContext(ctx, "invalid chat completion request body", slog.Any("error", err))
 		c.JSON(http.StatusBadRequest, gin.H{"error": types.Error{
-			Code: "", Message: "invalid chat completion request body", Type: types.ErrTypeInvalidRequest,
+			Code: "", Message: routingRequestErrorMessage(err, "invalid chat completion request body"), Type: types.ErrTypeInvalidRequest,
 		}})
 		return nil, err
 	}
@@ -166,6 +165,7 @@ func (h *chatPipelineHandler) Extract(c *gin.Context) (*types.RequestMetadata, e
 // --- Phase 3: Execute ---
 
 func (h *chatPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetadata, p *types.RequestPlan) error {
+	captureChatRouteMetadata(c)
 	ctx := c.Request.Context()
 	pb := meta.ParsedBody.(*chatParsedBody)
 	chatReq := pb.Req
@@ -220,21 +220,9 @@ func (h *chatPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetadat
 	// The Planner already checked prompt-level content safety; if sensitive
 	// content was detected, HandlePlanError rendered the response.  Here we
 	// only need to determine whether to enable the moderation component for
-	// stream-time output moderation.  We call CheckResponsesSensitive with
-	// an empty prompt — the policy returns (true, nil, nil) when the model
-	// is enrolled in sensitive checking (NeedSensitiveCheck && not
-	// whitelisted), without making a moderation service call for the empty
-	// text.  This mirrors responses_handler.go and preserves the namespace
-	// whitelist gate that a bare NeedSensitiveCheck check would lose.
-	var modComponent component.Moderation
-	shouldCheck, _, checkErr := h.handler.sensitivePolicy.CheckResponsesSensitive(
-		ctx, mt.Model, "", meta.TenantID, chatReq.Stream, mt.Upstream.Provider,
-	)
-	if checkErr != nil {
-		slog.WarnContext(ctx, "chat sensitive policy check error", slog.Any("error", checkErr))
-	} else if shouldCheck {
-		modComponent = h.handler.modComponent
-	}
+	// stream-time output moderation, using the same model enrollment gate as
+	// the prompt check (NeedSensitiveCheck && not whitelisted).
+	modComponent := h.handler.sensitiveModeration(ctx, mt.Model, mt.Upstream.Provider)
 
 	chatCtx := h.handler.setupChatContext(
 		ctx,

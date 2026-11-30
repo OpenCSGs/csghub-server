@@ -12,9 +12,9 @@ func TestValidateUpstreamMetadataReasoningRequest(t *testing.T) {
 	valid := &types.UpstreamMetadata{
 		ResponsesChatAdapter: &types.ResponsesChatAdapter{
 			ReasoningRequest: &types.ReasoningRequestConfig{
-				Enabled:      true,
-				EffortField:  "reasoning_effort",
-				EnableExtra:  map[string]any{"enable_thinking": true},
+				Enabled:     true,
+				EffortField: "reasoning_effort",
+				EnableExtra: map[string]any{"enable_thinking": true},
 			},
 		},
 	}

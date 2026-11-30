@@ -54,3 +54,32 @@ func TestSubscriptionFeeGapUsesProductPricing(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, float64(300), gap, "plan changes compare discounted prices even when list prices match")
 }
+
+// TestSubscriptionPeriodEndTimeCalendarBoundaries verifies explicit month-end and leap-year contracts.
+func TestSubscriptionPeriodEndTimeCalendarBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		start  string
+		months int64
+		end    string
+	}{
+		{"quarter ending in February", "2026-11-30", 3, "2027-02-28"},
+		{"January month end", "2027-01-31", 1, "2027-02-28"},
+		{"leap February", "2028-01-31", 1, "2028-02-29"},
+		{"thirty day target", "2027-05-31", 1, "2027-06-30"},
+		{"year boundary", "2026-12-31", 3, "2027-03-31"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start, err := time.Parse(time.DateOnly, tc.start)
+			require.NoError(t, err)
+			want, err := time.Parse(time.DateOnly, tc.end)
+			require.NoError(t, err)
+			// Keep a non-midnight time so clamping cannot silently discard the time of day.
+			start = start.Add(12*time.Hour + 34*time.Minute + 56*time.Second)
+			want = want.Add(12*time.Hour + 34*time.Minute + 56*time.Second)
+			got, err := calculatePeriodEndTime(start, &AccountPrice{SkuUnit: tc.months, SkuUnitType: types.UnitMonth}, start, 0)
+			require.NoError(t, err)
+			require.True(t, want.Equal(got), "period end: got %s, want %s", got, want)
+		})
+	}
+}

@@ -16,5 +16,14 @@
     },
     "error.ACT-ERR-5": {
         "other": "Scene is not allowed for sync deduct"
+    },
+    "error.ACT-ERR-6": {
+        "other": "Price time rule is in use by enabled prices"
+    },
+    "error.ACT-ERR-7": {
+        "other": "Invalid price time rule"
+    },
+    "error.ACT-ERR-8": {
+        "other": "The user or organization already has a discount in the selected time range"
     }
 }

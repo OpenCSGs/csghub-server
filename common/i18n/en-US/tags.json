@@ -101,6 +101,12 @@
   "Tag.I18nKey.optical-character-recognition": {
     "other": "optical character recognition"
   },
+  "Tag.I18nKey.zero-shot-object-detection": {
+    "other": "zero shot object detection"
+  },
+  "Tag.I18nKey.mask-generation": {
+    "other": "mask generation"
+  },
   "Tag.I18nKey.text-to-speech": {
     "other": "text to speech"
   },

@@ -3,6 +3,7 @@ package component
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	mockdb "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/builder/rebac"
 	"opencsg.com/csghub-server/builder/store/database"
+	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 )
@@ -25,13 +27,13 @@ func TestAccessComponent_Create(t *testing.T) {
 		}, nil).Once()
 
 		mockTokenStore := mockdb.NewMockAccessTokenStore(t)
-		// token already exist
-		mockTokenStore.EXPECT().IsExist(mock.Anything, "user1", "test_token_name", "git").
-			Return(true, nil).Once()
+		mockTokenStore.EXPECT().Create(mock.Anything, mock.Anything, mock.Anything).
+			Return(errorx.ErrAccessTokenNameExists).Once()
 
 		ac := &accessTokenComponentImpl{
-			us: mockUserStore,
-			ts: mockTokenStore,
+			us:     mockUserStore,
+			ts:     mockTokenStore,
+			config: &config.Config{},
 		}
 		dbtoken, err := ac.Create(context.Background(), &types.CreateUserTokenRequest{
 			Username:    "user1",
@@ -40,7 +42,7 @@ func TestAccessComponent_Create(t *testing.T) {
 			Permission:  "",
 			ExpiredAt:   time.Now().Add(time.Hour),
 		})
-		require.Error(t, err)
+		require.ErrorIs(t, err, errorx.ErrAccessTokenNameExists)
 		require.Nil(t, dbtoken)
 	})
 
@@ -54,8 +56,6 @@ func TestAccessComponent_Create(t *testing.T) {
 		mockUserStore.EXPECT().FindByUsername(mock.Anything, "user1").Return(user, nil).Once()
 
 		mockTokenStore := mockdb.NewMockAccessTokenStore(t)
-		mockTokenStore.EXPECT().IsExist(mock.Anything, "user1", "new_token_name", "git").
-			Return(false, nil).Once()
 
 		token := &database.AccessToken{
 			ID:          1,
@@ -65,12 +65,16 @@ func TestAccessComponent_Create(t *testing.T) {
 			Permission:  "",
 			ExpiredAt:   time.Now().Add(time.Hour),
 		}
-		mockTokenStore.EXPECT().Create(mock.Anything, mock.Anything, mock.Anything).
-			Return(nil).Once()
+		mockTokenStore.EXPECT().Create(mock.Anything, mock.MatchedBy(func(token *database.AccessToken) bool {
+			return token.CreationLimit != nil && *token.CreationLimit == 10
+		}), mock.Anything).Return(nil).Once()
+		cfg := &config.Config{}
+		cfg.User.PersonalAccessTokenLimit = 10
 
 		ac := &accessTokenComponentImpl{
-			us: mockUserStore,
-			ts: mockTokenStore,
+			us:     mockUserStore,
+			ts:     mockTokenStore,
+			config: cfg,
 		}
 		dbtoken, err := ac.Create(context.Background(), &types.CreateUserTokenRequest{
 			Username:    "user1",
@@ -84,6 +88,45 @@ func TestAccessComponent_Create(t *testing.T) {
 		require.Equal(t, "new_token_name", dbtoken.Name)
 	})
 
+}
+
+// TestAccessTokenMemberBinding rejects CE associations and preserves namespace policy in EE/SaaS.
+func TestAccessTokenMemberBinding(t *testing.T) {
+	for _, boundUUID := range []string{"", "direct-member"} {
+		t.Run("bound="+boundUUID, func(t *testing.T) {
+			ctx := context.Background()
+			if boundUUID != "" && !(*config.Config)(nil).SupportsOrganizationKeyBinding() {
+				// CE rejects direct API callers before touching any dependency.
+				for _, cfg := range []*config.Config{nil, {}} {
+					c := &accessTokenComponentImpl{config: cfg}
+					require.NoError(t, c.validateMemberBinding(""))
+					require.ErrorIs(t, c.validateMemberBinding(boundUUID), errorx.ErrReqParamInvalid)
+					key, err := c.Create(ctx, &types.CreateUserTokenRequest{
+						Application: types.AccessTokenAppAIGateway, NSUUID: "organization", BoundUserUUID: boundUUID,
+					})
+					require.ErrorIs(t, err, errorx.ErrReqParamInvalid)
+					require.Nil(t, key)
+				}
+				return
+			}
+			user := database.User{ID: 17, UUID: "creator", Username: "creator"}
+			ns := database.Namespace{UUID: "org-namespace", NamespaceType: database.OrgNamespace}
+			users := mockdb.NewMockUserStore(t)
+			users.EXPECT().FindByUsername(ctx, user.Username, types.UserWithAdminPermissions).Return(user, nil).Once()
+			namespaces := mockdb.NewMockNamespaceStore(t)
+			namespaces.EXPECT().FindByUUID(ctx, ns.UUID).Return(ns, nil)
+			authorizer := mockrebac.NewMockAuthorizer(t)
+			authorizer.EXPECT().Check(ctx, rebac.CheckRequest{Subject: rebac.UserSubject(user.UUID), Relation: rebac.NamespaceCanAdmin, Object: rebac.NamespaceObject(ns.UUID), Consistency: rebac.ConsistencyHigher}).Return(rebac.Decision{Allowed: true}, nil).Once()
+			store := mockdb.NewMockAccessTokenStore(t)
+			store.EXPECT().Create(ctx, mock.MatchedBy(func(key *database.AccessToken) bool {
+				return key.BoundUserUUID == boundUUID && key.UserID == user.ID && key.NsUUID == ns.UUID && key.TokenType == types.AccessTokenTypeOwner
+			}), mock.Anything).Return(nil).Once()
+			c := &accessTokenComponentImpl{us: users, nsStore: namespaces, rebac: authorizer, ts: store, config: &config.Config{}}
+			key, err := c.Create(ctx, &types.CreateUserTokenRequest{Username: user.Username, NSUUID: ns.UUID, TokenName: "bound-key", Application: types.AccessTokenAppAIGateway, BoundUserUUID: boundUUID})
+			require.NoError(t, err)
+			require.Equal(t, boundUUID, key.BoundUserUUID)
+		})
+	}
 }
 
 func TestAccessTokenComponentImpl_Delete(t *testing.T) {
@@ -160,7 +203,9 @@ func TestAccessTokenComponentImpl_Check(t *testing.T) {
 			Application: types.AccessTokenAppAIGateway, NsUUID: "organization",
 			User: &database.User{Username: "alice", UUID: "creator", LoginFrozen: true},
 		}, nil).Once()
-		response, err := (&accessTokenComponentImpl{ts: store}).Check(context.Background(), &types.CheckAccessTokenReq{Token: "shared"})
+		namespaces := mockdb.NewMockNamespaceStore(t)
+		namespaces.EXPECT().FindByUUID(mock.Anything, "organization").Return(database.Namespace{NamespaceType: database.OrgNamespace}, nil).Maybe()
+		response, err := (&accessTokenComponentImpl{ts: store, nsStore: namespaces}).Check(context.Background(), &types.CheckAccessTokenReq{Token: "shared"})
 		require.NoError(t, err)
 		require.Equal(t, "organization", response.NSUUID)
 		require.Empty(t, response.Username)
@@ -219,6 +264,47 @@ func TestAccessTokenComponentImpl_Check(t *testing.T) {
 }
 
 func TestAccessTokenComponentImpl_GetTokens(t *testing.T) {
+	t.Run("namespace binding display is separate from creator", func(t *testing.T) {
+		ctx := context.Background()
+		creator := database.User{Username: "creator", UUID: "creator-uuid"}
+		users := mockdb.NewMockUserStore(t)
+		users.EXPECT().FindByUsername(ctx, creator.Username, types.UserWithAdminPermissions).Return(creator, nil).Once()
+		namespaces := mockdb.NewMockNamespaceStore(t)
+		namespaces.EXPECT().FindByUUID(ctx, "org-ns").Return(database.Namespace{UUID: "org-ns", NamespaceType: database.OrgNamespace}, nil).Once()
+		authorizer := mockrebac.NewMockAuthorizer(t)
+		authorizer.EXPECT().Check(ctx, mock.Anything).Return(rebac.Decision{Allowed: true}, nil).Once()
+		store := mockdb.NewMockAccessTokenStore(t)
+		keys := []database.AccessToken{
+			{ID: 1, Token: "secret-bound-key", User: &creator, BoundUserUUID: "member-uuid", BoundUser: &database.User{UUID: "member-uuid", NickName: "Member Name", Username: "member"}},
+			{ID: 2, TokenType: types.AccessTokenTypeOwner, User: &creator},
+			{ID: 3, TokenType: types.AccessTokenTypeBuiltIn, User: &creator},
+			{ID: 4, BoundUserUUID: "unavailable-member", User: &creator},
+		}
+		store.EXPECT().FindBuiltinByNsUUID(ctx, "org-ns", "aigateway").Return(&keys[2], nil).Once()
+		store.EXPECT().FindByNsUUID(ctx, "org-ns", "aigateway").Return(keys, nil).Once()
+		quotas := mockdb.NewMockAccountAccessTokenQuotaStore(t)
+		for _, key := range keys {
+			quotas.EXPECT().FindByTokenID(ctx, key.ID).Return(nil, nil).Once()
+		}
+		c := &accessTokenComponentImpl{us: users, nsStore: namespaces, rebac: authorizer, ts: store, tokenQuotaStore: quotas}
+		result, err := c.GetTokens(ctx, &types.GetAccessTokenRequest{Username: creator.Username, NSUUID: "org-ns", Application: types.AccessTokenAppAIGateway})
+		require.NoError(t, err)
+		require.Len(t, result, 4)
+		require.Equal(t, "member-uuid", result[0].BoundUserUUID)
+		require.Equal(t, "Member Name", result[0].BoundUserName)
+		require.Equal(t, "member", result[0].BoundUserUsername)
+		require.Equal(t, creator.Username, result[0].Username)
+		require.Equal(t, creator.UUID, result[0].UserUUID)
+		require.NotEqual(t, keys[0].Token, result[0].Token)
+		for _, item := range result[1:3] {
+			require.Empty(t, item.BoundUserUUID)
+			require.Empty(t, item.BoundUserName)
+			require.Empty(t, item.BoundUserUsername)
+		}
+		require.Equal(t, "unavailable-member", result[3].BoundUserUUID)
+		require.Empty(t, result[3].BoundUserUsername)
+	})
+
 	t.Run("no tokens found", func(t *testing.T) {
 		mockTokenStore := mockdb.NewMockAccessTokenStore(t)
 		mockTokenStore.EXPECT().FindByUser(mock.Anything, "user1", "git").
@@ -293,7 +379,7 @@ func TestAccessTokenComponentImpl_GetTokens(t *testing.T) {
 func TestAccessTokenComponentImpl_RefreshToken(t *testing.T) {
 	t.Run("token not found", func(t *testing.T) {
 		mockTokenStore := mockdb.NewMockAccessTokenStore(t)
-		mockTokenStore.EXPECT().FindByTokenName(mock.Anything, "user1", "test_token_name", "git").
+		mockTokenStore.EXPECT().FindByTokenName(mock.Anything, "user1", "test_token_name", "starship").
 			Return(nil, errorx.ErrDatabaseNoRows).Once()
 
 		ac := &accessTokenComponentImpl{
@@ -302,7 +388,7 @@ func TestAccessTokenComponentImpl_RefreshToken(t *testing.T) {
 		req := &types.RefreshTokenReq{
 			Username:     "user1",
 			TokenName:    "test_token_name",
-			App:          "git",
+			App:          "starship",
 			NewExpiredAt: time.Now().Add(time.Hour),
 		}
 		resp, err := ac.RefreshToken(context.Background(), req)
@@ -315,7 +401,7 @@ func TestAccessTokenComponentImpl_RefreshToken(t *testing.T) {
 		mockToken := &database.AccessToken{
 			Token:       "old-token",
 			Name:        "test_token_name",
-			Application: "git",
+			Application: "starship",
 			Permission:  "read",
 			User:        &database.User{Username: "user1", UUID: "user-uuid"},
 			ExpiredAt:   time.Now(),
@@ -323,7 +409,7 @@ func TestAccessTokenComponentImpl_RefreshToken(t *testing.T) {
 		newTokenValue := "new-token"
 
 		mockTokenStore := mockdb.NewMockAccessTokenStore(t)
-		mockTokenStore.EXPECT().FindByTokenName(mock.Anything, "user1", "test_token_name", "git").
+		mockTokenStore.EXPECT().FindByTokenName(mock.Anything, "user1", "test_token_name", "starship").
 			Return(mockToken, nil).Once()
 
 		newToken := new(database.AccessToken)
@@ -340,7 +426,7 @@ func TestAccessTokenComponentImpl_RefreshToken(t *testing.T) {
 		req := &types.RefreshTokenReq{
 			Username:     "user1",
 			TokenName:    "test_token_name",
-			App:          "git",
+			App:          "starship",
 			NewExpiredAt: newToken.ExpiredAt,
 		}
 
@@ -433,9 +519,10 @@ func TestAccessTokenComponentImpl_Update(t *testing.T) {
 		mockTokenStore := mockdb.NewMockAccessTokenStore(t)
 		mockTokenStore.EXPECT().GetByID(mock.Anything, int64(1)).
 			Return(&database.AccessToken{
-				ID:       1,
-				NsUUID:   nsUUID,
-				IsActive: false,
+				ID:          1,
+				NsUUID:      nsUUID,
+				IsActive:    false,
+				Application: types.AccessTokenAppAIGateway,
 			}, nil).Once()
 
 		mockNsStore := mockdb.NewMockNamespaceStore(t)
@@ -471,7 +558,7 @@ func TestAccessTokenComponentImpl_Update(t *testing.T) {
 			CurrentUser: "user1",
 		})
 		require.Error(t, err)
-		require.Contains(t, err.Error(), "token is inactive")
+		require.ErrorIs(t, err, errorx.ErrAPIKeyEditConflict)
 		require.Nil(t, resp)
 	})
 
@@ -657,7 +744,7 @@ func TestAccessTokenComponentImpl_SetActive(t *testing.T) {
 
 	t.Run("token not found", func(t *testing.T) {
 		mockTokenStore := mockdb.NewMockAccessTokenStore(t)
-		mockTokenStore.EXPECT().FindByID(mock.Anything, int64(1)).
+		mockTokenStore.EXPECT().GetByID(mock.Anything, int64(1)).
 			Return(nil, errorx.ErrDatabaseNoRows).Once()
 
 		ac := &accessTokenComponentImpl{ts: mockTokenStore}
@@ -676,7 +763,7 @@ func TestAccessTokenComponentImpl_SetActive(t *testing.T) {
 
 	t.Run("nsuuid mismatch", func(t *testing.T) {
 		mockTokenStore := mockdb.NewMockAccessTokenStore(t)
-		mockTokenStore.EXPECT().FindByID(mock.Anything, int64(1)).
+		mockTokenStore.EXPECT().GetByID(mock.Anything, int64(1)).
 			Return(&database.AccessToken{ID: 1, NsUUID: "other-ns-uuid"}, nil).Once()
 
 		ac := &accessTokenComponentImpl{ts: mockTokenStore}
@@ -695,11 +782,12 @@ func TestAccessTokenComponentImpl_SetActive(t *testing.T) {
 
 	t.Run("builtin token cannot be disabled", func(t *testing.T) {
 		mockTokenStore := mockdb.NewMockAccessTokenStore(t)
-		mockTokenStore.EXPECT().FindByID(mock.Anything, int64(1)).
+		mockTokenStore.EXPECT().GetByID(mock.Anything, int64(1)).
 			Return(&database.AccessToken{
-				ID:        1,
-				NsUUID:    nsUUID,
-				TokenType: types.AccessTokenTypeBuiltIn,
+				ID:          1,
+				NsUUID:      nsUUID,
+				TokenType:   types.AccessTokenTypeBuiltIn,
+				Application: types.AccessTokenAppAIGateway,
 			}, nil).Once()
 
 		ac := &accessTokenComponentImpl{ts: mockTokenStore}
@@ -718,12 +806,13 @@ func TestAccessTokenComponentImpl_SetActive(t *testing.T) {
 
 	t.Run("forbidden namespace permission", func(t *testing.T) {
 		mockTokenStore := mockdb.NewMockAccessTokenStore(t)
-		mockTokenStore.EXPECT().FindByID(mock.Anything, int64(1)).
+		mockTokenStore.EXPECT().GetByID(mock.Anything, int64(1)).
 			Return(&database.AccessToken{
-				ID:        1,
-				Token:     tokenValue,
-				NsUUID:    nsUUID,
-				TokenType: types.AccessTokenTypeOwner,
+				ID:          1,
+				Token:       tokenValue,
+				NsUUID:      nsUUID,
+				TokenType:   types.AccessTokenTypeOwner,
+				Application: types.AccessTokenAppAIGateway,
 			}, nil).Once()
 
 		mockNsStore := mockdb.NewMockNamespaceStore(t)
@@ -762,17 +851,21 @@ func TestAccessTokenComponentImpl_SetActive(t *testing.T) {
 	})
 
 	t.Run("success disable", func(t *testing.T) {
+		beforeAt := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
+		afterAt := beforeAt.Add(time.Minute)
+		stored := &database.AccessToken{
+			ID:          1,
+			Token:       tokenValue,
+			Name:        "test-key",
+			Application: types.AccessTokenAppAIGateway,
+			NsUUID:      nsUUID,
+			TokenType:   types.AccessTokenTypeOwner,
+			IsActive:    true,
+		}
+		stored.UpdatedAt = beforeAt
 		mockTokenStore := mockdb.NewMockAccessTokenStore(t)
-		mockTokenStore.EXPECT().FindByID(mock.Anything, int64(1)).
-			Return(&database.AccessToken{
-				ID:          1,
-				Token:       tokenValue,
-				Name:        "test-key",
-				Application: types.AccessTokenAppAIGateway,
-				NsUUID:      nsUUID,
-				TokenType:   types.AccessTokenTypeOwner,
-				IsActive:    true,
-			}, nil).Once()
+		mockTokenStore.EXPECT().GetByID(mock.Anything, int64(1)).
+			Return(stored, nil).Once()
 
 		mockNsStore := mockdb.NewMockNamespaceStore(t)
 		mockNsStore.EXPECT().FindByUUID(mock.Anything, nsUUID).
@@ -783,9 +876,12 @@ func TestAccessTokenComponentImpl_SetActive(t *testing.T) {
 			Return(database.User{Username: "user1", UUID: "user1-uuid", RoleAssignments: superAdminRoleAssignments()}, nil).Once()
 
 		mockTokenStore.EXPECT().SetActiveByID(mock.Anything, int64(1), false).
-			Return(nil).Once()
+			Return(database.AccessTokenActiveState{IsActive: false, UpdatedAt: afterAt}, nil).Once()
 
+		authorizer := mockrebac.NewMockAuthorizer(t)
+		authorizer.EXPECT().Check(mock.Anything, rebac.CheckRequest{Subject: rebac.UserSubject("user1-uuid"), Relation: rebac.NamespaceCanAdmin, Object: rebac.NamespaceObject(nsUUID), Consistency: rebac.ConsistencyHigher}).Return(rebac.Decision{Allowed: true}, nil).Once()
 		ac := &accessTokenComponentImpl{
+			rebac:   authorizer,
 			ts:      mockTokenStore,
 			nsStore: mockNsStore,
 			us:      mockUserStore,
@@ -802,20 +898,25 @@ func TestAccessTokenComponentImpl_SetActive(t *testing.T) {
 		require.NotNil(t, resp)
 		require.False(t, resp.IsActive)
 		require.Equal(t, int64(1), resp.ID)
+		require.True(t, resp.UpdatedAt.Equal(afterAt))
 	})
 
 	t.Run("success enable", func(t *testing.T) {
+		beforeAt := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
+		afterAt := beforeAt.Add(time.Minute)
+		stored := &database.AccessToken{
+			ID:          1,
+			Token:       tokenValue,
+			Name:        "test-key",
+			Application: types.AccessTokenAppAIGateway,
+			NsUUID:      nsUUID,
+			TokenType:   types.AccessTokenTypeOwner,
+			IsActive:    false,
+		}
+		stored.UpdatedAt = beforeAt
 		mockTokenStore := mockdb.NewMockAccessTokenStore(t)
-		mockTokenStore.EXPECT().FindByID(mock.Anything, int64(1)).
-			Return(&database.AccessToken{
-				ID:          1,
-				Token:       tokenValue,
-				Name:        "test-key",
-				Application: types.AccessTokenAppAIGateway,
-				NsUUID:      nsUUID,
-				TokenType:   types.AccessTokenTypeOwner,
-				IsActive:    false,
-			}, nil).Once()
+		mockTokenStore.EXPECT().GetByID(mock.Anything, int64(1)).
+			Return(stored, nil).Once()
 
 		mockNsStore := mockdb.NewMockNamespaceStore(t)
 		mockNsStore.EXPECT().FindByUUID(mock.Anything, nsUUID).
@@ -826,9 +927,12 @@ func TestAccessTokenComponentImpl_SetActive(t *testing.T) {
 			Return(database.User{Username: "user1", UUID: "user1-uuid", RoleAssignments: superAdminRoleAssignments()}, nil).Once()
 
 		mockTokenStore.EXPECT().SetActiveByID(mock.Anything, int64(1), true).
-			Return(nil).Once()
+			Return(database.AccessTokenActiveState{IsActive: true, UpdatedAt: afterAt}, nil).Once()
 
+		authorizer := mockrebac.NewMockAuthorizer(t)
+		authorizer.EXPECT().Check(mock.Anything, rebac.CheckRequest{Subject: rebac.UserSubject("user1-uuid"), Relation: rebac.NamespaceCanAdmin, Object: rebac.NamespaceObject(nsUUID), Consistency: rebac.ConsistencyHigher}).Return(rebac.Decision{Allowed: true}, nil).Once()
 		ac := &accessTokenComponentImpl{
+			rebac:   authorizer,
 			ts:      mockTokenStore,
 			nsStore: mockNsStore,
 			us:      mockUserStore,
@@ -845,7 +949,96 @@ func TestAccessTokenComponentImpl_SetActive(t *testing.T) {
 		require.NotNil(t, resp)
 		require.True(t, resp.IsActive)
 		require.Equal(t, int64(1), resp.ID)
+		require.True(t, resp.UpdatedAt.Equal(afterAt))
 	})
+
+	t.Run("repeated same state preserves updated_at", func(t *testing.T) {
+		unchangedAt := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
+		stored := &database.AccessToken{
+			ID:          1,
+			Token:       tokenValue,
+			Name:        "test-key",
+			Application: types.AccessTokenAppAIGateway,
+			NsUUID:      nsUUID,
+			TokenType:   types.AccessTokenTypeOwner,
+			IsActive:    false,
+		}
+		stored.UpdatedAt = unchangedAt
+		mockTokenStore := mockdb.NewMockAccessTokenStore(t)
+		mockTokenStore.EXPECT().GetByID(mock.Anything, int64(1)).
+			Return(stored, nil).Once()
+
+		mockNsStore := mockdb.NewMockNamespaceStore(t)
+		mockNsStore.EXPECT().FindByUUID(mock.Anything, nsUUID).
+			Return(database.Namespace{UUID: nsUUID, Path: "user1", NamespaceType: database.UserNamespace}, nil).Once()
+
+		mockUserStore := mockdb.NewMockUserStore(t)
+		mockUserStore.EXPECT().FindByUsername(mock.Anything, "user1", types.UserWithAdminPermissions).
+			Return(database.User{Username: "user1", UUID: "user1-uuid", RoleAssignments: superAdminRoleAssignments()}, nil).Once()
+
+		mockTokenStore.EXPECT().SetActiveByID(mock.Anything, int64(1), false).
+			Return(database.AccessTokenActiveState{IsActive: false, UpdatedAt: unchangedAt}, nil).Once()
+
+		authorizer := mockrebac.NewMockAuthorizer(t)
+		authorizer.EXPECT().Check(mock.Anything, rebac.CheckRequest{Subject: rebac.UserSubject("user1-uuid"), Relation: rebac.NamespaceCanAdmin, Object: rebac.NamespaceObject(nsUUID), Consistency: rebac.ConsistencyHigher}).Return(rebac.Decision{Allowed: true}, nil).Once()
+		ac := &accessTokenComponentImpl{
+			rebac:   authorizer,
+			ts:      mockTokenStore,
+			nsStore: mockNsStore,
+			us:      mockUserStore,
+		}
+
+		isActive := false
+		resp, err := ac.SetActive(context.Background(), &types.UpdateAPIKeyStatusRequest{
+			ID:          1,
+			NSUUID:      nsUUID,
+			CurrentUser: "user1",
+			IsActive:    &isActive,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		require.False(t, resp.IsActive)
+		require.True(t, resp.UpdatedAt.Equal(unchangedAt))
+	})
+}
+
+// TestAccessTokenComponentImpl_RevokedKey authorizes idempotent retries against
+// the original namespace and prevents editing an already revoked key.
+func TestAccessTokenComponentImpl_RevokedKey(t *testing.T) {
+	ctx := t.Context()
+	const nsUUID = "org-namespace"
+	const id int64 = 42
+	revokedUpdatedAt := time.Date(2026, 11, 27, 8, 30, 0, 0, time.UTC)
+	token := &database.AccessToken{
+		ID: id, Application: types.AccessTokenAppAIGateway, NsUUID: nsUUID, DeletedAt: time.Now(),
+	}
+	token.UpdatedAt = revokedUpdatedAt
+	store := mockdb.NewMockAccessTokenStore(t)
+	store.EXPECT().GetByID(ctx, id).Return(token, nil).Times(4)
+	store.EXPECT().DeleteByID(ctx, id).Return(nil).Twice()
+	store.EXPECT().SetActiveByID(ctx, id, false).Return(database.AccessTokenActiveState{IsActive: false}, nil).Once()
+	namespaces := mockdb.NewMockNamespaceStore(t)
+	namespaces.EXPECT().FindByUUID(ctx, nsUUID).Return(database.Namespace{UUID: nsUUID, NamespaceType: database.OrgNamespace}, nil).Times(4)
+	users := mockdb.NewMockUserStore(t)
+	users.EXPECT().FindByUsername(ctx, "admin", types.UserWithAdminPermissions).
+		Return(database.User{Username: "admin", UUID: "operator-uuid"}, nil).Times(4)
+	authorizer := mockrebac.NewMockAuthorizer(t)
+	authorizer.EXPECT().Check(ctx, rebac.CheckRequest{
+		Subject: rebac.UserSubject("operator-uuid"), Relation: rebac.NamespaceCanAdmin,
+		Object: rebac.NamespaceObject(nsUUID), Consistency: rebac.ConsistencyHigher,
+	}).Return(rebac.Decision{Allowed: true}, nil).Times(4)
+	component := &accessTokenComponentImpl{ts: store, nsStore: namespaces, us: users, rebac: authorizer}
+
+	deleteReq := &types.DeleteUserTokenRequest{ID: id, NSUUID: nsUUID, Username: "admin"}
+	require.NoError(t, component.Delete(ctx, deleteReq))
+	require.NoError(t, component.Delete(ctx, deleteReq))
+	active := false
+	disabled, err := component.SetActive(ctx, &types.UpdateAPIKeyStatusRequest{ID: id, NSUUID: nsUUID, CurrentUser: "admin", IsActive: &active})
+	require.NoError(t, err)
+	require.False(t, disabled.IsActive)
+	require.True(t, disabled.UpdatedAt.Equal(revokedUpdatedAt))
+	_, err = component.Update(ctx, &types.UpdateAPIKeyRequest{ID: id, NSUUID: nsUUID, CurrentUser: "admin"})
+	require.ErrorIs(t, err, errorx.ErrNotFound)
 }
 
 func TestAccessTokenComponentImpl_UpdateAccessTokenQuotas_CreateWhenMissing(t *testing.T) {
@@ -1113,4 +1306,206 @@ func TestAccessTokenComponent_BuiltinRawCreation(t *testing.T) {
 	require.NotEmpty(t, created)
 	require.Equal(t, created, resp.Token)
 	require.NotContains(t, resp.Token, "*")
+}
+
+// TestAccessTokenComponentImpl_GetOrCreateFirstUsableTokenInNs pins the
+// credential-resolution contract through the real component: the returned
+// value is the RAW secret, never the masked display form GetTokens
+// produces for namespace-scoped list queries (review finding on
+// 5f8dcee22: the provider used to route through GetTokens and hand the
+// egress gateway a masked string, failing downstream authentication).
+func TestAccessTokenComponentImpl_GetOrCreateFirstUsableTokenInNs(t *testing.T) {
+	ctx := context.Background()
+	req := &types.GetAccessTokenRequest{
+		Username:    "leida",
+		NSUUID:      "leida-ns",
+		Application: types.AccessTokenAppAIGateway,
+	}
+
+	t.Run("returns the raw secret, not the masked display form", func(t *testing.T) {
+		raw := "gk_real_secret_value"
+		store := mockdb.NewMockAccessTokenStore(t)
+		// FindByNsUUID decrypts at the store layer; the component must not
+		// mask on the resolution path.
+		store.EXPECT().FindByNsUUID(ctx, "leida-ns", string(types.AccessTokenAppAIGateway)).
+			Return([]database.AccessToken{{
+				ID: 1, Token: raw, IsActive: true,
+				ExpiredAt: time.Now().Add(time.Hour),
+			}}, nil).Once()
+		c := &accessTokenComponentImpl{ts: store}
+
+		got, err := c.GetOrCreateFirstUsableTokenInNs(ctx, req, "agent-sandbox-access-token")
+		require.NoError(t, err)
+		require.Equal(t, raw, got)
+
+		// Contrast with the list API on the same data: GetTokens masks
+		// whenever NSUUID is set, and the two paths must stay different.
+		users := mockdb.NewMockUserStore(t)
+		users.EXPECT().FindByUsername(ctx, "leida", types.UserWithAdminPermissions).Return(database.User{Username: "leida"}, nil).Once()
+		namespaces := mockdb.NewMockNamespaceStore(t)
+		namespaces.EXPECT().FindByUUID(ctx, "leida-ns").Return(database.Namespace{UUID: "leida-ns", NamespaceType: database.UserNamespace}, nil).Once()
+		authorizer := mockrebac.NewMockAuthorizer(t)
+		authorizer.EXPECT().Check(ctx, mock.Anything).Return(rebac.Decision{Allowed: true}, nil).Once()
+		store.EXPECT().FindBuiltinByNsUUID(ctx, "leida-ns", "aigateway").Return(&database.AccessToken{}, nil).Once()
+		store.EXPECT().FindByNsUUID(ctx, "leida-ns", "aigateway").
+			Return([]database.AccessToken{{ID: 1, Token: raw, IsActive: true}}, nil).Once()
+		quotas := mockdb.NewMockAccountAccessTokenQuotaStore(t)
+		quotas.EXPECT().FindByTokenID(ctx, int64(1)).Return(nil, nil).Once()
+		listed, err := (&accessTokenComponentImpl{
+			us: users, nsStore: namespaces, rebac: authorizer, ts: store, tokenQuotaStore: quotas,
+		}).GetTokens(ctx, req)
+		require.NoError(t, err)
+		require.Len(t, listed, 1)
+		require.NotEqual(t, raw, listed[0].Token)
+	})
+
+	t.Run("skips expired and disabled, picks the older valid key", func(t *testing.T) {
+		store := mockdb.NewMockAccessTokenStore(t)
+		store.EXPECT().FindByNsUUID(ctx, "leida-ns", "aigateway").
+			Return([]database.AccessToken{
+				{ID: 3, Token: "newest-expired", IsActive: true, ExpiredAt: time.Now().Add(-time.Hour)},
+				{ID: 2, Token: "disabled", IsActive: false},
+				{ID: 1, Token: "older-valid", IsActive: true, ExpiredAt: time.Now().Add(time.Hour)},
+				// Zero ExpiredAt means no expiry and must stay selectable.
+				{ID: 4, Token: "never-expires", IsActive: true},
+			}, nil).Once()
+		c := &accessTokenComponentImpl{ts: store}
+
+		got, err := c.GetOrCreateFirstUsableTokenInNs(ctx, req, "agent-sandbox-access-token")
+		require.NoError(t, err)
+		require.Equal(t, "older-valid", got)
+	})
+
+	t.Run("requires the namespace scope", func(t *testing.T) {
+		c := &accessTokenComponentImpl{}
+		_, err := c.GetOrCreateFirstUsableTokenInNs(ctx, &types.GetAccessTokenRequest{Username: "leida"}, "x")
+		require.ErrorContains(t, err, "namespace UUID is required")
+	})
+
+	t.Run("mints the dedicated token when no usable key exists", func(t *testing.T) {
+		users := mockdb.NewMockUserStore(t)
+		users.EXPECT().FindByUsername(ctx, "leida", types.UserWithAdminPermissions).Return(database.User{Username: "leida"}, nil).Once()
+		namespaces := mockdb.NewMockNamespaceStore(t)
+		namespaces.EXPECT().FindByUUID(ctx, "leida-ns").Return(database.Namespace{UUID: "leida-ns", NamespaceType: database.UserNamespace}, nil).Maybe()
+		authorizer := mockrebac.NewMockAuthorizer(t)
+		authorizer.EXPECT().Check(ctx, mock.Anything).Return(rebac.Decision{Allowed: true}, nil).Once()
+		store := mockdb.NewMockAccessTokenStore(t)
+		// Resolution query: nothing usable.
+		store.EXPECT().FindByNsUUID(ctx, "leida-ns", "aigateway").
+			Return([]database.AccessToken{{ID: 9, Token: "only-expired", IsActive: true, ExpiredAt: time.Now().Add(-time.Hour)}}, nil).Once()
+		// Create path: name free, then persisted.
+		store.EXPECT().IsExistByUUID(ctx, "leida-ns", "agent-sandbox-access-token", "aigateway").Return(false, nil).Once()
+		store.EXPECT().Create(ctx, mock.Anything, mock.Anything).RunAndReturn(
+			func(ctx context.Context, token *database.AccessToken, quotas []database.AccountAccessTokenQuota) error {
+				token.Token = "minted-raw-token"
+				return nil
+			}).Once()
+		// setAccessTokenCreationLimit resolves the namespace again for the quota check.
+		quotas := mockdb.NewMockAccountAccessTokenQuotaStore(t)
+		_ = quotas
+		c := &accessTokenComponentImpl{
+			us: users, nsStore: namespaces, rebac: authorizer, ts: store, config: &config.Config{},
+		}
+
+		got, err := c.GetOrCreateFirstUsableTokenInNs(ctx, req, "agent-sandbox-access-token")
+		require.NoError(t, err)
+		require.Equal(t, "minted-raw-token", got)
+	})
+}
+
+// TestGetOrCreateFirstUsableTokenInNs_RefreshesStaleReservedToken covers the
+// review finding on 290e5d895: when the only record carrying the fallback
+// name is expired (or disabled), Create's duplicate check (IsExistByUUID
+// matches stale records too) used to reject every retry. The resolver now
+// revives that record in place — fresh secret, cleared expiry, active —
+// and a later resolution must find the SAME record usable and return the
+// SAME secret, proving stable reuse rather than per-request minting.
+func TestGetOrCreateFirstUsableTokenInNs_RefreshesStaleReservedToken(t *testing.T) {
+	ctx := context.Background()
+	req := &types.GetAccessTokenRequest{
+		Username:    "leida",
+		NSUUID:      "leida-ns",
+		Application: types.AccessTokenAppAIGateway,
+	}
+
+	t.Run("only an expired same-name record exists", func(t *testing.T) {
+		store := mockdb.NewMockAccessTokenStore(t)
+		stale := &database.AccessToken{
+			ID: 9, Name: "agent-sandbox-access-token", Token: "old-expired-value",
+			IsActive: true, ExpiredAt: time.Now().Add(-time.Hour),
+			Application: types.AccessTokenAppAIGateway, NsUUID: "leida-ns",
+		}
+		store.EXPECT().FindByNsUUID(ctx, "leida-ns", "aigateway").
+			Return([]database.AccessToken{*stale}, nil).Once()
+		var persisted database.AccessToken
+		store.EXPECT().UpdateToken(ctx, mock.Anything).RunAndReturn(
+			func(ctx context.Context, token *database.AccessToken) error {
+				persisted = *token
+				return nil
+			}).Once()
+		c := &accessTokenComponentImpl{ts: store}
+
+		got, err := c.GetOrCreateFirstUsableTokenInNs(ctx, req, "agent-sandbox-access-token")
+		require.NoError(t, err)
+		require.NotEqual(t, "old-expired-value", got)
+		require.NotEmpty(t, got)
+		require.True(t, strings.HasPrefix(got, "gk_"), "replacement must be a real gk_ credential, got %q", got)
+		// The record is revived in place: same identity, usable again.
+		require.Equal(t, int64(9), persisted.ID)
+		require.True(t, persisted.IsActive)
+		require.True(t, persisted.ExpiredAt.IsZero())
+
+		// Second resolution: the same record is now usable and the value
+		// is stable — no per-request minting.
+		store.EXPECT().FindByNsUUID(ctx, "leida-ns", "aigateway").
+			Return([]database.AccessToken{persisted}, nil).Once()
+		again, err := c.GetOrCreateFirstUsableTokenInNs(ctx, req, "agent-sandbox-access-token")
+		require.NoError(t, err)
+		require.Equal(t, got, again)
+	})
+
+	t.Run("disabled same-name record is revived too", func(t *testing.T) {
+		store := mockdb.NewMockAccessTokenStore(t)
+		store.EXPECT().FindByNsUUID(ctx, "leida-ns", "aigateway").
+			Return([]database.AccessToken{{
+				ID: 9, Name: "agent-sandbox-access-token", Token: "disabled-value",
+				IsActive: false, Application: types.AccessTokenAppAIGateway,
+			}}, nil).Once()
+		store.EXPECT().UpdateToken(ctx, mock.Anything).Return(nil).Once()
+		c := &accessTokenComponentImpl{ts: store}
+
+		got, err := c.GetOrCreateFirstUsableTokenInNs(ctx, req, "agent-sandbox-access-token")
+		require.NoError(t, err)
+		require.NotEqual(t, "disabled-value", got)
+	})
+
+	t.Run("a stale foreign-name record never blocks the create fallback", func(t *testing.T) {
+		// A stale record with a DIFFERENT name must not be refreshed; the
+		// normal mint path runs instead.
+		users := mockdb.NewMockUserStore(t)
+		users.EXPECT().FindByUsername(ctx, "leida", types.UserWithAdminPermissions).Return(database.User{Username: "leida"}, nil).Once()
+		namespaces := mockdb.NewMockNamespaceStore(t)
+		namespaces.EXPECT().FindByUUID(ctx, "leida-ns").Return(database.Namespace{UUID: "leida-ns", NamespaceType: database.UserNamespace}, nil).Maybe()
+		authorizer := mockrebac.NewMockAuthorizer(t)
+		authorizer.EXPECT().Check(ctx, mock.Anything).Return(rebac.Decision{Allowed: true}, nil).Once()
+		store := mockdb.NewMockAccessTokenStore(t)
+		store.EXPECT().FindByNsUUID(ctx, "leida-ns", "aigateway").
+			Return([]database.AccessToken{{
+				ID: 3, Name: "some-other-name", Token: "other-expired",
+				IsActive: true, ExpiredAt: time.Now().Add(-time.Hour),
+			}}, nil).Once()
+		store.EXPECT().IsExistByUUID(ctx, "leida-ns", "agent-sandbox-access-token", "aigateway").Return(false, nil).Once()
+		store.EXPECT().Create(ctx, mock.Anything, mock.Anything).RunAndReturn(
+			func(ctx context.Context, token *database.AccessToken, quotas []database.AccountAccessTokenQuota) error {
+				token.Token = "minted-raw-token"
+				return nil
+			}).Once()
+		c := &accessTokenComponentImpl{
+			us: users, nsStore: namespaces, rebac: authorizer, ts: store, config: &config.Config{},
+		}
+
+		got, err := c.GetOrCreateFirstUsableTokenInNs(ctx, req, "agent-sandbox-access-token")
+		require.NoError(t, err)
+		require.Equal(t, "minted-raw-token", got)
+	})
 }
