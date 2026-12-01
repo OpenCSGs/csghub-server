@@ -13,7 +13,6 @@ import (
 	"github.com/gin-gonic/gin/binding"
 	"github.com/go-playground/validator/v10"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
-
 	swaggerFiles "github.com/swaggo/files"
 	ginSwagger "github.com/swaggo/gin-swagger"
 	"opencsg.com/csghub-server/api/handler"
@@ -27,7 +26,6 @@ import (
 	bldmq "opencsg.com/csghub-server/builder/mq"
 	bldprometheus "opencsg.com/csghub-server/builder/prometheus"
 	"opencsg.com/csghub-server/builder/store/database"
-	"opencsg.com/csghub-server/builder/temporal"
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/i18n"
 	"opencsg.com/csghub-server/common/types"
@@ -78,22 +76,25 @@ func RunServer(config *config.Config, enableSwagger bool) {
 
 	server.Run()
 	_ = stopOtel(context.Background())
-	temporal.Stop()
 
 }
 
 // NewRouter initializes handlers and registers authenticated service routes.
+// NewRouter wires API and Git routes, including account checks on independent Git credentials.
 func NewRouter(config *config.Config, enableSwagger bool) (*gin.Engine, error) {
+	// Validate the revocation store before initializing other router dependencies.
+	gitJWTAuth, err := middleware.GitJWTAuthenticator(config)
+	if err != nil {
+		return nil, fmt.Errorf("error creating Git JWT authenticator: %w", err)
+	}
 	r := gin.New()
 	middleware.SetInfraMiddleware(r, config, instrumentation.Server)
 	r.Use(middleware.BuildCORS(config))
 	r.Use(middleware.XOpenCSGHeader())
 	r.Use(middleware.ModifyAcceptLanguageMiddleware())
-	r.Use(middleware.RestrictMultiSyncTokenToRead())
 	middlewareCollection := middleware.MiddlewareCollection{}
 	middlewareCollection.Auth.NeedAPIKey = middleware.NeedAPIKey(config)
 	middlewareCollection.Auth.NeedLogin = middleware.MustLogin()
-	middlewareCollection.Auth.NeedAdmin = middleware.NeedAdmin(config)
 	middlewareCollection.Auth.PlatformAdmin = middleware.NewPlatformAdmin()
 	middlewareCollection.Auth.UserMatch = middleware.UserMatch()
 	middlewareCollection.Auth.NeedPhoneVerified = middleware.NeedPhoneVerified(config)
@@ -131,7 +132,9 @@ func NewRouter(config *config.Config, enableSwagger bool) (*gin.Engine, error) {
 	r.POST("/api/v1/complete_multipart", gitHTTPHandler.CompleteMultipartUpload)
 	gitHTTP := r.Group("/:repo_type/:namespace/:name")
 	gitHTTP.Use(middleware.GitHTTPParamMiddleware())
+	gitHTTP.Use(gitJWTAuth)
 	gitHTTP.Use(middleware.GetCurrentUserFromHeader())
+	gitHTTP.Use(middleware.MirrorTokenAccountCheck())
 	gitHTTP.Use(middleware.ActivityLog(config, activityLogComp))
 	{
 		gitHTTP.GET("/info/refs", gitHTTPHandler.InfoRefs)
@@ -167,6 +170,8 @@ func NewRouter(config *config.Config, enableSwagger bool) (*gin.Engine, error) {
 
 	sdkGroup := r.Group("")
 	sdkGroup.Use(middleware.Authenticator(config))
+	// Apply token restrictions after authentication has established the credential type.
+	sdkGroup.Use(middleware.RestrictMultiSyncTokenToRead())
 
 	if enableSwagger {
 		r.GET("/api/v1/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler))
@@ -212,8 +217,14 @@ func NewRouter(config *config.Config, enableSwagger bool) (*gin.Engine, error) {
 	//create routes for csg
 	createMappingRoutes(sdkGroup, "/csg", middlewareCollection, hfdsHandler, repoCommonHandler, modelHandler, userHandler, gitHTTPHandler)
 
+	// Retired endpoints must terminate before authentication or repository lookups.
+	retired := r.Group("/api/v1")
+	registerDeprecatedRoutes(retired)
+	registerEditionDeprecatedRoutes(retired)
+
 	r.Use(middleware.LocalizedErrorMiddleware())
 	r.Use(middleware.Authenticator(config))
+	r.Use(middleware.RestrictMultiSyncTokenToRead())
 	r.Use(middleware.ActivityLog(config, activityLogComp))
 	useAdvancedMiddleware(r, config)
 	err = createCustomValidator()
@@ -221,8 +232,9 @@ func NewRouter(config *config.Config, enableSwagger bool) (*gin.Engine, error) {
 		return nil, fmt.Errorf("error create validator, error: %w", err)
 	}
 	apiGroup := r.Group("/api/v1")
-	// Legacy administrator operations keep their existing global authorization.
-	adminGrp := apiGroup.Group("/admin", middlewareCollection.Auth.NeedAdmin)
+	if err := createAdminSecurityScanRoutes(apiGroup, middlewareCollection, config); err != nil {
+		return nil, fmt.Errorf("create security scan admin routes: %w", err)
+	}
 	createAdminAccountAdminRoutes(apiGroup, middlewareCollection, handler.NewAdminHandler())
 	createMirrorMetricsRoute(apiGroup, middlewareCollection, handler.NewMirrorMetricsHandler(config).Get)
 
@@ -265,7 +277,7 @@ func NewRouter(config *config.Config, enableSwagger bool) (*gin.Engine, error) {
 	createAdminAssetMirrorRoutes(apiGroup, middlewareCollection, repoCommonHandler)
 
 	// Dataset routes
-	createDatasetRoutes(config, apiGroup, middlewareCollection, dsHandler, repoCommonHandler)
+	createDatasetRoutes(apiGroup, middlewareCollection, dsHandler, repoCommonHandler)
 	createAdminAssetDatasetRoutes(apiGroup, middlewareCollection, dsHandler, repoCommonHandler)
 
 	codeHandler, err := handler.NewCodeHandler(config)
@@ -314,7 +326,7 @@ func NewRouter(config *config.Config, enableSwagger bool) (*gin.Engine, error) {
 		spaceResource.GET("/hardware_types", spaceResourceHandler.ListHardwareTypes)
 		spaceResource.GET("/scenarios", spaceResourceHandler.ListScenarios)
 	}
-	apiGroup.GET("/admin/space_resources", middlewareCollection.Auth.PlatformAdmin(types.AdminComputeInstance), spaceResourceHandler.ListAll)
+	apiGroup.GET("/admin/space_resources", middlewareCollection.Auth.PlatformAdmin(types.AdminComputeInstance), middlewareCollection.License.FeatureGate(types.FeatureComputeManagement), spaceResourceHandler.ListAll)
 	apiGroup.PUT("/admin/scenario_constraints/:id", middlewareCollection.Auth.PlatformAdmin(types.AdminComputeScenario), spaceResourceHandler.UpdateScenarioConstraint)
 	createAdminSharedResourceRoutes(apiGroup, middlewareCollection, spaceResourceHandler)
 
@@ -336,8 +348,9 @@ func NewRouter(config *config.Config, enableSwagger bool) (*gin.Engine, error) {
 		return nil, fmt.Errorf("error creating user proxy handler:%w", err)
 	}
 
-	createUserRoutes(apiGroup, middlewareCollection, userProxyHandler, userHandler)
-	createAdminAccountUserRoutes(apiGroup, middlewareCollection, userProxyHandler)
+	verificationEnabled := config.RealNameVerificationEnabled()
+	createUserRoutes(apiGroup, middlewareCollection, userProxyHandler, userHandler, verificationEnabled)
+	createAdminAccountUserRoutes(apiGroup, middlewareCollection, userProxyHandler, verificationEnabled)
 	createAdminCommonUserRoutes(apiGroup, middlewareCollection, userProxyHandler)
 	createAdminSharedUserProxyRoutes(apiGroup, middlewareCollection, userProxyHandler)
 	createAdminUserRiskCheckRoutes(apiGroup, middlewareCollection, userProxyHandler)
@@ -400,7 +413,7 @@ func NewRouter(config *config.Config, enableSwagger bool) (*gin.Engine, error) {
 		return nil, fmt.Errorf("error creating mirror source controller:%w", err)
 	}
 
-	apiGroup.GET("/mirrors", middlewareCollection.License.Check, middlewareCollection.Auth.PlatformAdmin(types.AdminAssetMirror), mirrorHandler.Index)
+	apiGroup.GET("/mirrors", middlewareCollection.Auth.PlatformAdmin(types.AdminAssetMirror), middlewareCollection.License.FeatureGate(types.FeatureAssetMirror), mirrorHandler.Index)
 
 	lfsSyncProxyHandler, err := handler.NewInternalServiceProxyHandler(fmt.Sprintf("%s:%d", config.LfsSync.Host, config.LfsSync.Port))
 	if err != nil {
@@ -410,7 +423,7 @@ func NewRouter(config *config.Config, enableSwagger bool) (*gin.Engine, error) {
 	createAdminAssetSyncRoutes(apiGroup, middlewareCollection, repoCommonHandler.SyncMirror, lfsSyncProxyHandler.ProxyToApi("/api/v1/admin/asset/sync/lfs_sync/cancel"))
 
 	mirror := apiGroup.Group("/mirror")
-	mirror.Use(middlewareCollection.Auth.PlatformAdmin(types.AdminAssetMirror))
+	mirror.Use(middlewareCollection.Auth.PlatformAdmin(types.AdminAssetMirror), middlewareCollection.License.FeatureGate(types.FeatureAssetMirror))
 	{
 		mirror.GET("/sources", msHandler.Index)
 		mirror.POST("/sources", msHandler.Create)
@@ -453,11 +466,10 @@ func NewRouter(config *config.Config, enableSwagger bool) (*gin.Engine, error) {
 	event := apiGroup.Group("/events")
 	event.POST("", middlewareCollection.Auth.NeedLogin, eventHandler.Create)
 
-	adminGrp.POST("/:repo_type/:namespace/:name/change_path", repoCommonHandler.ChangePath)
 	createAdminAssetChangePathRoutes(apiGroup, middlewareCollection, repoCommonHandler)
 
 	// Admin user get repo path list
-	apiGroup.GET("/admin/repos", middlewareCollection.Auth.PlatformAdmin(types.AdminAssetMirror), repoCommonHandler.GetRepos)
+	apiGroup.GET("/admin/repos", middlewareCollection.Auth.PlatformAdmin(types.AdminAssetMirror), middlewareCollection.License.FeatureGate(types.FeatureAssetMirror), repoCommonHandler.GetRepos)
 
 	// Batch get repository extra information for multiple repositories
 	apiGroup.POST("/repos/extra", repoCommonHandler.BatchGetRepoExtra)
@@ -573,9 +585,14 @@ func NewRouter(config *config.Config, enableSwagger bool) (*gin.Engine, error) {
 		return nil, fmt.Errorf("error creating clawhub routes:%w", err)
 	}
 
-	err = createAdvancedRoutes(apiGroup, adminGrp, middlewareCollection, config, mqFactory, activityLogComp)
+	err = createAdvancedRoutes(apiGroup, middlewareCollection, config, mqFactory)
 	if err != nil {
 		return nil, fmt.Errorf("error creating advance routes:%w", err)
+	}
+
+	// Activity collection continues independently of the retired listing endpoint.
+	if err := activityLogComp.StartConsuming(); err != nil {
+		return nil, fmt.Errorf("error starting activity log consumer: %w", err)
 	}
 
 	err = createXnetRoutes(r, middlewareCollection, config)
@@ -602,7 +619,7 @@ func NewRouter(config *config.Config, enableSwagger bool) (*gin.Engine, error) {
 	if err != nil {
 		return nil, fmt.Errorf("error creating space template proxy:%w", err)
 	}
-	createSpaceTemplateRoutes(apiGroup, middlewareCollection, templateHandler)
+	apiGroup.GET("/space_templates/:type", templateHandler.List)
 
 	// mcp server
 	mcpHandler, err := handler.NewMCPServerHandler(config)
@@ -636,14 +653,50 @@ func NewRouter(config *config.Config, enableSwagger bool) (*gin.Engine, error) {
 	return r, nil
 }
 
-func createActivityLogRoutes(apiGroup *gin.RouterGroup, middlewareCollection middleware.MiddlewareCollection, comp component.ActivityLogComponent) error {
-	if err := comp.StartConsuming(); err != nil {
-		return fmt.Errorf("error starting activity log consumer: %w", err)
+// registerDeprecatedRoutes keeps retired URLs observable without invoking business handlers.
+func registerDeprecatedRoutes(api *gin.RouterGroup) {
+	deprecated := middleware.DeprecatedRoute
+	api.POST("/admin/:repo_type/:namespace/:name/change_path", deprecated)
+	api.GET("/admin/activity_logs", deprecated)
+
+	models := api.Group("/models/:namespace/:name")
+	models.PUT("/relations", deprecated)
+	models.DELETE("/relations/dataset", deprecated)
+	serverless := models.Group("/serverless/:id")
+	serverless.GET("/status", deprecated)
+	serverless.GET("/logs", deprecated)
+	serverless.GET("/versions/:commit_id", deprecated)
+
+	prompts := api.Group("/prompts/:namespace/:name")
+	prompts.POST("/relations/model", deprecated)
+	prompts.DELETE("/relations/model", deprecated)
+	prompts.POST("/update_downloads", deprecated)
+	for _, resource := range []string{"models", "datasets", "codes", "spaces", "mcps", "skills"} {
+		repo := api.Group("/" + resource + "/:namespace/:name")
+		repo.POST("/update_downloads", deprecated)
+		repo.PUT("/incr_downloads", deprecated)
 	}
 
-	handler := handler.NewActivityLogHandler(comp)
-	apiGroup.GET("/admin/activity_logs", middlewareCollection.Auth.NeedAdmin, handler.List)
-	return nil
+	api.GET("/inference_arch", deprecated)
+	api.PUT("/inference_arch", deprecated)
+	frameworks := api.Group("/runtime_framework")
+	frameworks.PUT("/:id/models", deprecated)
+	frameworks.DELETE("/:id/models", deprecated)
+	frameworks.GET("/:id/architecture", deprecated)
+	frameworks.PUT("/:id/architecture", deprecated)
+	frameworks.DELETE("/:id/architecture", deprecated)
+	frameworks.POST("/scan", deprecated)
+
+	templates := api.Group("/space_templates")
+	templates.GET("", deprecated)
+	templates.POST("", deprecated)
+	templates.PUT("/:id", deprecated)
+	templates.DELETE("/:id", deprecated)
+
+	api.GET("/cluster/usage", deprecated)
+	api.GET("/cluster/deploys", deprecated)
+	api.GET("/cluster/deploys_report", deprecated)
+	api.POST("/lfs_sync/stop_worker_by_id", deprecated)
 }
 
 func createEvaluationRoutes(apiGroup *gin.RouterGroup, middlewareCollection middleware.MiddlewareCollection, evaluationHandler *handler.EvaluationHandler) {
@@ -684,6 +737,11 @@ func createModelRoutes(config *config.Config,
 	modelsGroup := apiGroup.Group("/models")
 	modelsGroup.Use(middleware.RepoType(types.ModelRepo), middlewareCollection.Repo.RepoExists)
 	{
+		// The local-model-filter endpoint is PG-only and can be switched off; both
+		// cases return 404 so clients fall back to their legacy scan.
+		if config.Model.LocalModelFilterAPIEnabled && config.Database.Driver == "pg" {
+			modelsGroup.POST("/local_filter", modelHandler.ListLocalModelFilter)
+		}
 		modelsGroup.POST("", middlewareCollection.Auth.NeedPhoneVerified, modelHandler.Create)
 		modelsGroup.GET("", cache.Cache(memoryStore, time.Minute, middleware.CacheStrategyTrendingRepos()), modelHandler.Index)
 		// V2 API for faster model list loading
@@ -692,9 +750,7 @@ func createModelRoutes(config *config.Config,
 		modelsGroup.DELETE("/:namespace/:name", middlewareCollection.Auth.NeedLogin, modelHandler.Delete)
 		modelsGroup.GET("/:namespace/:name", cache.Cache(memoryStore, time.Minute*2, middleware.CacheRepoInfo()), modelHandler.Show)
 		modelsGroup.GET("/:namespace/:name/relations", modelHandler.Relations)
-		modelsGroup.PUT("/:namespace/:name/relations", middlewareCollection.Auth.NeedAdmin, modelHandler.SetRelations)
 		modelsGroup.POST("/:namespace/:name/relations/dataset", middlewareCollection.Auth.NeedPhoneVerified, modelHandler.AddDatasetRelation)
-		modelsGroup.DELETE("/:namespace/:name/relations/dataset", middlewareCollection.Auth.NeedAdmin, modelHandler.DelDatasetRelation)
 		modelsGroup.GET("/:namespace/:name/quantizations", modelHandler.ListQuantizations)
 	}
 
@@ -710,6 +766,7 @@ func createModelRoutes(config *config.Config,
 		modelsGroup.GET("/:namespace/:name/last_commit", repoCommonHandler.LastCommit)
 		modelsGroup.GET("/:namespace/:name/commit/:commit_id", repoCommonHandler.CommitWithDiff)
 		modelsGroup.POST("/:namespace/:name/commit/:revision", middlewareCollection.Auth.NeedPhoneVerified, repoCommonHandler.CommitFiles)
+		registerCommitSessionRoutes(modelsGroup, middlewareCollection.Auth.NeedPhoneVerified, repoCommonHandler)
 		modelsGroup.GET("/:namespace/:name/diff", repoCommonHandler.DiffBetweenTwoCommits)
 		modelsGroup.GET("/:namespace/:name/remote_diff", repoCommonHandler.RemoteDiff)
 		modelsGroup.GET("/:namespace/:name/tree", repoCommonHandler.Tree)
@@ -732,8 +789,6 @@ func createModelRoutes(config *config.Config,
 		modelsGroup.POST("/:namespace/:name/raw/*file_path", middlewareCollection.Auth.NeedPhoneVerified, repoCommonHandler.CreateFile)
 		modelsGroup.PUT("/:namespace/:name/raw/*file_path", middlewareCollection.Auth.NeedLogin, repoCommonHandler.UpdateFile)
 		modelsGroup.DELETE("/:namespace/:name/raw/*file_path", middlewareCollection.Auth.NeedLogin, repoCommonHandler.DeleteFile)
-		modelsGroup.POST("/:namespace/:name/update_downloads", middlewareCollection.Auth.NeedAdmin, repoCommonHandler.UpdateDownloads)
-		modelsGroup.PUT("/:namespace/:name/incr_downloads", middlewareCollection.Auth.NeedAdmin, repoCommonHandler.IncrDownloads)
 		modelsGroup.POST("/:namespace/:name/upload_file", middlewareCollection.Auth.NeedPhoneVerified, repoCommonHandler.UploadFile)
 		modelsGroup.POST("/:namespace/:name/mirror", middlewareCollection.Auth.NeedLogin, repoCommonHandler.CreateMirror)
 		modelsGroup.GET("/:namespace/:name/mirror", middlewareCollection.Auth.NeedLogin, repoCommonHandler.GetMirror)
@@ -813,10 +868,7 @@ func createModelRoutes(config *config.Config,
 		modelsServerlessGroup.PUT("/:namespace/:name/serverless/:id/start", middlewareCollection.Auth.PlatformAdmin(types.AdminAPIGatewayPublicInference), modelHandler.ServerlessStart)
 		modelsServerlessGroup.PUT("/:namespace/:name/serverless/:id/stop", middlewareCollection.Auth.PlatformAdmin(types.AdminAPIGatewayPublicInference), modelHandler.ServerlessStop)
 		modelsServerlessGroup.GET("/:namespace/:name/serverless/:id", middlewareCollection.Auth.PlatformAdmin(types.AdminAPIGatewayPublicInference), repoCommonHandler.ServerlessDetail)
-		modelsServerlessGroup.GET("/:namespace/:name/serverless/:id/status", middlewareCollection.Auth.NeedAdmin, repoCommonHandler.ServerlessStatus)
-		modelsServerlessGroup.GET("/:namespace/:name/serverless/:id/logs", middlewareCollection.Auth.NeedAdmin, repoCommonHandler.ServerlessLogs)
 		modelsServerlessGroup.GET("/:namespace/:name/serverless/:id/logs/last", middlewareCollection.Auth.PlatformAdmin(types.AdminAPIGatewayPublicInference), repoCommonHandler.ServerlessLastLogs)
-		modelsServerlessGroup.GET("/:namespace/:name/serverless/:id/versions/:commit_id", middlewareCollection.Auth.NeedAdmin, repoCommonHandler.ServerlessVersionLogs)
 		modelsServerlessGroup.PUT("/:namespace/:name/serverless/:id", middlewareCollection.Auth.PlatformAdmin(types.AdminAPIGatewayPublicInference), repoCommonHandler.ServerlessUpdate)
 		registerServerlessBenchmarkRoutes(modelsServerlessGroup, middlewareCollection, repoCommonHandler)
 
@@ -836,7 +888,6 @@ func createModelRoutes(config *config.Config,
 
 // createDatasetRoutes registers business routes with separate permissions for administrator operations.
 func createDatasetRoutes(
-	config *config.Config,
 	apiGroup *gin.RouterGroup,
 	middlewareCollection middleware.MiddlewareCollection,
 	dsHandler *handler.DatasetHandler,
@@ -866,6 +917,7 @@ func createDatasetRoutes(
 		datasetsGroup.GET("/:namespace/:name/last_commit", repoCommonHandler.LastCommit)
 		datasetsGroup.GET("/:namespace/:name/commit/:commit_id", middleware.MustLogin(), repoCommonHandler.CommitWithDiff)
 		datasetsGroup.POST("/:namespace/:name/commit/:revision", middlewareCollection.Auth.NeedPhoneVerified, repoCommonHandler.CommitFiles)
+		registerCommitSessionRoutes(datasetsGroup, middlewareCollection.Auth.NeedPhoneVerified, repoCommonHandler)
 		datasetsGroup.GET("/:namespace/:name/diff", middleware.MustLogin(), repoCommonHandler.DiffBetweenTwoCommits)
 		datasetsGroup.GET("/:namespace/:name/remote_diff", middleware.MustLogin(), repoCommonHandler.RemoteDiff)
 		datasetsGroup.GET("/:namespace/:name/tree", middleware.MustLogin(), repoCommonHandler.Tree)
@@ -880,8 +932,6 @@ func createDatasetRoutes(
 		datasetsGroup.GET("/:namespace/:name/resolve/*file_path", middleware.MustLogin(), repoCommonHandler.ResolveDownload)
 		datasetsGroup.PUT("/:namespace/:name/raw/*file_path", middleware.MustLogin(), repoCommonHandler.UpdateFile)
 		datasetsGroup.DELETE("/:namespace/:name/raw/*file_path", middleware.MustLogin(), repoCommonHandler.DeleteFile)
-		datasetsGroup.POST("/:namespace/:name/update_downloads", middleware.NeedAdmin(config), repoCommonHandler.UpdateDownloads)
-		datasetsGroup.PUT("/:namespace/:name/incr_downloads", middleware.NeedAdmin(config), repoCommonHandler.IncrDownloads)
 		datasetsGroup.POST("/:namespace/:name/upload_file", middlewareCollection.Auth.NeedPhoneVerified, repoCommonHandler.UploadFile)
 		datasetsGroup.POST("/:namespace/:name/mirror", middleware.MustLogin(), repoCommonHandler.CreateMirror)
 		datasetsGroup.GET("/:namespace/:name/mirror", middleware.MustLogin(), repoCommonHandler.GetMirror)
@@ -922,6 +972,7 @@ func createCodeRoutes(
 		codesGroup.GET("/:namespace/:name/last_commit", repoCommonHandler.LastCommit)
 		codesGroup.GET("/:namespace/:name/commit/:commit_id", repoCommonHandler.CommitWithDiff)
 		codesGroup.POST("/:namespace/:name/commit/:revision", middlewareCollection.Auth.NeedPhoneVerified, repoCommonHandler.CommitFiles)
+		registerCommitSessionRoutes(codesGroup, middlewareCollection.Auth.NeedPhoneVerified, repoCommonHandler)
 		codesGroup.GET("/:namespace/:name/diff", repoCommonHandler.DiffBetweenTwoCommits)
 		codesGroup.GET("/:namespace/:name/remote_diff", repoCommonHandler.RemoteDiff)
 		codesGroup.GET("/:namespace/:name/tree", repoCommonHandler.Tree)
@@ -937,8 +988,6 @@ func createCodeRoutes(
 		codesGroup.GET("/:namespace/:name/download_archive/refs/*ref", repoCommonHandler.DownloadCodeZip)
 		codesGroup.PUT("/:namespace/:name/raw/*file_path", middlewareCollection.Auth.NeedLogin, repoCommonHandler.UpdateFile)
 		codesGroup.DELETE("/:namespace/:name/raw/*file_path", middlewareCollection.Auth.NeedLogin, repoCommonHandler.DeleteFile)
-		codesGroup.POST("/:namespace/:name/update_downloads", middlewareCollection.Auth.NeedAdmin, repoCommonHandler.UpdateDownloads)
-		codesGroup.PUT("/:namespace/:name/incr_downloads", middlewareCollection.Auth.NeedAdmin, repoCommonHandler.IncrDownloads)
 		codesGroup.POST("/:namespace/:name/upload_file", middlewareCollection.Auth.NeedPhoneVerified, repoCommonHandler.UploadFile)
 		codesGroup.POST("/:namespace/:name/mirror", middlewareCollection.Auth.NeedLogin, repoCommonHandler.CreateMirror)
 		codesGroup.GET("/:namespace/:name/mirror", middlewareCollection.Auth.NeedLogin, repoCommonHandler.GetMirror)
@@ -1016,6 +1065,7 @@ func createSpaceRoutes(config *config.Config,
 		spaces.GET("/:namespace/:name/last_commit", repoCommonHandler.LastCommit)
 		spaces.GET("/:namespace/:name/commit/:commit_id", repoCommonHandler.CommitWithDiff)
 		spaces.POST("/:namespace/:name/commit/:revision", middlewareCollection.Auth.NeedPhoneVerified, repoCommonHandler.CommitFiles)
+		registerCommitSessionRoutes(spaces, middlewareCollection.Auth.NeedPhoneVerified, repoCommonHandler)
 		spaces.GET("/:namespace/:name/diff", repoCommonHandler.DiffBetweenTwoCommits)
 		spaces.GET("/:namespace/:name/remote_diff", repoCommonHandler.RemoteDiff)
 		spaces.GET("/:namespace/:name/tree", repoCommonHandler.Tree)
@@ -1030,8 +1080,6 @@ func createSpaceRoutes(config *config.Config,
 		spaces.GET("/:namespace/:name/resolve/*file_path", repoCommonHandler.ResolveDownload)
 		spaces.PUT("/:namespace/:name/raw/*file_path", middlewareCollection.Auth.NeedLogin, repoCommonHandler.UpdateFile)
 		spaces.DELETE("/:namespace/:name/raw/*file_path", middlewareCollection.Auth.NeedLogin, repoCommonHandler.DeleteFile)
-		spaces.POST("/:namespace/:name/update_downloads", middlewareCollection.Auth.NeedAdmin, repoCommonHandler.UpdateDownloads)
-		spaces.PUT("/:namespace/:name/incr_downloads", middlewareCollection.Auth.NeedAdmin, repoCommonHandler.IncrDownloads)
 		spaces.POST("/:namespace/:name/upload_file", middlewareCollection.Auth.NeedPhoneVerified, repoCommonHandler.UploadFile)
 		spaces.POST("/:namespace/:name/mirror", middlewareCollection.Auth.NeedLogin, repoCommonHandler.CreateMirror)
 		spaces.GET("/:namespace/:name/mirror", middlewareCollection.Auth.NeedLogin, repoCommonHandler.GetMirror)
@@ -1061,7 +1109,7 @@ func createSpaceRoutes(config *config.Config,
 }
 
 // createUserRoutes registers ordinary user routes and independently authorized administrator lookups.
-func createUserRoutes(apiGroup *gin.RouterGroup, middlewareCollection middleware.MiddlewareCollection, userProxyHandler *handler.InternalServiceProxyHandler, userHandler *handler.UserHandler) {
+func createUserRoutes(apiGroup *gin.RouterGroup, middlewareCollection middleware.MiddlewareCollection, userProxyHandler *handler.InternalServiceProxyHandler, userHandler *handler.UserHandler, verificationEnabled bool) {
 	// api keys
 	keysGroup := apiGroup.Group("/namespaces")
 	keysGroup.Use(middlewareCollection.Auth.NeedLogin)
@@ -1079,18 +1127,18 @@ func createUserRoutes(apiGroup *gin.RouterGroup, middlewareCollection middleware
 	{
 		apiGroup.GET("/user/:username", userProxyHandler.Proxy)
 		apiGroup.PUT("/user/:username", middlewareCollection.Auth.NeedLogin, userProxyHandler.Proxy)
-		apiGroup.DELETE("/user/:username", middlewareCollection.Auth.PlatformAdmin(types.AdminAccountUser), userProxyHandler.Proxy)
-		apiGroup.PUT("/user/labels", middlewareCollection.Auth.PlatformAdmin(types.AdminAccountUser), userProxyHandler.Proxy)
+		apiGroup.DELETE("/user/:username", middlewareCollection.Auth.PlatformAdmin(types.AdminAccountUserDelete), userProxyHandler.Proxy)
+		apiGroup.PUT("/user/labels", middlewareCollection.Auth.PlatformAdmin(types.AdminAccountUserSetTags), userProxyHandler.Proxy)
 		// Deprecated: remove this proxy route after all clients migrate away from the user organization list API.
 		apiGroup.GET("/user/:username/organizations", userProxyHandler.Proxy)
 	}
 
-	{
+	if verificationEnabled {
 		apiGroup.POST("/user/verify", middlewareCollection.Auth.NeedLogin, userProxyHandler.Proxy)
 		apiGroup.PUT("/user/verify/:id", middlewareCollection.Auth.PlatformAdmin(types.AdminAccountUser), userProxyHandler.ProxyToApi("/api/v1/user/verify/%s", "id"))
 		apiGroup.GET("/user/verify/:id", middlewareCollection.Auth.NeedLogin, userProxyHandler.ProxyToApi("/api/v1/user/verify/%s", "id"))
-		apiGroup.POST("/user/email-verification-code/:email", middlewareCollection.Auth.NeedLogin, userProxyHandler.Proxy)
 	}
+	apiGroup.POST("/user/email-verification-code/:email", middlewareCollection.Auth.NeedLogin, userProxyHandler.Proxy)
 
 	{
 		// User models
@@ -1134,6 +1182,14 @@ func createUserRoutes(apiGroup *gin.RouterGroup, middlewareCollection middleware
 	// user owned tokens
 	apiGroup.GET("/user/:username/tokens", middlewareCollection.Auth.NeedLogin, userProxyHandler.ProxyToApi("/api/v1/user/%s/tokens", "username"))
 	apiGroup.GET("/user/:username/tokens/display", middlewareCollection.Auth.NeedLogin, userProxyHandler.ProxyToApi("/api/v1/user/%s/tokens/display", "username"))
+	// Forward management requests only when the caller owns the account.
+	personalTokens := apiGroup.Group("/user/:username/access-tokens", middlewareCollection.Auth.UserMatch)
+	personalTokens.GET("", userProxyHandler.ProxyToApi("/api/v1/user/%s/access-tokens", "username"))
+	personalTokens.POST("", userProxyHandler.ProxyToApi("/api/v1/user/%s/access-tokens", "username"))
+	personalTokens.PUT("/:id", userProxyHandler.ProxyToApi("/api/v1/user/%s/access-tokens/%s", "username", "id"))
+	personalTokens.PATCH("/:id/status", userProxyHandler.ProxyToApi("/api/v1/user/%s/access-tokens/%s/status", "username", "id"))
+	personalTokens.POST("/:id/refresh", userProxyHandler.ProxyToApi("/api/v1/user/%s/access-tokens/%s/refresh", "username", "id"))
+	personalTokens.DELETE("/:id", userProxyHandler.ProxyToApi("/api/v1/user/%s/access-tokens/%s", "username", "id"))
 
 	// serverless list
 	apiGroup.GET("/user/:username/run/serverless", middlewareCollection.License.Check, middlewareCollection.Auth.PlatformAdmin(types.AdminAPIGatewayPublicInference), userHandler.GetRunServerless)
@@ -1145,9 +1201,6 @@ func createUserRoutes(apiGroup *gin.RouterGroup, middlewareCollection middleware
 	apiGroup.DELETE("/user/:username/order/resources/:id", middlewareCollection.Auth.NeedAPIKey, userHandler.DeleteUserResource)
 
 	apiGroup.POST("/user/tags", middlewareCollection.Auth.NeedLogin, userProxyHandler.Proxy)
-
-	// Inference Arch
-	createInferenceArchRoutes(apiGroup, middlewareCollection)
 
 	// GET /users returns a paginated user list. Non-admin users receive a
 	// limited response; the admin-only stream-export variant is registered
@@ -1162,7 +1215,6 @@ func createUserRoutes(apiGroup *gin.RouterGroup, middlewareCollection middleware
 
 // createRuntimeFrameworkRoutes registers business routes with separate permissions for administrator operations.
 func createRuntimeFrameworkRoutes(apiGroup *gin.RouterGroup, middlewareCollection middleware.MiddlewareCollection, modelHandler *handler.ModelHandler, runtimeArchHandler *handler.RuntimeArchitectureHandler, repoCommonHandler *handler.RepoHandler) {
-	needAdmin := middlewareCollection.Auth.NeedAdmin
 	runtimeFramework := apiGroup.Group("/runtime_framework") // TODO: check license
 	{
 		runtimeFramework.GET("/:id/models", middlewareCollection.Auth.NeedLogin, modelHandler.ListByRuntimeFrameworkID)
@@ -1170,14 +1222,8 @@ func createRuntimeFrameworkRoutes(apiGroup *gin.RouterGroup, middlewareCollectio
 		runtimeFramework.POST("", middlewareCollection.Auth.PlatformAdmin(types.AdminAssetRuntimeFramework), repoCommonHandler.RuntimeFrameworkCreate)
 		runtimeFramework.PUT("/:id", middlewareCollection.Auth.PlatformAdmin(types.AdminAssetRuntimeFramework), repoCommonHandler.RuntimeFrameworkUpdate)
 		runtimeFramework.DELETE("/:id", middlewareCollection.Auth.PlatformAdmin(types.AdminAssetRuntimeFramework), repoCommonHandler.RuntimeFrameworkDelete)
-		runtimeFramework.PUT("/:id/models", middlewareCollection.Auth.NeedAdmin, modelHandler.UpdateModelRuntimeFrameworks)
-		runtimeFramework.DELETE("/:id/models", middlewareCollection.Auth.NeedAdmin, modelHandler.DeleteModelRuntimeFrameworks)
 		runtimeFramework.GET("/models", middlewareCollection.Auth.NeedLogin, modelHandler.ListModelsOfRuntimeFrameworks)
 
-		runtimeFramework.GET("/:id/architecture", needAdmin, runtimeArchHandler.ListByRuntimeFrameworkID)
-		runtimeFramework.PUT("/:id/architecture", needAdmin, runtimeArchHandler.UpdateArchitecture)
-		runtimeFramework.DELETE("/:id/architecture", needAdmin, runtimeArchHandler.DeleteArchitecture)
-		runtimeFramework.POST("/scan", needAdmin, runtimeArchHandler.ScanArchitecture)
 		runtimeFramework.POST("/:namespace/:name/scan", middlewareCollection.Auth.PlatformAdmin(types.AdminAssetModel), runtimeArchHandler.ScanArchForSingleModel)
 	}
 }
@@ -1345,8 +1391,6 @@ func createPromptRoutes(
 		promptGrp.DELETE("/:namespace/:name/prompt/record/*file_path", middlewareCollection.Auth.NeedLogin, promptHandler.DeletePrompt)
 
 		promptGrp.PUT("/:namespace/:name/relations", middlewareCollection.Auth.NeedLogin, promptHandler.SetRelations)
-		promptGrp.POST("/:namespace/:name/relations/model", middlewareCollection.Auth.NeedAdmin, promptHandler.AddModelRelation)
-		promptGrp.DELETE("/:namespace/:name/relations/model", middlewareCollection.Auth.NeedAdmin, promptHandler.DelModelRelation)
 
 		promptGrp.POST("", middlewareCollection.Auth.NeedLogin, promptHandler.Create)
 		promptGrp.PUT("/:namespace/:name", middlewareCollection.Auth.NeedLogin, promptHandler.Update)
@@ -1355,7 +1399,6 @@ func createPromptRoutes(
 		promptGrp.GET("/:namespace/:name/branches", promptHandler.Branches)
 		promptGrp.GET("/:namespace/:name/tags", promptHandler.Tags)
 		promptGrp.POST("/:namespace/:name/tags/:category", middlewareCollection.Auth.NeedLogin, promptHandler.UpdateTags)
-		promptGrp.POST("/:namespace/:name/update_downloads", middlewareCollection.Auth.NeedAdmin, promptHandler.UpdateDownloads)
 	}
 	{
 		promptGrp.GET("/:namespace/:name/all_files", repoCommonHandler.AllFiles)
@@ -1432,24 +1475,12 @@ func createDataViewerRoutes(
 	}
 }
 
-func createSpaceTemplateRoutes(apiGroup *gin.RouterGroup, middlewareCollection middleware.MiddlewareCollection, templateHandler *handler.SpaceTemplateHandler) {
-	spaceTemplateGrp := apiGroup.Group("/space_templates")
-	{
-		spaceTemplateGrp.GET("", middlewareCollection.Auth.NeedAdmin, templateHandler.Index)
-		spaceTemplateGrp.POST("", middlewareCollection.Auth.NeedAdmin, templateHandler.Create)
-		spaceTemplateGrp.PUT("/:id", middlewareCollection.Auth.NeedAdmin, templateHandler.Update)
-		spaceTemplateGrp.DELETE("/:id", middlewareCollection.Auth.NeedAdmin, templateHandler.Delete)
-		spaceTemplateGrp.GET("/:type", templateHandler.List)
-	}
-}
-
 // createLfsSyncRoutes registers business routes with separate permissions for administrator operations.
 func createLfsSyncRoutes(apiGroup *gin.RouterGroup, middlewareCollection middleware.MiddlewareCollection, lfsSyncHandler *handler.InternalServiceProxyHandler) {
 	lfsSyncGrp := apiGroup.Group("/lfs_sync")
 	{
-		lfsSyncGrp.POST("/stop_worker_by_id", middlewareCollection.Auth.NeedAdmin, lfsSyncHandler.ProxyToApi("/api/v1/lfs_sync/stop_worker_by_id"))
-		lfsSyncGrp.POST("/sync_now", middlewareCollection.Auth.PlatformAdmin(types.AdminAssetMirror), lfsSyncHandler.ProxyToApi("/api/v1/lfs_sync/sync_now"))
-		lfsSyncGrp.POST("/cancel", middlewareCollection.Auth.PlatformAdmin(types.AdminAssetMirror), lfsSyncHandler.ProxyToApi("/api/v1/admin/asset/mirror/lfs_sync/cancel"))
+		lfsSyncGrp.POST("/sync_now", middlewareCollection.Auth.PlatformAdmin(types.AdminAssetMirror), middlewareCollection.License.FeatureGate(types.FeatureAssetMirror), lfsSyncHandler.ProxyToApi("/api/v1/lfs_sync/sync_now"))
+		lfsSyncGrp.POST("/cancel", middlewareCollection.Auth.PlatformAdmin(types.AdminAssetMirror), middlewareCollection.License.FeatureGate(types.FeatureAssetMirror), lfsSyncHandler.ProxyToApi("/api/v1/admin/asset/mirror/lfs_sync/cancel"))
 	}
 }
 
@@ -1484,6 +1515,7 @@ func createOrgRoutes(apiGroup *gin.RouterGroup, middlewareCollection middleware.
 		apiGroup.GET("/organization/:namespace/skills", orgHandler.Skills)
 	}
 
+	addOrganizationKeyMemberRoutes(apiGroup, middlewareCollection, userProxyHandler)
 	if !config.IsHierarchicalOrganization() {
 		apiGroup.POST("/organizations", middlewareCollection.Auth.NeedLogin, userProxyHandler.Proxy)
 		apiGroup.PUT("/organization/:namespace", middlewareCollection.Auth.NeedLogin, userProxyHandler.ProxyToApi("/api/v1/organization/%s", "namespace"))
@@ -1565,11 +1597,8 @@ func createClusterRoutes(apiGroup *gin.RouterGroup, middlewareCollection middlew
 	clusterGrp := apiGroup.Group("/cluster")
 	{
 		clusterGrp.GET("", middlewareCollection.Auth.NeedLogin, clusterHandler.Index)
-		clusterGrp.GET("/usage", middlewareCollection.Auth.NeedAdmin, clusterHandler.GetClusterUsage)
-		clusterGrp.GET("/deploys", middlewareCollection.Auth.NeedAdmin, clusterHandler.GetDeploys)
-		clusterGrp.GET("/deploys_report", middlewareCollection.Auth.NeedAdmin, clusterHandler.GetDeploysReport)
 		clusterGrp.GET("/:id", middlewareCollection.Auth.NeedLogin, clusterHandler.GetClusterById)
-		clusterGrp.PUT("/:id", middlewareCollection.Auth.PlatformAdmin(types.AdminComputeCluster), clusterHandler.Update)
+		clusterGrp.PUT("/:id", middlewareCollection.Auth.PlatformAdmin(types.AdminComputeCluster), middlewareCollection.License.FeatureGate(types.FeatureComputeManagement), clusterHandler.Update)
 		clusterGrp.GET("/public", clusterHandler.GetClusterPublic)
 	}
 	createAdminSharedClusterRoutes(apiGroup, middlewareCollection, clusterHandler)
@@ -1615,6 +1644,7 @@ func createSkillRoutes(
 		skillGroup.GET("/:namespace/:name/last_commit", repoCommonHandler.LastCommit)
 		skillGroup.GET("/:namespace/:name/commit/:commit_id", repoCommonHandler.CommitWithDiff)
 		skillGroup.POST("/:namespace/:name/commit/:revision", middlewareCollection.Auth.NeedPhoneVerified, repoCommonHandler.CommitFiles)
+		registerCommitSessionRoutes(skillGroup, middlewareCollection.Auth.NeedPhoneVerified, repoCommonHandler)
 		skillGroup.GET("/:namespace/:name/diff", repoCommonHandler.DiffBetweenTwoCommits)
 		skillGroup.GET("/:namespace/:name/remote_diff", repoCommonHandler.RemoteDiff)
 		skillGroup.GET("/:namespace/:name/tree", repoCommonHandler.Tree)
@@ -1629,8 +1659,6 @@ func createSkillRoutes(
 		skillGroup.GET("/:namespace/:name/resolve/*file_path", repoCommonHandler.ResolveDownload)
 		skillGroup.PUT("/:namespace/:name/raw/*file_path", middlewareCollection.Auth.NeedLogin, repoCommonHandler.UpdateFile)
 		skillGroup.DELETE("/:namespace/:name/raw/*file_path", middlewareCollection.Auth.NeedLogin, repoCommonHandler.DeleteFile)
-		skillGroup.POST("/:namespace/:name/update_downloads", middlewareCollection.Auth.NeedAdmin, repoCommonHandler.UpdateDownloads)
-		skillGroup.PUT("/:namespace/:name/incr_downloads", middlewareCollection.Auth.NeedAdmin, repoCommonHandler.IncrDownloads)
 		skillGroup.POST("/:namespace/:name/upload_file", middlewareCollection.Auth.NeedPhoneVerified, repoCommonHandler.UploadFile)
 		skillGroup.POST("/:namespace/:name/mirror", middlewareCollection.Auth.NeedLogin, repoCommonHandler.CreateMirror)
 		skillGroup.GET("/:namespace/:name/mirror", middlewareCollection.Auth.NeedLogin, repoCommonHandler.GetMirror)

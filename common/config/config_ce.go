@@ -4,6 +4,15 @@ package config
 
 import "opencsg.com/csghub-server/common/types"
 
+// Edition identifies the product edition selected by the Go build tags.
+const Edition = "ce"
+
+// RealNameVerificationEnabled reports that personal verification is available in CE.
+func (*Config) RealNameVerificationEnabled() bool { return true }
+
+// SupportsOrganizationKeyBinding keeps member-bound API key creation unavailable in CE.
+func (*Config) SupportsOrganizationKeyBinding() bool { return false }
+
 // SupportsMultipleAdminRoles reports whether this edition supports module administrator roles.
 func SupportsMultipleAdminRoles() bool {
 	return false

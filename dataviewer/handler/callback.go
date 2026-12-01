@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"encoding/hex"
 	"log/slog"
 
 	"github.com/gin-gonic/gin"
@@ -46,8 +47,22 @@ func (h *CallbackHandler) Callback(ctx *gin.Context) {
 		RepoType:    types.DatasetRepo,
 	}
 
+	if branch == "" {
+		var publication types.UpdateViewerReq
+		if err := ctx.ShouldBindJSON(&publication); err != nil {
+			httpbase.BadRequest(ctx, err.Error())
+			return
+		}
+		digest, err := hex.DecodeString(publication.PublicationSHA)
+		if err != nil || (len(digest) != 20 && len(digest) != 32) || publication.RepoID <= 0 || publication.Branch == "" {
+			httpbase.BadRequest(ctx, "invalid publication receipt")
+			return
+		}
+		req.Branch, req.RepoID, req.PublicationSHA = publication.Branch, publication.RepoID, publication.PublicationSHA
+	}
 	if req.Branch == dvCom.ParquetBranch || req.Branch == dvCom.DuckdbBranch {
 		httpbase.OK(ctx, nil)
+		return
 	}
 
 	resp, err := h.callbackComp.TriggerDataviewUpdateWorkflow(ctx.Request.Context(), req)

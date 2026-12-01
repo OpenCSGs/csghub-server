@@ -7,10 +7,24 @@ import (
 	commontypes "opencsg.com/csghub-server/common/types"
 )
 
+// inboundCredentialHeaders are credentials issued to the gateway (the caller's
+// Authorization/Cookie and common API-key headers). They must never be
+// forwarded to a model upstream: an upstream that does not configure an auth
+// header would otherwise receive the gateway's shared organization key.
+var inboundCredentialHeaders = []string{
+	"Authorization",
+	"Proxy-Authorization",
+	"Cookie",
+	"X-Api-Key",
+	"Api-Key",
+}
+
+// ApplyRequestAuthHeaders removes inbound gateway credentials and then applies
+// the upstream's configured auth headers. A nil/empty authHeadStr deliberately
+// leaves the request unauthenticated instead of forwarding the gateway key.
 func ApplyRequestAuthHeaders(header http.Header, authHeadStr string) error {
-	header.Del("Authorization")
-	if authHeadStr == "" {
-		return nil
+	for _, headerName := range inboundCredentialHeaders {
+		header.Del(headerName)
 	}
 	authMap, err := commontypes.ParseAuthHeaders(authHeadStr)
 	if err != nil {

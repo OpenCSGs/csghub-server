@@ -27,6 +27,26 @@ type CreateInvitationActivityReq struct {
 	InviterCreditAmount float64   `json:"inviter_credit_amount"`
 	InviteeCreditAmount float64   `json:"invitee_credit_amount"`
 	AwardAt             time.Time `json:"award_at"`
+	// SkipInviterReward records the invitation without creating the deferred
+	// inviter reward. It is set when the inviter activity no longer grants, so
+	// the invitation still counts for stats and duplicate detection while no
+	// reward obligation is created. The zero value keeps the reward.
+	SkipInviterReward bool `json:"-"`
+	// SkipInviteeReward marks the immediate invitee reward as not granted. It
+	// is set when the invitee activity no longer grants.
+	SkipInviteeReward bool `json:"-"`
+}
+
+// CreateInvitationActivityResult reports the outcome of
+// InvitationStore.CreateInvitationActivity. The zero value means the invitation
+// activity was recorded as requested.
+type CreateInvitationActivityResult struct {
+	// InviterRewardLimitReached reports that the inviter already holds
+	// account_activities.max_rewards_count_per_user rewards, so no inviter
+	// reward was created for this invitation. The invitation and the invitee
+	// reward are still recorded; the caller must only skip the inviter award
+	// announcement, not the invitee reward.
+	InviterRewardLimitReached bool
 }
 
 type InvitationActivityStatus string
@@ -38,6 +58,13 @@ const (
 	// InvitationActivityStatusExpired marks a pending inviter award whose
 	// eligibility checks did not pass within the eligibility window.
 	InvitationActivityStatusExpired InvitationActivityStatus = "expired"
+	// InvitationActivityStatusLimitReached marks an invitation kept without an
+	// inviter reward because the inviter already holds the maximum number of
+	// rewards.
+	InvitationActivityStatusLimitReached InvitationActivityStatus = "limit_reached"
+	// InvitationActivityStatusNoActivity marks a reward skipped because its
+	// account activity was not grantable.
+	InvitationActivityStatusNoActivity InvitationActivityStatus = "no_activity"
 )
 
 func (s InvitationActivityStatus) String() string {
@@ -46,7 +73,12 @@ func (s InvitationActivityStatus) String() string {
 
 func (s InvitationActivityStatus) Validate() error {
 	switch s {
-	case InvitationActivityStatusPending, InvitationActivityStatusAwarded, InvitationActivityStatusFailed, InvitationActivityStatusExpired:
+	case InvitationActivityStatusPending,
+		InvitationActivityStatusAwarded,
+		InvitationActivityStatusFailed,
+		InvitationActivityStatusExpired,
+		InvitationActivityStatusLimitReached,
+		InvitationActivityStatusNoActivity:
 		return nil
 	default:
 		return fmt.Errorf("invalid invitation activity status: %s", s)
@@ -55,8 +87,8 @@ func (s InvitationActivityStatus) Validate() error {
 
 type InvitationActivityFilter struct {
 	InviterUUID   string                   `json:"inviter_uuid"`
-	InviterStatus InvitationActivityStatus `json:"inviter_status" binding:"omitempty,oneof=pending awarded failed expired"`
-	InviteeStatus InvitationActivityStatus `json:"invitee_status" binding:"omitempty,oneof=pending awarded failed expired"`
+	InviterStatus InvitationActivityStatus `json:"inviter_status" binding:"omitempty,oneof=pending awarded failed expired limit_reached no_activity"`
+	InviteeStatus InvitationActivityStatus `json:"invitee_status" binding:"omitempty,oneof=pending awarded failed expired limit_reached no_activity"`
 	StartDate     string                   `json:"start_date"`
 	EndDate       string                   `json:"end_date"`
 	Per           int                      `json:"per"`

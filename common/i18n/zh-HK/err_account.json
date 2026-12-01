@@ -16,5 +16,14 @@
     },
     "error.ACT-ERR-5": {
         "other": "該場景不允許同步扣費"
+    },
+    "error.ACT-ERR-6": {
+        "other": "價格時段規則仍被啟用的價格使用"
+    },
+    "error.ACT-ERR-7": {
+        "other": "價格時段規則無效"
+    },
+    "error.ACT-ERR-8": {
+        "other": "該使用者或組織在所選時間段內已存在折扣"
     }
 }

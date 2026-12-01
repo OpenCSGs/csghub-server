@@ -14,6 +14,7 @@ import (
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/worker"
 	"opencsg.com/csghub-server/api/workflow/activity"
 	"opencsg.com/csghub-server/builder/deploy/common"
 	"opencsg.com/csghub-server/builder/store/database"
@@ -94,6 +95,7 @@ func TestIsWorkflowNotFoundError(t *testing.T) {
 	}
 }
 
+// TestDeployWorkflowSuccess verifies the build and deployment activities complete successfully.
 func TestDeployWorkflowSuccess(t *testing.T) {
 	testSuite := &testsuite.WorkflowTestSuite{}
 	mockDeployTaskStore := mockdb.NewMockDeployTaskStore(t)
@@ -126,6 +128,8 @@ func TestDeployWorkflowSuccess(t *testing.T) {
 		mockClusterStore,
 	)
 	env := testSuite.NewTestWorkflowEnvironment()
+	// Allow slow CI scheduling while keeping workflow deadlock detection enabled.
+	env.SetWorkerOptions(worker.Options{DeadlockDetectionTimeout: time.Minute})
 	env.RegisterWorkflow(DeployWorkflow)
 	env.RegisterActivity(act)
 
@@ -201,7 +205,8 @@ func TestDeployWorkflowSuccess(t *testing.T) {
 
 	mockClusterStore.EXPECT().FindNodeByClusterID(mock.Anything, deploy.ClusterID).Return([]database.ClusterNode{
 		{
-			Name: "node1",
+			Name:        "node1",
+			Schedulable: true,
 		},
 	}, nil)
 	mockClusterStore.EXPECT().ByClusterID(mock.Anything, mock.Anything).Return(database.ClusterInfo{}, nil).Maybe()

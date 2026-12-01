@@ -18,7 +18,7 @@ type TextFileChecker struct {
 
 func NewTextFileChecker() *TextFileChecker {
 	return &TextFileChecker{
-		contentChecker,
+		Current(contentChecker),
 	}
 }
 

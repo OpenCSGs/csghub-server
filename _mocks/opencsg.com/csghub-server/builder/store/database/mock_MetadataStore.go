@@ -83,6 +83,65 @@ func (_c *MockMetadataStore_FindByRepoID_Call) RunAndReturn(run func(context.Con
 	return _c
 }
 
+// FindByRepoIDs provides a mock function with given fields: ctx, repoIDs
+func (_m *MockMetadataStore) FindByRepoIDs(ctx context.Context, repoIDs []int64) ([]database.Metadata, error) {
+	ret := _m.Called(ctx, repoIDs)
+
+	if len(ret) == 0 {
+		panic("no return value specified for FindByRepoIDs")
+	}
+
+	var r0 []database.Metadata
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, []int64) ([]database.Metadata, error)); ok {
+		return rf(ctx, repoIDs)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, []int64) []database.Metadata); ok {
+		r0 = rf(ctx, repoIDs)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]database.Metadata)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, []int64) error); ok {
+		r1 = rf(ctx, repoIDs)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockMetadataStore_FindByRepoIDs_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'FindByRepoIDs'
+type MockMetadataStore_FindByRepoIDs_Call struct {
+	*mock.Call
+}
+
+// FindByRepoIDs is a helper method to define mock.On call
+//   - ctx context.Context
+//   - repoIDs []int64
+func (_e *MockMetadataStore_Expecter) FindByRepoIDs(ctx interface{}, repoIDs interface{}) *MockMetadataStore_FindByRepoIDs_Call {
+	return &MockMetadataStore_FindByRepoIDs_Call{Call: _e.mock.On("FindByRepoIDs", ctx, repoIDs)}
+}
+
+func (_c *MockMetadataStore_FindByRepoIDs_Call) Run(run func(ctx context.Context, repoIDs []int64)) *MockMetadataStore_FindByRepoIDs_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].([]int64))
+	})
+	return _c
+}
+
+func (_c *MockMetadataStore_FindByRepoIDs_Call) Return(_a0 []database.Metadata, _a1 error) *MockMetadataStore_FindByRepoIDs_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockMetadataStore_FindByRepoIDs_Call) RunAndReturn(run func(context.Context, []int64) ([]database.Metadata, error)) *MockMetadataStore_FindByRepoIDs_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // UpdateModelArchType provides a mock function with given fields: ctx, repoID, archType
 func (_m *MockMetadataStore) UpdateModelArchType(ctx context.Context, repoID int64, archType types.ModelArchType) error {
 	ret := _m.Called(ctx, repoID, archType)

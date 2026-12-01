@@ -19,7 +19,7 @@ var ErrSubscriptionRenewalSkipped = errors.New("subscription renewal skipped bec
 
 type AccountSubscriptionStore interface {
 	List(ctx context.Context, req *types.SubscriptionListReq) (*SubscriptionListResult, error)
-	CreateOrUpdate(ctx context.Context, req *types.SubscriptionUpdateReq) (*AccountSubscription, error)
+	CreateOrUpdate(ctx context.Context, req *types.SubscriptionUpdateReq) (*AccountSubscription, *AccountSubscriptionBill, error)
 	Update(ctx context.Context, sub AccountSubscription) (*AccountSubscription, error)
 	GetByID(ctx context.Context, id int64) (*AccountSubscription, error)
 	StatusByUserUUID(ctx context.Context, userUUID string, skuType types.SKUType) (*AccountSubscription, error)
@@ -99,27 +99,33 @@ func (a *accountSubscriptionStoreImpl) StatusByUserUUID(ctx context.Context, use
 	return &sub, nil
 }
 
-func (a *accountSubscriptionStoreImpl) CreateOrUpdate(ctx context.Context, req *types.SubscriptionUpdateReq) (*AccountSubscription, error) {
+// CreateOrUpdate applies a subscription update in one transaction and returns
+// the subscription together with the bill this request issued, or a nil bill
+// when the request changed nothing and charged nothing.
+func (a *accountSubscriptionStoreImpl) CreateOrUpdate(ctx context.Context, req *types.SubscriptionUpdateReq) (*AccountSubscription, *AccountSubscriptionBill, error) {
 	respSub := &AccountSubscription{}
+	var respBill *AccountSubscriptionBill
 	err := a.db.Operator.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		if err := lockSubscriptionPurchase(ctx, tx, req); err != nil {
 			return err
 		}
-		if err := a.applySubscriptionUpdate(ctx, tx, req, respSub); err != nil {
+		issuedBill, err := a.applySubscriptionUpdate(ctx, tx, req, respSub)
+		if err != nil {
 			return err
 		}
+		respBill = issuedBill
 		if req.ResourceID == types.SubscriptionFree {
 			return nil
 		}
 		return saveSubscriptionLicense(ctx, tx, respSub, req.License)
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return respSub, nil
+	return respSub, respBill, nil
 }
 
-func (a *accountSubscriptionStoreImpl) applySubscriptionUpdate(ctx context.Context, tx bun.Tx, req *types.SubscriptionUpdateReq, respSub *AccountSubscription) error {
+func (a *accountSubscriptionStoreImpl) applySubscriptionUpdate(ctx context.Context, tx bun.Tx, req *types.SubscriptionUpdateReq, respSub *AccountSubscription) (*AccountSubscriptionBill, error) {
 	var err error
 	var postPrice AccountPrice
 	var acctSub AccountSubscription
@@ -133,7 +139,7 @@ func (a *accountSubscriptionStoreImpl) applySubscriptionUpdate(ctx context.Conte
 		priceQuery = filterSubscriptionPurchasePrice(priceQuery, req.SkuType)
 		err = priceQuery.Order("created_at desc").Limit(1).Scan(ctx, &postPrice)
 		if err != nil {
-			return errorx.HandleDBError(err,
+			return nil, errorx.HandleDBError(err,
 				errorx.Ctx().
 					Set("query_price_post_resource_id", req.ResourceID).
 					Set("unit_type", req.SkuUnitType))
@@ -146,7 +152,7 @@ func (a *accountSubscriptionStoreImpl) applySubscriptionUpdate(ctx context.Conte
 		Scan(ctx, &acctSub)
 
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return errorx.HandleDBError(err, errorx.Ctx().Set("query_acct_user_sub", req.UserUUID))
+		return nil, errorx.HandleDBError(err, errorx.Ctx().Set("query_acct_user_sub", req.UserUUID))
 	}
 
 	if errors.Is(err, sql.ErrNoRows) {
@@ -157,44 +163,45 @@ func (a *accountSubscriptionStoreImpl) applySubscriptionUpdate(ctx context.Conte
 			respSub.ResourceID = req.ResourceID
 			respSub.Status = types.SubscriptionStatusCanceled
 			slog.Warn("no subscription found and no action required for create free subscription", slog.Any("req", req))
-			return nil
+			return nil, nil
 		}
 
 		// build new subscription
 		return a.buildNewSubscription(ctx, tx, req, respSub, &postPrice)
 	}
 
+	var bill *AccountSubscriptionBill
 	if req.ResourceID == types.SubscriptionFree {
 		// close subscription
 		err = a.closeSubscription(ctx, tx, &acctSub)
 	} else if acctSub.Status != types.SubscriptionStatusActive && acctSub.LastPeriodEnd.Unix() < time.Now().Unix() {
 		// refresh expired subscription
-		err = a.refreshSubscription(ctx, tx, req, &acctSub, &postPrice)
+		bill, err = a.refreshSubscription(ctx, tx, req, &acctSub, &postPrice)
 	} else {
 		// update in use subscription
-		err = a.updateInUseSubscription(ctx, tx, req, &postPrice, &acctSub)
+		bill, err = a.updateInUseSubscription(ctx, tx, req, &postPrice, &acctSub)
 	}
 
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	copySubscriptionValues(respSub, &acctSub)
-	return nil
+	return bill, nil
 }
 
 func (a *accountSubscriptionStoreImpl) buildNewSubscription(ctx context.Context, tx bun.Tx,
-	req *types.SubscriptionUpdateReq, newSub *AccountSubscription, postPrice *AccountPrice) error {
+	req *types.SubscriptionUpdateReq, newSub *AccountSubscription, postPrice *AccountPrice) (*AccountSubscriptionBill, error) {
 	return a.beginNewSubscription(ctx, tx, req, newSub, postPrice, true)
 }
 
 func (a *accountSubscriptionStoreImpl) refreshSubscription(ctx context.Context, tx bun.Tx,
-	req *types.SubscriptionUpdateReq, curSub *AccountSubscription, postPrice *AccountPrice) error {
+	req *types.SubscriptionUpdateReq, curSub *AccountSubscription, postPrice *AccountPrice) (*AccountSubscriptionBill, error) {
 	return a.beginNewSubscription(ctx, tx, req, curSub, postPrice, false)
 }
 
 func (a *accountSubscriptionStoreImpl) beginNewSubscription(ctx context.Context, tx bun.Tx,
-	req *types.SubscriptionUpdateReq, sub *AccountSubscription, postPrice *AccountPrice, newSubRecord bool) error {
+	req *types.SubscriptionUpdateReq, sub *AccountSubscription, postPrice *AccountPrice, newSubRecord bool) (*AccountSubscriptionBill, error) {
 	var (
 		err            error
 		res            sql.Result
@@ -204,12 +211,12 @@ func (a *accountSubscriptionStoreImpl) beginNewSubscription(ctx context.Context,
 
 	acctUser, err := CheckUserAccount(ctx, tx, req.UserUUID)
 	if err != nil {
-		return errorx.HandleDBError(err, errorx.Ctx().Set("query_acct_user", req.UserUUID).Set("newSub", newSubRecord))
+		return nil, errorx.HandleDBError(err, errorx.Ctx().Set("query_acct_user", req.UserUUID).Set("newSub", newSubRecord))
 	}
 
 	charge := subscriptionCharge(postPrice)
 	if charge > (acctUser.CashBalance + acctUser.Balance) {
-		return errorx.InsufficientBalance(
+		return nil, errorx.InsufficientBalance(
 			errorx.Ctx().Set("balance", acctUser.CashBalance+acctUser.Balance).
 				Set("fee", charge).Set("newSub", newSubRecord))
 	}
@@ -219,13 +226,13 @@ func (a *accountSubscriptionStoreImpl) beginNewSubscription(ctx context.Context,
 
 	err = a.generateAcctStatement(ctx, tx, req.EventUUID, acctUser.UserUUID, postPrice, now, amountValue, req.OpUserUUID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	periodStart := now
 	periodEnd, err := calculatePeriodEndTime(periodStart, postPrice, periodStart, 0)
 	if err != nil {
-		return errorx.HandleDBError(err, errorx.Ctx().Set("calc_period_end", periodStart).Set("newSub", newSubRecord))
+		return nil, errorx.HandleDBError(err, errorx.Ctx().Set("calc_period_end", periodStart).Set("newSub", newSubRecord))
 	}
 
 	sub.UserUUID = acctUser.UserUUID
@@ -250,7 +257,7 @@ func (a *accountSubscriptionStoreImpl) beginNewSubscription(ctx context.Context,
 	}
 	err = assertAffectedOneRow(res, err)
 	if err != nil {
-		return errorx.HandleDBError(err, errorx.Ctx().Set("gen_acct_sub", acctUser.UserUUID).Set("newSub", newSubRecord))
+		return nil, errorx.HandleDBError(err, errorx.Ctx().Set("gen_acct_sub", acctUser.UserUUID).Set("newSub", newSubRecord))
 	}
 
 	subBill := &AccountSubscriptionBill{}
@@ -270,7 +277,7 @@ func (a *accountSubscriptionStoreImpl) beginNewSubscription(ctx context.Context,
 	resBill, err := tx.NewInsert().Model(subBill).Exec(ctx, subBill)
 	err = assertAffectedOneRow(resBill, err)
 	if err != nil {
-		return errorx.HandleDBError(err, errorx.Ctx().Set("gen_acct_sub_bill", acctUser.UserUUID).Set("newSub", newSubRecord))
+		return nil, errorx.HandleDBError(err, errorx.Ctx().Set("gen_acct_sub_bill", acctUser.UserUUID).Set("newSub", newSubRecord))
 	}
 
 	sub.LastBillID = subBill.ID
@@ -279,25 +286,25 @@ func (a *accountSubscriptionStoreImpl) beginNewSubscription(ctx context.Context,
 	res, err = tx.NewUpdate().Model(sub).WherePK().Exec(ctx)
 	err = assertAffectedOneRow(res, err)
 	if err != nil {
-		return errorx.HandleDBError(err, errorx.Ctx().Set("mod_acct_sub", acctUser.UserUUID).Set("newSub", newSubRecord))
+		return nil, errorx.HandleDBError(err, errorx.Ctx().Set("mod_acct_sub", acctUser.UserUUID).Set("newSub", newSubRecord))
 	}
 
 	preLastBillID = 0
 	postLastBillID = subBill.ID
 	err = a.migrateSubUsageForUpgrade(ctx, tx, preLastBillID, postLastBillID, req, postPrice)
 	if err != nil {
-		return errorx.HandleDBError(err,
+		return nil, errorx.HandleDBError(err,
 			errorx.Ctx().
 				Set("upgrade_sub_usage", req.UserUUID).
 				Set("pre_last_id", preLastBillID).
 				Set("post_last_id", postLastBillID))
 	}
 
-	return nil
+	return subBill, nil
 }
 
 func (a *accountSubscriptionStoreImpl) updateInUseSubscription(ctx context.Context, tx bun.Tx,
-	req *types.SubscriptionUpdateReq, postPrice *AccountPrice, curSub *AccountSubscription) error {
+	req *types.SubscriptionUpdateReq, postPrice *AccountPrice, curSub *AccountSubscription) (*AccountSubscriptionBill, error) {
 	var (
 		err            error
 		acctUser       AccountUser
@@ -312,38 +319,38 @@ func (a *accountSubscriptionStoreImpl) updateInUseSubscription(ctx context.Conte
 			slog.Any("NextResourceID", curSub.NextResourceID),
 			slog.Any("PostResourceID", postPrice.ResourceID),
 			slog.Any("Status", curSub.Status))
-		return nil
+		return nil, nil
 	}
 
 	err = tx.NewSelect().Model(&prePrice).Where("id = ?", curSub.PriceID).Scan(ctx, &prePrice)
 	if err != nil {
-		return errorx.HandleDBError(err, errorx.Ctx().Set("query_pre_price", curSub.PriceID))
+		return nil, errorx.HandleDBError(err, errorx.Ctx().Set("query_pre_price", curSub.PriceID))
 	}
 
 	if prePrice.SkuUnitType != postPrice.SkuUnitType {
-		return errorx.ErrInvalidUnitType
+		return nil, errorx.ErrInvalidUnitType
 	}
 
 	err = tx.NewSelect().Model(&acctUser).Where("user_uuid = ?", req.UserUUID).Scan(ctx, &acctUser)
 	if err != nil {
-		return errorx.HandleDBError(err, errorx.Ctx().Set("query_acct_user", req.UserUUID))
+		return nil, errorx.HandleDBError(err, errorx.Ctx().Set("query_acct_user", req.UserUUID))
 	}
 
 	now := time.Now()
 	monthGap := monthDiff(curSub.StartAt, curSub.LastPeriodStart)
 	periodEnd, err := calculatePeriodEndTime(curSub.LastPeriodStart, postPrice, curSub.StartAt, monthGap)
 	if err != nil {
-		return errorx.HandleDBError(errorx.ErrWrongTimeRange, errorx.Ctx().Set("calc_period_end", curSub.StartAt))
+		return nil, errorx.HandleDBError(errorx.ErrWrongTimeRange, errorx.Ctx().Set("calc_period_end", curSub.StartAt))
 	}
 
 	feeGap := float64(0)
 	feeGap, err = a.calculateFeeGap(prePrice, postPrice, now, curSub, periodEnd)
 	if err != nil {
-		return errorx.HandleDBError(err, errorx.Ctx().Set("calc_fee_with_end_time", periodEnd))
+		return nil, errorx.HandleDBError(err, errorx.Ctx().Set("calc_fee_with_end_time", periodEnd))
 	}
 
 	if feeGap > 0 && feeGap > (acctUser.CashBalance+acctUser.Balance) {
-		return errorx.InsufficientBalance(
+		return nil, errorx.InsufficientBalance(
 			errorx.Ctx().Set("balance", acctUser.CashBalance+acctUser.Balance).Set("fee", feeGap))
 	}
 
@@ -351,7 +358,7 @@ func (a *accountSubscriptionStoreImpl) updateInUseSubscription(ctx context.Conte
 
 	err = a.generateAcctStatement(ctx, tx, req.EventUUID, req.UserUUID, postPrice, now, amountValue, acctUser.UserUUID)
 	if err != nil {
-		return errorx.HandleDBError(err, errorx.Ctx().Set("gen_acct_statement", req.UserUUID))
+		return nil, errorx.HandleDBError(err, errorx.Ctx().Set("gen_acct_statement", req.UserUUID))
 	}
 
 	subBill := &AccountSubscriptionBill{}
@@ -375,7 +382,7 @@ func (a *accountSubscriptionStoreImpl) updateInUseSubscription(ctx context.Conte
 	resBill, err := tx.NewInsert().Model(subBill).Exec(ctx, subBill)
 	err = assertAffectedOneRow(resBill, err)
 	if err != nil {
-		return errorx.HandleDBError(err, errorx.Ctx().Set("new_sub_bill", req.UserUUID))
+		return nil, errorx.HandleDBError(err, errorx.Ctx().Set("new_sub_bill", req.UserUUID))
 	}
 
 	if feeGap > 0 {
@@ -401,19 +408,19 @@ func (a *accountSubscriptionStoreImpl) updateInUseSubscription(ctx context.Conte
 	resSub, err := tx.NewUpdate().Model(curSub).WherePK().Exec(ctx)
 	err = assertAffectedOneRow(resSub, err)
 	if err != nil {
-		return errorx.HandleDBError(err, errorx.Ctx().Set("mod_cur_sub", req.UserUUID))
+		return nil, errorx.HandleDBError(err, errorx.Ctx().Set("mod_cur_sub", req.UserUUID))
 	}
 
 	// migrate usage record for upgrade subscription
 	err = a.migrateSubUsageForUpgrade(ctx, tx, preLastBillID, postLastBillID, req, postPrice)
 	if err != nil {
-		return errorx.HandleDBError(err,
+		return nil, errorx.HandleDBError(err,
 			errorx.Ctx().
 				Set("upgrade_sub_usage", req.UserUUID).
 				Set("pre_last_id", preLastBillID).
 				Set("post_last_id", postLastBillID))
 	}
-	return nil
+	return subBill, nil
 }
 
 func (a *accountSubscriptionStoreImpl) migrateSubUsageForUpgrade(ctx context.Context, tx bun.Tx,

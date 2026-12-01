@@ -299,9 +299,13 @@ func (c *Client) GetDiffBetweenTwoCommits(ctx context.Context, req gitserver.Get
 	repoType := fmt.Sprintf("%ss", string(req.RepoType))
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	relativePath, err := c.resolveRelativePath(ctx, req.RelativePath, req.RepoType, req.Namespace, req.Name)
-	if err != nil {
-		return nil, err
+	relativePath := req.RelativePath
+	if relativePath == "" {
+		var err error
+		relativePath, err = c.branchRepositoryPath(ctx, req.RepoType, req.Namespace, req.Name, req.ExpectedRepoID)
+		if err != nil {
+			return nil, err
+		}
 	}
 	callback := &types.GiteaCallbackPushReq{
 		Ref: req.Ref,

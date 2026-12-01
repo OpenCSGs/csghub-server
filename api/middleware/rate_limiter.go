@@ -51,4 +51,3 @@ func WithLimiterAlgorithm(alg limiterAlgorithm) RateLimiterOption {
 		o.alg = alg
 	}
 }
-

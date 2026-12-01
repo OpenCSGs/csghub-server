@@ -24,6 +24,7 @@ func TestInferenceTemplatesSpecDecodeContract(t *testing.T) {
 	}{
 		{engine: "nvidia-vllm", conflictArgs: []string{"enforce-eager", "async-scheduling"}},
 		{engine: "nvidia-sglang"},
+		{engine: "sglang"},
 	} {
 		t.Run(tc.engine, func(t *testing.T) {
 			path := filepath.Join("..", "..", "..", "configs", "inference", tc.engine+".json")

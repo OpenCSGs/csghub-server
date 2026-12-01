@@ -5,9 +5,7 @@ package component
 import (
 	context "context"
 
-	openai "github.com/openai/openai-go/v3"
 	mock "github.com/stretchr/testify/mock"
-
 	rpc "opencsg.com/csghub-server/builder/rpc"
 
 	types "opencsg.com/csghub-server/aigateway/types"
@@ -81,67 +79,6 @@ func (_c *MockModeration_CheckChatNonStreamResponse_Call) Return(_a0 *rpc.CheckR
 }
 
 func (_c *MockModeration_CheckChatNonStreamResponse_Call) RunAndReturn(run func(context.Context, types.ChatCompletion) (*rpc.CheckResult, error)) *MockModeration_CheckChatNonStreamResponse_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
-// CheckChatPrompts provides a mock function with given fields: ctx, messages, uuid, isStream
-func (_m *MockModeration) CheckChatPrompts(ctx context.Context, messages []openai.ChatCompletionMessageParamUnion, uuid string, isStream bool) (*rpc.CheckResult, error) {
-	ret := _m.Called(ctx, messages, uuid, isStream)
-
-	if len(ret) == 0 {
-		panic("no return value specified for CheckChatPrompts")
-	}
-
-	var r0 *rpc.CheckResult
-	var r1 error
-	if rf, ok := ret.Get(0).(func(context.Context, []openai.ChatCompletionMessageParamUnion, string, bool) (*rpc.CheckResult, error)); ok {
-		return rf(ctx, messages, uuid, isStream)
-	}
-	if rf, ok := ret.Get(0).(func(context.Context, []openai.ChatCompletionMessageParamUnion, string, bool) *rpc.CheckResult); ok {
-		r0 = rf(ctx, messages, uuid, isStream)
-	} else {
-		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(*rpc.CheckResult)
-		}
-	}
-
-	if rf, ok := ret.Get(1).(func(context.Context, []openai.ChatCompletionMessageParamUnion, string, bool) error); ok {
-		r1 = rf(ctx, messages, uuid, isStream)
-	} else {
-		r1 = ret.Error(1)
-	}
-
-	return r0, r1
-}
-
-// MockModeration_CheckChatPrompts_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'CheckChatPrompts'
-type MockModeration_CheckChatPrompts_Call struct {
-	*mock.Call
-}
-
-// CheckChatPrompts is a helper method to define mock.On call
-//   - ctx context.Context
-//   - messages []openai.ChatCompletionMessageParamUnion
-//   - uuid string
-//   - isStream bool
-func (_e *MockModeration_Expecter) CheckChatPrompts(ctx interface{}, messages interface{}, uuid interface{}, isStream interface{}) *MockModeration_CheckChatPrompts_Call {
-	return &MockModeration_CheckChatPrompts_Call{Call: _e.mock.On("CheckChatPrompts", ctx, messages, uuid, isStream)}
-}
-
-func (_c *MockModeration_CheckChatPrompts_Call) Run(run func(ctx context.Context, messages []openai.ChatCompletionMessageParamUnion, uuid string, isStream bool)) *MockModeration_CheckChatPrompts_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(context.Context), args[1].([]openai.ChatCompletionMessageParamUnion), args[2].(string), args[3].(bool))
-	})
-	return _c
-}
-
-func (_c *MockModeration_CheckChatPrompts_Call) Return(_a0 *rpc.CheckResult, _a1 error) *MockModeration_CheckChatPrompts_Call {
-	_c.Call.Return(_a0, _a1)
-	return _c
-}
-
-func (_c *MockModeration_CheckChatPrompts_Call) RunAndReturn(run func(context.Context, []openai.ChatCompletionMessageParamUnion, string, bool) (*rpc.CheckResult, error)) *MockModeration_CheckChatPrompts_Call {
 	_c.Call.Return(run)
 	return _c
 }

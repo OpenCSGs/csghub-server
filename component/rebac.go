@@ -123,8 +123,7 @@ func deleteRepositoryNamespaceRelationship(ctx context.Context, authorizer rebac
 
 // repositoryNamespaceRelationship builds the active direct tuple required by one repository namespace.
 func repositoryNamespaceRelationship(ctx context.Context, orgStore database.OrgStore, namespace database.Namespace, repositoryID int64, inheritanceBlocked bool) (rebac.Relationship, error) {
-	object := rebac.RepositoryObject(repositoryID)
-	if object.ID == "" {
+	if repositoryID <= 0 {
 		return rebac.Relationship{}, fmt.Errorf("repository ID must be positive")
 	}
 
@@ -133,9 +132,7 @@ func repositoryNamespaceRelationship(ctx context.Context, orgStore database.OrgS
 		if namespace.User.UUID == "" {
 			return rebac.Relationship{}, fmt.Errorf("user namespace %q has no user UUID", namespace.Path)
 		}
-		return rebac.Relationship{
-			Subject: rebac.UserSubject(namespace.User.UUID), Relation: rebac.RelationOwner, Object: object,
-		}, nil
+		return rebac.RepositoryOwnerForUser(repositoryID, namespace.User.UUID), nil
 	case database.OrgNamespace:
 		if orgStore == nil {
 			return rebac.Relationship{}, fmt.Errorf("organization store is required for namespace %q", namespace.Path)
@@ -147,15 +144,7 @@ func repositoryNamespaceRelationship(ctx context.Context, orgStore database.OrgS
 		if organization.UUID == uuid.Nil {
 			return rebac.Relationship{}, fmt.Errorf("organization namespace %q has no organization UUID", namespace.Path)
 		}
-		relation := rebac.RelationOrganization
-		if inheritanceBlocked {
-			relation = rebac.RelationOrganizationDirect
-		}
-		return rebac.Relationship{
-			Subject:  rebac.NewSubject(rebac.ObjectTypeOrganization, organization.UUID.String()),
-			Relation: relation,
-			Object:   object,
-		}, nil
+		return rebac.RepositoryOwnerForOrganization(repositoryID, organization.UUID.String(), inheritanceBlocked), nil
 	default:
 		return rebac.Relationship{}, fmt.Errorf("unsupported namespace type %q for namespace %q", namespace.NamespaceType, namespace.Path)
 	}
@@ -163,8 +152,7 @@ func repositoryNamespaceRelationship(ctx context.Context, orgStore database.OrgS
 
 // repositoryNamespaceRelationships builds every direct tuple that must be removed for a repository namespace.
 func repositoryNamespaceRelationships(ctx context.Context, orgStore database.OrgStore, namespace database.Namespace, repositoryID int64) ([]rebac.Relationship, error) {
-	object := rebac.RepositoryObject(repositoryID)
-	if object.ID == "" {
+	if repositoryID <= 0 {
 		return nil, fmt.Errorf("repository ID must be positive")
 	}
 
@@ -173,11 +161,7 @@ func repositoryNamespaceRelationships(ctx context.Context, orgStore database.Org
 		if namespace.User.UUID == "" {
 			return nil, fmt.Errorf("user namespace %q has no user UUID", namespace.Path)
 		}
-		return []rebac.Relationship{{
-			Subject:  rebac.UserSubject(namespace.User.UUID),
-			Relation: rebac.RelationOwner,
-			Object:   object,
-		}}, nil
+		return []rebac.Relationship{rebac.RepositoryOwnerForUser(repositoryID, namespace.User.UUID)}, nil
 	case database.OrgNamespace:
 		if orgStore == nil {
 			return nil, fmt.Errorf("organization store is required for namespace %q", namespace.Path)
@@ -189,10 +173,10 @@ func repositoryNamespaceRelationships(ctx context.Context, orgStore database.Org
 		if organization.UUID == uuid.Nil {
 			return nil, fmt.Errorf("organization namespace %q has no organization UUID", namespace.Path)
 		}
-		subject := rebac.NewSubject(rebac.ObjectTypeOrganization, organization.UUID.String())
+		organizationUUID := organization.UUID.String()
 		return []rebac.Relationship{
-			{Subject: subject, Relation: rebac.RelationOrganization, Object: object},
-			{Subject: subject, Relation: rebac.RelationOrganizationDirect, Object: object},
+			rebac.RepositoryOwnerForOrganization(repositoryID, organizationUUID, false),
+			rebac.RepositoryOwnerForOrganization(repositoryID, organizationUUID, true),
 		}, nil
 	default:
 		return nil, fmt.Errorf("unsupported namespace type %q for namespace %q", namespace.NamespaceType, namespace.Path)

@@ -27,6 +27,13 @@ func createForwardRoutes(apiGroup *gin.RouterGroup, middlewareCollection middlew
 		return fmt.Errorf("error creating supplydemand proxy handler:%w", err)
 	}
 
+	// AI Gateway playground proxy: authenticates the browser user, resolves the
+	// builtin key server-side and forwards only an allowlisted inference path
+	// to the configured gateway origin.
+	if err := createAIGatewayPlaygroundRoutes(apiGroup, config); err != nil {
+		return err
+	}
+
 	dataflowGrp := apiGroup.Group("/dataflow")
 	dataflowGrp.Use(middleware.MustLogin())
 	dataflowGrp.Any("/*any", dataflowHandler.Proxy)
@@ -37,6 +44,20 @@ func createForwardRoutes(apiGroup *gin.RouterGroup, middlewareCollection middlew
 	supplydemandGrp := apiGroup.Group("/supplydemand")
 	supplydemandGrp.Any("/*any", supplydemandHandler.Proxy)
 
+	return nil
+}
+
+// createAIGatewayPlaygroundRoutes registers the generic model playground proxy.
+// The route is login-gated; the handler further restricts the identity to a
+// browser user session (JWT or user access token).
+func createAIGatewayPlaygroundRoutes(apiGroup *gin.RouterGroup, config *config.Config) error {
+	playgroundHandler, err := handler.NewAIGatewayPlaygroundProxyHandler(config)
+	if err != nil {
+		return fmt.Errorf("error creating aigateway playground proxy handler:%w", err)
+	}
+	playgroundGrp := apiGroup.Group("/aigateway/playground")
+	playgroundGrp.Use(middleware.MustLogin())
+	playgroundGrp.Any("/*path", playgroundHandler.Proxy())
 	return nil
 }
 

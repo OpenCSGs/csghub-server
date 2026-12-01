@@ -21,6 +21,8 @@ func (as *accountStatementStoreImpl) deductFeeStatement(ctx context.Context, inp
 			return fmt.Errorf("deduct fee statement value must be negative or zero")
 		}
 
+		discountValue := discountSavingsOf(input)
+
 		coverage, err := validateTokenPlan(ctx, tx, &input)
 		if err != nil {
 			if errors.Is(err, types.ErrDuplicatedEvent) {
@@ -104,6 +106,12 @@ func (as *accountStatementStoreImpl) deductFeeStatement(ctx context.Context, inp
 			return fmt.Errorf("update subscription, error: %w", err)
 		}
 
+		// record discount usage
+		err = recordDiscountUsage(ctx, tx, input.DiscountNo, discountValue)
+		if err != nil {
+			return fmt.Errorf("record discount usage, error: %w", err)
+		}
+
 		return nil
 	})
 
@@ -142,6 +150,26 @@ func scaleUsageDetail(input *AccountStatement, fraction float64) {
 	input.CompletionToken *= fraction
 	input.ReasoningToken *= fraction
 	input.Duration *= fraction
+	// The regular (pre-discount) fee is a per-call amount like the usage
+	// detail, so the bill rows of one statement must split it the same way and
+	// add back to the statement's regular value instead of each carrying it in
+	// full.
+	input.RegularValue *= fraction
+}
+
+// discountSavingsOf returns the positive savings the namespace discount granted
+// on this statement. It derives the amount from the recorded rate rather than
+// from regular_value - value, because value may have been scaled by token plan
+// coverage before this point and that reduction is not a discount saving. A
+// statement without a recorded rate (no discount, or a legacy subscription
+// discount) grants no namespace-discount savings.
+func discountSavingsOf(input AccountStatement) float64 {
+	if input.Discount <= 0 || input.Discount >= 1 {
+		return 0
+	}
+	// |regular| * (1 - rate): the granted savings, not fee * fee and not the
+	// regular-minus-value difference, which token plan coverage also moves.
+	return math.Abs(input.RegularValue) * (1 - input.Discount)
 }
 
 // nonPlanUsageFraction returns the share of a statement's full usage detail the

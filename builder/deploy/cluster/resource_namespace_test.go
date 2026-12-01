@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
@@ -210,7 +211,7 @@ func TestGetNameSpaceResourcesQuota(t *testing.T) {
 			cluster := &Cluster{Client: fakeClient}
 
 			// --- Action ---
-			result, err := cluster.GetResourceInNamespace(tc.namespace, tc.quotaName, tc.config)
+			result, err := cluster.GetResourceInNamespace(context.TODO(), tc.namespace, tc.quotaName, tc.config)
 
 			// --- Assert ---
 			if tc.wantErr {
@@ -276,7 +277,7 @@ func TestGetXPUMem(t *testing.T) {
 
 	config := &config.Config{}
 
-	resources, err := cluster.GetResourcesInCluster(config)
+	resources, err := cluster.GetResourcesInCluster(context.TODO(), config)
 	assert.NoError(t, err)
 	assert.Len(t, resources, 2)
 

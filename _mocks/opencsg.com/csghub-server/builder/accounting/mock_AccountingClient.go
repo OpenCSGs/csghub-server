@@ -137,6 +137,64 @@ func (_c *MockAccountingClient_CancelPlanForNS_Call) RunAndReturn(run func(types
 	return _c
 }
 
+// CreateDiscount provides a mock function with given fields: req
+func (_m *MockAccountingClient) CreateDiscount(req types.CreateDiscountReq) (any, error) {
+	ret := _m.Called(req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for CreateDiscount")
+	}
+
+	var r0 any
+	var r1 error
+	if rf, ok := ret.Get(0).(func(types.CreateDiscountReq) (any, error)); ok {
+		return rf(req)
+	}
+	if rf, ok := ret.Get(0).(func(types.CreateDiscountReq) any); ok {
+		r0 = rf(req)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(any)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(types.CreateDiscountReq) error); ok {
+		r1 = rf(req)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockAccountingClient_CreateDiscount_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'CreateDiscount'
+type MockAccountingClient_CreateDiscount_Call struct {
+	*mock.Call
+}
+
+// CreateDiscount is a helper method to define mock.On call
+//   - req types.CreateDiscountReq
+func (_e *MockAccountingClient_Expecter) CreateDiscount(req interface{}) *MockAccountingClient_CreateDiscount_Call {
+	return &MockAccountingClient_CreateDiscount_Call{Call: _e.mock.On("CreateDiscount", req)}
+}
+
+func (_c *MockAccountingClient_CreateDiscount_Call) Run(run func(req types.CreateDiscountReq)) *MockAccountingClient_CreateDiscount_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(types.CreateDiscountReq))
+	})
+	return _c
+}
+
+func (_c *MockAccountingClient_CreateDiscount_Call) Return(_a0 any, _a1 error) *MockAccountingClient_CreateDiscount_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockAccountingClient_CreateDiscount_Call) RunAndReturn(run func(types.CreateDiscountReq) (any, error)) *MockAccountingClient_CreateDiscount_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // CreateOrUpdateQuota provides a mock function with given fields: currentUser, req
 func (_m *MockAccountingClient) CreateOrUpdateQuota(currentUser string, req types.AcctQuotaReq) (any, error) {
 	ret := _m.Called(currentUser, req)
@@ -310,6 +368,65 @@ func (_c *MockAccountingClient_CreatePrice_Call) Return(_a0 any, _a1 error) *Moc
 }
 
 func (_c *MockAccountingClient_CreatePrice_Call) RunAndReturn(run func(string, types.AcctPriceCreateReq) (any, error)) *MockAccountingClient_CreatePrice_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// CreatePriceTimeRule provides a mock function with given fields: currentUser, req
+func (_m *MockAccountingClient) CreatePriceTimeRule(currentUser string, req types.AcctPriceTimeRuleReq) (any, error) {
+	ret := _m.Called(currentUser, req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for CreatePriceTimeRule")
+	}
+
+	var r0 any
+	var r1 error
+	if rf, ok := ret.Get(0).(func(string, types.AcctPriceTimeRuleReq) (any, error)); ok {
+		return rf(currentUser, req)
+	}
+	if rf, ok := ret.Get(0).(func(string, types.AcctPriceTimeRuleReq) any); ok {
+		r0 = rf(currentUser, req)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(any)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(string, types.AcctPriceTimeRuleReq) error); ok {
+		r1 = rf(currentUser, req)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockAccountingClient_CreatePriceTimeRule_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'CreatePriceTimeRule'
+type MockAccountingClient_CreatePriceTimeRule_Call struct {
+	*mock.Call
+}
+
+// CreatePriceTimeRule is a helper method to define mock.On call
+//   - currentUser string
+//   - req types.AcctPriceTimeRuleReq
+func (_e *MockAccountingClient_Expecter) CreatePriceTimeRule(currentUser interface{}, req interface{}) *MockAccountingClient_CreatePriceTimeRule_Call {
+	return &MockAccountingClient_CreatePriceTimeRule_Call{Call: _e.mock.On("CreatePriceTimeRule", currentUser, req)}
+}
+
+func (_c *MockAccountingClient_CreatePriceTimeRule_Call) Run(run func(currentUser string, req types.AcctPriceTimeRuleReq)) *MockAccountingClient_CreatePriceTimeRule_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(string), args[1].(types.AcctPriceTimeRuleReq))
+	})
+	return _c
+}
+
+func (_c *MockAccountingClient_CreatePriceTimeRule_Call) Return(_a0 any, _a1 error) *MockAccountingClient_CreatePriceTimeRule_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockAccountingClient_CreatePriceTimeRule_Call) RunAndReturn(run func(string, types.AcctPriceTimeRuleReq) (any, error)) *MockAccountingClient_CreatePriceTimeRule_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -548,6 +665,65 @@ func (_c *MockAccountingClient_DeletePrice_Call) RunAndReturn(run func(string, i
 	return _c
 }
 
+// DeletePriceTimeRule provides a mock function with given fields: currentUser, id
+func (_m *MockAccountingClient) DeletePriceTimeRule(currentUser string, id int64) (any, error) {
+	ret := _m.Called(currentUser, id)
+
+	if len(ret) == 0 {
+		panic("no return value specified for DeletePriceTimeRule")
+	}
+
+	var r0 any
+	var r1 error
+	if rf, ok := ret.Get(0).(func(string, int64) (any, error)); ok {
+		return rf(currentUser, id)
+	}
+	if rf, ok := ret.Get(0).(func(string, int64) any); ok {
+		r0 = rf(currentUser, id)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(any)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(string, int64) error); ok {
+		r1 = rf(currentUser, id)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockAccountingClient_DeletePriceTimeRule_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'DeletePriceTimeRule'
+type MockAccountingClient_DeletePriceTimeRule_Call struct {
+	*mock.Call
+}
+
+// DeletePriceTimeRule is a helper method to define mock.On call
+//   - currentUser string
+//   - id int64
+func (_e *MockAccountingClient_Expecter) DeletePriceTimeRule(currentUser interface{}, id interface{}) *MockAccountingClient_DeletePriceTimeRule_Call {
+	return &MockAccountingClient_DeletePriceTimeRule_Call{Call: _e.mock.On("DeletePriceTimeRule", currentUser, id)}
+}
+
+func (_c *MockAccountingClient_DeletePriceTimeRule_Call) Run(run func(currentUser string, id int64)) *MockAccountingClient_DeletePriceTimeRule_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(string), args[1].(int64))
+	})
+	return _c
+}
+
+func (_c *MockAccountingClient_DeletePriceTimeRule_Call) Return(_a0 any, _a1 error) *MockAccountingClient_DeletePriceTimeRule_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockAccountingClient_DeletePriceTimeRule_Call) RunAndReturn(run func(string, int64) (any, error)) *MockAccountingClient_DeletePriceTimeRule_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // DeleteTokenPlan provides a mock function with given fields: req
 func (_m *MockAccountingClient) DeleteTokenPlan(req types.AcctTokenPlanDelReq) (any, error) {
 	ret := _m.Called(req)
@@ -606,6 +782,64 @@ func (_c *MockAccountingClient_DeleteTokenPlan_Call) RunAndReturn(run func(types
 	return _c
 }
 
+// GetAutoUsage provides a mock function with given fields: req
+func (_m *MockAccountingClient) GetAutoUsage(req types.AutoUsageReq) (any, error) {
+	ret := _m.Called(req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetAutoUsage")
+	}
+
+	var r0 any
+	var r1 error
+	if rf, ok := ret.Get(0).(func(types.AutoUsageReq) (any, error)); ok {
+		return rf(req)
+	}
+	if rf, ok := ret.Get(0).(func(types.AutoUsageReq) any); ok {
+		r0 = rf(req)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(any)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(types.AutoUsageReq) error); ok {
+		r1 = rf(req)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockAccountingClient_GetAutoUsage_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetAutoUsage'
+type MockAccountingClient_GetAutoUsage_Call struct {
+	*mock.Call
+}
+
+// GetAutoUsage is a helper method to define mock.On call
+//   - req types.AutoUsageReq
+func (_e *MockAccountingClient_Expecter) GetAutoUsage(req interface{}) *MockAccountingClient_GetAutoUsage_Call {
+	return &MockAccountingClient_GetAutoUsage_Call{Call: _e.mock.On("GetAutoUsage", req)}
+}
+
+func (_c *MockAccountingClient_GetAutoUsage_Call) Run(run func(req types.AutoUsageReq)) *MockAccountingClient_GetAutoUsage_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(types.AutoUsageReq))
+	})
+	return _c
+}
+
+func (_c *MockAccountingClient_GetAutoUsage_Call) Return(_a0 any, _a1 error) *MockAccountingClient_GetAutoUsage_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockAccountingClient_GetAutoUsage_Call) RunAndReturn(run func(types.AutoUsageReq) (any, error)) *MockAccountingClient_GetAutoUsage_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // GetCurrentSubForNS provides a mock function with given fields: req
 func (_m *MockAccountingClient) GetCurrentSubForNS(req types.AcctTokenPlanNSGetReq) (any, error) {
 	ret := _m.Called(req)
@@ -660,6 +894,65 @@ func (_c *MockAccountingClient_GetCurrentSubForNS_Call) Return(_a0 any, _a1 erro
 }
 
 func (_c *MockAccountingClient_GetCurrentSubForNS_Call) RunAndReturn(run func(types.AcctTokenPlanNSGetReq) (any, error)) *MockAccountingClient_GetCurrentSubForNS_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// GetDiscount provides a mock function with given fields: currentUser, id
+func (_m *MockAccountingClient) GetDiscount(currentUser string, id int64) (any, error) {
+	ret := _m.Called(currentUser, id)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetDiscount")
+	}
+
+	var r0 any
+	var r1 error
+	if rf, ok := ret.Get(0).(func(string, int64) (any, error)); ok {
+		return rf(currentUser, id)
+	}
+	if rf, ok := ret.Get(0).(func(string, int64) any); ok {
+		r0 = rf(currentUser, id)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(any)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(string, int64) error); ok {
+		r1 = rf(currentUser, id)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockAccountingClient_GetDiscount_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetDiscount'
+type MockAccountingClient_GetDiscount_Call struct {
+	*mock.Call
+}
+
+// GetDiscount is a helper method to define mock.On call
+//   - currentUser string
+//   - id int64
+func (_e *MockAccountingClient_Expecter) GetDiscount(currentUser interface{}, id interface{}) *MockAccountingClient_GetDiscount_Call {
+	return &MockAccountingClient_GetDiscount_Call{Call: _e.mock.On("GetDiscount", currentUser, id)}
+}
+
+func (_c *MockAccountingClient_GetDiscount_Call) Run(run func(currentUser string, id int64)) *MockAccountingClient_GetDiscount_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(string), args[1].(int64))
+	})
+	return _c
+}
+
+func (_c *MockAccountingClient_GetDiscount_Call) Return(_a0 any, _a1 error) *MockAccountingClient_GetDiscount_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockAccountingClient_GetDiscount_Call) RunAndReturn(run func(string, int64) (any, error)) *MockAccountingClient_GetDiscount_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -778,6 +1071,65 @@ func (_c *MockAccountingClient_GetPriceByID_Call) Return(_a0 any, _a1 error) *Mo
 }
 
 func (_c *MockAccountingClient_GetPriceByID_Call) RunAndReturn(run func(string, int64) (any, error)) *MockAccountingClient_GetPriceByID_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// GetPriceTimeRule provides a mock function with given fields: currentUser, id
+func (_m *MockAccountingClient) GetPriceTimeRule(currentUser string, id int64) (any, error) {
+	ret := _m.Called(currentUser, id)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetPriceTimeRule")
+	}
+
+	var r0 any
+	var r1 error
+	if rf, ok := ret.Get(0).(func(string, int64) (any, error)); ok {
+		return rf(currentUser, id)
+	}
+	if rf, ok := ret.Get(0).(func(string, int64) any); ok {
+		r0 = rf(currentUser, id)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(any)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(string, int64) error); ok {
+		r1 = rf(currentUser, id)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockAccountingClient_GetPriceTimeRule_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetPriceTimeRule'
+type MockAccountingClient_GetPriceTimeRule_Call struct {
+	*mock.Call
+}
+
+// GetPriceTimeRule is a helper method to define mock.On call
+//   - currentUser string
+//   - id int64
+func (_e *MockAccountingClient_Expecter) GetPriceTimeRule(currentUser interface{}, id interface{}) *MockAccountingClient_GetPriceTimeRule_Call {
+	return &MockAccountingClient_GetPriceTimeRule_Call{Call: _e.mock.On("GetPriceTimeRule", currentUser, id)}
+}
+
+func (_c *MockAccountingClient_GetPriceTimeRule_Call) Run(run func(currentUser string, id int64)) *MockAccountingClient_GetPriceTimeRule_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(string), args[1].(int64))
+	})
+	return _c
+}
+
+func (_c *MockAccountingClient_GetPriceTimeRule_Call) Return(_a0 any, _a1 error) *MockAccountingClient_GetPriceTimeRule_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockAccountingClient_GetPriceTimeRule_Call) RunAndReturn(run func(string, int64) (any, error)) *MockAccountingClient_GetPriceTimeRule_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -1074,6 +1426,65 @@ func (_c *MockAccountingClient_GetVoucher_Call) RunAndReturn(run func(string, in
 	return _c
 }
 
+// GetVoucherBillByID provides a mock function with given fields: id, req
+func (_m *MockAccountingClient) GetVoucherBillByID(id int64, req types.VoucherBillByIDReq) (any, error) {
+	ret := _m.Called(id, req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetVoucherBillByID")
+	}
+
+	var r0 any
+	var r1 error
+	if rf, ok := ret.Get(0).(func(int64, types.VoucherBillByIDReq) (any, error)); ok {
+		return rf(id, req)
+	}
+	if rf, ok := ret.Get(0).(func(int64, types.VoucherBillByIDReq) any); ok {
+		r0 = rf(id, req)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(any)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(int64, types.VoucherBillByIDReq) error); ok {
+		r1 = rf(id, req)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockAccountingClient_GetVoucherBillByID_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetVoucherBillByID'
+type MockAccountingClient_GetVoucherBillByID_Call struct {
+	*mock.Call
+}
+
+// GetVoucherBillByID is a helper method to define mock.On call
+//   - id int64
+//   - req types.VoucherBillByIDReq
+func (_e *MockAccountingClient_Expecter) GetVoucherBillByID(id interface{}, req interface{}) *MockAccountingClient_GetVoucherBillByID_Call {
+	return &MockAccountingClient_GetVoucherBillByID_Call{Call: _e.mock.On("GetVoucherBillByID", id, req)}
+}
+
+func (_c *MockAccountingClient_GetVoucherBillByID_Call) Run(run func(id int64, req types.VoucherBillByIDReq)) *MockAccountingClient_GetVoucherBillByID_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(int64), args[1].(types.VoucherBillByIDReq))
+	})
+	return _c
+}
+
+func (_c *MockAccountingClient_GetVoucherBillByID_Call) Return(_a0 any, _a1 error) *MockAccountingClient_GetVoucherBillByID_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockAccountingClient_GetVoucherBillByID_Call) RunAndReturn(run func(int64, types.VoucherBillByIDReq) (any, error)) *MockAccountingClient_GetVoucherBillByID_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // GetVoucherBillForNS provides a mock function with given fields: req
 func (_m *MockAccountingClient) GetVoucherBillForNS(req types.VoucherBillReq) (any, error) {
 	ret := _m.Called(req)
@@ -1360,6 +1771,122 @@ func (_c *MockAccountingClient_ListBillsDetailByUserID_Call) Return(_a0 any, _a1
 }
 
 func (_c *MockAccountingClient_ListBillsDetailByUserID_Call) RunAndReturn(run func(types.AcctBillsDetailReq) (any, error)) *MockAccountingClient_ListBillsDetailByUserID_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// ListDiscounts provides a mock function with given fields: req
+func (_m *MockAccountingClient) ListDiscounts(req types.DiscountFilter) (any, error) {
+	ret := _m.Called(req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListDiscounts")
+	}
+
+	var r0 any
+	var r1 error
+	if rf, ok := ret.Get(0).(func(types.DiscountFilter) (any, error)); ok {
+		return rf(req)
+	}
+	if rf, ok := ret.Get(0).(func(types.DiscountFilter) any); ok {
+		r0 = rf(req)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(any)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(types.DiscountFilter) error); ok {
+		r1 = rf(req)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockAccountingClient_ListDiscounts_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ListDiscounts'
+type MockAccountingClient_ListDiscounts_Call struct {
+	*mock.Call
+}
+
+// ListDiscounts is a helper method to define mock.On call
+//   - req types.DiscountFilter
+func (_e *MockAccountingClient_Expecter) ListDiscounts(req interface{}) *MockAccountingClient_ListDiscounts_Call {
+	return &MockAccountingClient_ListDiscounts_Call{Call: _e.mock.On("ListDiscounts", req)}
+}
+
+func (_c *MockAccountingClient_ListDiscounts_Call) Run(run func(req types.DiscountFilter)) *MockAccountingClient_ListDiscounts_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(types.DiscountFilter))
+	})
+	return _c
+}
+
+func (_c *MockAccountingClient_ListDiscounts_Call) Return(_a0 any, _a1 error) *MockAccountingClient_ListDiscounts_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockAccountingClient_ListDiscounts_Call) RunAndReturn(run func(types.DiscountFilter) (any, error)) *MockAccountingClient_ListDiscounts_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// ListDiscountsForNS provides a mock function with given fields: req
+func (_m *MockAccountingClient) ListDiscountsForNS(req types.DiscountNamespaceFilter) (any, error) {
+	ret := _m.Called(req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListDiscountsForNS")
+	}
+
+	var r0 any
+	var r1 error
+	if rf, ok := ret.Get(0).(func(types.DiscountNamespaceFilter) (any, error)); ok {
+		return rf(req)
+	}
+	if rf, ok := ret.Get(0).(func(types.DiscountNamespaceFilter) any); ok {
+		r0 = rf(req)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(any)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(types.DiscountNamespaceFilter) error); ok {
+		r1 = rf(req)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockAccountingClient_ListDiscountsForNS_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ListDiscountsForNS'
+type MockAccountingClient_ListDiscountsForNS_Call struct {
+	*mock.Call
+}
+
+// ListDiscountsForNS is a helper method to define mock.On call
+//   - req types.DiscountNamespaceFilter
+func (_e *MockAccountingClient_Expecter) ListDiscountsForNS(req interface{}) *MockAccountingClient_ListDiscountsForNS_Call {
+	return &MockAccountingClient_ListDiscountsForNS_Call{Call: _e.mock.On("ListDiscountsForNS", req)}
+}
+
+func (_c *MockAccountingClient_ListDiscountsForNS_Call) Run(run func(req types.DiscountNamespaceFilter)) *MockAccountingClient_ListDiscountsForNS_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(types.DiscountNamespaceFilter))
+	})
+	return _c
+}
+
+func (_c *MockAccountingClient_ListDiscountsForNS_Call) Return(_a0 any, _a1 error) *MockAccountingClient_ListDiscountsForNS_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockAccountingClient_ListDiscountsForNS_Call) RunAndReturn(run func(types.DiscountNamespaceFilter) (any, error)) *MockAccountingClient_ListDiscountsForNS_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -1766,6 +2293,66 @@ func (_c *MockAccountingClient_ListPresents_Call) Return(_a0 any, _a1 error) *Mo
 }
 
 func (_c *MockAccountingClient_ListPresents_Call) RunAndReturn(run func(types.PresentsIndexReq) (any, error)) *MockAccountingClient_ListPresents_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// ListPriceTimeRules provides a mock function with given fields: currentUser, per, page
+func (_m *MockAccountingClient) ListPriceTimeRules(currentUser string, per int, page int) (any, error) {
+	ret := _m.Called(currentUser, per, page)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListPriceTimeRules")
+	}
+
+	var r0 any
+	var r1 error
+	if rf, ok := ret.Get(0).(func(string, int, int) (any, error)); ok {
+		return rf(currentUser, per, page)
+	}
+	if rf, ok := ret.Get(0).(func(string, int, int) any); ok {
+		r0 = rf(currentUser, per, page)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(any)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(string, int, int) error); ok {
+		r1 = rf(currentUser, per, page)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockAccountingClient_ListPriceTimeRules_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ListPriceTimeRules'
+type MockAccountingClient_ListPriceTimeRules_Call struct {
+	*mock.Call
+}
+
+// ListPriceTimeRules is a helper method to define mock.On call
+//   - currentUser string
+//   - per int
+//   - page int
+func (_e *MockAccountingClient_Expecter) ListPriceTimeRules(currentUser interface{}, per interface{}, page interface{}) *MockAccountingClient_ListPriceTimeRules_Call {
+	return &MockAccountingClient_ListPriceTimeRules_Call{Call: _e.mock.On("ListPriceTimeRules", currentUser, per, page)}
+}
+
+func (_c *MockAccountingClient_ListPriceTimeRules_Call) Run(run func(currentUser string, per int, page int)) *MockAccountingClient_ListPriceTimeRules_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(string), args[1].(int), args[2].(int))
+	})
+	return _c
+}
+
+func (_c *MockAccountingClient_ListPriceTimeRules_Call) Return(_a0 any, _a1 error) *MockAccountingClient_ListPriceTimeRules_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockAccountingClient_ListPriceTimeRules_Call) RunAndReturn(run func(string, int, int) (any, error)) *MockAccountingClient_ListPriceTimeRules_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -2762,6 +3349,65 @@ func (_c *MockAccountingClient_QueryStatisticsDetailByUserID_Call) RunAndReturn(
 	return _c
 }
 
+// QueryTimeRulePrices provides a mock function with given fields: currentUser, req
+func (_m *MockAccountingClient) QueryTimeRulePrices(currentUser string, req types.AcctPriceListByKindsReq) (any, error) {
+	ret := _m.Called(currentUser, req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for QueryTimeRulePrices")
+	}
+
+	var r0 any
+	var r1 error
+	if rf, ok := ret.Get(0).(func(string, types.AcctPriceListByKindsReq) (any, error)); ok {
+		return rf(currentUser, req)
+	}
+	if rf, ok := ret.Get(0).(func(string, types.AcctPriceListByKindsReq) any); ok {
+		r0 = rf(currentUser, req)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(any)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(string, types.AcctPriceListByKindsReq) error); ok {
+		r1 = rf(currentUser, req)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockAccountingClient_QueryTimeRulePrices_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'QueryTimeRulePrices'
+type MockAccountingClient_QueryTimeRulePrices_Call struct {
+	*mock.Call
+}
+
+// QueryTimeRulePrices is a helper method to define mock.On call
+//   - currentUser string
+//   - req types.AcctPriceListByKindsReq
+func (_e *MockAccountingClient_Expecter) QueryTimeRulePrices(currentUser interface{}, req interface{}) *MockAccountingClient_QueryTimeRulePrices_Call {
+	return &MockAccountingClient_QueryTimeRulePrices_Call{Call: _e.mock.On("QueryTimeRulePrices", currentUser, req)}
+}
+
+func (_c *MockAccountingClient_QueryTimeRulePrices_Call) Run(run func(currentUser string, req types.AcctPriceListByKindsReq)) *MockAccountingClient_QueryTimeRulePrices_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(string), args[1].(types.AcctPriceListByKindsReq))
+	})
+	return _c
+}
+
+func (_c *MockAccountingClient_QueryTimeRulePrices_Call) Return(_a0 any, _a1 error) *MockAccountingClient_QueryTimeRulePrices_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockAccountingClient_QueryTimeRulePrices_Call) RunAndReturn(run func(string, types.AcctPriceListByKindsReq) (any, error)) *MockAccountingClient_QueryTimeRulePrices_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // RechargeAccountingUser provides a mock function with given fields: userID, req
 func (_m *MockAccountingClient) RechargeAccountingUser(userID string, req types.RechargeReq) (any, error) {
 	ret := _m.Called(userID, req)
@@ -2817,6 +3463,65 @@ func (_c *MockAccountingClient_RechargeAccountingUser_Call) Return(_a0 any, _a1 
 }
 
 func (_c *MockAccountingClient_RechargeAccountingUser_Call) RunAndReturn(run func(string, types.RechargeReq) (any, error)) *MockAccountingClient_RechargeAccountingUser_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// RevokeDiscount provides a mock function with given fields: currentUser, id
+func (_m *MockAccountingClient) RevokeDiscount(currentUser string, id int64) (any, error) {
+	ret := _m.Called(currentUser, id)
+
+	if len(ret) == 0 {
+		panic("no return value specified for RevokeDiscount")
+	}
+
+	var r0 any
+	var r1 error
+	if rf, ok := ret.Get(0).(func(string, int64) (any, error)); ok {
+		return rf(currentUser, id)
+	}
+	if rf, ok := ret.Get(0).(func(string, int64) any); ok {
+		r0 = rf(currentUser, id)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(any)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(string, int64) error); ok {
+		r1 = rf(currentUser, id)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockAccountingClient_RevokeDiscount_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'RevokeDiscount'
+type MockAccountingClient_RevokeDiscount_Call struct {
+	*mock.Call
+}
+
+// RevokeDiscount is a helper method to define mock.On call
+//   - currentUser string
+//   - id int64
+func (_e *MockAccountingClient_Expecter) RevokeDiscount(currentUser interface{}, id interface{}) *MockAccountingClient_RevokeDiscount_Call {
+	return &MockAccountingClient_RevokeDiscount_Call{Call: _e.mock.On("RevokeDiscount", currentUser, id)}
+}
+
+func (_c *MockAccountingClient_RevokeDiscount_Call) Run(run func(currentUser string, id int64)) *MockAccountingClient_RevokeDiscount_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(string), args[1].(int64))
+	})
+	return _c
+}
+
+func (_c *MockAccountingClient_RevokeDiscount_Call) Return(_a0 any, _a1 error) *MockAccountingClient_RevokeDiscount_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockAccountingClient_RevokeDiscount_Call) RunAndReturn(run func(string, int64) (any, error)) *MockAccountingClient_RevokeDiscount_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -3053,6 +3758,65 @@ func (_c *MockAccountingClient_TokenReportIndex_Call) RunAndReturn(run func(type
 	return _c
 }
 
+// UpdateDiscount provides a mock function with given fields: req, id
+func (_m *MockAccountingClient) UpdateDiscount(req types.UpdateDiscountReq, id int64) (any, error) {
+	ret := _m.Called(req, id)
+
+	if len(ret) == 0 {
+		panic("no return value specified for UpdateDiscount")
+	}
+
+	var r0 any
+	var r1 error
+	if rf, ok := ret.Get(0).(func(types.UpdateDiscountReq, int64) (any, error)); ok {
+		return rf(req, id)
+	}
+	if rf, ok := ret.Get(0).(func(types.UpdateDiscountReq, int64) any); ok {
+		r0 = rf(req, id)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(any)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(types.UpdateDiscountReq, int64) error); ok {
+		r1 = rf(req, id)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockAccountingClient_UpdateDiscount_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'UpdateDiscount'
+type MockAccountingClient_UpdateDiscount_Call struct {
+	*mock.Call
+}
+
+// UpdateDiscount is a helper method to define mock.On call
+//   - req types.UpdateDiscountReq
+//   - id int64
+func (_e *MockAccountingClient_Expecter) UpdateDiscount(req interface{}, id interface{}) *MockAccountingClient_UpdateDiscount_Call {
+	return &MockAccountingClient_UpdateDiscount_Call{Call: _e.mock.On("UpdateDiscount", req, id)}
+}
+
+func (_c *MockAccountingClient_UpdateDiscount_Call) Run(run func(req types.UpdateDiscountReq, id int64)) *MockAccountingClient_UpdateDiscount_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(types.UpdateDiscountReq), args[1].(int64))
+	})
+	return _c
+}
+
+func (_c *MockAccountingClient_UpdateDiscount_Call) Return(_a0 any, _a1 error) *MockAccountingClient_UpdateDiscount_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockAccountingClient_UpdateDiscount_Call) RunAndReturn(run func(types.UpdateDiscountReq, int64) (any, error)) *MockAccountingClient_UpdateDiscount_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // UpdatePlanForNS provides a mock function with given fields: req
 func (_m *MockAccountingClient) UpdatePlanForNS(req types.AcctTokenPlanUpdateNSReq) (any, error) {
 	ret := _m.Called(req)
@@ -3167,6 +3931,66 @@ func (_c *MockAccountingClient_UpdatePrice_Call) Return(_a0 any, _a1 error) *Moc
 }
 
 func (_c *MockAccountingClient_UpdatePrice_Call) RunAndReturn(run func(string, types.AcctPriceUpdateReq, int64) (any, error)) *MockAccountingClient_UpdatePrice_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// UpdatePriceTimeRule provides a mock function with given fields: currentUser, id, req
+func (_m *MockAccountingClient) UpdatePriceTimeRule(currentUser string, id int64, req types.AcctPriceTimeRuleReq) (any, error) {
+	ret := _m.Called(currentUser, id, req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for UpdatePriceTimeRule")
+	}
+
+	var r0 any
+	var r1 error
+	if rf, ok := ret.Get(0).(func(string, int64, types.AcctPriceTimeRuleReq) (any, error)); ok {
+		return rf(currentUser, id, req)
+	}
+	if rf, ok := ret.Get(0).(func(string, int64, types.AcctPriceTimeRuleReq) any); ok {
+		r0 = rf(currentUser, id, req)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(any)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(string, int64, types.AcctPriceTimeRuleReq) error); ok {
+		r1 = rf(currentUser, id, req)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockAccountingClient_UpdatePriceTimeRule_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'UpdatePriceTimeRule'
+type MockAccountingClient_UpdatePriceTimeRule_Call struct {
+	*mock.Call
+}
+
+// UpdatePriceTimeRule is a helper method to define mock.On call
+//   - currentUser string
+//   - id int64
+//   - req types.AcctPriceTimeRuleReq
+func (_e *MockAccountingClient_Expecter) UpdatePriceTimeRule(currentUser interface{}, id interface{}, req interface{}) *MockAccountingClient_UpdatePriceTimeRule_Call {
+	return &MockAccountingClient_UpdatePriceTimeRule_Call{Call: _e.mock.On("UpdatePriceTimeRule", currentUser, id, req)}
+}
+
+func (_c *MockAccountingClient_UpdatePriceTimeRule_Call) Run(run func(currentUser string, id int64, req types.AcctPriceTimeRuleReq)) *MockAccountingClient_UpdatePriceTimeRule_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(string), args[1].(int64), args[2].(types.AcctPriceTimeRuleReq))
+	})
+	return _c
+}
+
+func (_c *MockAccountingClient_UpdatePriceTimeRule_Call) Return(_a0 any, _a1 error) *MockAccountingClient_UpdatePriceTimeRule_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockAccountingClient_UpdatePriceTimeRule_Call) RunAndReturn(run func(string, int64, types.AcctPriceTimeRuleReq) (any, error)) *MockAccountingClient_UpdatePriceTimeRule_Call {
 	_c.Call.Return(run)
 	return _c
 }

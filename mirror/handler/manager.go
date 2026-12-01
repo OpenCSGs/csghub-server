@@ -28,10 +28,6 @@ type CancelReq struct {
 	TaskID int64 `json:"task_id" binding:"required"`
 }
 
-func (h *ManagerHandler) StopWorkerByID(c *gin.Context) {
-	c.JSON(http.StatusGone, gin.H{"error": "LFS worker manager has been replaced by workhub jobs"})
-}
-
 func (h *ManagerHandler) SyncNow(c *gin.Context) {
 	c.JSON(http.StatusGone, gin.H{"error": "manual LFS worker rerun has been replaced by workhub jobs"})
 }

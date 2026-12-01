@@ -799,6 +799,48 @@ func TestMergeEngineArgs(t *testing.T) {
 	})
 }
 
+// TestEngineConfigImageArgsKeepOmitPolicy guards mergeEngineArgs: an image arg
+// with the same name replaces the shared one wholesale, so redefining an arg
+// that carries omit_when_default or omit_for_tasks silently drops the render
+// policy and the engine receives a flag it rejects.
+func TestEngineConfigImageArgsKeepOmitPolicy(t *testing.T) {
+	chdirToServerCommand(t)
+
+	configFiles, err := getJsonfiles("inference")
+	require.NoError(t, err)
+	require.NotEmpty(t, configFiles)
+
+	for _, configPath := range configFiles {
+		t.Run(filepath.Base(configPath), func(t *testing.T) {
+			content, err := os.ReadFile(configPath)
+			require.NoError(t, err)
+
+			var engineConfig types.EngineConfig
+			require.NoError(t, json.Unmarshal(content, &engineConfig))
+
+			sharedWithPolicy := make(map[string]types.EngineArg)
+			for _, arg := range engineConfig.EngineArgs {
+				if arg.OmitWhenDefault || len(arg.OmitForTasks) > 0 {
+					sharedWithPolicy[arg.Name] = arg
+				}
+			}
+
+			for _, image := range engineConfig.EngineImages {
+				for _, extra := range image.ExtraEngineArgs {
+					shared, ok := sharedWithPolicy[extra.Name]
+					if !ok {
+						continue
+					}
+					require.Equalf(t, shared.OmitWhenDefault, extra.OmitWhenDefault,
+						"%s: image arg %q overrides a shared arg and drops omit_when_default", image.EngineVersion, extra.Name)
+					require.ElementsMatchf(t, shared.OmitForTasks, extra.OmitForTasks,
+						"%s: image arg %q overrides a shared arg and drops omit_for_tasks", image.EngineVersion, extra.Name)
+				}
+			}
+		})
+	}
+}
+
 func TestUpdateRuntimeFrameworkAndArchMergesEngineArgsPerImage(t *testing.T) {
 	ctx := context.TODO()
 	rc := initializeTestRuntimeArchComponent(ctx, t)

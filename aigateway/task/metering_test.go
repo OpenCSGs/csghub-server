@@ -30,8 +30,8 @@ func (q *meteringMQ) Publish(topic string, data []byte) error {
 	return nil
 }
 
-func (q *meteringMQ) Subscribe(_ mq.SubscribeParams) error       { return nil }
-func (q *meteringMQ) PurgeStream(_ string) error                { return nil }
+func (q *meteringMQ) Subscribe(_ mq.SubscribeParams) error { return nil }
+func (q *meteringMQ) PurgeStream(_ string) error           { return nil }
 func (q *meteringMQ) DeleteMessagesByFilter(_ string, _ func([]byte) bool) error {
 	return nil
 }

@@ -48,6 +48,9 @@ type GitServer interface {
 	// MirrorSync requests to start mirror synchronization
 	MirrorSync(ctx context.Context, req MirrorSyncReq) error
 
+	// PublicGitTransfer resolves the repository and ref visibility for external Git clients.
+	PublicGitTransfer(ctx context.Context, req PublicGitTransferReq) (*PublicGitTransfer, error)
+
 	// For gitaly smart http methods
 	InfoRefsResponse(ctx context.Context, req InfoRefsReq) (io.Reader, error)
 	// Handle git clone or fetch request
@@ -56,6 +59,11 @@ type GitServer interface {
 	ReceivePack(ctx context.Context, req ReceivePackReq) error
 
 	CommitFiles(ctx context.Context, req CommitFilesReq) error
+	CommitFilesWithResult(ctx context.Context, req CommitFilesReq) (string, error)
+	// SquashCommit collapses a commit range into a single commit and returns its object ID.
+	SquashCommit(ctx context.Context, req SquashCommitReq) (string, error)
+	// FFBranch fast-forwards a branch to the given commit.
+	FFBranch(ctx context.Context, req FFBranchReq) error
 	BuildRelativePath(ctx context.Context, repoType types.RepositoryType, namespace, name string) (string, error)
 	UpdateRef(ctx context.Context, req UpdateRefReq) error
 	GetRepoLfsPointers(ctx context.Context, req GetRepoFilesReq) ([]*types.LFSPointer, error)

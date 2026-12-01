@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -35,15 +36,15 @@ func TestInvitationAwardEligibilityWindowConfig(t *testing.T) {
 	require.NoError(t, os.Unsetenv(key))
 	cfg, err := loadConfig()
 	require.NoError(t, err)
-	require.Equal(t, 720*time.Hour, cfg.User.InvitationAwardEligibilityWindow)
+	require.Equal(t, 2280*time.Hour, cfg.User.InvitationAwardEligibilityWindow)
 	t.Setenv(key, "168h")
 	cfg, err = loadConfig()
 	require.NoError(t, err)
 	require.Equal(t, 168*time.Hour, cfg.User.InvitationAwardEligibilityWindow)
 }
 
-// TestConfigAlipayIdentityInitialization keeps initialization enabled unless explicitly disabled.
-func TestConfigAlipayIdentityInitialization(t *testing.T) {
+// TestConfigRealNameVerification covers the default and explicit settings across editions.
+func TestConfigRealNameVerification(t *testing.T) {
 	previousFile := configFile
 	SetConfigFile("")
 	t.Cleanup(func() { SetConfigFile(previousFile) })
@@ -56,28 +57,49 @@ func TestConfigAlipayIdentityInitialization(t *testing.T) {
 		{name: "disabled", value: "false"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			const key = "OPENCSG_USER_SERVER_ENABLE_ALIPAY_IDENTITY"
+			const key = "OPENCSG_USER_SERVER_ENABLE_REAL_NAME_VERIFICATION"
 			t.Setenv(key, tc.value)
 			if tc.value == "" {
 				require.NoError(t, os.Unsetenv(key))
 			}
 			cfg, err := loadConfig()
 			require.NoError(t, err)
-			require.Equal(t, tc.want, cfg.User.EnableAlipayIdentity)
+			require.Equal(t, tc.want, cfg.User.EnableRealNameVerification)
+			require.Equal(t, Edition != "saas" || tc.want, cfg.RealNameVerificationEnabled())
 		})
 	}
 }
 
+// TestConfig_loadConfig isolates configuration sources and restores the caller's file selection.
 func TestConfig_loadConfig(t *testing.T) {
+	previousFile := configFile
+	t.Cleanup(func() { SetConfigFile(previousFile) })
+	// Isolate every configuration input asserted by these file, default, and environment scenarios.
+	for _, key := range []string{
+		"STARHUB_SERVER_FRONTEND_URL",
+		"STARHUB_SERVER_INSTANCE_ID",
+		"STARHUB_SERVER_SERVER_PORT",
+		"STARHUB_SERVER_SSH_DOMAIN",
+		"STARHUB_SERVER_SENSITIVE_CHECK_ENABLE_SSL",
+		"STARHUB_SERVER_POSTHOG_ENABLED",
+		"STARHUB_SERVER_POSTHOG_PROJECT_TOKEN",
+		"STARHUB_SERVER_POSTHOG_API_HOST",
+		"STARHUB_SERVER_POSTHOG_ENVIRONMENT",
+		"STARHUB_SERVER_ORGANIZATION_ENABLE_UNIT",
+		"OPENCSG_AIGATEWAY_HEALTH_CHECK_PROBE_WORKERS",
+		"OPENCSG_AIGATEWAY_HEALTH_CHECK_PERSISTENCE_WORKERS",
+		"STARHUB_SERVER_REBAC_OPENFGA_LIST_OBJECT_MAX_RESULT",
+		"STARHUB_SERVER_REPOSITORY_ACCESS_LIST_CACHE_TTL",
+		"STARHUB_SERVER_FEDERATION_ADAPTER_ENDPOINT",
+		"STARHUB_SERVER_FEDERATION_ADAPTER_PORT",
+		"OPENCSG_CREDENTIAL_MASTER_KEY_BASE64",
+	} {
+		t.Setenv(key, "")
+		require.NoError(t, os.Unsetenv(key))
+	}
+
 	t.Run("frontend URL has no default", func(t *testing.T) {
 		SetConfigFile("")
-		previous, wasSet := os.LookupEnv("STARHUB_SERVER_FRONTEND_URL")
-		require.NoError(t, os.Unsetenv("STARHUB_SERVER_FRONTEND_URL"))
-		t.Cleanup(func() {
-			if wasSet {
-				_ = os.Setenv("STARHUB_SERVER_FRONTEND_URL", previous)
-			}
-		})
 
 		cfg, err := loadConfig()
 		require.NoError(t, err)
@@ -270,6 +292,24 @@ func TestRouterGenerationDefaultsAndOverrides(t *testing.T) {
 	require.Equal(t, "isolated", cfg.AIGateway.SemanticRouter.CacheNamespace)
 }
 
+// TestPersonalAccessTokenLimitConfiguration verifies the default cap and environment override.
+func TestPersonalAccessTokenLimitConfiguration(t *testing.T) {
+	previous := configFile
+	t.Cleanup(func() { SetConfigFile(previous) })
+	SetConfigFile("")
+	const key = "OPENCSG_USER_SERVER_PERSONAL_ACCESS_TOKEN_LIMIT"
+	t.Setenv(key, "")
+	require.NoError(t, os.Unsetenv(key))
+	cfg, err := loadConfig()
+	require.NoError(t, err)
+	require.EqualValues(t, 10, cfg.User.PersonalAccessTokenLimit)
+
+	t.Setenv(key, "4")
+	cfg, err = loadConfig()
+	require.NoError(t, err)
+	require.EqualValues(t, 4, cfg.User.PersonalAccessTokenLimit)
+}
+
 // TestAPIKeyLimitConfiguration verifies defaults, environment overrides, and zero/negative handling.
 func TestAPIKeyLimitConfiguration(t *testing.T) {
 	previous := configFile
@@ -370,4 +410,102 @@ func TestConfig_loadConfig_UserRateLimit(t *testing.T) {
 			require.Equal(t, tc.wantTPM, cfg.AIGateway.UserRateLimit.MaxTPM)
 		})
 	}
+}
+
+func TestModelRequestTimeoutConfig(t *testing.T) {
+	previousFile := configFile
+	SetConfigFile("")
+	t.Cleanup(func() { SetConfigFile(previousFile) })
+	for _, tc := range []struct {
+		name, value string
+		want        int64
+	}{
+		{"default", "", 3600}, {"override", "1800", 1800},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const key = "STARHUB_SERVER_MODEL_REQUEST_TIMEOUT_SECONDS"
+			t.Setenv(key, tc.value)
+			if tc.value == "" {
+				require.NoError(t, os.Unsetenv(key))
+			}
+			cfg, err := loadConfig()
+			require.NoError(t, err)
+			require.Equal(t, tc.want, cfg.Model.RequestTimeoutSeconds)
+		})
+	}
+}
+
+func TestSpaceRequestTimeoutConfig(t *testing.T) {
+	previousFile := configFile
+	SetConfigFile("")
+	t.Cleanup(func() { SetConfigFile(previousFile) })
+	for _, tc := range []struct {
+		name, model, space   string
+		wantModel, wantSpace int64
+	}{
+		{"defaults", "", "", 3600, 3600},
+		{"independent overrides", "1800", "7200", 1800, 7200},
+		{"space only", "", "1800", 3600, 1800},
+		{"model only", "7200", "", 7200, 3600},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for key, value := range map[string]string{
+				"STARHUB_SERVER_MODEL_REQUEST_TIMEOUT_SECONDS": tc.model,
+				"STARHUB_SERVER_SPACE_REQUEST_TIMEOUT_SECONDS": tc.space,
+			} {
+				t.Setenv(key, value)
+				if value == "" {
+					require.NoError(t, os.Unsetenv(key))
+				}
+			}
+			cfg, err := loadConfig()
+			require.NoError(t, err)
+			require.Equal(t, tc.wantModel, cfg.Model.RequestTimeoutSeconds)
+			require.Equal(t, tc.wantSpace, cfg.Space.RequestTimeoutSeconds)
+		})
+	}
+}
+
+// TestConfigDefaultsIgnoreInheritedEnvironment reruns the actual default assertions under non-default caller configuration.
+func TestConfigDefaultsIgnoreInheritedEnvironment(t *testing.T) {
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestConfig_loadConfig$", "-test.count=2", "-test.v", "-test.timeout=20s")
+	cmd.Env = append(os.Environ(),
+		"STARHUB_SERVER_FRONTEND_URL=https://caller.example.test",
+		"STARHUB_SERVER_INSTANCE_ID=caller-instance",
+		"STARHUB_SERVER_SERVER_PORT=9001",
+		"STARHUB_SERVER_SSH_DOMAIN=ssh://caller.example.test:2223",
+		"STARHUB_SERVER_SENSITIVE_CHECK_ENABLE_SSL=false",
+		"STARHUB_SERVER_POSTHOG_ENABLED=false",
+		"STARHUB_SERVER_POSTHOG_PROJECT_TOKEN=caller-test-project",
+		"STARHUB_SERVER_POSTHOG_API_HOST=https://caller.posthog.test",
+		"STARHUB_SERVER_POSTHOG_ENVIRONMENT=caller",
+		"STARHUB_SERVER_FEDERATION_ADAPTER_ENDPOINT=https://caller.fedap.test",
+		"STARHUB_SERVER_FEDERATION_ADAPTER_PORT=9999",
+		"OPENCSG_CREDENTIAL_MASTER_KEY_BASE64=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+		"STARHUB_SERVER_ORGANIZATION_ENABLE_UNIT=true",
+		"OPENCSG_AIGATEWAY_HEALTH_CHECK_PROBE_WORKERS=7",
+		"OPENCSG_AIGATEWAY_HEALTH_CHECK_PERSISTENCE_WORKERS=2",
+		"STARHUB_SERVER_REBAC_OPENFGA_LIST_OBJECT_MAX_RESULT=37",
+		"STARHUB_SERVER_REPOSITORY_ACCESS_LIST_CACHE_TTL=17",
+	)
+	output, err := cmd.CombinedOutput()
+	require.NoErrorf(t, err, "%s", output)
+	require.Contains(t, string(output), "--- PASS: TestConfig_loadConfig/config_env")
+}
+
+// TestJWTValidityConfiguration verifies the login JWT 24-hour default and explicit overrides.
+func TestJWTValidityConfiguration(t *testing.T) {
+	previousFile := configFile
+	SetConfigFile("")
+	t.Cleanup(func() { SetConfigFile(previousFile) })
+	const key = "STARHUB_JWT_VALIDATE_HOUR"
+	t.Setenv(key, "")
+	require.NoError(t, os.Unsetenv(key))
+	cfg, err := loadConfig()
+	require.NoError(t, err)
+	require.Equal(t, 24, cfg.JWT.ValidHour)
+	t.Setenv(key, "12")
+	cfg, err = loadConfig()
+	require.NoError(t, err)
+	require.Equal(t, 12, cfg.JWT.ValidHour)
 }

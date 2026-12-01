@@ -3,12 +3,9 @@ package handler
 import (
 	"errors"
 	"fmt"
-
-	"log/slog"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
-	"opencsg.com/csghub-server/aigateway/component"
 	"opencsg.com/csghub-server/aigateway/handler/plan"
 	responsespkg "opencsg.com/csghub-server/aigateway/handler/responses"
 	"opencsg.com/csghub-server/aigateway/types"
@@ -224,20 +221,10 @@ func (h *responsesPipelineHandler) Execute(c *gin.Context, meta *types.RequestMe
 	// Content safety was checked by the Planner.  If the Planner flagged
 	// sensitive content, HandlePlanError already rendered the response.
 	// Here we only need to determine whether to enable the moderation
-	// component for stream-time output moderation.  We call
-	// CheckResponsesSensitive with an empty prompt — the policy returns
-	// (true, nil, nil) when the model is enrolled in sensitive checking
-	// (NeedSensitiveCheck && not whitelisted), without making a moderation
-	// service call for the empty text.
-	var responsesModeration component.Moderation
-	shouldCheck, _, checkErr := h.handler.sensitivePolicy.CheckResponsesSensitive(
-		ctx, resolvedTarget.Model, "", meta.TenantID, req.Stream, resolvedTarget.Upstream.Provider,
-	)
-	if checkErr != nil {
-		slog.WarnContext(ctx, "responses sensitive policy check error", slog.Any("error", checkErr))
-	} else if shouldCheck {
-		responsesModeration = h.handler.modComponent
-	}
+	// component for stream-time output moderation, using the same model
+	// enrollment gate as the prompt check (NeedSensitiveCheck && not
+	// whitelisted).
+	responsesModeration := h.handler.sensitiveModeration(ctx, resolvedTarget.Model, resolvedTarget.Upstream.Provider)
 
 	switch decision.Mode {
 	case responsespkg.ResponsesModeNative:

@@ -10,6 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	openfgav1 "github.com/openfga/api/proto/openfga/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 	"opencsg.com/csghub-server/builder/rebac"
 	"opencsg.com/csghub-server/common/config"
@@ -190,6 +192,13 @@ func (p *Provider) Check(ctx context.Context, request rebac.CheckRequest) (rebac
 	}
 	response, err := p.server.Check(ctx, protoRequest)
 	if err != nil {
+		// The embedded server can return OpenFGA-specific status codes for transient check failures.
+		switch status.Code(err) {
+		case codes.DeadlineExceeded, codes.Code(openfgav1.InternalErrorCode_deadline_exceeded), codes.Code(openfgav1.UnprocessableContentErrorCode_throttled_timeout_error):
+			return rebac.Decision{}, fmt.Errorf("OpenFGA Check: %w: %w", rebac.ErrProviderTimeout, err)
+		case codes.Unavailable, codes.Code(openfgav1.InternalErrorCode_unavailable):
+			return rebac.Decision{}, fmt.Errorf("OpenFGA Check: %w: %w", rebac.ErrProviderUnavailable, err)
+		}
 		return rebac.Decision{}, fmt.Errorf("OpenFGA Check: %w", err)
 	}
 	if response == nil {

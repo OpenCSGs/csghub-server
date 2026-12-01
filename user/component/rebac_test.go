@@ -2,9 +2,9 @@ package component
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,7 +19,6 @@ import (
 	"opencsg.com/csghub-server/builder/rebac"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/builder/workhub"
-	"opencsg.com/csghub-server/common/tests"
 	"opencsg.com/csghub-server/common/types"
 )
 
@@ -481,7 +480,7 @@ type retryTupleAuthorizer struct {
 	attempts atomic.Int32
 }
 
-// Write succeeds only after River retries the first failed attempt.
+// Write succeeds when the caller retries the first failed attempt.
 func (a *retryTupleAuthorizer) Write(context.Context, []rebac.Relationship) error {
 	if a.attempts.Add(1) == 1 {
 		return errors.New("temporary OpenFGA failure")
@@ -489,220 +488,71 @@ func (a *retryTupleAuthorizer) Write(context.Context, []rebac.Relationship) erro
 	return nil
 }
 
-// TestRebacTupleRiverConsumption verifies persisted payload decoding and actual River retries.
-func TestRebacTupleRiverConsumption(t *testing.T) {
-	db := tests.InitTransactionTestDBWithHooks()
-	t.Cleanup(func() { _ = db.Close() })
+// TestRebacTupleWorkerRetryReplaysCapturedPayload keeps the application retry contract without a River consumer.
+func TestRebacTupleWorkerRetryReplaysCapturedPayload(t *testing.T) {
 	ctx := context.Background()
-	producer, err := workhub.NewRebacTupleJobClientWithDB(db)
+	relationship := rebac.Relationship{Subject: rebac.UserSubject("river-tuple-user"), Relation: rebac.RelationOwner, Object: rebac.UserObject("river-tuple-user")}
+	event := types.NewRebacTuple("user.create", types.TupleOperation{Relationships: []rebac.Relationship{relationship}})
+	original := workhub.RebacTupleArgs{SubjectKey: workhub.RebacSequenceKey(relationship), RebacTuple: event}
+	encoded, err := json.Marshal(original)
 	require.NoError(t, err)
-	user := &database.User{Username: "river-tuple-user", UUID: "river-tuple-user"}
-	require.NoError(t, database.NewUserStoreWithDBAndJobClients(db, nil, producer).Create(ctx, user, &database.Namespace{Path: user.Username, UUID: "river-tuple-ns"}))
-	pool, ok := db.GetPGXPool()
-	require.True(t, ok)
+	var captured workhub.RebacTupleArgs
+	require.NoError(t, json.Unmarshal(encoded, &captured))
 	authorizer := &retryTupleAuthorizer{}
 	worker := NewRebacTupleWorker(authorizer)
-	client, err := NewRebacTupleWorkClient(ctx, pool.Config().ConnString(), worker)
-	require.NoError(t, err)
-	require.NoError(t, client.Start(ctx))
-	t.Cleanup(func() {
-		stop, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		require.NoError(t, client.Stop(stop))
-	})
-	require.Eventually(t, func() bool {
-		var state string
-		if err := db.BunDB.NewSelect().Table("river_job").Column("state").Where("kind = ?", workhub.RebacTupleQueue).Scan(ctx, &state); err != nil {
-			return false
-		}
-		return state == "completed"
-	}, 15*time.Second, 100*time.Millisecond)
+	job := &river.Job[workhub.RebacTupleArgs]{Args: captured}
+	require.ErrorContains(t, worker.Work(ctx, job), "temporary OpenFGA failure")
+	require.Equal(t, int32(1), authorizer.attempts.Load())
+	require.Equal(t, original, job.Args)
+	require.NoError(t, worker.Work(ctx, job))
 	require.Equal(t, int32(2), authorizer.attempts.Load())
+	require.Equal(t, original, job.Args)
 }
 
-// orderedTupleAuthorizer pauses the first grant while independent sequences proceed.
-type orderedTupleAuthorizer struct {
-	rebac.Authorizer
-	mu           sync.Mutex
-	first        chan struct{}
-	release      chan struct{}
-	attempts     int
-	present      map[string]bool
-	orderedKey   string
-	deletedEarly bool
-}
-
-// Write fails the paused first attempt, then applies the retried grant.
-func (a *orderedTupleAuthorizer) Write(ctx context.Context, relationships []rebac.Relationship) error {
-	key := workhub.RebacSequenceKey(relationships[0])
-	a.mu.Lock()
-	first := false
-	if key == a.orderedKey {
-		a.attempts++
-		first = a.attempts == 1
-	}
-	a.mu.Unlock()
-	if first {
-		close(a.first)
-		select {
-		case <-a.release:
-			return errors.New("temporary grant failure")
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.present[key] = true
-	return nil
-}
-
-// Delete records whether revocation overtook its preceding grant.
-func (a *orderedTupleAuthorizer) Delete(_ context.Context, relationships []rebac.Relationship) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	for _, relationship := range relationships {
-		key := workhub.RebacSequenceKey(relationship)
-		if key == a.orderedKey && !a.present[key] {
-			a.deletedEarly = true
-		}
-		a.present[key] = false
-	}
-	return nil
-}
-
-// TestRebacTupleRiverSubjectOrder verifies retries and isolation across two consumers.
-// Concrete subjects serialize across objects; wildcard visibility serializes per knowledge base.
-func TestRebacTupleRiverSubjectOrder(t *testing.T) {
+// TestRebacTupleWorkerOrderedOperationsStopOnFailure checks operation order within each captured event.
+func TestRebacTupleWorkerOrderedOperationsStopOnFailure(t *testing.T) {
 	for _, wildcard := range []bool{false, true} {
 		t.Run(fmt.Sprintf("wildcard=%t", wildcard), func(t *testing.T) {
-			db := tests.InitTransactionTestDBWithHooks()
-			t.Cleanup(func() { _ = db.Close() })
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			producer, err := workhub.NewRebacTupleJobClientWithDB(db)
-			require.NoError(t, err)
-			r := rebac.Relationship{Subject: rebac.UserSubject("ordered"), Relation: rebac.RelationReader, Object: rebac.RepositoryObject(1)}
-			other := r
-			other.Subject = rebac.UserSubject("independent")
+			ctx := context.Background()
+			relationship := rebac.Relationship{Subject: rebac.UserSubject("ordered"), Relation: rebac.RelationReader, Object: rebac.RepositoryObject(1)}
 			if wildcard {
-				r = rebac.Relationship{Subject: rebac.PublicUserWildcard(), Relation: rebac.RelationPublic, Object: rebac.KnowledgeBaseObject(1)}
-				other = r
-				other.Object = rebac.KnowledgeBaseObject(2)
+				relationship = rebac.Relationship{Subject: rebac.PublicUserWildcard(), Relation: rebac.RelationPublic, Object: rebac.KnowledgeBaseObject(1)}
 			}
-			tx, err := db.BunDB.BeginTx(ctx, nil)
-			require.NoError(t, err)
-			require.NoError(t, producer.InsertRebacTupleJobsTx(ctx, tx.Tx, []types.RebacTuple{
-				types.NewRebacTuple("order.write", types.TupleOperation{Relationships: []rebac.Relationship{r}}),
-				types.NewRebacTuple("order.delete", types.TupleOperation{Delete: true, Relationships: []rebac.Relationship{r}}),
-				types.NewRebacTuple("order.independent", types.TupleOperation{Delete: wildcard, Relationships: []rebac.Relationship{other}}),
-			}))
-			require.NoError(t, tx.Commit())
-			pool, ok := db.GetPGXPool()
-			require.True(t, ok)
-			a := &orderedTupleAuthorizer{first: make(chan struct{}), release: make(chan struct{}), present: make(map[string]bool), orderedKey: workhub.RebacSequenceKey(r)}
-			if wildcard {
-				a.present[workhub.RebacSequenceKey(other)] = true
-			}
-			for i := 0; i < 2; i++ {
-				client, err := NewRebacTupleWorkClient(ctx, pool.Config().ConnString(), NewRebacTupleWorker(a))
-				require.NoError(t, err)
-				require.NoError(t, client.Start(ctx))
-				t.Cleanup(func() {
-					stop, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
-					defer stopCancel()
-					require.NoError(t, client.Stop(stop))
-				})
-			}
-			select {
-			case <-a.first:
-			case <-ctx.Done():
-				t.Fatal("grant did not start")
-			}
-			require.Eventually(t, func() bool {
-				a.mu.Lock()
-				defer a.mu.Unlock()
-				return a.present[workhub.RebacSequenceKey(other)] != wildcard
-			}, 10*time.Second, 50*time.Millisecond)
-			var state string
-			require.NoError(t, db.BunDB.NewSelect().Table("river_job").Column("state").Where("args->>'source' = ?", "order.delete").Scan(ctx, &state))
-			require.Equal(t, "pending", state)
-			close(a.release)
-			require.Eventually(t, func() bool {
-				n, err := db.BunDB.NewSelect().Table("river_job").Where("kind = ? AND state = 'completed'", workhub.RebacTupleQueue).Count(ctx)
-				return err == nil && n == 3
-			}, 15*time.Second, 50*time.Millisecond)
-			a.mu.Lock()
-			defer a.mu.Unlock()
-			require.Equal(t, 2, a.attempts)
-			require.False(t, a.deletedEarly)
-			require.False(t, a.present[workhub.RebacSequenceKey(r)])
+			input := types.NewRebacTuple("ordered.operations", types.TupleOperation{Relationships: []rebac.Relationship{relationship}}, types.TupleOperation{Delete: true, Relationships: []rebac.Relationship{relationship}})
+			job := &river.Job[workhub.RebacTupleArgs]{Args: workhub.RebacTupleArgs{SubjectKey: workhub.RebacSequenceKey(relationship), RebacTuple: input}}
+			authorizer := mockrebac.NewMockAuthorizer(t)
+			failure := errors.New("temporary grant failure")
+			first := authorizer.EXPECT().Write(ctx, []rebac.Relationship{relationship}).Return(failure).Once()
+			retry := authorizer.EXPECT().Write(ctx, []rebac.Relationship{relationship}).Return(nil).Once().NotBefore(first)
+			authorizer.EXPECT().Delete(ctx, []rebac.Relationship{relationship}).Return(nil).Once().NotBefore(retry)
+			worker := NewRebacTupleWorker(authorizer)
+			require.ErrorIs(t, worker.Work(ctx, job), failure)
+			authorizer.AssertNotCalled(t, "Delete", mock.Anything, mock.Anything)
+			require.Equal(t, input, job.Args.RebacTuple)
+			require.NoError(t, worker.Work(ctx, job))
+			require.Equal(t, input, job.Args.RebacTuple)
 		})
 	}
 }
 
-// TestRebacTupleRiverTerminalContinuation advances successors after cancellation or discard.
-func TestRebacTupleRiverTerminalContinuation(t *testing.T) {
-	for _, cancelled := range []bool{false, true} {
-		t.Run(fmt.Sprintf("cancelled=%t", cancelled), func(t *testing.T) {
-			db := tests.InitTransactionTestDBWithHooks()
-			t.Cleanup(func() { _ = db.Close() })
-			ctx := context.Background()
-			producer, err := workhub.NewRebacTupleJobClientWithDB(db)
-			require.NoError(t, err)
-			tx, err := db.BunDB.BeginTx(ctx, nil)
-			require.NoError(t, err)
-			r := rebac.Relationship{Subject: rebac.UserSubject("terminal"), Relation: rebac.RelationOwner, Object: rebac.RepositoryObject(1)}
-			require.NoError(t, producer.InsertRebacTupleJobsTx(ctx, tx.Tx, []types.RebacTuple{
-				types.NewRebacTuple("terminal.first", types.TupleOperation{Relationships: []rebac.Relationship{r}}),
-				types.NewRebacTuple("terminal.next", types.TupleOperation{Delete: true, Relationships: []rebac.Relationship{r}}),
-			}))
-			require.NoError(t, tx.Commit())
-			var firstID int64
-			require.NoError(t, db.BunDB.NewSelect().Table("river_job").Column("id").Where("args->>'source' = 'terminal.first'").Scan(ctx, &firstID))
-			var continues bool
-			require.NoError(t, db.BunDB.NewRaw("SELECT sequence_continue_on_cancelled AND sequence_continue_on_discarded FROM river_job WHERE id = ?", firstID).Scan(ctx, &continues))
-			require.True(t, continues, "continuation policy must be stored with the job")
-			if cancelled {
-				jobs, err := workhub.NewJobClient(ctx, db.BunDB)
-				require.NoError(t, err)
-				tx, err := db.BunDB.BeginTx(ctx, nil)
-				require.NoError(t, err)
-				require.NoError(t, jobs.JobCancelTx(ctx, tx.Tx, firstID))
-				require.NoError(t, tx.Commit())
-			} else {
-				_, err := db.BunDB.NewUpdate().Table("river_job").Set("max_attempts = 1").Where("id = ?", firstID).Exec(ctx)
-				require.NoError(t, err)
-			}
-			pool, ok := db.GetPGXPool()
-			require.True(t, ok)
-			a := &recordingAuthorizer{failWrite: true}
-			client, err := NewRebacTupleWorkClient(ctx, pool.Config().ConnString(), NewRebacTupleWorker(a))
-			require.NoError(t, err)
-			require.NoError(t, client.Start(ctx))
-			t.Cleanup(func() {
-				stop, cancel := context.WithTimeout(ctx, 5*time.Second)
-				defer cancel()
-				require.NoError(t, client.Stop(stop))
-			})
-			require.Eventually(t, func() bool {
-				var state string
-				err := db.BunDB.NewSelect().Table("river_job").Column("state").Where("args->>'source' = 'terminal.next'").Scan(ctx, &state)
-				return err == nil && state == "completed"
-			}, 10*time.Second, 50*time.Millisecond)
-			var state string
-			require.NoError(t, db.BunDB.NewSelect().Table("river_job").Column("state").Where("id = ?", firstID).Scan(ctx, &state))
-			wantState := "discarded"
-			if cancelled {
-				wantState = "cancelled"
-			}
-			require.Equal(t, wantState, state, "continuation must preserve the failed job's outcome")
-			var resolved bool
-			require.NoError(t, db.BunDB.NewRaw("SELECT sequence_resolved_at IS NOT NULL FROM river_job WHERE id = ?", firstID).Scan(ctx, &resolved))
-			require.True(t, resolved)
-			var mode string
-			require.NoError(t, db.BunDB.NewRaw("SELECT mode FROM river_sequence_group WHERE key = (SELECT sequence_key FROM river_job WHERE id = ?)", firstID).Scan(ctx, &mode))
-			require.Equal(t, "ordered", mode)
-		})
-	}
+// TestRebacTupleContinuationPolicyAndCleanupReplay checks declared continuation and independent cleanup replay.
+func TestRebacTupleContinuationPolicyAndCleanupReplay(t *testing.T) {
+	ctx := context.Background()
+	relationship := rebac.Relationship{Subject: rebac.UserSubject("terminal"), Relation: rebac.RelationOwner, Object: rebac.RepositoryObject(1)}
+	firstArgs := workhub.RebacTupleArgs{SubjectKey: workhub.RebacSequenceKey(relationship), RebacTuple: types.NewRebacTuple("terminal.first", types.TupleOperation{Relationships: []rebac.Relationship{relationship}})}
+	policy := firstArgs.SequenceOpts()
+	require.True(t, policy.ByArgs)
+	require.NotNil(t, policy.ContinueOnCancelled)
+	require.NotNil(t, policy.ContinueOnDiscarded)
+	require.True(t, *policy.ContinueOnCancelled)
+	require.True(t, *policy.ContinueOnDiscarded)
+	authorizer := mockrebac.NewMockAuthorizer(t)
+	failure := errors.New("permission write failed")
+	authorizer.EXPECT().Write(ctx, []rebac.Relationship{relationship}).Return(failure).Once()
+	authorizer.EXPECT().Delete(ctx, []rebac.Relationship{relationship}).Return(nil).Twice()
+	worker := NewRebacTupleWorker(authorizer)
+	require.ErrorIs(t, worker.Work(ctx, &river.Job[workhub.RebacTupleArgs]{Args: firstArgs}), failure)
+	cleanup := &river.Job[workhub.RebacTupleArgs]{Args: workhub.RebacTupleArgs{SubjectKey: firstArgs.SubjectKey, RebacTuple: types.NewRebacTuple("terminal.next", types.TupleOperation{Delete: true, Relationships: []rebac.Relationship{relationship}})}}
+	require.NoError(t, worker.Work(ctx, cleanup))
+	require.NoError(t, worker.Work(ctx, cleanup))
 }

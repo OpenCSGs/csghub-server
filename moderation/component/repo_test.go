@@ -177,6 +177,55 @@ func TestRepoComponent_SkipSensitiveCheckForWhiteList(t *testing.T) {
 		require.True(t, skipped)
 	})
 
+	t.Run("skip status is synced to the agent template", func(t *testing.T) {
+		mockRepoStore := mockdb.NewMockRepoStore(t)
+		mockRuleStore := mockdb.NewMockRepositoryFileCheckRuleStore(t)
+		var synced *database.Repository
+		repoComp := &repoComponentImpl{
+			rs:            mockRepoStore,
+			whitelistRule: mockRuleStore,
+			config:        &config.Config{},
+			syncAgentTemplateSensitiveCheck: func(_ context.Context, repo *database.Repository) error {
+				synced = repo
+				return nil
+			},
+		}
+		req := RepoFullCheckRequest{Namespace: "admin", Name: "agent", RepoType: types.CodeRepo}
+
+		mockRuleStore.EXPECT().Exists(ctx, database.RuleTypeNamespace, req.Namespace).Return(true, nil).Once()
+		mockRepoStore.EXPECT().FindByPath(ctx, req.RepoType, req.Namespace, req.Name).Return(&database.Repository{ID: 10, Path: "admin/agent", RepositoryType: types.CodeRepo}, nil).Once()
+		mockRepoStore.EXPECT().UpdateRepoSensitiveCheckStatus(ctx, int64(10), types.SensitiveCheckSkip).Return(nil).Once()
+
+		skipped, err := repoComp.SkipSensitiveCheckForWhiteList(ctx, req)
+		require.NoError(t, err)
+		require.True(t, skipped)
+		require.NotNil(t, synced)
+		require.Equal(t, int64(10), synced.ID)
+		require.Equal(t, types.SensitiveCheckSkip, synced.SensitiveCheckStatus)
+	})
+
+	t.Run("template sync failure does not fail the skip", func(t *testing.T) {
+		mockRepoStore := mockdb.NewMockRepoStore(t)
+		mockRuleStore := mockdb.NewMockRepositoryFileCheckRuleStore(t)
+		repoComp := &repoComponentImpl{
+			rs:            mockRepoStore,
+			whitelistRule: mockRuleStore,
+			config:        &config.Config{},
+			syncAgentTemplateSensitiveCheck: func(context.Context, *database.Repository) error {
+				return errors.New("template store down")
+			},
+		}
+		req := RepoFullCheckRequest{Namespace: "admin", Name: "agent", RepoType: types.CodeRepo}
+
+		mockRuleStore.EXPECT().Exists(ctx, database.RuleTypeNamespace, req.Namespace).Return(true, nil).Once()
+		mockRepoStore.EXPECT().FindByPath(ctx, req.RepoType, req.Namespace, req.Name).Return(&database.Repository{ID: 10}, nil).Once()
+		mockRepoStore.EXPECT().UpdateRepoSensitiveCheckStatus(ctx, int64(10), types.SensitiveCheckSkip).Return(nil).Once()
+
+		skipped, err := repoComp.SkipSensitiveCheckForWhiteList(ctx, req)
+		require.NoError(t, err)
+		require.True(t, skipped)
+	})
+
 	t.Run("namespace not in whitelist should return false", func(t *testing.T) {
 		mockRepoStore := mockdb.NewMockRepoStore(t)
 		mockRuleStore := mockdb.NewMockRepositoryFileCheckRuleStore(t)

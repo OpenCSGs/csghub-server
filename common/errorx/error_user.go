@@ -1,6 +1,9 @@
 package errorx
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
 
 const errUserPrefix = "USER-ERR"
 
@@ -38,6 +41,8 @@ const (
 	identityResultPending
 	identityExpired
 	apiKeyLimitReached
+	accessTokenLimitReached
+	accessTokenNameExists
 )
 
 var (
@@ -335,6 +340,25 @@ var (
 	//
 	// zh-HK: API Key 數量已達上限，請刪除不再使用的 Key 後重試。
 	ErrAPIKeyLimitReached error = CustomError{prefix: errUserPrefix, code: apiKeyLimitReached}
+
+	// ErrAPIKeyNameConflict reports that another custom key already reserves the name.
+	ErrAPIKeyNameConflict = errors.New("an organization API key already uses this name")
+	// ErrAPIKeyEditConflict reports that an edit could not be applied to the current key state.
+	ErrAPIKeyEditConflict = errors.New("API key was changed, disabled, or revoked before the edit could be applied")
+
+	// ErrAccessTokenLimitReached reports that the personal access token limit has been reached.
+	//
+	// en-US: Access token limit reached. Delete an unused token and try again.
+	// zh-CN: Access Token 数量已达上限，请删除不再使用的令牌后重试。
+	// zh-HK: Access Token 數量已達上限，請刪除不再使用的權杖後重試。
+	ErrAccessTokenLimitReached error = CustomError{prefix: errUserPrefix, code: accessTokenLimitReached}
+
+	// ErrAccessTokenNameExists reports a name already in use by a personal access token.
+	//
+	// en-US: An access token with this name already exists.
+	// zh-CN: 已存在同名 Access Token。
+	// zh-HK: 已存在同名 Access Token。
+	ErrAccessTokenNameExists error = CustomError{prefix: errUserPrefix, code: accessTokenNameExists}
 )
 
 // UsernameExists creates a specific error for username conflicts with the conflicting username

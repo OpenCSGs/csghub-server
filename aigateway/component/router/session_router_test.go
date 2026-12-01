@@ -124,3 +124,29 @@ func TestBuildRing_ValueCopy(t *testing.T) {
 		}
 	}
 }
+
+func TestRoundRobinCountersAreIsolatedByModelAndUpstreamID(t *testing.T) {
+	r := NewSessionRouter()
+	policy := commontypes.RoutingPolicy{Strategy: RoutingStrategyRoundRobin}
+	first := []commontypes.UpstreamConfig{{ID: 1, URL: "https://same"}, {ID: 2, URL: "https://same"}}
+	second := []commontypes.UpstreamConfig{{ID: 3, URL: "https://same"}, {ID: 4, URL: "https://same"}}
+	for _, tc := range []struct {
+		model     string
+		upstreams []commontypes.UpstreamConfig
+		want      int64
+	}{
+		{"a", first, 1}, {"b", first, 1}, {"a", second, 3},
+		{"a", first, 2}, {"b", first, 2}, {"a", second, 4},
+	} {
+		got, err := r.PickUpstream(tc.model, "", tc.upstreams, policy)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, got.ID)
+	}
+}
+
+func TestRoundRobinKeyUsesLegacyURLAndUnambiguousComponents(t *testing.T) {
+	first := []commontypes.UpstreamConfig{{URL: "a|b"}, {URL: "c"}}
+	second := []commontypes.UpstreamConfig{{URL: "a"}, {URL: "b|c"}}
+	require.NotEqual(t, buildUpstreamsKey("model", first), buildUpstreamsKey("model", second))
+	require.NotEqual(t, buildUpstreamsKey("model-a", first), buildUpstreamsKey("model-b", first))
+}

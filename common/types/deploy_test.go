@@ -105,12 +105,12 @@ func TestDeployExtend_PDJSONBinding(t *testing.T) {
 
 func TestPDConfig_ApplyDefaults(t *testing.T) {
 	tests := []struct {
-		name         string
-		pd           PDConfig
-		minReplica   int
-		maxReplica   int
-		expectedPD   PDConfig
-		expectedHPA  PDHPAConfig
+		name        string
+		pd          PDConfig
+		minReplica  int
+		maxReplica  int
+		expectedPD  PDConfig
+		expectedHPA PDHPAConfig
 	}{
 		{
 			name: "defaults from SVCRequest min/max replica",

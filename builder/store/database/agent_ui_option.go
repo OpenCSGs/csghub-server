@@ -28,15 +28,21 @@ func (s *AgentUIOptionStore) HasAgentUITag(ctx context.Context, spaceID int64) (
 // plus explicitly granted private ones. Binding a private space is allowed
 // (its deployed page becomes reachable only through the agent's custom
 // domain), so the response includes the private flag for the portal.
-func (s *AgentUIOptionStore) List(ctx context.Context, scope RepositoryAccessScope, namespace string, per, page int) ([]types.AgentUIOption, int, error) {
+func (s *AgentUIOptionStore) List(ctx context.Context, scope RepositoryAccessScope, username string, filter types.AgentUIOptionFilter, per, page int) ([]types.AgentUIOption, int, error) {
 	query := func() *bun.SelectQuery {
 		q := s.db.Core.NewSelect().TableExpr("spaces AS s").
 			Join("JOIN repositories AS r ON r.id = s.repository_id").
 			Join("LEFT JOIN LATERAL (SELECT status, svc_name FROM deploys WHERE space_id = s.id ORDER BY created_at DESC LIMIT 1) AS d ON TRUE").
 			Where("r.repository_type = ? AND r.deleted_at IS NULL", types.SpaceRepo).
 			Where("EXISTS (SELECT 1 FROM repository_tags AS rt JOIN tags AS t ON t.id = rt.tag_id WHERE rt.repository_id = r.id AND rt.count > 0 AND t.scope = ? AND t.category = ? AND t.name = ?)", types.SpaceTagScope, "task", "agent-ui")
-		if namespace != "" {
-			q.Where("r.path LIKE ? ESCAPE '\\'", escapeLikePattern(namespace)+"/%")
+		if filter.Namespace != "" {
+			q.Where("r.path LIKE ? ESCAPE '\\'", escapeLikePattern(filter.Namespace)+"/%")
+		}
+		switch filter.Scope {
+		case types.AgentSkillScopePublic:
+			q.Where("r.private = false")
+		case types.AgentSkillScopePersonal:
+			q.Where("split_part(r.path, '/', 1) = ?", username)
 		}
 		applyRepositoryAccessFilter(q, "r", scope)
 		return q
@@ -46,7 +52,12 @@ func (s *AgentUIOptionStore) List(ctx context.Context, scope RepositoryAccessSco
 		return nil, 0, err
 	}
 	options := make([]types.AgentUIOption, 0)
-	err = query().ColumnExpr("s.id AS space_id, r.path, r.name, r.private, s.sdk, d.svc_name, d.status AS deploy_status").
+	err = query().
+		Join("LEFT JOIN users AS ns_user ON ns_user.username = split_part(r.path, '/', 1)").
+		Join("LEFT JOIN organizations AS ns_org ON ns_org.path = split_part(r.path, '/', 1) AND ns_org.deleted_at IS NULL").
+		ColumnExpr("s.id AS space_id, r.path, r.name, r.private, s.sdk, d.svc_name, d.status AS deploy_status").
+		ColumnExpr("split_part(r.path, '/', 1) AS owner").
+		ColumnExpr("COALESCE(NULLIF(ns_org.logo, ''), ns_user.avatar, '') AS owner_avatar").
 		OrderExpr("s.id DESC").Limit(per).Offset((page-1)*per).Scan(ctx, &options)
 	if err != nil {
 		return nil, 0, err

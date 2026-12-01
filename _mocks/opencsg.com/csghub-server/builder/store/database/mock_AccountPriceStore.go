@@ -302,6 +302,53 @@ func (_c *MockAccountPriceStore_Delete_Call) RunAndReturn(run func(context.Conte
 	return _c
 }
 
+// DeleteBaseAndRetireTimeRulePrices provides a mock function with given fields: ctx, base
+func (_m *MockAccountPriceStore) DeleteBaseAndRetireTimeRulePrices(ctx context.Context, base database.AccountPrice) error {
+	ret := _m.Called(ctx, base)
+
+	if len(ret) == 0 {
+		panic("no return value specified for DeleteBaseAndRetireTimeRulePrices")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(context.Context, database.AccountPrice) error); ok {
+		r0 = rf(ctx, base)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// MockAccountPriceStore_DeleteBaseAndRetireTimeRulePrices_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'DeleteBaseAndRetireTimeRulePrices'
+type MockAccountPriceStore_DeleteBaseAndRetireTimeRulePrices_Call struct {
+	*mock.Call
+}
+
+// DeleteBaseAndRetireTimeRulePrices is a helper method to define mock.On call
+//   - ctx context.Context
+//   - base database.AccountPrice
+func (_e *MockAccountPriceStore_Expecter) DeleteBaseAndRetireTimeRulePrices(ctx interface{}, base interface{}) *MockAccountPriceStore_DeleteBaseAndRetireTimeRulePrices_Call {
+	return &MockAccountPriceStore_DeleteBaseAndRetireTimeRulePrices_Call{Call: _e.mock.On("DeleteBaseAndRetireTimeRulePrices", ctx, base)}
+}
+
+func (_c *MockAccountPriceStore_DeleteBaseAndRetireTimeRulePrices_Call) Run(run func(ctx context.Context, base database.AccountPrice)) *MockAccountPriceStore_DeleteBaseAndRetireTimeRulePrices_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(database.AccountPrice))
+	})
+	return _c
+}
+
+func (_c *MockAccountPriceStore_DeleteBaseAndRetireTimeRulePrices_Call) Return(_a0 error) *MockAccountPriceStore_DeleteBaseAndRetireTimeRulePrices_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MockAccountPriceStore_DeleteBaseAndRetireTimeRulePrices_Call) RunAndReturn(run func(context.Context, database.AccountPrice) error) *MockAccountPriceStore_DeleteBaseAndRetireTimeRulePrices_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // GetByID provides a mock function with given fields: ctx, id
 func (_m *MockAccountPriceStore) GetByID(ctx context.Context, id int64) (*database.AccountPrice, error) {
 	ret := _m.Called(ctx, id)
@@ -670,6 +717,65 @@ func (_c *MockAccountPriceStore_ListDistinctGroupKeys_Call) RunAndReturn(run fun
 	return _c
 }
 
+// ListEnabledWithTimeRules provides a mock function with given fields: ctx, req
+func (_m *MockAccountPriceStore) ListEnabledWithTimeRules(ctx context.Context, req types.AcctPriceListByKindsReq) ([]database.AccountPrice, error) {
+	ret := _m.Called(ctx, req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListEnabledWithTimeRules")
+	}
+
+	var r0 []database.AccountPrice
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, types.AcctPriceListByKindsReq) ([]database.AccountPrice, error)); ok {
+		return rf(ctx, req)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, types.AcctPriceListByKindsReq) []database.AccountPrice); ok {
+		r0 = rf(ctx, req)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]database.AccountPrice)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, types.AcctPriceListByKindsReq) error); ok {
+		r1 = rf(ctx, req)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockAccountPriceStore_ListEnabledWithTimeRules_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ListEnabledWithTimeRules'
+type MockAccountPriceStore_ListEnabledWithTimeRules_Call struct {
+	*mock.Call
+}
+
+// ListEnabledWithTimeRules is a helper method to define mock.On call
+//   - ctx context.Context
+//   - req types.AcctPriceListByKindsReq
+func (_e *MockAccountPriceStore_Expecter) ListEnabledWithTimeRules(ctx interface{}, req interface{}) *MockAccountPriceStore_ListEnabledWithTimeRules_Call {
+	return &MockAccountPriceStore_ListEnabledWithTimeRules_Call{Call: _e.mock.On("ListEnabledWithTimeRules", ctx, req)}
+}
+
+func (_c *MockAccountPriceStore_ListEnabledWithTimeRules_Call) Run(run func(ctx context.Context, req types.AcctPriceListByKindsReq)) *MockAccountPriceStore_ListEnabledWithTimeRules_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(types.AcctPriceListByKindsReq))
+	})
+	return _c
+}
+
+func (_c *MockAccountPriceStore_ListEnabledWithTimeRules_Call) Return(_a0 []database.AccountPrice, _a1 error) *MockAccountPriceStore_ListEnabledWithTimeRules_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockAccountPriceStore_ListEnabledWithTimeRules_Call) RunAndReturn(run func(context.Context, types.AcctPriceListByKindsReq) ([]database.AccountPrice, error)) *MockAccountPriceStore_ListEnabledWithTimeRules_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // ListGatewayModelPrices provides a mock function with given fields: ctx, resourceIDs
 func (_m *MockAccountPriceStore) ListGatewayModelPrices(ctx context.Context, resourceIDs []string) ([]database.AccountPrice, error) {
 	ret := _m.Called(ctx, resourceIDs)
@@ -725,6 +831,65 @@ func (_c *MockAccountPriceStore_ListGatewayModelPrices_Call) Return(_a0 []databa
 }
 
 func (_c *MockAccountPriceStore_ListGatewayModelPrices_Call) RunAndReturn(run func(context.Context, []string) ([]database.AccountPrice, error)) *MockAccountPriceStore_ListGatewayModelPrices_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// ListGatewayModelTimePrices provides a mock function with given fields: ctx, resourceIDs
+func (_m *MockAccountPriceStore) ListGatewayModelTimePrices(ctx context.Context, resourceIDs []string) ([]database.GatewayModelTimePrice, error) {
+	ret := _m.Called(ctx, resourceIDs)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListGatewayModelTimePrices")
+	}
+
+	var r0 []database.GatewayModelTimePrice
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, []string) ([]database.GatewayModelTimePrice, error)); ok {
+		return rf(ctx, resourceIDs)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, []string) []database.GatewayModelTimePrice); ok {
+		r0 = rf(ctx, resourceIDs)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]database.GatewayModelTimePrice)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, []string) error); ok {
+		r1 = rf(ctx, resourceIDs)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockAccountPriceStore_ListGatewayModelTimePrices_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ListGatewayModelTimePrices'
+type MockAccountPriceStore_ListGatewayModelTimePrices_Call struct {
+	*mock.Call
+}
+
+// ListGatewayModelTimePrices is a helper method to define mock.On call
+//   - ctx context.Context
+//   - resourceIDs []string
+func (_e *MockAccountPriceStore_Expecter) ListGatewayModelTimePrices(ctx interface{}, resourceIDs interface{}) *MockAccountPriceStore_ListGatewayModelTimePrices_Call {
+	return &MockAccountPriceStore_ListGatewayModelTimePrices_Call{Call: _e.mock.On("ListGatewayModelTimePrices", ctx, resourceIDs)}
+}
+
+func (_c *MockAccountPriceStore_ListGatewayModelTimePrices_Call) Run(run func(ctx context.Context, resourceIDs []string)) *MockAccountPriceStore_ListGatewayModelTimePrices_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].([]string))
+	})
+	return _c
+}
+
+func (_c *MockAccountPriceStore_ListGatewayModelTimePrices_Call) Return(_a0 []database.GatewayModelTimePrice, _a1 error) *MockAccountPriceStore_ListGatewayModelTimePrices_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockAccountPriceStore_ListGatewayModelTimePrices_Call) RunAndReturn(run func(context.Context, []string) ([]database.GatewayModelTimePrice, error)) *MockAccountPriceStore_ListGatewayModelTimePrices_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -890,6 +1055,66 @@ func (_c *MockAccountPriceStore_Update_Call) Return(_a0 *database.AccountPrice, 
 }
 
 func (_c *MockAccountPriceStore_Update_Call) RunAndReturn(run func(context.Context, database.AccountPrice) (*database.AccountPrice, error)) *MockAccountPriceStore_Update_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// UpdateBaseAndRetireTimeRulePrices provides a mock function with given fields: ctx, input, previous
+func (_m *MockAccountPriceStore) UpdateBaseAndRetireTimeRulePrices(ctx context.Context, input database.AccountPrice, previous database.AccountPrice) (*database.AccountPrice, error) {
+	ret := _m.Called(ctx, input, previous)
+
+	if len(ret) == 0 {
+		panic("no return value specified for UpdateBaseAndRetireTimeRulePrices")
+	}
+
+	var r0 *database.AccountPrice
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, database.AccountPrice, database.AccountPrice) (*database.AccountPrice, error)); ok {
+		return rf(ctx, input, previous)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, database.AccountPrice, database.AccountPrice) *database.AccountPrice); ok {
+		r0 = rf(ctx, input, previous)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*database.AccountPrice)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, database.AccountPrice, database.AccountPrice) error); ok {
+		r1 = rf(ctx, input, previous)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockAccountPriceStore_UpdateBaseAndRetireTimeRulePrices_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'UpdateBaseAndRetireTimeRulePrices'
+type MockAccountPriceStore_UpdateBaseAndRetireTimeRulePrices_Call struct {
+	*mock.Call
+}
+
+// UpdateBaseAndRetireTimeRulePrices is a helper method to define mock.On call
+//   - ctx context.Context
+//   - input database.AccountPrice
+//   - previous database.AccountPrice
+func (_e *MockAccountPriceStore_Expecter) UpdateBaseAndRetireTimeRulePrices(ctx interface{}, input interface{}, previous interface{}) *MockAccountPriceStore_UpdateBaseAndRetireTimeRulePrices_Call {
+	return &MockAccountPriceStore_UpdateBaseAndRetireTimeRulePrices_Call{Call: _e.mock.On("UpdateBaseAndRetireTimeRulePrices", ctx, input, previous)}
+}
+
+func (_c *MockAccountPriceStore_UpdateBaseAndRetireTimeRulePrices_Call) Run(run func(ctx context.Context, input database.AccountPrice, previous database.AccountPrice)) *MockAccountPriceStore_UpdateBaseAndRetireTimeRulePrices_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(database.AccountPrice), args[2].(database.AccountPrice))
+	})
+	return _c
+}
+
+func (_c *MockAccountPriceStore_UpdateBaseAndRetireTimeRulePrices_Call) Return(_a0 *database.AccountPrice, _a1 error) *MockAccountPriceStore_UpdateBaseAndRetireTimeRulePrices_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockAccountPriceStore_UpdateBaseAndRetireTimeRulePrices_Call) RunAndReturn(run func(context.Context, database.AccountPrice, database.AccountPrice) (*database.AccountPrice, error)) *MockAccountPriceStore_UpdateBaseAndRetireTimeRulePrices_Call {
 	_c.Call.Return(run)
 	return _c
 }

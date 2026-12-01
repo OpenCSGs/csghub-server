@@ -116,9 +116,15 @@ func TestPodMonitor_processPodEvents(t *testing.T) {
 	config := &config.Config{}
 	pm := NewPodMonitor(client, []string{"default"}, config, logChan, time.Time{})
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	go pm.processPodEvents(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		pm.processPodEvents(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
 
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "pod1", Namespace: "default", UID: "uid1"},
@@ -127,16 +133,16 @@ func TestPodMonitor_processPodEvents(t *testing.T) {
 			Containers: []corev1.Container{{Name: "container1"}},
 		},
 	}
-	rtypes.LogTargetContainersMap = map[string]struct{}{"container1": {}}
 
 	pm.podEvents <- PodEvent{Type: watch.Added, Pod: pod, Namespace: "default"}
 
-	time.Sleep(100 * time.Millisecond)
-
-	pm.podMutex.RLock()
-	_, exists := pm.pods["default/pod1"]
-	pm.podMutex.RUnlock()
-	assert.True(t, exists)
+	// Wait for the worker to add the pod to the monitor's state.
+	assert.Eventually(t, func() bool {
+		pm.podMutex.RLock()
+		defer pm.podMutex.RUnlock()
+		_, exists := pm.pods["default/pod1"]
+		return exists
+	}, time.Second, 10*time.Millisecond, "expected the event worker to track the pod")
 }
 
 func TestPodMonitor_handlePodEvent(t *testing.T) {

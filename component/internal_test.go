@@ -25,7 +25,7 @@ func TestInternalComponent_SSHAllowed(t *testing.T) {
 	ctx := context.TODO()
 	ic := initializeTestInternalComponent(ctx, t)
 
-	ic.mocks.gitServer.EXPECT().BuildRelativePath(mock.Anything, types.ModelRepo, "ns", "n").Return("models_ns/n.git", nil)
+	ic.mocks.gitServer.EXPECT().PublicGitTransfer(mock.Anything, gitserver.PublicGitTransferReq{RepoID: 123, RepoType: types.ModelRepo, Namespace: "ns", Name: "n"}).Return(&gitserver.PublicGitTransfer{RelativePath: "models_ns/n.git", GitConfigOptions: []string{"transfer.hideRefs=refs/heads/internal"}}, nil)
 	ic.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").Return(
 		&database.Repository{ID: 123, Private: true}, nil,
 	)
@@ -66,7 +66,7 @@ func TestInternalComponent_SSHAllowed(t *testing.T) {
 		KeyID:            111,
 		ProjectID:        123,
 		RootNamespaceID:  321,
-		GitConfigOptions: []string{"uploadpack.allowFilter=true", "uploadpack.allowAnySHA1InWant=true"},
+		GitConfigOptions: []string{"uploadpack.allowFilter=true", "uploadpack.allowAnySHA1InWant=true", "transfer.hideRefs=refs/heads/internal"},
 		Gitaly: types.Gitaly{
 			Repo: pb.Repository{
 				RelativePath: "models_ns/n.git",
@@ -91,10 +91,10 @@ func TestInternalComponent_GetAuthorizedKeys(t *testing.T) {
 
 	ic.mocks.stores.SSHMock().EXPECT().FindByFingerpringSHA256(
 		ctx, "dUQ5GwtKsCPC8Scv1OLnOEvIW0QWULVSWyj5bZwQHwM",
-	).Return(&database.SSHKey{}, nil)
+	).Return(&database.SSHKey{User: &database.User{}}, nil)
 	key, err := ic.GetAuthorizedKeys(ctx, "foobar")
 	require.Nil(t, err)
-	require.Equal(t, &database.SSHKey{}, key)
+	require.Equal(t, &database.SSHKey{User: &database.User{}}, key)
 }
 
 func TestInternalComponent_GetCommitDiff(t *testing.T) {

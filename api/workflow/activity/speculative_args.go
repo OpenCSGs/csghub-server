@@ -369,6 +369,8 @@ func specNumTokens(raw string, family, method string) (int, error) {
 // engineFamily maps a runtime framework name to a render family. Framework
 // names carry vendor prefixes and historical casing ("nvidia-vllm",
 // "VLLM", "SGLang"), so matching stays substring-based and case-insensitive.
+// This is a different axis from common/types.EngineServesSystemOne: vendor vllm
+// builds do support speculative decoding but are not in the SystemOne set.
 func engineFamily(engineName string) string {
 	n := strings.ToLower(strings.TrimSpace(engineName))
 	switch {

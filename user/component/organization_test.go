@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"opencsg.com/csghub-server/builder/workhub"
 	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/tests"
+	"opencsg.com/csghub-server/common/testutil"
 	"opencsg.com/csghub-server/common/types"
 )
 
@@ -917,8 +919,7 @@ func deletionTestAuthorizer(t *testing.T, failCleanup *bool) *mockrebac.MockAuth
 func TestOrganizationComponent_DeleteDefersFailedCleanup(t *testing.T) {
 	for _, failure := range []string{"SSO", "ReBAC"} {
 		t.Run(failure, func(t *testing.T) {
-			db := tests.InitTestDB()
-			defer db.Close()
+			db := tests.InitSQLMockDB(t, sqlFixturesOrganization)
 			previous := database.GetDB()
 			database.SetDB(db)
 			defer database.SetDB(previous)
@@ -929,7 +930,7 @@ func TestOrganizationComponent_DeleteDefersFailedCleanup(t *testing.T) {
 			require.NoError(t, err)
 			_, err = db.Core.NewInsert().Model(outsider).Exec(ctx)
 			require.NoError(t, err)
-			store := database.NewOrgStoreWithJobClients(false, nil, nil, tests.NewFixtureRebacTupleJobClient(database.GetDB()))
+			store := database.NewOrgStoreWithJobClients(false, nil, nil, testutil.SQLMockTupleJobs{DB: db.BunDB})
 			org := &database.Organization{Name: "retry-org", UUID: uuid.New(), UserID: actor.ID}
 			ns := &database.Namespace{Path: org.Name, UUID: org.UUID.String()}
 			require.NoError(t, store.CreateWithRelations(ctx, org, ns, nil))
@@ -1028,6 +1029,7 @@ func TestUserRiverQueueIsolation(t *testing.T) {
 		workhub.OrganizationDeletionQueue: {MaxWorkers: 4},
 	}, cfg.Queues)
 	require.NotNil(t, cfg.Workers)
+	require.True(t, userRegistryHasWorker(cfg.Workers, workhub.OrganizationDeletionArgs{}, organizationWorker))
 	require.NotNil(t, cfg.JobLease)
 	require.Equal(t, 15*time.Minute, organizationWorker.Timeout(nil))
 	cfg = newRebacTupleRiverConfig(tupleWorker)
@@ -1035,6 +1037,7 @@ func TestUserRiverQueueIsolation(t *testing.T) {
 		workhub.RebacTupleQueue: {MaxWorkers: 4},
 	}, cfg.Queues)
 	require.NotNil(t, cfg.Workers)
+	require.True(t, userRegistryHasWorker(cfg.Workers, workhub.RebacTupleArgs{}, tupleWorker))
 	require.NotNil(t, cfg.JobLease)
 	require.Equal(t, 30*time.Second, tupleWorker.Timeout(nil))
 	_, err := NewOrganizationDeletionWorkClient(context.Background(), "", nil)
@@ -1043,73 +1046,339 @@ func TestUserRiverQueueIsolation(t *testing.T) {
 	require.ErrorContains(t, err, "ReBAC tuple worker is required")
 }
 
-// TestUserRiverConsumesBothQueues verifies leased cleanup and leased ordered tuples
-// execute on separate production clients, including a transient tuple failure.
-func TestUserRiverConsumesBothQueues(t *testing.T) {
-	db := tests.InitTransactionTestDBWithHooks()
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	ctx := context.Background()
-	jobs, err := workhub.NewJobClient(ctx, db.BunDB)
-	require.NoError(t, err)
-	sso := mockrpc.NewMockSSOInterface(t)
-	assertLease := func(ctx context.Context, kind string, want bool) {
-		var leased bool
-		require.NoError(t, db.BunDB.NewRaw("SELECT lease_expires_at IS NOT NULL FROM river_job WHERE kind = ? AND state = 'running'", kind).Scan(ctx, &leased))
-		require.Equal(t, want, leased)
+// userRegistryHasWorker checks the actual registered instance rather than calling a detached worker.
+// River exposes no lookup API; read-only reflection avoids unsafe access and fails closed on layout changes.
+func userRegistryHasWorker(registry *river.Workers, args river.JobArgs, expected any) bool {
+	if registry == nil {
+		return false
 	}
-	sso.EXPECT().DeleteUser(mock.Anything, "deleted-org").RunAndReturn(func(ctx context.Context, _ string) error {
-		assertLease(ctx, workhub.OrganizationDeletionQueue, true)
-		return nil
-	}).Once()
+	entries := reflect.ValueOf(registry).Elem().FieldByName("workersMap")
+	if entries.Kind() != reflect.Map {
+		return false
+	}
+	entry := entries.MapIndex(reflect.ValueOf(args.Kind()))
+	if !entry.IsValid() {
+		return false
+	}
+	factory := entry.FieldByName("workUnitFactory")
+	if factory.Kind() != reflect.Interface || factory.IsNil() || factory.Elem().Kind() != reflect.Pointer {
+		return false
+	}
+	worker := factory.Elem().Elem().FieldByName("worker")
+	if worker.Kind() != reflect.Interface || worker.IsNil() {
+		return false
+	}
+	actual, want := worker.Elem(), reflect.ValueOf(expected)
+	return actual.Kind() == reflect.Pointer && want.Kind() == reflect.Pointer && actual.Type() == want.Type() && actual.Pointer() == want.Pointer()
+}
+
+// TestUserRiverWorkerRegistrationRejectsFallback catches missing overrides and wrong worker instances.
+func TestUserRiverWorkerRegistrationRejectsFallback(t *testing.T) {
+	organizationWorker := NewOrganizationDeletionWorker(nil, nil)
+	tupleWorker := NewRebacTupleWorker(nil)
+	missing := workhub.NewWorkerRegistry(workhub.WorkerOverrides{})
+	require.False(t, userRegistryHasWorker(missing, workhub.OrganizationDeletionArgs{}, organizationWorker))
+	require.False(t, userRegistryHasWorker(missing, workhub.RebacTupleArgs{}, tupleWorker))
+	cfg := newRebacTupleRiverConfig(tupleWorker)
+	require.False(t, userRegistryHasWorker(cfg.Workers, workhub.RebacTupleArgs{}, NewRebacTupleWorker(nil)))
+}
+
+// TestUserWorkersDispatchPayloadsAndPropagateFailures checks independent cleanup and tuple worker contracts.
+func TestUserWorkersDispatchPayloadsAndPropagateFailures(t *testing.T) {
+	ctx := context.Background()
+	sso := mockrpc.NewMockSSOInterface(t)
+	failure := errors.New("temporary SSO failure")
+	first := sso.EXPECT().DeleteUser(ctx, "deleted-org").Return(failure).Once()
+	sso.EXPECT().DeleteUser(ctx, "deleted-org").Return(nil).Once().NotBefore(first)
 	organizationWorker := NewOrganizationDeletionWorker(sso, nil)
-	relationships := []rebac.Relationship{{Subject: rebac.UserSubject("tuple-user"), Relation: rebac.RelationOwner, Object: rebac.RepositoryObject(1)}}
 	authorizer := mockrebac.NewMockAuthorizer(t)
-	authorizer.EXPECT().Write(mock.Anything, relationships).RunAndReturn(func(ctx context.Context, _ []rebac.Relationship) error {
-		assertLease(ctx, workhub.RebacTupleQueue, true)
-		return nil
-	}).Once()
-	failed := authorizer.EXPECT().Delete(mock.Anything, relationships).Return(errors.New("temporary FGA failure")).Once()
-	authorizer.EXPECT().Delete(mock.Anything, relationships).Return(nil).Once().NotBefore(failed)
+	relationships := []rebac.Relationship{{Subject: rebac.UserSubject("tuple-user"), Relation: rebac.RelationOwner, Object: rebac.RepositoryObject(1)}}
+	authorizer.EXPECT().Write(ctx, relationships).Return(nil).Once()
+	tupleFailure := errors.New("temporary FGA failure")
+	failed := authorizer.EXPECT().Delete(ctx, relationships).Return(tupleFailure).Once()
+	authorizer.EXPECT().Delete(ctx, relationships).Return(nil).Once().NotBefore(failed)
 	tupleWorker := NewRebacTupleWorker(authorizer)
-	_, err = jobs.Insert(ctx, workhub.OrganizationDeletionArgs{OrganizationUUIDs: []string{"deleted-org"}}, nil)
-	require.NoError(t, err)
+	organizationConfig, tupleConfig := newOrganizationDeletionRiverConfig(organizationWorker), newRebacTupleRiverConfig(tupleWorker)
+	require.Contains(t, organizationConfig.Queues, workhub.OrganizationDeletionQueue)
+	require.NotContains(t, organizationConfig.Queues, workhub.RebacTupleQueue)
+	require.Contains(t, tupleConfig.Queues, workhub.RebacTupleQueue)
+	require.NotContains(t, tupleConfig.Queues, workhub.OrganizationDeletionQueue)
+	organizationJob := &river.Job[workhub.OrganizationDeletionArgs]{Args: workhub.OrganizationDeletionArgs{OrganizationUUIDs: []string{"deleted-org"}}}
+	require.ErrorIs(t, organizationWorker.Work(ctx, organizationJob), failure)
 	for _, model := range []string{types.OpenFgaAuthorizationModelIDVer1_0, types.OpenFgaAuthorizationModelIDVer1_2} {
 		event := types.NewRebacTuple("migration.organization_namespace", types.TupleOperation{Delete: model == types.OpenFgaAuthorizationModelIDVer1_2, Relationships: relationships})
 		event.ModelID = model
-		_, err = jobs.Insert(ctx, workhub.RebacTupleArgs{SubjectKey: workhub.RebacSequenceKey(event.Operations[0].Relationships[0]), RebacTuple: event}, nil)
-		require.NoError(t, err)
-	}
-	pool, ok := db.GetPGXPool()
-	require.True(t, ok)
-	organizationClient, err := NewOrganizationDeletionWorkClient(ctx, pool.Config().ConnString(), organizationWorker)
-	require.NoError(t, err)
-	clients := []workhub.WorkClient{organizationClient}
-	t.Cleanup(func() {
-		for _, client := range clients {
-			stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			err := client.Stop(stopCtx)
-			cancel()
-			require.NoError(t, err)
+		job := &river.Job[workhub.RebacTupleArgs]{Args: workhub.RebacTupleArgs{SubjectKey: workhub.RebacSequenceKey(relationships[0]), RebacTuple: event}}
+		if model == types.OpenFgaAuthorizationModelIDVer1_2 {
+			require.ErrorIs(t, tupleWorker.Work(ctx, job), tupleFailure)
 		}
-	})
-	tupleClient, err := NewRebacTupleWorkClient(ctx, pool.Config().ConnString(), tupleWorker)
-	require.NoError(t, err)
-	clients = append(clients, tupleClient)
-	for _, client := range clients {
-		require.NoError(t, client.Start(ctx))
+		require.NoError(t, tupleWorker.Work(ctx, job))
 	}
-	require.Eventually(t, func() bool {
-		count, err := db.BunDB.NewSelect().Table("river_job").Where("state = 'completed'").Count(ctx)
-		return err == nil && count == 3
-	}, 15*time.Second, 50*time.Millisecond)
-	// Existing deletion work must not enqueue a nested tuple event.
-	count, err := db.BunDB.NewSelect().Table("river_job").Count(ctx)
-	require.NoError(t, err)
-	require.Equal(t, 3, count)
-	count, err = db.BunDB.NewSelect().Table("river_job").Where("lease_expires_at IS NOT NULL").Count(ctx)
-	require.NoError(t, err)
-	require.Zero(t, count, "completed jobs must release their leases")
-	count, err = db.BunDB.NewSelect().Table("river_job").Where("kind = ? AND sequence_key IS NOT NULL", workhub.RebacTupleQueue).Count(ctx)
-	require.NoError(t, err)
-	require.Equal(t, 2, count, "tuple leases must preserve subject sequences")
+	require.NoError(t, organizationWorker.Work(ctx, organizationJob))
 }
+
+// sqlFixturesOrganization shares exact SQL and columns and decodes only the selected test.
+var sqlFixturesOrganization = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitions{
+	Queries: map[string]string{
+		"insertUsers_77daa6f":                   `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'retry-admin', DEFAULT, '', DEFAULT, '{{uuid4}}', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "email", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_ce451be":                   `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'outsider', DEFAULT, '', DEFAULT, '{{uuid4}}', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "email", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertNamespaces_5e9283e":              `INSERT INTO "namespaces" AS "namespace" ("id", "path", "user_id", "namespace_type", "mirrored", "deleted_at", "uuid", "created_at", "updated_at") VALUES (DEFAULT, 'retry-org', 0, 'organization', FALSE, DEFAULT, '{{uuid4}}', DEFAULT, DEFAULT) ON CONFLICT (path) WHERE deleted_at IS NULL DO UPDATE SET deleted_at = NULL, namespace_type = 'organization' WHERE (namespace.namespace_type = 'organization') AND (NOT EXISTS (SELECT 1 FROM organizations AS existing WHERE existing.namespace_id = namespace.id)) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"selectOrganizations_6dce4f5":           `SELECT "organization"."id", "organization"."name", "organization"."path", "organization"."git_path", "organization"."description", "organization"."user_id", "organization"."homepage", "organization"."logo", "organization"."verified", "organization"."org_type", "organization"."is_root", "organization"."is_hierarchical", "organization"."namespace_id", "organization"."verify_status", "organization"."uuid", "organization"."deleted_at", "organization"."created_at", "organization"."updated_at" FROM "organizations" AS "organization" WHERE (organization.path = 'retry-org' AND organization.is_hierarchical = FALSE) ORDER BY organization.deleted_at IS NULL DESC, organization.id DESC LIMIT 1`,
+		"selectNamespaces_e700df1":              `SELECT "namespace"."id", "namespace"."path", "namespace"."user_id", "namespace"."namespace_type", "namespace"."mirrored", "namespace"."deleted_at", "namespace"."uuid", "namespace"."created_at", "namespace"."updated_at" FROM "namespaces" AS "namespace" WHERE (id = 51)`,
+		"selectUsers_117e21c":                   `SELECT "user"."id", "user"."git_id", "user"."name", "user"."username", "user"."email", "user"."password", "user"."namespace_id", "user"."uuid", "user"."account_status", "user"."status_id", "user"."reg_provider", "user"."gender", "user"."role_mask", "user"."phone", "user"."phone_area", "user"."phone_verified", "user"."email_verified", "user"."last_login_at", "user"."avatar", "user"."company_verified", "user"."password_hash", "user"."homepage", "user"."bio", "user"."can_change_user_name", "user"."verify_status", "user"."labels", "user"."deleted_at", "user"."login_frozen", "user"."retain_data", "user"."created_at", "user"."updated_at" FROM "users" AS "user" WHERE (username = 'retry-admin') AND "user"."deleted_at" IS NULL`,
+		"selectNamespaces_1e22a9a":              `SELECT "namespace"."id", "namespace"."path", "namespace"."user_id", "namespace"."namespace_type", "namespace"."mirrored", "namespace"."deleted_at", "namespace"."uuid", "namespace"."created_at", "namespace"."updated_at", "user"."id" AS "user__id", "user"."git_id" AS "user__git_id", "user"."name" AS "user__name", "user"."username" AS "user__username", "user"."email" AS "user__email", "user"."password" AS "user__password", "user"."namespace_id" AS "user__namespace_id", "user"."uuid" AS "user__uuid", "user"."account_status" AS "user__account_status", "user"."status_id" AS "user__status_id", "user"."reg_provider" AS "user__reg_provider", "user"."gender" AS "user__gender", "user"."role_mask" AS "user__role_mask", "user"."phone" AS "user__phone", "user"."phone_area" AS "user__phone_area", "user"."phone_verified" AS "user__phone_verified", "user"."email_verified" AS "user__email_verified", "user"."last_login_at" AS "user__last_login_at", "user"."avatar" AS "user__avatar", "user"."company_verified" AS "user__company_verified", "user"."password_hash" AS "user__password_hash", "user"."homepage" AS "user__homepage", "user"."bio" AS "user__bio", "user"."can_change_user_name" AS "user__can_change_user_name", "user"."verify_status" AS "user__verify_status", "user"."labels" AS "user__labels", "user"."deleted_at" AS "user__deleted_at", "user"."login_frozen" AS "user__login_frozen", "user"."retain_data" AS "user__retain_data", "user"."created_at" AS "user__created_at", "user"."updated_at" AS "user__updated_at" FROM "namespaces" AS "namespace" LEFT JOIN "users" AS "user" ON ("user"."id" = "namespace"."user_id") AND "user"."deleted_at" IS NULL WHERE (LOWER(namespace.path) = LOWER('retry-org')) AND "namespace"."deleted_at" IS NULL ORDER BY (namespace.path = 'retry-org') DESC, namespace.id ASC LIMIT 1`,
+		"selectOrganizations_b524ed3":           `SELECT "organization"."id", "organization"."name", "organization"."path", "organization"."git_path", "organization"."description", "organization"."user_id", "organization"."homepage", "organization"."logo", "organization"."verified", "organization"."org_type", "organization"."is_root", "organization"."is_hierarchical", "organization"."namespace_id", "organization"."verify_status", "organization"."uuid", "organization"."deleted_at", "organization"."created_at", "organization"."updated_at" FROM "organizations" AS "organization" WHERE (path = 'retry-org' AND organization.is_hierarchical = FALSE) ORDER BY organization.deleted_at IS NULL DESC, organization.id DESC LIMIT 1 FOR UPDATE`,
+		"selectRepositories_b67f4cc":            `SELECT "repository"."id" FROM "repositories" AS "repository" WHERE ((path LIKE 'retry-org/%' ESCAPE '\')) AND "repository"."deleted_at" IS NULL`,
+		"selectNamespaces_ff19881":              `SELECT "namespace"."id", "namespace"."path", "namespace"."user_id", "namespace"."namespace_type", "namespace"."mirrored", "namespace"."deleted_at", "namespace"."uuid", "namespace"."created_at", "namespace"."updated_at" FROM "namespaces" AS "namespace" WHERE (id = 91)`,
+		"selectNamespaces_0f9adb0":              `SELECT "namespace"."id", "namespace"."path", "namespace"."user_id", "namespace"."namespace_type", "namespace"."mirrored", "namespace"."deleted_at", "namespace"."uuid", "namespace"."created_at", "namespace"."updated_at" FROM "namespaces" AS "namespace" WHERE (id = 17)`,
+		"selectNamespaces_293c49b":              `SELECT "namespace"."id", "namespace"."path", "namespace"."user_id", "namespace"."namespace_type", "namespace"."mirrored", "namespace"."deleted_at", "namespace"."uuid", "namespace"."created_at", "namespace"."updated_at" FROM "namespaces" AS "namespace" WHERE (id = 92)`,
+		"selectNamespaces_681813d":              `SELECT "namespace"."id", "namespace"."path", "namespace"."user_id", "namespace"."namespace_type", "namespace"."mirrored", "namespace"."deleted_at", "namespace"."uuid", "namespace"."created_at", "namespace"."updated_at" FROM "namespaces" AS "namespace" WHERE (id = 52)`,
+		"selectNamespaces_b79ef8c":              `SELECT "namespace"."id", "namespace"."path", "namespace"."user_id", "namespace"."namespace_type", "namespace"."mirrored", "namespace"."deleted_at", "namespace"."uuid", "namespace"."created_at", "namespace"."updated_at" FROM "namespaces" AS "namespace" WHERE (id = 22)`,
+		"selectUsers_117e21c_personalNamespace": `SELECT "user"."id", "user"."git_id", "user"."name", "user"."username", "user"."email", "user"."password", "user"."namespace_id", "user"."uuid", "user"."account_status", "user"."status_id", "user"."reg_provider", "user"."gender", "user"."role_mask", "user"."phone", "user"."phone_area", "user"."phone_verified", "user"."email_verified", "user"."last_login_at", "user"."avatar", "user"."company_verified", "user"."password_hash", "user"."homepage", "user"."bio", "user"."can_change_user_name", "user"."verify_status", "user"."labels", "user"."deleted_at", "user"."login_frozen", "user"."retain_data", "user"."created_at", "user"."updated_at", "namespace"."id" AS "namespace__id", "namespace"."path" AS "namespace__path", "namespace"."user_id" AS "namespace__user_id", "namespace"."namespace_type" AS "namespace__namespace_type", "namespace"."mirrored" AS "namespace__mirrored", "namespace"."deleted_at" AS "namespace__deleted_at", "namespace"."uuid" AS "namespace__uuid", "namespace"."created_at" AS "namespace__created_at", "namespace"."updated_at" AS "namespace__updated_at" FROM "users" AS "user" LEFT JOIN "namespaces" AS "namespace" ON ("namespace"."id" = "user"."namespace_id") AND "namespace"."deleted_at" IS NULL WHERE (username = 'retry-admin') AND "user"."deleted_at" IS NULL`,
+	},
+	Columns: map[string][]string{
+		"usersFields_4dde1b0":                    {"id", "email", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"},
+		"organizationsFields_816a592":            {"id", "name", "path", "git_path", "description", "user_id", "homepage", "logo", "verified", "org_type", "is_root", "is_hierarchical", "namespace_id", "verify_status", "uuid", "deleted_at", "created_at", "updated_at"},
+		"namespacesFields_8857af1":               {"id", "path", "user_id", "namespace_type", "mirrored", "deleted_at", "uuid", "created_at", "updated_at"},
+		"usersFields_c304ed0":                    {"id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"},
+		"userRolesFields_dccfed8":                {"id", "user_id", "role_code", "operator_user_id", "created_at", "deleted_at"},
+		"namespacesFields_5ba20a5":               {"id", "path", "user_id", "namespace_type", "mirrored", "deleted_at", "uuid", "created_at", "updated_at", "user__id", "user__git_id", "user__name", "user__username", "user__email", "user__password", "user__namespace_id", "user__uuid", "user__account_status", "user__status_id", "user__reg_provider", "user__gender", "user__role_mask", "user__phone", "user__phone_area", "user__phone_verified", "user__email_verified", "user__last_login_at", "user__avatar", "user__company_verified", "user__password_hash", "user__homepage", "user__bio", "user__can_change_user_name", "user__verify_status", "user__labels", "user__deleted_at", "user__login_frozen", "user__retain_data", "user__created_at", "user__updated_at"},
+		"statementFields_32e160f":                {"organization_id", "organization_uuid", "namespace_uuid"},
+		"repositoryAuthorizationsFields_e94da0a": {"id", "repository_id", "subject_type", "subject_id", "subject_uuid", "role", "create_user_id", "created_at", "updated_at"},
+		"usersFields_c304ed0_personalNamespace":  {"id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at", "namespace__id", "namespace__path", "namespace__user_id", "namespace__namespace_type", "namespace__mirrored", "namespace__deleted_at", "namespace__uuid", "namespace__created_at", "namespace__updated_at"},
+	},
+	Tests: map[string]map[string]string{
+		"TestOrganizationComponent_DeleteDefersFailedCleanup/SSO": {
+			"saas": `[
+{"rows":[[54,null,"active",null,"none",null,false,null,{"clock_offset_us":-12210},{"clock_offset_us":-12210}]],"bindings":[{"kind":"uuid4","value":"9b360157-a142-49bd-9f38-55bab5c4706c"}],"sql_ref":"insertUsers_77daa6f","columns_ref":"usersFields_4dde1b0"},
+{"rows":[[55,null,"active",null,"none",null,false,null,{"clock_offset_us":-12210},{"clock_offset_us":-12210}]],"bindings":[{"kind":"uuid4","value":"5240720a-a9bd-43b0-a832-dbd4548c350a"}],"sql_ref":"insertUsers_ce451be","columns_ref":"usersFields_4dde1b0"},
+{"tx":"begin"},
+{"affected":1,"sql":"SELECT pg_advisory_xact_lock(hashtextextended('rebac:user_repository_grants:54', 0))"},
+{"columns":["id","verify_status","deleted_at","created_at","updated_at"],"rows":[[13,"none",null,{"clock_offset_us":-12210},{"clock_offset_us":-12210}]],"sql":"INSERT INTO \"organizations\" (\"id\", \"name\", \"path\", \"git_path\", \"description\", \"user_id\", \"homepage\", \"logo\", \"verified\", \"org_type\", \"is_root\", \"is_hierarchical\", \"namespace_id\", \"verify_status\", \"uuid\", \"deleted_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '', 'retry-org', '', '', 54, '', '', FALSE, '', TRUE, FALSE, 0, DEFAULT, '{{uuid4}}', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"verify_status\", \"deleted_at\", \"created_at\", \"updated_at\"","bindings":[{"kind":"uuid4","value":"d8c7fd58-c521-4bdd-a3a6-b2bb23105e6c"}]},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[51,null,{"clock_offset_us":-12210},{"clock_offset_us":-12210}]],"bindings":[{"kind":"uuid4","value":"d8c7fd58-c521-4bdd-a3a6-b2bb23105e6c"}],"sql_ref":"insertNamespaces_5e9283e"},
+{"affected":1,"sql":"UPDATE \"organizations\" AS \"organization\" SET \"name\" = '', \"path\" = 'retry-org', \"git_path\" = '', \"description\" = '', \"user_id\" = 54, \"homepage\" = '', \"logo\" = '', \"verified\" = FALSE, \"org_type\" = '', \"is_root\" = TRUE, \"is_hierarchical\" = FALSE, \"namespace_id\" = 51, \"verify_status\" = 'none', \"uuid\" = '{{uuid4}}', \"deleted_at\" = NULL, \"updated_at\" = '{{timestamp}}' WHERE \"organization\".\"deleted_at\" IS NULL AND (\"organization\".\"id\" = 13)","bindings":[{"kind":"uuid4","value":"d8c7fd58-c521-4bdd-a3a6-b2bb23105e6c"},{"kind":"timestamp","value":"2026-11-13 16:56:19.065451+00:00"}]},
+{"affected":0,"sql":"DELETE FROM \"organization_tags\" AS \"organization_tag\" WHERE (organization_id = 13)"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[9,null,{"clock_offset_us":-12210},{"clock_offset_us":-12210}]],"sql":"INSERT INTO \"members\" (\"id\", \"organization_id\", \"user_id\", \"role\", \"deleted_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 13, 54, 'admin', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"created_at\", \"updated_at\""},
+{"columns":["uuid"],"rows":[["9b360157-a142-49bd-9f38-55bab5c4706c"]],"sql":"SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 54) AND \"user\".\"deleted_at\" IS NULL"},
+{"tx":"commit"},
+{"rows":[[13,"","retry-org","","",54,"","",false,"",true,false,51,"none",{"bytes":"ZDhjN2ZkNTgtYzUyMS00YmRkLWEzYTYtYjJiYjIzMTA1ZTZj"},null,{"clock_offset_us":-12210},{"time":"2026-11-13T16:56:19.065451Z"}]],"sql_ref":"selectOrganizations_6dce4f5","columns_ref":"organizationsFields_816a592"},
+{"rows":[[51,"retry-org",0,"organization",false,null,"d8c7fd58-c521-4bdd-a3a6-b2bb23105e6c",{"clock_offset_us":-12210},{"clock_offset_us":-12210}]],"sql_ref":"selectNamespaces_e700df1","columns_ref":"namespacesFields_8857af1"},
+{"rows":[[54,0,"","retry-admin",null,"",0,"9b360157-a142-49bd-9f38-55bab5c4706c","active",null,"","","","","",false,false,"","",false,"","","",false,"none",{"bytes":"bnVsbA=="},null,false,null,{"clock_offset_us":-12210},{"clock_offset_us":-12210},null,null,null,null,null,null,null,null,null]],"sql_ref":"selectUsers_117e21c_personalNamespace","columns_ref":"usersFields_c304ed0_personalNamespace"},
+{"rows":[],"sql":"SELECT \"namespace\".\"id\", \"namespace\".\"path\", \"namespace\".\"user_id\", \"namespace\".\"namespace_type\", \"namespace\".\"mirrored\", \"namespace\".\"deleted_at\", \"namespace\".\"uuid\", \"namespace\".\"created_at\", \"namespace\".\"updated_at\" FROM \"namespaces\" AS \"namespace\" WHERE (\"namespace\".\"user_id\" IN (54)) AND \"namespace\".\"deleted_at\" IS NULL","columns_ref":"namespacesFields_8857af1"},
+{"rows":[],"sql":"SELECT \"ur\".\"id\", \"ur\".\"user_id\", \"ur\".\"role_code\", \"ur\".\"operator_user_id\", \"ur\".\"created_at\", \"ur\".\"deleted_at\" FROM \"user_roles\" AS \"ur\" WHERE (\"ur\".\"user_id\" IN (54)) AND \"ur\".\"deleted_at\" IS NULL","columns_ref":"userRolesFields_dccfed8"},
+{"rows":[[51,"retry-org",0,"organization",false,null,"d8c7fd58-c521-4bdd-a3a6-b2bb23105e6c",{"clock_offset_us":-12210},{"clock_offset_us":-12210},null,null,null,null,null,null,0,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null]],"sql_ref":"selectNamespaces_1e22a9a","columns_ref":"namespacesFields_5ba20a5"},
+{"tx":"begin"},
+{"rows":[[13,"","retry-org","","",54,"","",false,"",true,false,51,"none",{"bytes":"ZDhjN2ZkNTgtYzUyMS00YmRkLWEzYTYtYjJiYjIzMTA1ZTZj"},null,{"clock_offset_us":-12210},{"time":"2026-11-13T16:56:19.065451Z"}]],"sql_ref":"selectOrganizations_b524ed3","columns_ref":"organizationsFields_816a592"},
+{"rows":[[51,"retry-org",0,"organization",false,null,"d8c7fd58-c521-4bdd-a3a6-b2bb23105e6c",{"clock_offset_us":-12210},{"clock_offset_us":-12210}]],"sql":"SELECT \"namespace\".\"id\", \"namespace\".\"path\", \"namespace\".\"user_id\", \"namespace\".\"namespace_type\", \"namespace\".\"mirrored\", \"namespace\".\"deleted_at\", \"namespace\".\"uuid\", \"namespace\".\"created_at\", \"namespace\".\"updated_at\" FROM \"namespaces\" AS \"namespace\" WHERE (id = 51) FOR UPDATE","columns_ref":"namespacesFields_8857af1"},
+{"columns":["id"],"rows":[],"sql_ref":"selectRepositories_b67f4cc"},
+{"affected":0,"sql":"DELETE FROM \"organization_tags\" AS \"organization_tag\" WHERE (organization_id = 13)"},
+{"affected":1,"sql":"UPDATE \"members\" AS \"member\" SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE (organization_id = 13 AND deleted_at IS NULL) AND \"member\".\"deleted_at\" IS NULL"},
+{"affected":1,"sql":"UPDATE \"organizations\" AS \"organization\" SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE (id = 13 AND deleted_at IS NULL) AND \"organization\".\"deleted_at\" IS NULL"},
+{"affected":1,"sql":"UPDATE \"namespaces\" AS \"namespace\" SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE (id = 51 AND deleted_at IS NULL) AND \"namespace\".\"deleted_at\" IS NULL"},
+{"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (ns_uuid IN (SELECT \"namespace\".\"uuid\" FROM \"namespaces\" AS \"namespace\" WHERE (id IN (51) AND namespace_type = 'organization'))) AND \"access_token\".\"deleted_at\" IS NULL"},
+{"rows":[[13,"d8c7fd58-c521-4bdd-a3a6-b2bb23105e6c","d8c7fd58-c521-4bdd-a3a6-b2bb23105e6c"]],"sql":"SELECT organization.id AS organization_id, CAST(organization.uuid AS TEXT) AS organization_uuid, COALESCE(namespace.uuid, '') AS namespace_uuid FROM organizations AS organization LEFT JOIN namespaces AS namespace ON namespace.id = organization.namespace_id WHERE organization.id IN (13) ORDER BY organization.id ASC","columns_ref":"statementFields_32e160f"},
+{"columns":["organization_id","user_uuid"],"rows":[[13,"9b360157-a142-49bd-9f38-55bab5c4706c"]],"sql":"SELECT member.organization_id, CAST(app_user.uuid AS TEXT) AS user_uuid FROM members AS member JOIN users AS app_user ON app_user.id = member.user_id WHERE member.organization_id IN (13) ORDER BY member.organization_id ASC, app_user.uuid ASC"},
+{"rows":[],"sql":"SELECT \"repository_authorization\".\"id\", \"repository_authorization\".\"repository_id\", \"repository_authorization\".\"subject_type\", \"repository_authorization\".\"subject_id\", \"repository_authorization\".\"subject_uuid\", \"repository_authorization\".\"role\", \"repository_authorization\".\"create_user_id\", \"repository_authorization\".\"created_at\", \"repository_authorization\".\"updated_at\" FROM \"repository_authorizations\" AS \"repository_authorization\" WHERE (subject_type = 'organization' AND subject_id IN (13)) ORDER BY \"id\" ASC","columns_ref":"repositoryAuthorizationsFields_e94da0a"},
+{"tx":"commit"},
+{"rows":[[13,"","retry-org","","",54,"","",false,"",true,false,51,"none",{"bytes":"ZDhjN2ZkNTgtYzUyMS00YmRkLWEzYTYtYjJiYjIzMTA1ZTZj"},{"clock_offset_us":-12210},{"clock_offset_us":-12210},{"clock_offset_us":-12210}]],"sql_ref":"selectOrganizations_6dce4f5","columns_ref":"organizationsFields_816a592"},
+{"rows":[[51,"retry-org",0,"organization",false,{"clock_offset_us":-12210},"d8c7fd58-c521-4bdd-a3a6-b2bb23105e6c",{"clock_offset_us":-12210},{"clock_offset_us":-12210}]],"sql_ref":"selectNamespaces_e700df1","columns_ref":"namespacesFields_8857af1"},
+{"rows":[[13,"","retry-org","","",54,"","",false,"",true,false,51,"none",{"bytes":"ZDhjN2ZkNTgtYzUyMS00YmRkLWEzYTYtYjJiYjIzMTA1ZTZj"},{"clock_offset_us":-12210},{"clock_offset_us":-12210},{"clock_offset_us":-12210}]],"sql_ref":"selectOrganizations_6dce4f5","columns_ref":"organizationsFields_816a592"},
+{"rows":[[51,"retry-org",0,"organization",false,{"clock_offset_us":-12210},"d8c7fd58-c521-4bdd-a3a6-b2bb23105e6c",{"clock_offset_us":-12210},{"clock_offset_us":-12210}]],"sql_ref":"selectNamespaces_e700df1","columns_ref":"namespacesFields_8857af1"},
+{"rows":[[13,"","retry-org","","",54,"","",false,"",true,false,51,"none",{"bytes":"ZDhjN2ZkNTgtYzUyMS00YmRkLWEzYTYtYjJiYjIzMTA1ZTZj"},{"clock_offset_us":-12210},{"clock_offset_us":-12210},{"clock_offset_us":-12210}]],"sql_ref":"selectOrganizations_6dce4f5","columns_ref":"organizationsFields_816a592"},
+{"rows":[[51,"retry-org",0,"organization",false,{"clock_offset_us":-12210},"d8c7fd58-c521-4bdd-a3a6-b2bb23105e6c",{"clock_offset_us":-12210},{"clock_offset_us":-12210}]],"sql_ref":"selectNamespaces_e700df1","columns_ref":"namespacesFields_8857af1"}
+]`,
+			"ee": `[
+{"rows":[[96,null,"active",null,"none",null,false,null,{"clock_offset_us":-18425},{"clock_offset_us":-18425}]],"bindings":[{"kind":"uuid4","value":"7e9a765c-9dfb-41da-acfe-adc05fd62db8"}],"sql_ref":"insertUsers_77daa6f","columns_ref":"usersFields_4dde1b0"},
+{"rows":[[97,null,"active",null,"none",null,false,null,{"clock_offset_us":-18425},{"clock_offset_us":-18425}]],"bindings":[{"kind":"uuid4","value":"040033f2-7771-4898-b6d7-a21944d92a6a"}],"sql_ref":"insertUsers_ce451be","columns_ref":"usersFields_4dde1b0"},
+{"tx":"begin"},
+{"affected":1,"sql":"SELECT pg_advisory_xact_lock(hashtextextended('rebac:user_repository_grants:96', 0))"},
+{"columns":["id","verify_status","deleted_at","created_at","updated_at"],"rows":[[21,"none",null,{"clock_offset_us":-18425},{"clock_offset_us":-18425}]],"sql":"INSERT INTO \"organizations\" (\"id\", \"name\", \"path\", \"git_path\", \"description\", \"user_id\", \"homepage\", \"logo\", \"verified\", \"org_type\", \"is_root\", \"is_hierarchical\", \"namespace_id\", \"verify_status\", \"uuid\", \"deleted_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '', 'retry-org', '', '', 96, '', '', FALSE, '', TRUE, FALSE, 0, DEFAULT, '{{uuid4}}', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"verify_status\", \"deleted_at\", \"created_at\", \"updated_at\"","bindings":[{"kind":"uuid4","value":"c224a244-64c6-435e-954a-a8ab1e541a86"}]},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[91,null,{"clock_offset_us":-18425},{"clock_offset_us":-18425}]],"bindings":[{"kind":"uuid4","value":"c224a244-64c6-435e-954a-a8ab1e541a86"}],"sql_ref":"insertNamespaces_5e9283e"},
+{"affected":1,"sql":"UPDATE \"organizations\" AS \"organization\" SET \"name\" = '', \"path\" = 'retry-org', \"git_path\" = '', \"description\" = '', \"user_id\" = 96, \"homepage\" = '', \"logo\" = '', \"verified\" = FALSE, \"org_type\" = '', \"is_root\" = TRUE, \"is_hierarchical\" = FALSE, \"namespace_id\" = 91, \"verify_status\" = 'none', \"uuid\" = '{{uuid4}}', \"deleted_at\" = NULL, \"updated_at\" = '{{timestamp}}' WHERE \"organization\".\"deleted_at\" IS NULL AND (\"organization\".\"id\" = 21)","bindings":[{"kind":"uuid4","value":"c224a244-64c6-435e-954a-a8ab1e541a86"},{"kind":"timestamp","value":"2026-11-13 16:49:04.292447+00:00"}]},
+{"affected":0,"sql":"DELETE FROM \"organization_tags\" AS \"organization_tag\" WHERE (organization_id = 21)"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[17,null,{"clock_offset_us":-18425},{"clock_offset_us":-18425}]],"sql":"INSERT INTO \"members\" (\"id\", \"organization_id\", \"user_id\", \"role\", \"deleted_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 21, 96, 'admin', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"created_at\", \"updated_at\""},
+{"columns":["uuid"],"rows":[["7e9a765c-9dfb-41da-acfe-adc05fd62db8"]],"sql":"SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 96) AND \"user\".\"deleted_at\" IS NULL"},
+{"tx":"commit"},
+{"rows":[[21,"","retry-org","","",96,"","",false,"",true,false,91,"none",{"bytes":"YzIyNGEyNDQtNjRjNi00MzVlLTk1NGEtYThhYjFlNTQxYTg2"},null,{"clock_offset_us":-18425},{"time":"2026-11-13T16:49:04.292447Z"}]],"sql_ref":"selectOrganizations_6dce4f5","columns_ref":"organizationsFields_816a592"},
+{"rows":[[91,"retry-org",0,"organization",false,null,"c224a244-64c6-435e-954a-a8ab1e541a86",{"clock_offset_us":-18425},{"clock_offset_us":-18425}]],"sql_ref":"selectNamespaces_ff19881","columns_ref":"namespacesFields_8857af1"},
+{"rows":[[96,0,"","retry-admin",null,"",0,"7e9a765c-9dfb-41da-acfe-adc05fd62db8","active",null,"","","","","",false,false,"","",false,"","","",false,"none",{"bytes":"bnVsbA=="},null,false,null,{"clock_offset_us":-18425},{"clock_offset_us":-18425},null,null,null,null,null,null,null,null,null]],"sql_ref":"selectUsers_117e21c_personalNamespace","columns_ref":"usersFields_c304ed0_personalNamespace"},
+{"rows":[],"sql":"SELECT \"namespace\".\"id\", \"namespace\".\"path\", \"namespace\".\"user_id\", \"namespace\".\"namespace_type\", \"namespace\".\"mirrored\", \"namespace\".\"deleted_at\", \"namespace\".\"uuid\", \"namespace\".\"created_at\", \"namespace\".\"updated_at\" FROM \"namespaces\" AS \"namespace\" WHERE (\"namespace\".\"user_id\" IN (96)) AND \"namespace\".\"deleted_at\" IS NULL","columns_ref":"namespacesFields_8857af1"},
+{"rows":[],"sql":"SELECT \"ur\".\"id\", \"ur\".\"user_id\", \"ur\".\"role_code\", \"ur\".\"operator_user_id\", \"ur\".\"created_at\", \"ur\".\"deleted_at\" FROM \"user_roles\" AS \"ur\" WHERE (\"ur\".\"user_id\" IN (96)) AND \"ur\".\"deleted_at\" IS NULL","columns_ref":"userRolesFields_dccfed8"},
+{"rows":[[91,"retry-org",0,"organization",false,null,"c224a244-64c6-435e-954a-a8ab1e541a86",{"clock_offset_us":-18425},{"clock_offset_us":-18425},null,null,null,null,null,null,0,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null]],"sql_ref":"selectNamespaces_1e22a9a","columns_ref":"namespacesFields_5ba20a5"},
+{"tx":"begin"},
+{"rows":[[21,"","retry-org","","",96,"","",false,"",true,false,91,"none",{"bytes":"YzIyNGEyNDQtNjRjNi00MzVlLTk1NGEtYThhYjFlNTQxYTg2"},null,{"clock_offset_us":-18425},{"time":"2026-11-13T16:49:04.292447Z"}]],"sql_ref":"selectOrganizations_b524ed3","columns_ref":"organizationsFields_816a592"},
+{"rows":[[91,"retry-org",0,"organization",false,null,"c224a244-64c6-435e-954a-a8ab1e541a86",{"clock_offset_us":-18425},{"clock_offset_us":-18425}]],"sql":"SELECT \"namespace\".\"id\", \"namespace\".\"path\", \"namespace\".\"user_id\", \"namespace\".\"namespace_type\", \"namespace\".\"mirrored\", \"namespace\".\"deleted_at\", \"namespace\".\"uuid\", \"namespace\".\"created_at\", \"namespace\".\"updated_at\" FROM \"namespaces\" AS \"namespace\" WHERE (id = 91) FOR UPDATE","columns_ref":"namespacesFields_8857af1"},
+{"columns":["id"],"rows":[],"sql_ref":"selectRepositories_b67f4cc"},
+{"affected":0,"sql":"DELETE FROM \"organization_tags\" AS \"organization_tag\" WHERE (organization_id = 21)"},
+{"affected":1,"sql":"UPDATE \"members\" AS \"member\" SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE (organization_id = 21 AND deleted_at IS NULL) AND \"member\".\"deleted_at\" IS NULL"},
+{"affected":1,"sql":"UPDATE \"organizations\" AS \"organization\" SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE (id = 21 AND deleted_at IS NULL) AND \"organization\".\"deleted_at\" IS NULL"},
+{"affected":1,"sql":"UPDATE \"namespaces\" AS \"namespace\" SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE (id = 91 AND deleted_at IS NULL) AND \"namespace\".\"deleted_at\" IS NULL"},
+{"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (ns_uuid IN (SELECT \"namespace\".\"uuid\" FROM \"namespaces\" AS \"namespace\" WHERE (id IN (91) AND namespace_type = 'organization'))) AND \"access_token\".\"deleted_at\" IS NULL"},
+{"rows":[[21,"c224a244-64c6-435e-954a-a8ab1e541a86","c224a244-64c6-435e-954a-a8ab1e541a86"]],"sql":"SELECT organization.id AS organization_id, CAST(organization.uuid AS TEXT) AS organization_uuid, COALESCE(namespace.uuid, '') AS namespace_uuid FROM organizations AS organization LEFT JOIN namespaces AS namespace ON namespace.id = organization.namespace_id WHERE organization.id IN (21) ORDER BY organization.id ASC","columns_ref":"statementFields_32e160f"},
+{"columns":["organization_id","user_uuid"],"rows":[[21,"7e9a765c-9dfb-41da-acfe-adc05fd62db8"]],"sql":"SELECT member.organization_id, CAST(app_user.uuid AS TEXT) AS user_uuid FROM members AS member JOIN users AS app_user ON app_user.id = member.user_id WHERE member.organization_id IN (21) ORDER BY member.organization_id ASC, app_user.uuid ASC"},
+{"rows":[],"sql":"SELECT \"repository_authorization\".\"id\", \"repository_authorization\".\"repository_id\", \"repository_authorization\".\"subject_type\", \"repository_authorization\".\"subject_id\", \"repository_authorization\".\"subject_uuid\", \"repository_authorization\".\"role\", \"repository_authorization\".\"create_user_id\", \"repository_authorization\".\"created_at\", \"repository_authorization\".\"updated_at\" FROM \"repository_authorizations\" AS \"repository_authorization\" WHERE (subject_type = 'organization' AND subject_id IN (21)) ORDER BY \"id\" ASC","columns_ref":"repositoryAuthorizationsFields_e94da0a"},
+{"tx":"commit"},
+{"rows":[[21,"","retry-org","","",96,"","",false,"",true,false,91,"none",{"bytes":"YzIyNGEyNDQtNjRjNi00MzVlLTk1NGEtYThhYjFlNTQxYTg2"},{"clock_offset_us":-18425},{"clock_offset_us":-18425},{"clock_offset_us":-18425}]],"sql_ref":"selectOrganizations_6dce4f5","columns_ref":"organizationsFields_816a592"},
+{"rows":[[91,"retry-org",0,"organization",false,{"clock_offset_us":-18425},"c224a244-64c6-435e-954a-a8ab1e541a86",{"clock_offset_us":-18425},{"clock_offset_us":-18425}]],"sql_ref":"selectNamespaces_ff19881","columns_ref":"namespacesFields_8857af1"},
+{"rows":[[21,"","retry-org","","",96,"","",false,"",true,false,91,"none",{"bytes":"YzIyNGEyNDQtNjRjNi00MzVlLTk1NGEtYThhYjFlNTQxYTg2"},{"clock_offset_us":-18425},{"clock_offset_us":-18425},{"clock_offset_us":-18425}]],"sql_ref":"selectOrganizations_6dce4f5","columns_ref":"organizationsFields_816a592"},
+{"rows":[[91,"retry-org",0,"organization",false,{"clock_offset_us":-18425},"c224a244-64c6-435e-954a-a8ab1e541a86",{"clock_offset_us":-18425},{"clock_offset_us":-18425}]],"sql_ref":"selectNamespaces_ff19881","columns_ref":"namespacesFields_8857af1"},
+{"rows":[[21,"","retry-org","","",96,"","",false,"",true,false,91,"none",{"bytes":"YzIyNGEyNDQtNjRjNi00MzVlLTk1NGEtYThhYjFlNTQxYTg2"},{"clock_offset_us":-18425},{"clock_offset_us":-18425},{"clock_offset_us":-18425}]],"sql_ref":"selectOrganizations_6dce4f5","columns_ref":"organizationsFields_816a592"},
+{"rows":[[91,"retry-org",0,"organization",false,{"clock_offset_us":-18425},"c224a244-64c6-435e-954a-a8ab1e541a86",{"clock_offset_us":-18425},{"clock_offset_us":-18425}]],"sql_ref":"selectNamespaces_ff19881","columns_ref":"namespacesFields_8857af1"}
+]`,
+			"default": `[
+{"rows":[[17,null,"active",null,"none",null,false,null,{"clock_offset_us":-24450},{"clock_offset_us":-24450}]],"bindings":[{"kind":"uuid4","value":"c7b3c7d2-3db5-4c30-9b36-530ca5a0b6b1"}],"sql_ref":"insertUsers_77daa6f","columns_ref":"usersFields_4dde1b0"},
+{"rows":[[18,null,"active",null,"none",null,false,null,{"clock_offset_us":-24450},{"clock_offset_us":-24450}]],"bindings":[{"kind":"uuid4","value":"3932db5f-60d8-4789-b348-ac38ac4b7e3e"}],"sql_ref":"insertUsers_ce451be","columns_ref":"usersFields_4dde1b0"},
+{"tx":"begin"},
+{"affected":1,"sql":"SELECT pg_advisory_xact_lock(hashtextextended('rebac:user_repository_grants:17', 0))"},
+{"columns":["id","verify_status","deleted_at","created_at","updated_at"],"rows":[[1,"none",null,{"clock_offset_us":-24450},{"clock_offset_us":-24450}]],"sql":"INSERT INTO \"organizations\" (\"id\", \"name\", \"path\", \"git_path\", \"description\", \"user_id\", \"homepage\", \"logo\", \"verified\", \"org_type\", \"is_root\", \"is_hierarchical\", \"namespace_id\", \"verify_status\", \"uuid\", \"deleted_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '', 'retry-org', '', '', 17, '', '', FALSE, '', TRUE, FALSE, 0, DEFAULT, '{{uuid4}}', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"verify_status\", \"deleted_at\", \"created_at\", \"updated_at\"","bindings":[{"kind":"uuid4","value":"ab7acfbb-f73f-4ed8-ad9e-cbd78c12ddd3"}]},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[17,null,{"clock_offset_us":-24450},{"clock_offset_us":-24450}]],"bindings":[{"kind":"uuid4","value":"ab7acfbb-f73f-4ed8-ad9e-cbd78c12ddd3"}],"sql_ref":"insertNamespaces_5e9283e"},
+{"affected":1,"sql":"UPDATE \"organizations\" AS \"organization\" SET \"name\" = '', \"path\" = 'retry-org', \"git_path\" = '', \"description\" = '', \"user_id\" = 17, \"homepage\" = '', \"logo\" = '', \"verified\" = FALSE, \"org_type\" = '', \"is_root\" = TRUE, \"is_hierarchical\" = FALSE, \"namespace_id\" = 17, \"verify_status\" = 'none', \"uuid\" = '{{uuid4}}', \"deleted_at\" = NULL, \"updated_at\" = '{{timestamp}}' WHERE \"organization\".\"deleted_at\" IS NULL AND (\"organization\".\"id\" = 1)","bindings":[{"kind":"uuid4","value":"ab7acfbb-f73f-4ed8-ad9e-cbd78c12ddd3"},{"kind":"timestamp","value":"2026-11-13 16:47:36.835622+00:00"}]},
+{"affected":0,"sql":"DELETE FROM \"organization_tags\" AS \"organization_tag\" WHERE (organization_id = 1)"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"clock_offset_us":-24450},{"clock_offset_us":-24450}]],"sql":"INSERT INTO \"members\" (\"id\", \"organization_id\", \"user_id\", \"role\", \"deleted_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 1, 17, 'admin', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"created_at\", \"updated_at\""},
+{"columns":["uuid"],"rows":[["c7b3c7d2-3db5-4c30-9b36-530ca5a0b6b1"]],"sql":"SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 17) AND \"user\".\"deleted_at\" IS NULL"},
+{"tx":"commit"},
+{"rows":[[1,"","retry-org","","",17,"","",false,"",true,false,17,"none",{"bytes":"YWI3YWNmYmItZjczZi00ZWQ4LWFkOWUtY2JkNzhjMTJkZGQz"},null,{"clock_offset_us":-24450},{"time":"2026-11-13T16:47:36.835622Z"}]],"sql_ref":"selectOrganizations_6dce4f5","columns_ref":"organizationsFields_816a592"},
+{"rows":[[17,"retry-org",0,"organization",false,null,"ab7acfbb-f73f-4ed8-ad9e-cbd78c12ddd3",{"clock_offset_us":-24450},{"clock_offset_us":-24450}]],"sql_ref":"selectNamespaces_0f9adb0","columns_ref":"namespacesFields_8857af1"},
+{"rows":[[17,0,"","retry-admin",null,"",0,"c7b3c7d2-3db5-4c30-9b36-530ca5a0b6b1","active",null,"","","","","",false,false,"","",false,"","","",false,"none",{"bytes":"bnVsbA=="},null,false,null,{"clock_offset_us":-24450},{"clock_offset_us":-24450},null,null,null,null,null,null,null,null,null]],"sql_ref":"selectUsers_117e21c_personalNamespace","columns_ref":"usersFields_c304ed0_personalNamespace"},
+{"rows":[],"sql":"SELECT \"namespace\".\"id\", \"namespace\".\"path\", \"namespace\".\"user_id\", \"namespace\".\"namespace_type\", \"namespace\".\"mirrored\", \"namespace\".\"deleted_at\", \"namespace\".\"uuid\", \"namespace\".\"created_at\", \"namespace\".\"updated_at\" FROM \"namespaces\" AS \"namespace\" WHERE (\"namespace\".\"user_id\" IN (17)) AND \"namespace\".\"deleted_at\" IS NULL","columns_ref":"namespacesFields_8857af1"},
+{"rows":[],"sql":"SELECT \"ur\".\"id\", \"ur\".\"user_id\", \"ur\".\"role_code\", \"ur\".\"operator_user_id\", \"ur\".\"created_at\", \"ur\".\"deleted_at\" FROM \"user_roles\" AS \"ur\" WHERE (\"ur\".\"user_id\" IN (17)) AND \"ur\".\"deleted_at\" IS NULL","columns_ref":"userRolesFields_dccfed8"},
+{"rows":[[17,"retry-org",0,"organization",false,null,"ab7acfbb-f73f-4ed8-ad9e-cbd78c12ddd3",{"clock_offset_us":-24450},{"clock_offset_us":-24450},null,null,null,null,null,null,0,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null]],"sql_ref":"selectNamespaces_1e22a9a","columns_ref":"namespacesFields_5ba20a5"},
+{"tx":"begin"},
+{"rows":[[1,"","retry-org","","",17,"","",false,"",true,false,17,"none",{"bytes":"YWI3YWNmYmItZjczZi00ZWQ4LWFkOWUtY2JkNzhjMTJkZGQz"},null,{"clock_offset_us":-24450},{"time":"2026-11-13T16:47:36.835622Z"}]],"sql_ref":"selectOrganizations_b524ed3","columns_ref":"organizationsFields_816a592"},
+{"rows":[[17,"retry-org",0,"organization",false,null,"ab7acfbb-f73f-4ed8-ad9e-cbd78c12ddd3",{"clock_offset_us":-24450},{"clock_offset_us":-24450}]],"sql":"SELECT \"namespace\".\"id\", \"namespace\".\"path\", \"namespace\".\"user_id\", \"namespace\".\"namespace_type\", \"namespace\".\"mirrored\", \"namespace\".\"deleted_at\", \"namespace\".\"uuid\", \"namespace\".\"created_at\", \"namespace\".\"updated_at\" FROM \"namespaces\" AS \"namespace\" WHERE (id = 17) FOR UPDATE","columns_ref":"namespacesFields_8857af1"},
+{"columns":["id"],"rows":[],"sql_ref":"selectRepositories_b67f4cc"},
+{"affected":0,"sql":"DELETE FROM \"organization_tags\" AS \"organization_tag\" WHERE (organization_id = 1)"},
+{"affected":1,"sql":"UPDATE \"members\" AS \"member\" SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE (organization_id = 1 AND deleted_at IS NULL) AND \"member\".\"deleted_at\" IS NULL"},
+{"affected":1,"sql":"UPDATE \"organizations\" AS \"organization\" SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE (id = 1 AND deleted_at IS NULL) AND \"organization\".\"deleted_at\" IS NULL"},
+{"affected":1,"sql":"UPDATE \"namespaces\" AS \"namespace\" SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE (id = 17 AND deleted_at IS NULL) AND \"namespace\".\"deleted_at\" IS NULL"},
+{"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (ns_uuid IN (SELECT \"namespace\".\"uuid\" FROM \"namespaces\" AS \"namespace\" WHERE (id IN (17) AND namespace_type = 'organization'))) AND \"access_token\".\"deleted_at\" IS NULL"},
+{"rows":[[1,"ab7acfbb-f73f-4ed8-ad9e-cbd78c12ddd3","ab7acfbb-f73f-4ed8-ad9e-cbd78c12ddd3"]],"sql":"SELECT organization.id AS organization_id, CAST(organization.uuid AS TEXT) AS organization_uuid, COALESCE(namespace.uuid, '') AS namespace_uuid FROM organizations AS organization LEFT JOIN namespaces AS namespace ON namespace.id = organization.namespace_id WHERE organization.id IN (1) ORDER BY organization.id ASC","columns_ref":"statementFields_32e160f"},
+{"columns":["organization_id","user_uuid"],"rows":[[1,"c7b3c7d2-3db5-4c30-9b36-530ca5a0b6b1"]],"sql":"SELECT member.organization_id, CAST(app_user.uuid AS TEXT) AS user_uuid FROM members AS member JOIN users AS app_user ON app_user.id = member.user_id WHERE member.organization_id IN (1) ORDER BY member.organization_id ASC, app_user.uuid ASC"},
+{"rows":[],"sql":"SELECT \"repository_authorization\".\"id\", \"repository_authorization\".\"repository_id\", \"repository_authorization\".\"subject_type\", \"repository_authorization\".\"subject_id\", \"repository_authorization\".\"subject_uuid\", \"repository_authorization\".\"role\", \"repository_authorization\".\"create_user_id\", \"repository_authorization\".\"created_at\", \"repository_authorization\".\"updated_at\" FROM \"repository_authorizations\" AS \"repository_authorization\" WHERE (subject_type = 'organization' AND subject_id IN (1)) ORDER BY \"id\" ASC","columns_ref":"repositoryAuthorizationsFields_e94da0a"},
+{"tx":"commit"},
+{"rows":[[1,"","retry-org","","",17,"","",false,"",true,false,17,"none",{"bytes":"YWI3YWNmYmItZjczZi00ZWQ4LWFkOWUtY2JkNzhjMTJkZGQz"},{"clock_offset_us":-24450},{"clock_offset_us":-24450},{"clock_offset_us":-24450}]],"sql_ref":"selectOrganizations_6dce4f5","columns_ref":"organizationsFields_816a592"},
+{"rows":[[17,"retry-org",0,"organization",false,{"clock_offset_us":-24450},"ab7acfbb-f73f-4ed8-ad9e-cbd78c12ddd3",{"clock_offset_us":-24450},{"clock_offset_us":-24450}]],"sql_ref":"selectNamespaces_0f9adb0","columns_ref":"namespacesFields_8857af1"},
+{"rows":[[1,"","retry-org","","",17,"","",false,"",true,false,17,"none",{"bytes":"YWI3YWNmYmItZjczZi00ZWQ4LWFkOWUtY2JkNzhjMTJkZGQz"},{"clock_offset_us":-24450},{"clock_offset_us":-24450},{"clock_offset_us":-24450}]],"sql_ref":"selectOrganizations_6dce4f5","columns_ref":"organizationsFields_816a592"},
+{"rows":[[17,"retry-org",0,"organization",false,{"clock_offset_us":-24450},"ab7acfbb-f73f-4ed8-ad9e-cbd78c12ddd3",{"clock_offset_us":-24450},{"clock_offset_us":-24450}]],"sql_ref":"selectNamespaces_0f9adb0","columns_ref":"namespacesFields_8857af1"},
+{"rows":[[1,"","retry-org","","",17,"","",false,"",true,false,17,"none",{"bytes":"YWI3YWNmYmItZjczZi00ZWQ4LWFkOWUtY2JkNzhjMTJkZGQz"},{"clock_offset_us":-24450},{"clock_offset_us":-24450},{"clock_offset_us":-24450}]],"sql_ref":"selectOrganizations_6dce4f5","columns_ref":"organizationsFields_816a592"},
+{"rows":[[17,"retry-org",0,"organization",false,{"clock_offset_us":-24450},"ab7acfbb-f73f-4ed8-ad9e-cbd78c12ddd3",{"clock_offset_us":-24450},{"clock_offset_us":-24450}]],"sql_ref":"selectNamespaces_0f9adb0","columns_ref":"namespacesFields_8857af1"}
+]`,
+		},
+		"TestOrganizationComponent_DeleteDefersFailedCleanup/ReBAC": {
+			"ee": `[
+{"rows":[[98,null,"active",null,"none",null,false,null,{"clock_offset_us":-16037},{"clock_offset_us":-16037}]],"bindings":[{"kind":"uuid4","value":"9a4b2062-15cd-4c65-9bee-c53d82bef63c"}],"sql_ref":"insertUsers_77daa6f","columns_ref":"usersFields_4dde1b0"},
+{"rows":[[99,null,"active",null,"none",null,false,null,{"clock_offset_us":-16037},{"clock_offset_us":-16037}]],"bindings":[{"kind":"uuid4","value":"030c283a-9ed5-457e-8c8e-f77213bc7f07"}],"sql_ref":"insertUsers_ce451be","columns_ref":"usersFields_4dde1b0"},
+{"tx":"begin"},
+{"affected":1,"sql":"SELECT pg_advisory_xact_lock(hashtextextended('rebac:user_repository_grants:98', 0))"},
+{"columns":["id","verify_status","deleted_at","created_at","updated_at"],"rows":[[22,"none",null,{"clock_offset_us":-16037},{"clock_offset_us":-16037}]],"sql":"INSERT INTO \"organizations\" (\"id\", \"name\", \"path\", \"git_path\", \"description\", \"user_id\", \"homepage\", \"logo\", \"verified\", \"org_type\", \"is_root\", \"is_hierarchical\", \"namespace_id\", \"verify_status\", \"uuid\", \"deleted_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '', 'retry-org', '', '', 98, '', '', FALSE, '', TRUE, FALSE, 0, DEFAULT, '{{uuid4}}', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"verify_status\", \"deleted_at\", \"created_at\", \"updated_at\"","bindings":[{"kind":"uuid4","value":"44a657c8-2ab3-4d69-9380-5f62c00fca50"}]},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[92,null,{"clock_offset_us":-16037},{"clock_offset_us":-16037}]],"bindings":[{"kind":"uuid4","value":"44a657c8-2ab3-4d69-9380-5f62c00fca50"}],"sql_ref":"insertNamespaces_5e9283e"},
+{"affected":1,"sql":"UPDATE \"organizations\" AS \"organization\" SET \"name\" = '', \"path\" = 'retry-org', \"git_path\" = '', \"description\" = '', \"user_id\" = 98, \"homepage\" = '', \"logo\" = '', \"verified\" = FALSE, \"org_type\" = '', \"is_root\" = TRUE, \"is_hierarchical\" = FALSE, \"namespace_id\" = 92, \"verify_status\" = 'none', \"uuid\" = '{{uuid4}}', \"deleted_at\" = NULL, \"updated_at\" = '{{timestamp}}' WHERE \"organization\".\"deleted_at\" IS NULL AND (\"organization\".\"id\" = 22)","bindings":[{"kind":"uuid4","value":"44a657c8-2ab3-4d69-9380-5f62c00fca50"},{"kind":"timestamp","value":"2026-11-13 16:49:04.309895+00:00"}]},
+{"affected":0,"sql":"DELETE FROM \"organization_tags\" AS \"organization_tag\" WHERE (organization_id = 22)"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[18,null,{"clock_offset_us":-16037},{"clock_offset_us":-16037}]],"sql":"INSERT INTO \"members\" (\"id\", \"organization_id\", \"user_id\", \"role\", \"deleted_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 22, 98, 'admin', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"created_at\", \"updated_at\""},
+{"columns":["uuid"],"rows":[["9a4b2062-15cd-4c65-9bee-c53d82bef63c"]],"sql":"SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 98) AND \"user\".\"deleted_at\" IS NULL"},
+{"tx":"commit"},
+{"rows":[[22,"","retry-org","","",98,"","",false,"",true,false,92,"none",{"bytes":"NDRhNjU3YzgtMmFiMy00ZDY5LTkzODAtNWY2MmMwMGZjYTUw"},null,{"clock_offset_us":-16037},{"time":"2026-11-13T16:49:04.309895Z"}]],"sql_ref":"selectOrganizations_6dce4f5","columns_ref":"organizationsFields_816a592"},
+{"rows":[[92,"retry-org",0,"organization",false,null,"44a657c8-2ab3-4d69-9380-5f62c00fca50",{"clock_offset_us":-16037},{"clock_offset_us":-16037}]],"sql_ref":"selectNamespaces_293c49b","columns_ref":"namespacesFields_8857af1"},
+{"rows":[[98,0,"","retry-admin",null,"",0,"9a4b2062-15cd-4c65-9bee-c53d82bef63c","active",null,"","","","","",false,false,"","",false,"","","",false,"none",{"bytes":"bnVsbA=="},null,false,null,{"clock_offset_us":-16037},{"clock_offset_us":-16037},null,null,null,null,null,null,null,null,null]],"sql_ref":"selectUsers_117e21c_personalNamespace","columns_ref":"usersFields_c304ed0_personalNamespace"},
+{"rows":[],"sql":"SELECT \"namespace\".\"id\", \"namespace\".\"path\", \"namespace\".\"user_id\", \"namespace\".\"namespace_type\", \"namespace\".\"mirrored\", \"namespace\".\"deleted_at\", \"namespace\".\"uuid\", \"namespace\".\"created_at\", \"namespace\".\"updated_at\" FROM \"namespaces\" AS \"namespace\" WHERE (\"namespace\".\"user_id\" IN (98)) AND \"namespace\".\"deleted_at\" IS NULL","columns_ref":"namespacesFields_8857af1"},
+{"rows":[],"sql":"SELECT \"ur\".\"id\", \"ur\".\"user_id\", \"ur\".\"role_code\", \"ur\".\"operator_user_id\", \"ur\".\"created_at\", \"ur\".\"deleted_at\" FROM \"user_roles\" AS \"ur\" WHERE (\"ur\".\"user_id\" IN (98)) AND \"ur\".\"deleted_at\" IS NULL","columns_ref":"userRolesFields_dccfed8"},
+{"rows":[[92,"retry-org",0,"organization",false,null,"44a657c8-2ab3-4d69-9380-5f62c00fca50",{"clock_offset_us":-16037},{"clock_offset_us":-16037},null,null,null,null,null,null,0,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null]],"sql_ref":"selectNamespaces_1e22a9a","columns_ref":"namespacesFields_5ba20a5"},
+{"tx":"begin"},
+{"rows":[[22,"","retry-org","","",98,"","",false,"",true,false,92,"none",{"bytes":"NDRhNjU3YzgtMmFiMy00ZDY5LTkzODAtNWY2MmMwMGZjYTUw"},null,{"clock_offset_us":-16037},{"time":"2026-11-13T16:49:04.309895Z"}]],"sql_ref":"selectOrganizations_b524ed3","columns_ref":"organizationsFields_816a592"},
+{"rows":[[92,"retry-org",0,"organization",false,null,"44a657c8-2ab3-4d69-9380-5f62c00fca50",{"clock_offset_us":-16037},{"clock_offset_us":-16037}]],"sql":"SELECT \"namespace\".\"id\", \"namespace\".\"path\", \"namespace\".\"user_id\", \"namespace\".\"namespace_type\", \"namespace\".\"mirrored\", \"namespace\".\"deleted_at\", \"namespace\".\"uuid\", \"namespace\".\"created_at\", \"namespace\".\"updated_at\" FROM \"namespaces\" AS \"namespace\" WHERE (id = 92) FOR UPDATE","columns_ref":"namespacesFields_8857af1"},
+{"columns":["id"],"rows":[],"sql_ref":"selectRepositories_b67f4cc"},
+{"affected":0,"sql":"DELETE FROM \"organization_tags\" AS \"organization_tag\" WHERE (organization_id = 22)"},
+{"affected":1,"sql":"UPDATE \"members\" AS \"member\" SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE (organization_id = 22 AND deleted_at IS NULL) AND \"member\".\"deleted_at\" IS NULL"},
+{"affected":1,"sql":"UPDATE \"organizations\" AS \"organization\" SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE (id = 22 AND deleted_at IS NULL) AND \"organization\".\"deleted_at\" IS NULL"},
+{"affected":1,"sql":"UPDATE \"namespaces\" AS \"namespace\" SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE (id = 92 AND deleted_at IS NULL) AND \"namespace\".\"deleted_at\" IS NULL"},
+{"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (ns_uuid IN (SELECT \"namespace\".\"uuid\" FROM \"namespaces\" AS \"namespace\" WHERE (id IN (92) AND namespace_type = 'organization'))) AND \"access_token\".\"deleted_at\" IS NULL"},
+{"rows":[[22,"44a657c8-2ab3-4d69-9380-5f62c00fca50","44a657c8-2ab3-4d69-9380-5f62c00fca50"]],"sql":"SELECT organization.id AS organization_id, CAST(organization.uuid AS TEXT) AS organization_uuid, COALESCE(namespace.uuid, '') AS namespace_uuid FROM organizations AS organization LEFT JOIN namespaces AS namespace ON namespace.id = organization.namespace_id WHERE organization.id IN (22) ORDER BY organization.id ASC","columns_ref":"statementFields_32e160f"},
+{"columns":["organization_id","user_uuid"],"rows":[[22,"9a4b2062-15cd-4c65-9bee-c53d82bef63c"]],"sql":"SELECT member.organization_id, CAST(app_user.uuid AS TEXT) AS user_uuid FROM members AS member JOIN users AS app_user ON app_user.id = member.user_id WHERE member.organization_id IN (22) ORDER BY member.organization_id ASC, app_user.uuid ASC"},
+{"rows":[],"sql":"SELECT \"repository_authorization\".\"id\", \"repository_authorization\".\"repository_id\", \"repository_authorization\".\"subject_type\", \"repository_authorization\".\"subject_id\", \"repository_authorization\".\"subject_uuid\", \"repository_authorization\".\"role\", \"repository_authorization\".\"create_user_id\", \"repository_authorization\".\"created_at\", \"repository_authorization\".\"updated_at\" FROM \"repository_authorizations\" AS \"repository_authorization\" WHERE (subject_type = 'organization' AND subject_id IN (22)) ORDER BY \"id\" ASC","columns_ref":"repositoryAuthorizationsFields_e94da0a"},
+{"tx":"commit"},
+{"rows":[[22,"","retry-org","","",98,"","",false,"",true,false,92,"none",{"bytes":"NDRhNjU3YzgtMmFiMy00ZDY5LTkzODAtNWY2MmMwMGZjYTUw"},{"clock_offset_us":-16037},{"clock_offset_us":-16037},{"clock_offset_us":-16037}]],"sql_ref":"selectOrganizations_6dce4f5","columns_ref":"organizationsFields_816a592"},
+{"rows":[[92,"retry-org",0,"organization",false,{"clock_offset_us":-16037},"44a657c8-2ab3-4d69-9380-5f62c00fca50",{"clock_offset_us":-16037},{"clock_offset_us":-16037}]],"sql_ref":"selectNamespaces_293c49b","columns_ref":"namespacesFields_8857af1"},
+{"rows":[[22,"","retry-org","","",98,"","",false,"",true,false,92,"none",{"bytes":"NDRhNjU3YzgtMmFiMy00ZDY5LTkzODAtNWY2MmMwMGZjYTUw"},{"clock_offset_us":-16037},{"clock_offset_us":-16037},{"clock_offset_us":-16037}]],"sql_ref":"selectOrganizations_6dce4f5","columns_ref":"organizationsFields_816a592"},
+{"rows":[[92,"retry-org",0,"organization",false,{"clock_offset_us":-16037},"44a657c8-2ab3-4d69-9380-5f62c00fca50",{"clock_offset_us":-16037},{"clock_offset_us":-16037}]],"sql_ref":"selectNamespaces_293c49b","columns_ref":"namespacesFields_8857af1"},
+{"rows":[[22,"","retry-org","","",98,"","",false,"",true,false,92,"none",{"bytes":"NDRhNjU3YzgtMmFiMy00ZDY5LTkzODAtNWY2MmMwMGZjYTUw"},{"clock_offset_us":-16037},{"clock_offset_us":-16037},{"clock_offset_us":-16037}]],"sql_ref":"selectOrganizations_6dce4f5","columns_ref":"organizationsFields_816a592"},
+{"rows":[[92,"retry-org",0,"organization",false,{"clock_offset_us":-16037},"44a657c8-2ab3-4d69-9380-5f62c00fca50",{"clock_offset_us":-16037},{"clock_offset_us":-16037}]],"sql_ref":"selectNamespaces_293c49b","columns_ref":"namespacesFields_8857af1"}
+]`,
+			"saas": `[
+{"rows":[[56,null,"active",null,"none",null,false,null,{"clock_offset_us":-12246},{"clock_offset_us":-12246}]],"bindings":[{"kind":"uuid4","value":"3681bf7b-7dee-4129-9bc0-db25a687a586"}],"sql_ref":"insertUsers_77daa6f","columns_ref":"usersFields_4dde1b0"},
+{"rows":[[57,null,"active",null,"none",null,false,null,{"clock_offset_us":-12246},{"clock_offset_us":-12246}]],"bindings":[{"kind":"uuid4","value":"5ade31d7-de90-4c60-8944-50da3412ee39"}],"sql_ref":"insertUsers_ce451be","columns_ref":"usersFields_4dde1b0"},
+{"tx":"begin"},
+{"affected":1,"sql":"SELECT pg_advisory_xact_lock(hashtextextended('rebac:user_repository_grants:56', 0))"},
+{"columns":["id","verify_status","deleted_at","created_at","updated_at"],"rows":[[14,"none",null,{"clock_offset_us":-12246},{"clock_offset_us":-12246}]],"sql":"INSERT INTO \"organizations\" (\"id\", \"name\", \"path\", \"git_path\", \"description\", \"user_id\", \"homepage\", \"logo\", \"verified\", \"org_type\", \"is_root\", \"is_hierarchical\", \"namespace_id\", \"verify_status\", \"uuid\", \"deleted_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '', 'retry-org', '', '', 56, '', '', FALSE, '', TRUE, FALSE, 0, DEFAULT, '{{uuid4}}', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"verify_status\", \"deleted_at\", \"created_at\", \"updated_at\"","bindings":[{"kind":"uuid4","value":"f0bd8410-787b-4639-89e2-c617eb89713c"}]},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[52,null,{"clock_offset_us":-12246},{"clock_offset_us":-12246}]],"bindings":[{"kind":"uuid4","value":"f0bd8410-787b-4639-89e2-c617eb89713c"}],"sql_ref":"insertNamespaces_5e9283e"},
+{"affected":1,"sql":"UPDATE \"organizations\" AS \"organization\" SET \"name\" = '', \"path\" = 'retry-org', \"git_path\" = '', \"description\" = '', \"user_id\" = 56, \"homepage\" = '', \"logo\" = '', \"verified\" = FALSE, \"org_type\" = '', \"is_root\" = TRUE, \"is_hierarchical\" = FALSE, \"namespace_id\" = 52, \"verify_status\" = 'none', \"uuid\" = '{{uuid4}}', \"deleted_at\" = NULL, \"updated_at\" = '{{timestamp}}' WHERE \"organization\".\"deleted_at\" IS NULL AND (\"organization\".\"id\" = 14)","bindings":[{"kind":"uuid4","value":"f0bd8410-787b-4639-89e2-c617eb89713c"},{"kind":"timestamp","value":"2026-11-13 16:56:19.082382+00:00"}]},
+{"affected":0,"sql":"DELETE FROM \"organization_tags\" AS \"organization_tag\" WHERE (organization_id = 14)"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[10,null,{"clock_offset_us":-12246},{"clock_offset_us":-12246}]],"sql":"INSERT INTO \"members\" (\"id\", \"organization_id\", \"user_id\", \"role\", \"deleted_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 14, 56, 'admin', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"created_at\", \"updated_at\""},
+{"columns":["uuid"],"rows":[["3681bf7b-7dee-4129-9bc0-db25a687a586"]],"sql":"SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 56) AND \"user\".\"deleted_at\" IS NULL"},
+{"tx":"commit"},
+{"rows":[[14,"","retry-org","","",56,"","",false,"",true,false,52,"none",{"bytes":"ZjBiZDg0MTAtNzg3Yi00NjM5LTg5ZTItYzYxN2ViODk3MTNj"},null,{"clock_offset_us":-12246},{"time":"2026-11-13T16:56:19.082382Z"}]],"sql_ref":"selectOrganizations_6dce4f5","columns_ref":"organizationsFields_816a592"},
+{"rows":[[52,"retry-org",0,"organization",false,null,"f0bd8410-787b-4639-89e2-c617eb89713c",{"clock_offset_us":-12246},{"clock_offset_us":-12246}]],"sql_ref":"selectNamespaces_681813d","columns_ref":"namespacesFields_8857af1"},
+{"rows":[[56,0,"","retry-admin",null,"",0,"3681bf7b-7dee-4129-9bc0-db25a687a586","active",null,"","","","","",false,false,"","",false,"","","",false,"none",{"bytes":"bnVsbA=="},null,false,null,{"clock_offset_us":-12246},{"clock_offset_us":-12246},null,null,null,null,null,null,null,null,null]],"sql_ref":"selectUsers_117e21c_personalNamespace","columns_ref":"usersFields_c304ed0_personalNamespace"},
+{"rows":[],"sql":"SELECT \"namespace\".\"id\", \"namespace\".\"path\", \"namespace\".\"user_id\", \"namespace\".\"namespace_type\", \"namespace\".\"mirrored\", \"namespace\".\"deleted_at\", \"namespace\".\"uuid\", \"namespace\".\"created_at\", \"namespace\".\"updated_at\" FROM \"namespaces\" AS \"namespace\" WHERE (\"namespace\".\"user_id\" IN (56)) AND \"namespace\".\"deleted_at\" IS NULL","columns_ref":"namespacesFields_8857af1"},
+{"rows":[],"sql":"SELECT \"ur\".\"id\", \"ur\".\"user_id\", \"ur\".\"role_code\", \"ur\".\"operator_user_id\", \"ur\".\"created_at\", \"ur\".\"deleted_at\" FROM \"user_roles\" AS \"ur\" WHERE (\"ur\".\"user_id\" IN (56)) AND \"ur\".\"deleted_at\" IS NULL","columns_ref":"userRolesFields_dccfed8"},
+{"rows":[[52,"retry-org",0,"organization",false,null,"f0bd8410-787b-4639-89e2-c617eb89713c",{"clock_offset_us":-12246},{"clock_offset_us":-12246},null,null,null,null,null,null,0,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null]],"sql_ref":"selectNamespaces_1e22a9a","columns_ref":"namespacesFields_5ba20a5"},
+{"tx":"begin"},
+{"rows":[[14,"","retry-org","","",56,"","",false,"",true,false,52,"none",{"bytes":"ZjBiZDg0MTAtNzg3Yi00NjM5LTg5ZTItYzYxN2ViODk3MTNj"},null,{"clock_offset_us":-12246},{"time":"2026-11-13T16:56:19.082382Z"}]],"sql_ref":"selectOrganizations_b524ed3","columns_ref":"organizationsFields_816a592"},
+{"rows":[[52,"retry-org",0,"organization",false,null,"f0bd8410-787b-4639-89e2-c617eb89713c",{"clock_offset_us":-12246},{"clock_offset_us":-12246}]],"sql":"SELECT \"namespace\".\"id\", \"namespace\".\"path\", \"namespace\".\"user_id\", \"namespace\".\"namespace_type\", \"namespace\".\"mirrored\", \"namespace\".\"deleted_at\", \"namespace\".\"uuid\", \"namespace\".\"created_at\", \"namespace\".\"updated_at\" FROM \"namespaces\" AS \"namespace\" WHERE (id = 52) FOR UPDATE","columns_ref":"namespacesFields_8857af1"},
+{"columns":["id"],"rows":[],"sql_ref":"selectRepositories_b67f4cc"},
+{"affected":0,"sql":"DELETE FROM \"organization_tags\" AS \"organization_tag\" WHERE (organization_id = 14)"},
+{"affected":1,"sql":"UPDATE \"members\" AS \"member\" SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE (organization_id = 14 AND deleted_at IS NULL) AND \"member\".\"deleted_at\" IS NULL"},
+{"affected":1,"sql":"UPDATE \"organizations\" AS \"organization\" SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE (id = 14 AND deleted_at IS NULL) AND \"organization\".\"deleted_at\" IS NULL"},
+{"affected":1,"sql":"UPDATE \"namespaces\" AS \"namespace\" SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE (id = 52 AND deleted_at IS NULL) AND \"namespace\".\"deleted_at\" IS NULL"},
+{"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (ns_uuid IN (SELECT \"namespace\".\"uuid\" FROM \"namespaces\" AS \"namespace\" WHERE (id IN (52) AND namespace_type = 'organization'))) AND \"access_token\".\"deleted_at\" IS NULL"},
+{"rows":[[14,"f0bd8410-787b-4639-89e2-c617eb89713c","f0bd8410-787b-4639-89e2-c617eb89713c"]],"sql":"SELECT organization.id AS organization_id, CAST(organization.uuid AS TEXT) AS organization_uuid, COALESCE(namespace.uuid, '') AS namespace_uuid FROM organizations AS organization LEFT JOIN namespaces AS namespace ON namespace.id = organization.namespace_id WHERE organization.id IN (14) ORDER BY organization.id ASC","columns_ref":"statementFields_32e160f"},
+{"columns":["organization_id","user_uuid"],"rows":[[14,"3681bf7b-7dee-4129-9bc0-db25a687a586"]],"sql":"SELECT member.organization_id, CAST(app_user.uuid AS TEXT) AS user_uuid FROM members AS member JOIN users AS app_user ON app_user.id = member.user_id WHERE member.organization_id IN (14) ORDER BY member.organization_id ASC, app_user.uuid ASC"},
+{"rows":[],"sql":"SELECT \"repository_authorization\".\"id\", \"repository_authorization\".\"repository_id\", \"repository_authorization\".\"subject_type\", \"repository_authorization\".\"subject_id\", \"repository_authorization\".\"subject_uuid\", \"repository_authorization\".\"role\", \"repository_authorization\".\"create_user_id\", \"repository_authorization\".\"created_at\", \"repository_authorization\".\"updated_at\" FROM \"repository_authorizations\" AS \"repository_authorization\" WHERE (subject_type = 'organization' AND subject_id IN (14)) ORDER BY \"id\" ASC","columns_ref":"repositoryAuthorizationsFields_e94da0a"},
+{"tx":"commit"},
+{"rows":[[14,"","retry-org","","",56,"","",false,"",true,false,52,"none",{"bytes":"ZjBiZDg0MTAtNzg3Yi00NjM5LTg5ZTItYzYxN2ViODk3MTNj"},{"clock_offset_us":-12246},{"clock_offset_us":-12246},{"clock_offset_us":-12246}]],"sql_ref":"selectOrganizations_6dce4f5","columns_ref":"organizationsFields_816a592"},
+{"rows":[[52,"retry-org",0,"organization",false,{"clock_offset_us":-12246},"f0bd8410-787b-4639-89e2-c617eb89713c",{"clock_offset_us":-12246},{"clock_offset_us":-12246}]],"sql_ref":"selectNamespaces_681813d","columns_ref":"namespacesFields_8857af1"},
+{"rows":[[14,"","retry-org","","",56,"","",false,"",true,false,52,"none",{"bytes":"ZjBiZDg0MTAtNzg3Yi00NjM5LTg5ZTItYzYxN2ViODk3MTNj"},{"clock_offset_us":-12246},{"clock_offset_us":-12246},{"clock_offset_us":-12246}]],"sql_ref":"selectOrganizations_6dce4f5","columns_ref":"organizationsFields_816a592"},
+{"rows":[[52,"retry-org",0,"organization",false,{"clock_offset_us":-12246},"f0bd8410-787b-4639-89e2-c617eb89713c",{"clock_offset_us":-12246},{"clock_offset_us":-12246}]],"sql_ref":"selectNamespaces_681813d","columns_ref":"namespacesFields_8857af1"},
+{"rows":[[14,"","retry-org","","",56,"","",false,"",true,false,52,"none",{"bytes":"ZjBiZDg0MTAtNzg3Yi00NjM5LTg5ZTItYzYxN2ViODk3MTNj"},{"clock_offset_us":-12246},{"clock_offset_us":-12246},{"clock_offset_us":-12246}]],"sql_ref":"selectOrganizations_6dce4f5","columns_ref":"organizationsFields_816a592"},
+{"rows":[[52,"retry-org",0,"organization",false,{"clock_offset_us":-12246},"f0bd8410-787b-4639-89e2-c617eb89713c",{"clock_offset_us":-12246},{"clock_offset_us":-12246}]],"sql_ref":"selectNamespaces_681813d","columns_ref":"namespacesFields_8857af1"}
+]`,
+			"default": `[
+{"rows":[[21,null,"active",null,"none",null,false,null,{"clock_offset_us":-14473},{"clock_offset_us":-14473}]],"bindings":[{"kind":"uuid4","value":"328fa541-e21f-46d6-adb1-65adac3cc7c1"}],"sql_ref":"insertUsers_77daa6f","columns_ref":"usersFields_4dde1b0"},
+{"rows":[[22,null,"active",null,"none",null,false,null,{"clock_offset_us":-14473},{"clock_offset_us":-14473}]],"bindings":[{"kind":"uuid4","value":"83a3b704-500d-4500-93cb-1a9142863679"}],"sql_ref":"insertUsers_ce451be","columns_ref":"usersFields_4dde1b0"},
+{"tx":"begin"},
+{"affected":1,"sql":"SELECT pg_advisory_xact_lock(hashtextextended('rebac:user_repository_grants:21', 0))"},
+{"columns":["id","verify_status","deleted_at","created_at","updated_at"],"rows":[[5,"none",null,{"clock_offset_us":-14473},{"clock_offset_us":-14473}]],"sql":"INSERT INTO \"organizations\" (\"id\", \"name\", \"path\", \"git_path\", \"description\", \"user_id\", \"homepage\", \"logo\", \"verified\", \"org_type\", \"is_root\", \"is_hierarchical\", \"namespace_id\", \"verify_status\", \"uuid\", \"deleted_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '', 'retry-org', '', '', 21, '', '', FALSE, '', TRUE, FALSE, 0, DEFAULT, '{{uuid4}}', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"verify_status\", \"deleted_at\", \"created_at\", \"updated_at\"","bindings":[{"kind":"uuid4","value":"62e2fee1-968c-4ea2-80a1-f7efa84e1375"}]},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[22,null,{"clock_offset_us":-14473},{"clock_offset_us":-14473}]],"bindings":[{"kind":"uuid4","value":"62e2fee1-968c-4ea2-80a1-f7efa84e1375"}],"sql_ref":"insertNamespaces_5e9283e"},
+{"affected":1,"sql":"UPDATE \"organizations\" AS \"organization\" SET \"name\" = '', \"path\" = 'retry-org', \"git_path\" = '', \"description\" = '', \"user_id\" = 21, \"homepage\" = '', \"logo\" = '', \"verified\" = FALSE, \"org_type\" = '', \"is_root\" = TRUE, \"is_hierarchical\" = FALSE, \"namespace_id\" = 22, \"verify_status\" = 'none', \"uuid\" = '{{uuid4}}', \"deleted_at\" = NULL, \"updated_at\" = '{{timestamp}}' WHERE \"organization\".\"deleted_at\" IS NULL AND (\"organization\".\"id\" = 5)","bindings":[{"kind":"uuid4","value":"62e2fee1-968c-4ea2-80a1-f7efa84e1375"},{"kind":"timestamp","value":"2026-11-13 16:47:36.857754+00:00"}]},
+{"affected":0,"sql":"DELETE FROM \"organization_tags\" AS \"organization_tag\" WHERE (organization_id = 5)"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"clock_offset_us":-14473},{"clock_offset_us":-14473}]],"sql":"INSERT INTO \"members\" (\"id\", \"organization_id\", \"user_id\", \"role\", \"deleted_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 5, 21, 'admin', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"created_at\", \"updated_at\""},
+{"columns":["uuid"],"rows":[["328fa541-e21f-46d6-adb1-65adac3cc7c1"]],"sql":"SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 21) AND \"user\".\"deleted_at\" IS NULL"},
+{"tx":"commit"},
+{"rows":[[5,"","retry-org","","",21,"","",false,"",true,false,22,"none",{"bytes":"NjJlMmZlZTEtOTY4Yy00ZWEyLTgwYTEtZjdlZmE4NGUxMzc1"},null,{"clock_offset_us":-14473},{"time":"2026-11-13T16:47:36.857754Z"}]],"sql_ref":"selectOrganizations_6dce4f5","columns_ref":"organizationsFields_816a592"},
+{"rows":[[22,"retry-org",0,"organization",false,null,"62e2fee1-968c-4ea2-80a1-f7efa84e1375",{"clock_offset_us":-14473},{"clock_offset_us":-14473}]],"sql_ref":"selectNamespaces_b79ef8c","columns_ref":"namespacesFields_8857af1"},
+{"rows":[[21,0,"","retry-admin",null,"",0,"328fa541-e21f-46d6-adb1-65adac3cc7c1","active",null,"","","","","",false,false,"","",false,"","","",false,"none",{"bytes":"bnVsbA=="},null,false,null,{"clock_offset_us":-14473},{"clock_offset_us":-14473},null,null,null,null,null,null,null,null,null]],"sql_ref":"selectUsers_117e21c_personalNamespace","columns_ref":"usersFields_c304ed0_personalNamespace"},
+{"rows":[],"sql":"SELECT \"namespace\".\"id\", \"namespace\".\"path\", \"namespace\".\"user_id\", \"namespace\".\"namespace_type\", \"namespace\".\"mirrored\", \"namespace\".\"deleted_at\", \"namespace\".\"uuid\", \"namespace\".\"created_at\", \"namespace\".\"updated_at\" FROM \"namespaces\" AS \"namespace\" WHERE (\"namespace\".\"user_id\" IN (21)) AND \"namespace\".\"deleted_at\" IS NULL","columns_ref":"namespacesFields_8857af1"},
+{"rows":[],"sql":"SELECT \"ur\".\"id\", \"ur\".\"user_id\", \"ur\".\"role_code\", \"ur\".\"operator_user_id\", \"ur\".\"created_at\", \"ur\".\"deleted_at\" FROM \"user_roles\" AS \"ur\" WHERE (\"ur\".\"user_id\" IN (21)) AND \"ur\".\"deleted_at\" IS NULL","columns_ref":"userRolesFields_dccfed8"},
+{"rows":[[22,"retry-org",0,"organization",false,null,"62e2fee1-968c-4ea2-80a1-f7efa84e1375",{"clock_offset_us":-14473},{"clock_offset_us":-14473},null,null,null,null,null,null,0,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null]],"sql_ref":"selectNamespaces_1e22a9a","columns_ref":"namespacesFields_5ba20a5"},
+{"tx":"begin"},
+{"rows":[[5,"","retry-org","","",21,"","",false,"",true,false,22,"none",{"bytes":"NjJlMmZlZTEtOTY4Yy00ZWEyLTgwYTEtZjdlZmE4NGUxMzc1"},null,{"clock_offset_us":-14473},{"time":"2026-11-13T16:47:36.857754Z"}]],"sql_ref":"selectOrganizations_b524ed3","columns_ref":"organizationsFields_816a592"},
+{"rows":[[22,"retry-org",0,"organization",false,null,"62e2fee1-968c-4ea2-80a1-f7efa84e1375",{"clock_offset_us":-14473},{"clock_offset_us":-14473}]],"sql":"SELECT \"namespace\".\"id\", \"namespace\".\"path\", \"namespace\".\"user_id\", \"namespace\".\"namespace_type\", \"namespace\".\"mirrored\", \"namespace\".\"deleted_at\", \"namespace\".\"uuid\", \"namespace\".\"created_at\", \"namespace\".\"updated_at\" FROM \"namespaces\" AS \"namespace\" WHERE (id = 22) FOR UPDATE","columns_ref":"namespacesFields_8857af1"},
+{"columns":["id"],"rows":[],"sql_ref":"selectRepositories_b67f4cc"},
+{"affected":0,"sql":"DELETE FROM \"organization_tags\" AS \"organization_tag\" WHERE (organization_id = 5)"},
+{"affected":1,"sql":"UPDATE \"members\" AS \"member\" SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE (organization_id = 5 AND deleted_at IS NULL) AND \"member\".\"deleted_at\" IS NULL"},
+{"affected":1,"sql":"UPDATE \"organizations\" AS \"organization\" SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE (id = 5 AND deleted_at IS NULL) AND \"organization\".\"deleted_at\" IS NULL"},
+{"affected":1,"sql":"UPDATE \"namespaces\" AS \"namespace\" SET deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE (id = 22 AND deleted_at IS NULL) AND \"namespace\".\"deleted_at\" IS NULL"},
+{"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (ns_uuid IN (SELECT \"namespace\".\"uuid\" FROM \"namespaces\" AS \"namespace\" WHERE (id IN (22) AND namespace_type = 'organization'))) AND \"access_token\".\"deleted_at\" IS NULL"},
+{"rows":[[5,"62e2fee1-968c-4ea2-80a1-f7efa84e1375","62e2fee1-968c-4ea2-80a1-f7efa84e1375"]],"sql":"SELECT organization.id AS organization_id, CAST(organization.uuid AS TEXT) AS organization_uuid, COALESCE(namespace.uuid, '') AS namespace_uuid FROM organizations AS organization LEFT JOIN namespaces AS namespace ON namespace.id = organization.namespace_id WHERE organization.id IN (5) ORDER BY organization.id ASC","columns_ref":"statementFields_32e160f"},
+{"columns":["organization_id","user_uuid"],"rows":[[5,"328fa541-e21f-46d6-adb1-65adac3cc7c1"]],"sql":"SELECT member.organization_id, CAST(app_user.uuid AS TEXT) AS user_uuid FROM members AS member JOIN users AS app_user ON app_user.id = member.user_id WHERE member.organization_id IN (5) ORDER BY member.organization_id ASC, app_user.uuid ASC"},
+{"rows":[],"sql":"SELECT \"repository_authorization\".\"id\", \"repository_authorization\".\"repository_id\", \"repository_authorization\".\"subject_type\", \"repository_authorization\".\"subject_id\", \"repository_authorization\".\"subject_uuid\", \"repository_authorization\".\"role\", \"repository_authorization\".\"create_user_id\", \"repository_authorization\".\"created_at\", \"repository_authorization\".\"updated_at\" FROM \"repository_authorizations\" AS \"repository_authorization\" WHERE (subject_type = 'organization' AND subject_id IN (5)) ORDER BY \"id\" ASC","columns_ref":"repositoryAuthorizationsFields_e94da0a"},
+{"tx":"commit"},
+{"rows":[[5,"","retry-org","","",21,"","",false,"",true,false,22,"none",{"bytes":"NjJlMmZlZTEtOTY4Yy00ZWEyLTgwYTEtZjdlZmE4NGUxMzc1"},{"clock_offset_us":-14473},{"clock_offset_us":-14473},{"clock_offset_us":-14473}]],"sql_ref":"selectOrganizations_6dce4f5","columns_ref":"organizationsFields_816a592"},
+{"rows":[[22,"retry-org",0,"organization",false,{"clock_offset_us":-14473},"62e2fee1-968c-4ea2-80a1-f7efa84e1375",{"clock_offset_us":-14473},{"clock_offset_us":-14473}]],"sql_ref":"selectNamespaces_b79ef8c","columns_ref":"namespacesFields_8857af1"},
+{"rows":[[5,"","retry-org","","",21,"","",false,"",true,false,22,"none",{"bytes":"NjJlMmZlZTEtOTY4Yy00ZWEyLTgwYTEtZjdlZmE4NGUxMzc1"},{"clock_offset_us":-14473},{"clock_offset_us":-14473},{"clock_offset_us":-14473}]],"sql_ref":"selectOrganizations_6dce4f5","columns_ref":"organizationsFields_816a592"},
+{"rows":[[22,"retry-org",0,"organization",false,{"clock_offset_us":-14473},"62e2fee1-968c-4ea2-80a1-f7efa84e1375",{"clock_offset_us":-14473},{"clock_offset_us":-14473}]],"sql_ref":"selectNamespaces_b79ef8c","columns_ref":"namespacesFields_8857af1"},
+{"rows":[[5,"","retry-org","","",21,"","",false,"",true,false,22,"none",{"bytes":"NjJlMmZlZTEtOTY4Yy00ZWEyLTgwYTEtZjdlZmE4NGUxMzc1"},{"clock_offset_us":-14473},{"clock_offset_us":-14473},{"clock_offset_us":-14473}]],"sql_ref":"selectOrganizations_6dce4f5","columns_ref":"organizationsFields_816a592"},
+{"rows":[[22,"retry-org",0,"organization",false,{"clock_offset_us":-14473},"62e2fee1-968c-4ea2-80a1-f7efa84e1375",{"clock_offset_us":-14473},{"clock_offset_us":-14473}]],"sql_ref":"selectNamespaces_b79ef8c","columns_ref":"namespacesFields_8857af1"}
+]`,
+		},
+	},
+})

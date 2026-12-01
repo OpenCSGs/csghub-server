@@ -42,6 +42,9 @@ type userComponentImpl struct {
 	aus       database.AccountUserStore
 	audit     database.AuditLogStore
 
+	agentInstanceStore    database.AgentInstanceStore
+	latestDeployBySvcName database.LatestDeployBySvcNameStore
+
 	gs         gitserver.GitServer
 	jwtc       JwtComponent
 	tokenc     AccessTokenComponent
@@ -69,20 +72,12 @@ type userComponentImpl struct {
 }
 
 type UserComponent interface {
+	// ChangeAccountStatus performs an authorized administrator account transition.
+	ChangeAccountStatus(context.Context, types.ChangeUserAccountStatusReq) (*types.UserAccountStatusResult, error)
 	// ChangeUserName(ctx context.Context, oldUserName, newUserName, opUser string) error
 	UpdateByUUID(ctx context.Context, req *types.UpdateUserRequest) error
 	// Update(ctx context.Context, req *types.UpdateUserRequest, opUser string) error
 	Delete(ctx context.Context, operator, username string) error
-	// CanAdmin checks whether a user's active roles grant global super administrator permission.
-	//
-	// Parameters:
-	// - ctx: The context.Context object for the function.
-	// - username: The username of the user to check.
-	//
-	// Returns:
-	// - bool: True if the user has the global wildcard grant, false otherwise.
-	// - error: An error if the user cannot be found in the database.
-	CanAdmin(ctx context.Context, username string) (bool, error)
 	// GetInternal get *full* user info by username or uuid
 	//
 	// should only be called by other *internal* services
@@ -94,11 +89,18 @@ type UserComponent interface {
 	CheckIfUserHasRunningOrBuildingDeployments(ctx context.Context, userName string) (bool, error)
 	CheckIfUserHasBills(ctx context.Context, userName string) (bool, error)
 	Index(ctx context.Context, req types.UserListReq) ([]*types.User, int, error)
+	// SearchAdminCandidates matches administrator role recipients by username or nickname.
+	SearchAdminCandidates(ctx context.Context, req types.AdminCandidateSearch) ([]types.UserChoice, int, error)
 	// UserChoices returns minimal user candidates after route-level submodule authorization.
 	UserChoices(ctx context.Context, req types.UserListReq) ([]types.UserChoice, int, error)
 	// UserChoice resolves a voucher recipient without returning a full account profile.
 	UserChoice(ctx context.Context, username string) (*types.UserChoiceDetail, error)
 	Signin(ctx context.Context, code, state string) (*types.JWTClaims, string, error)
+	// IsAgentCustomUISigninTarget reports whether contentID may be the target of
+	// a signin redirect: a public CSGClaw agent with a custom-UI binding whose
+	// host rproxy will actually serve as a custom UI (no live deploy shadows the
+	// service name). Storage failures return an error so the callback fails closed.
+	IsAgentCustomUISigninTarget(ctx context.Context, contentID string) (bool, error)
 	// BuildSigninRedirect starts the backend-initiated SSO sign-in flow and
 	// returns the URL of the SSO authorization endpoint together with the OAuth
 	// state token to bind to the initiating browser. It is only supported by
@@ -107,8 +109,6 @@ type UserComponent interface {
 	UpdateUserLabels(ctx context.Context, req *types.UserLabelsRequest) error
 	FindByUUIDs(ctx context.Context, uuids []string) ([]*types.User, error)
 	SoftDelete(ctx context.Context, operator, username string, req types.CloseAccountReq) error
-	// get all user mail addresses with pagination
-	GetEmails(ctx context.Context, visitorName string, per, page int) ([]string, int, error)
 	// should only be called by other *internal* services (no permission check)
 	GetEmailsInternal(ctx context.Context, per, page int) ([]string, int, error)
 	GetUserUUIDs(ctx context.Context, per, page int) ([]string, int, error)
@@ -149,6 +149,9 @@ func NewUserComponent(config *config.Config) (UserComponent, error) {
 		return nil, err
 	}
 	c.userStore = database.NewUserStoreWithDBAndJobClients(database.GetDB(), deletionJobClient, tupleJobs)
+	if err := c.configureResourceStopJobs(); err != nil {
+		return nil, err
+	}
 	c.orgStore = database.NewOrgStore(config.IsHierarchicalOrganization(), nil)
 	c.nsStore = database.NewNamespaceStore()
 	c.repositoryAuthorizations = database.NewRepositoryAuthorizationStore()
@@ -158,6 +161,8 @@ func NewUserComponent(config *config.Config) (UserComponent, error) {
 	c.asqs = database.NewAccountSyncQuotaStore()
 	c.aus = database.NewAccountUserStore()
 	c.audit = database.NewAuditLogStore()
+	c.agentInstanceStore = database.NewAgentInstanceStore()
+	c.latestDeployBySvcName = database.NewLatestDeployBySvcNameStore()
 	c.jwtc = NewJwtComponent(config.JWT.SigningKey, config.JWT.ValidHour)
 	c.tokenc, err = NewAccessTokenComponent(config)
 	if err != nil {
@@ -319,7 +324,8 @@ func (c *userComponentImpl) createFromSSOUser(ctx context.Context, cu *rpc.SSOUs
 	return user, nil
 }
 
-// UpdateByUUID permits authorized administrator updates while preserving profile validation and existing legacy roles.
+// UpdateByUUID preserves profile validation and synchronizes only changed contact fields to SSO.
+// Local username changes must not overwrite the independent SSO login name, including during compensation.
 func (c *userComponentImpl) UpdateByUUID(ctx context.Context, req *types.UpdateUserRequest) error {
 	c.lazyInit()
 
@@ -351,22 +357,21 @@ func (c *userComponentImpl) UpdateByUUID(ctx context.Context, req *types.UpdateU
 			return fmt.Errorf("failed to find op user by name in db,user: '%s', error:%w", opUserName, err)
 		}
 
-		if !(types.IsAdminAuthorized(ctx) || opUser.CanAdmin()) {
+		if !types.IsAdminAuthorized(ctx) {
 			return errorx.ErrForbidden
 		}
 	} else {
 		opUser = *user
 	}
 
-	shouldSyncToIAM := false
 	if req.NewUserName != nil && user.Username != *req.NewUserName {
 		if can, reason := c.canChangeUserName(ctx, *user, opUser, *req.NewUserName); !can {
 			return errors.New(reason)
 		}
-		shouldSyncToIAM = true
 	}
 
-	if req.Email != nil && user.Email != *req.Email {
+	changeEmail := req.Email != nil && user.Email != *req.Email
+	if changeEmail {
 		if can, reason := c.canChangeEmail(ctx, *user, opUser, *req.Email); !can {
 			return errors.New(reason)
 		}
@@ -385,7 +390,6 @@ func (c *userComponentImpl) UpdateByUUID(ctx context.Context, req *types.UpdateU
 		if err != nil {
 			return err
 		}
-		shouldSyncToIAM = true
 	}
 
 	// check phone
@@ -397,7 +401,8 @@ func (c *userComponentImpl) UpdateByUUID(ctx context.Context, req *types.UpdateU
 	}
 
 	var phoneArea = user.PhoneArea
-	if req.Phone != nil && user.Phone != *req.Phone {
+	changePhone := req.Phone != nil && user.Phone != *req.Phone
+	if changePhone {
 		can, err := c.userPhonec.CanChangePhone(ctx, user, *req.Phone)
 		if err != nil {
 			return err
@@ -411,27 +416,24 @@ func (c *userComponentImpl) UpdateByUUID(ctx context.Context, req *types.UpdateU
 				phoneArea = normalizedPhoneArea
 			}
 		}
-		shouldSyncToIAM = true
 	}
 
 	if err := c.ResetUserTags(ctx, uuid, req.TagIDs); err != nil {
 		return fmt.Errorf("failed to reset user tags,error:%w", err)
 	}
 
-	// update user in IAM first, then update user in db
-	if shouldSyncToIAM && c.IsSSOUser(user.RegProvider) {
+	// Synchronize only changed contact fields; a local rename never changes the SSO login name.
+	shouldSyncToIAM := (changeEmail || changePhone) && c.IsSSOUser(user.RegProvider)
+	if shouldSyncToIAM {
 		var params = rpc.SSOUpdateUserInfo{
 			UUID: uuid,
 		}
 
-		if req.Email != nil {
+		if changeEmail {
 			params.Email = *req.Email
 		}
-		if req.NewUserName != nil {
-			params.Name = *req.NewUserName
-		}
 
-		if req.Phone != nil {
+		if changePhone {
 			params.Phone = *req.Phone
 			params.PhoneArea = phoneArea
 		}
@@ -443,17 +445,16 @@ func (c *userComponentImpl) UpdateByUUID(ctx context.Context, req *types.UpdateU
 	}
 
 	changedUser := c.setChangedProps(user, req)
-	if err := c.userStore.Update(ctx, changedUser, user.Username); err != nil {
-		// rollback casdoor user change only if SSO update was performed
-		if shouldSyncToIAM && c.IsSSOUser(user.RegProvider) {
+	if err := c.userStore.UpdateProfile(ctx, user.ID, user.Username, changedProfileFields(user, changedUser)); err != nil {
+		// Restore only contact fields synchronized by this request, never the local username or unrelated fields.
+		if shouldSyncToIAM {
 			params := rpc.SSOUpdateUserInfo{
-				UUID:   uuid,
-				Name:   oldUser.Username,
-				Email:  oldUser.Email,
-				Gender: oldUser.Gender,
+				UUID: uuid,
 			}
-			// update phone if needed (ce)
-			if needUpdatePhone {
+			if changeEmail {
+				params.Email = oldUser.Email
+			}
+			if changePhone {
 				params.Phone = oldUser.Phone
 				params.PhoneArea = oldUser.PhoneArea
 			}
@@ -569,10 +570,30 @@ func (c *userComponentImpl) canChangeEmail(ctx context.Context, user, opuser dat
 // 	return nil
 // }
 
+// changedProfileFields excludes unchanged fields, including echoed usernames, from profile writes.
+func changedProfileFields(before, after *database.User) map[string]string {
+	changes := make(map[string]string)
+	for _, field := range []struct{ name, before, after string }{
+		{"username", before.Username, after.Username},
+		{"email", before.Email, after.Email},
+		{"avatar", before.Avatar, after.Avatar},
+		{"bio", before.Bio, after.Bio},
+		{"homepage", before.Homepage, after.Homepage},
+		{"name", before.NickName, after.NickName},
+		{"phone", before.Phone, after.Phone},
+		{"phone_area", before.PhoneArea, after.PhoneArea},
+	} {
+		if field.before != field.after {
+			changes[field.name] = field.after
+		}
+	}
+	return changes
+}
+
 // setChangedProps applies profile changes without changing legacy role assignments.
 func (c *userComponentImpl) setChangedProps(oldUser *database.User, req *types.UpdateUserRequest) *database.User {
 	user := *oldUser
-	if req.NewUserName != nil {
+	if req.NewUserName != nil && *req.NewUserName != oldUser.Username {
 		user.CanChangeUserName = false // user name can only be changed once
 		user.Username = *req.NewUserName
 	}
@@ -667,27 +688,8 @@ func (c *userComponentImpl) Delete(ctx context.Context, operator, username strin
 	return nil
 }
 
-// CanAdmin checks whether a user's active roles grant global super administrator permission.
-//
-// Parameters:
-// - ctx: The context.Context object for the function.
-// - username: The username of the user to check.
-//
-// Returns:
-// - bool: True if the user has the global wildcard grant, false otherwise.
-// - error: An error if the user cannot be found in the database.
-func (c *userComponentImpl) CanAdmin(ctx context.Context, username string) (bool, error) {
-	user, err := c.userStore.FindByUsername(ctx, username, types.UserWithAdminPermissions)
-	if err != nil {
-		newError := fmt.Errorf("failed to find user by name '%s' in db,error:%w", username, err)
-		return false, newError
-	}
-	return user.CanAdmin(), nil
-}
-
-// GetInternal get *full* user info by username or uuid
-//
-// should only be called by other *internal* services
+// GetInternal returns full user info, including persisted account status, by username or UUID.
+// Only trusted internal services may use this projection to check account restrictions.
 func (c *userComponentImpl) GetInternal(ctx context.Context, userNameOrUUID string, useUUID bool) (*types.User, error) {
 	var dbuser = new(database.User)
 	var err error
@@ -699,10 +701,15 @@ func (c *userComponentImpl) GetInternal(ctx context.Context, userNameOrUUID stri
 	if err != nil {
 		return nil, fmt.Errorf("failed to find user by name or uuid '%s' in db,error:%w", userNameOrUUID, err)
 	}
-	return c.buildUserInfo(ctx, dbuser, false)
+	user, err := c.buildUserInfo(ctx, dbuser, false)
+	if err != nil {
+		return nil, err
+	}
+	user.AccountStatus = dbuser.AccountStatus
+	return user, nil
 }
 
-// Get exposes full profiles to authorized administrator requests, the owner, or legacy global administrators.
+// Get exposes a full profile to its owner or a visitor authorized by the user management route.
 // It loads administrator grants only when the visitor can see the target's full profile.
 // Username-based self lookups load them immediately; other full profiles are enriched by user ID.
 func (c *userComponentImpl) Get(ctx context.Context, userNameOrUUID, visitorName string, useUUID bool) (*types.User, error) {
@@ -721,21 +728,7 @@ func (c *userComponentImpl) Get(ctx context.Context, userNameOrUUID, visitorName
 	if err != nil {
 		return nil, fmt.Errorf("failed to find user by name or uuid  '%s' in db,error:%w", userNameOrUUID, err)
 	}
-	userName := dbuser.Username
-	var onlyBasicInfo bool
-	//allow anonymous user to get basic info
-	if visitorName == "" {
-		onlyBasicInfo = true
-	} else if userName != visitorName && !types.IsAdminAuthorized(ctx) {
-		canAdmin, err := c.CanAdmin(ctx, visitorName)
-		if err != nil {
-			return nil, fmt.Errorf("failed to check visitor user permission, visitor: %s, error: %w", visitorName, err)
-		}
-
-		if !canAdmin {
-			onlyBasicInfo = true
-		}
-	}
+	onlyBasicInfo := visitorName == "" || (visitorName != dbuser.Username && !types.IsAdminAuthorized(ctx))
 
 	if !onlyBasicInfo && !permissionsLoaded {
 		userWithPermissions, err := c.userStore.FindByID(ctx, dbuser.ID, types.UserWithAdminPermissions)
@@ -750,7 +743,7 @@ func (c *userComponentImpl) Get(ctx context.Context, userNameOrUUID, visitorName
 
 // CheckOperatorAndUser authorizes the operator and protects every active administrator account.
 func (c *userComponentImpl) CheckOperatorAndUser(ctx context.Context, operator, username string) (bool, error) {
-	opUser, err := c.userStore.FindByUsername(ctx, operator, types.UserWithAdminPermissions)
+	_, err := c.userStore.FindByUsername(ctx, operator, types.UserWithAdminPermissions)
 	if err != nil {
 		if errors.Is(err, errorx.ErrDatabaseNoRows) {
 			return true, fmt.Errorf("operator %s not exists, error: %w", operator, errorx.ErrNotFound)
@@ -767,7 +760,7 @@ func (c *userComponentImpl) CheckOperatorAndUser(ctx context.Context, operator, 
 		newError := fmt.Errorf("failed to find user by name in db,error:%w", err)
 		return true, newError
 	}
-	if !types.IsAdminAuthorized(ctx) && !opUser.CanAdmin() {
+	if !types.IsAdminAuthorized(ctx) {
 		return false, errors.New("only admin user or the user can delete the user")
 	}
 
@@ -932,6 +925,11 @@ func (c *userComponentImpl) buildUserInfo(ctx context.Context, dbuser *database.
 	return &u, nil
 }
 
+// SearchAdminCandidates serves the identity-only role assignment search after route authorization.
+func (c *userComponentImpl) SearchAdminCandidates(ctx context.Context, req types.AdminCandidateSearch) ([]types.UserChoice, int, error) {
+	return c.userStore.SearchAdminCandidates(ctx, req)
+}
+
 // UserChoices searches active users without loading administrator grants or projecting account details.
 // The calling route must independently authorize its own administrator submodule.
 func (c *userComponentImpl) UserChoices(ctx context.Context, req types.UserListReq) ([]types.UserChoice, int, error) {
@@ -969,25 +967,12 @@ func (c *userComponentImpl) UserChoice(ctx context.Context, username string) (*t
 	return choice, nil
 }
 
-// Index preserves list filters and returns profiles with role facts for authorized or legacy global administrators.
+// Index returns basic profiles unless the calling route authorized access to full user profiles.
 func (c *userComponentImpl) Index(ctx context.Context, req types.UserListReq) ([]*types.User, int, error) {
-	var (
-		respUsers     []*types.User
-		onlyBasicInfo bool
-	)
-	canAdmin := types.IsAdminAuthorized(ctx)
-	if !canAdmin {
-		var err error
-		canAdmin, err = c.CanAdmin(ctx, req.VisitorName)
-		if err != nil {
-			return nil, 0, fmt.Errorf("failed to check visitor user permission, visitor: %s, error: %w", req.VisitorName, err)
-		}
-	}
-	if !canAdmin {
-		onlyBasicInfo = true
-	}
+	var respUsers []*types.User
+	fullProfile := types.IsAdminAuthorized(ctx)
 	var options []types.UserQueryOption
-	if !onlyBasicInfo {
+	if fullProfile {
 		options = append(options, types.UserWithAdminPermissions)
 	}
 	dbusers, count, err := c.userStore.IndexWithSearch(ctx, req, options...)
@@ -1018,7 +1003,7 @@ func (c *userComponentImpl) Index(ctx context.Context, req types.UserListReq) ([
 			Tags:     tags,
 		}
 
-		if !onlyBasicInfo {
+		if fullProfile {
 			// Administrator selectors need the numeric ID accepted by role-assignment APIs.
 			user.ID = dbuser.ID
 			user.Email = dbuser.Email
@@ -1031,6 +1016,7 @@ func (c *userComponentImpl) Index(ctx context.Context, req types.UserListReq) ([
 			user.Admin = dbuser.HasAdminRole()
 			user.SuperAdmin = dbuser.HasSuperAdminPermission()
 			user.VerifyStatus = string(dbuser.VerifyStatus)
+			user.AccountStatus = dbuser.AccountStatus
 			user.Labels = dbuser.Labels
 			user.LastLoginAt = dbuser.LastLoginAt
 			user.CreatedAt = dbuser.CreatedAt
@@ -1159,17 +1145,16 @@ func (c *userComponentImpl) createDefaultGitTokenAsync(username string) {
 }
 
 // updateUserLastLoginAsync refreshes the last login time for an existing SSO
-// user without blocking the request path.
+// user without blocking the request path or writing back a stale user snapshot.
 func (c *userComponentImpl) updateUserLastLoginAsync(ctx context.Context, user *database.User) {
-	go func(existingUser *database.User) {
+	go func(userID int64, username string) {
 		updateCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second*5)
 		defer cancel()
-		existingUser.LastLoginAt = time.Now().Format("2006-01-02 15:04:05")
-		err := c.userStore.Update(updateCtx, existingUser, "")
+		err := c.userStore.UpdateLastLogin(updateCtx, userID, time.Now())
 		if err != nil {
-			slog.ErrorContext(ctx, "failed to update user login time", "error", err, "username", existingUser.Username)
+			slog.ErrorContext(ctx, "failed to update user login time", "error", err, "username", username)
 		}
-	}(user)
+	}(user.ID, user.Username)
 }
 
 func (c *userComponentImpl) genUniqueName() (string, error) {
@@ -1192,17 +1177,9 @@ func (c *userComponentImpl) lazyInit() {
 	})
 }
 
-// UpdateUserLabels accepts route authorization or the legacy super administrator grant.
+// UpdateUserLabels requires the user management route to authorize the label change.
 func (c *userComponentImpl) UpdateUserLabels(ctx context.Context, req *types.UserLabelsRequest) error {
-	isAdmin := types.IsAdminAuthorized(ctx)
-	if !isAdmin {
-		var err error
-		isAdmin, err = c.CanAdmin(ctx, req.OpUser)
-		if err != nil {
-			return fmt.Errorf("failed to check visitor user permission, userName: %s, error: %w", req.OpUser, err)
-		}
-	}
-	if !isAdmin {
+	if !types.IsAdminAuthorized(ctx) {
 		return fmt.Errorf("permission denied: cannot modify user labels. username: %s", req.OpUser)
 	}
 	err := c.userStore.UpdateLabels(ctx, req.UUID, req.Labels)
@@ -1285,23 +1262,6 @@ func (c *userComponentImpl) SoftDelete(ctx context.Context, operator, username s
 	}
 
 	return nil
-}
-
-func (c *userComponentImpl) GetEmails(ctx context.Context, visitorName string, per, page int) ([]string, int, error) {
-	// check if user has permission to get all user emails
-	canAdmin, err := c.CanAdmin(ctx, visitorName)
-	if err != nil {
-		return nil, 0, fmt.Errorf("failed to check visitor user permission, visitor: %s, error: %w", visitorName, err)
-	}
-	if !canAdmin {
-		return nil, 0, errorx.ErrForbiddenMsg("current user does not have permission to get all user emails")
-	}
-
-	emails, count, err := c.userStore.GetEmails(ctx, per, page)
-	if err != nil {
-		return nil, 0, fmt.Errorf("failed to get all user emails,error:%w", err)
-	}
-	return emails, count, nil
 }
 
 func (c *userComponentImpl) GetEmailsInternal(ctx context.Context, per, page int) ([]string, int, error) {

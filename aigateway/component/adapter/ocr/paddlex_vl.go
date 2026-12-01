@@ -51,17 +51,18 @@ type paddleXVLRequest struct {
 	ReturnMarkdownImages      bool   `json:"returnMarkdownImages"`
 }
 
-func (a *PaddleXVLAdapter) BuildUpstreamRequest(in *UpstreamInput) ([]byte, error) {
+func (a *PaddleXVLAdapter) BuildUpstreamRequest(in *UpstreamInput) ([]byte, string, error) {
 	if in == nil || len(in.FileBytes) == 0 {
-		return nil, fmt.Errorf("ocr upstream input file is empty")
+		return nil, "", fmt.Errorf("ocr upstream input file is empty")
 	}
 	if !a.SupportsFileType(in.FileType) {
-		return nil, fmt.Errorf("unsupported PaddleOCR-VL file type %d", in.FileType)
+		return nil, "", fmt.Errorf("unsupported PaddleOCR-VL file type %d", in.FileType)
 	}
 	if in.UseTextlineOrientation != nil {
-		return nil, fmt.Errorf("%w: use_textline_orientation is not supported by paddleocr-vl", ErrUnsupportedOption)
+		return nil, "", fmt.Errorf("%w: use_textline_orientation is not supported by paddleocr-vl", ErrUnsupportedOption)
 	}
-	return json.Marshal(paddleXVLRequest{
+	// Lang is intentionally ignored, same as PaddleX.
+	bodyBytes, err := json.Marshal(paddleXVLRequest{
 		File:                      base64.StdEncoding.EncodeToString(in.FileBytes),
 		FileType:                  in.FileType,
 		UseDocOrientationClassify: in.UseDocOrientationClassify != nil && *in.UseDocOrientationClassify,
@@ -69,6 +70,10 @@ func (a *PaddleXVLAdapter) BuildUpstreamRequest(in *UpstreamInput) ([]byte, erro
 		Visualize:                 in.Visualize,
 		ReturnMarkdownImages:      in.ReturnMarkdownImages,
 	})
+	if err != nil {
+		return nil, "", err
+	}
+	return bodyBytes, "application/json", nil
 }
 
 type paddleXVLResponse struct {

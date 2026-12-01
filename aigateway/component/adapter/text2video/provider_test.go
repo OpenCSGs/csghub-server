@@ -385,3 +385,18 @@ func mapsSameInstance(a, b map[string]any) bool {
 	}
 	return reflect.ValueOf(a).Pointer() == reflect.ValueOf(b).Pointer()
 }
+
+func TestSeedanceAdapter_RejectsPrivateFirstFrame(t *testing.T) {
+	model := &types.Model{Endpoint: "https://ark.example.com" + seedanceCreatePathSuffix}
+	for _, imageURL := range []string{"asset://private-frame", "  AsSeT://private-frame  "} {
+		providerReq, err := NewSeedanceAdapter().BuildCreateRequest(t.Context(), model, CreateRequestInput{
+			Request: types.VideoGenerationRequest{
+				Model: "doubao-seedance-2-0", Prompt: "Say hello",
+				InputReference: &types.ImageInputReferenceParam{ImageURL: imageURL},
+			},
+		})
+		require.ErrorAs(t, err, new(*RequestValidationError))
+		require.ErrorContains(t, err, "does not support private Ark asset references")
+		require.Nil(t, providerReq)
+	}
+}

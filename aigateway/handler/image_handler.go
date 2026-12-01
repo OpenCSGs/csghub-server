@@ -238,20 +238,15 @@ func (h *imagePipelineHandler) Execute(c *gin.Context, meta *types.RequestMetada
 	ctx = traceCtx
 	c.Request = c.Request.WithContext(traceCtx)
 
-	// Content-safety check via CheckImagePrompts (stays in Execute).
-	result, err := h.handler.modComponent.CheckImagePrompts(ctx, promptText, nsUUID)
-	if err != nil {
-		finishModalGenerationTraceWithError(generationRecorder, err, types.TraceErrUpstreamUnavailable)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": types.Error{
-			Code: types.ErrCodeModeration, Message: "failed to check image prompts: " + err.Error(), Type: types.ErrTypeServer,
-		}})
-		return nil
-	}
-	if result != nil && result.IsSensitive {
-		finishModalGenerationTraceWithError(generationRecorder, ErrSensitiveContent, types.TraceErrSensitivePrompt)
-		c.JSON(http.StatusBadRequest, gin.H{"error": types.Error{
-			Code: types.ErrCodeContentPolicyViolation, Message: types.MsgSensitiveContent, Type: types.ErrTypeInvalidRequest,
-		}})
+	// Content-safety check via CheckImagePrompts (stays in Execute). The
+	// model-level enrollment gate applies here too: a model with the check
+	// disabled must not reach the moderation service.
+	if h.handler.checkModalPromptSensitive(modalPromptCheckInput{
+		Ctx: ctx, Response: c, Recorder: generationRecorder,
+		Model: mt.Model, Provider: mt.Upstream.Provider,
+		Prompt: promptText, AccountID: nsUUID,
+		ErrorLabel: "failed to check image prompts: ",
+	}) {
 		return nil
 	}
 
@@ -308,7 +303,10 @@ func (h *imagePipelineHandler) executeGenerateImage(c *gin.Context, ctx context.
 	if responseFormat == "" {
 		responseFormat = "url"
 	}
-	imageWrapper := wrapper.NewImageGeneration(c.Writer, adapter, h.handler.modComponent, h.handler.config.AIGateway.SensitiveDefaultImg, imageCounter, responseFormat, string(req.Size), string(req.OutputFormat), h.handler.storage, h.handler.config.S3.Bucket)
+	// Output-side image check honors the same model enrollment gate as the
+	// prompt check; nil disables it in the wrapper.
+	moderation := h.handler.sensitiveModeration(ctx, mt.Model, mt.Upstream.Provider)
+	imageWrapper := wrapper.NewImageGeneration(c.Writer, adapter, moderation, h.handler.config.AIGateway.SensitiveDefaultImg, imageCounter, responseFormat, string(req.Size), string(req.OutputFormat), h.handler.storage, h.handler.config.S3.Bucket)
 	var w http.ResponseWriter = imageWrapper
 
 	proxyToApi := ""
@@ -361,8 +359,11 @@ func (h *imagePipelineHandler) executeEditImage(c *gin.Context, ctx context.Cont
 
 	adapter := text2image.NewOpenAICompatibleAdapter()
 	imageCounter := token.NewImageUsageCounter()
+	// Output-side image check honors the same model enrollment gate as the
+	// prompt check; nil disables it in the wrapper.
+	moderation := h.handler.sensitiveModeration(ctx, mt.Model, mt.Upstream.Provider)
 	imageWrapper := wrapper.NewImageGeneration(
-		c.Writer, adapter, h.handler.modComponent, h.handler.config.AIGateway.SensitiveDefaultImg,
+		c.Writer, adapter, moderation, h.handler.config.AIGateway.SensitiveDefaultImg,
 		imageCounter, imageEditResponseFormat(parsed.Form), c.PostForm("size"), c.PostForm("output_format"),
 		h.handler.storage, h.handler.config.S3.Bucket,
 	)

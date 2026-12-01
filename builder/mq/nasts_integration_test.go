@@ -3,52 +3,39 @@ package mq
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
-	"github.com/testcontainers/testcontainers-go"
-	"github.com/testcontainers/testcontainers-go/wait"
 )
 
 // TestDeleteXnetMessagesByFilterWithWorkQueueConsumer verifies selective deletion preserves the durable consumer.
+// JetStream runs in-process with memory storage and an isolated temporary metadata directory.
 func TestDeleteXnetMessagesByFilterWithWorkQueueConsumer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
-	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
-		ContainerRequest: testcontainers.ContainerRequest{
-			Image:        "opencsg-registry.cn-beijing.cr.aliyuncs.com/opencsg_public/csghub_nats:2.10.16",
-			ExposedPorts: []string{"4222/tcp"},
-			Cmd:          []string{"-js"},
-			WaitingFor:   wait.ForLog("Server is ready").WithStartupTimeout(30 * time.Second),
-		},
-		Started: true,
+	embedded, err := natsserver.NewServer(&natsserver.Options{
+		Host:      "127.0.0.1",
+		Port:      -1,
+		JetStream: true,
+		StoreDir:  t.TempDir(),
+		NoLog:     true,
+		NoSigs:    true,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() {
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cleanupCancel()
-		require.NoError(t, testcontainers.TerminateContainer(container, testcontainers.StopContext(cleanupCtx)))
+		embedded.Shutdown()
+		embedded.WaitForShutdown()
 	})
+	go embedded.Start()
+	require.True(t, embedded.ReadyForConnections(5*time.Second), "embedded NATS server did not become ready")
 
-	host, err := container.Host(ctx)
+	connection, err := nats.Connect(embedded.ClientURL(), nats.Timeout(time.Second), nats.NoReconnect())
 	require.NoError(t, err)
-	port, err := container.MappedPort(ctx, "4222/tcp")
-	require.NoError(t, err)
-	serverURL := fmt.Sprintf("nats://%s:%s", host, port.Port())
-	var connection *nats.Conn
-	require.Eventually(t, func() bool {
-		candidate, connectErr := nats.Connect(serverURL, nats.Timeout(time.Second))
-		if connectErr != nil {
-			return false
-		}
-		connection = candidate
-		return true
-	}, 10*time.Second, 100*time.Millisecond, "NATS server did not accept connections")
 	t.Cleanup(connection.Close)
 
 	js, err := jetstream.New(connection)
@@ -57,6 +44,7 @@ func TestDeleteXnetMessagesByFilterWithWorkQueueConsumer(t *testing.T) {
 		Name:      LfsXnetMigrateGroup.StreamName,
 		Subjects:  []string{LfsMigrationSubject},
 		Retention: jetstream.WorkQueuePolicy,
+		Storage:   jetstream.MemoryStorage,
 	})
 	require.NoError(t, err)
 	consumer, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{
@@ -64,6 +52,7 @@ func TestDeleteXnetMessagesByFilterWithWorkQueueConsumer(t *testing.T) {
 		Durable:       LfsXnetMigrateGroup.ConsumerName,
 		FilterSubject: LfsMigrationSubject,
 		AckPolicy:     jetstream.AckExplicitPolicy,
+		MemoryStorage: true,
 	})
 	require.NoError(t, err)
 
@@ -83,6 +72,10 @@ func TestDeleteXnetMessagesByFilterWithWorkQueueConsumer(t *testing.T) {
 		return json.Unmarshal(data, &message) == nil && message.RepoID == "target"
 	})
 	require.NoError(t, err)
+	info, err := stream.Info(ctx)
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), info.State.Msgs)
+	require.Equal(t, 1, info.State.Consumers)
 
 	batch, err := consumer.Fetch(1, jetstream.FetchMaxWait(5*time.Second))
 	require.NoError(t, err)
@@ -93,8 +86,12 @@ func TestDeleteXnetMessagesByFilterWithWorkQueueConsumer(t *testing.T) {
 	require.NoError(t, batch.Error())
 	require.NotNil(t, remaining)
 	require.JSONEq(t, `{"repo_id":"other","file_sha256":"two"}`, string(remaining.Data()))
-	require.NoError(t, remaining.Ack())
+	require.NoError(t, remaining.DoubleAck(ctx))
 
-	_, err = stream.Consumer(ctx, LfsXnetMigrateGroup.ConsumerName)
+	preserved, err := stream.Consumer(ctx, LfsXnetMigrateGroup.ConsumerName)
 	require.NoError(t, err, "the existing durable consumer must remain intact")
+	require.Equal(t, consumer.CachedInfo().Created, preserved.CachedInfo().Created)
+	info, err = stream.Info(ctx)
+	require.NoError(t, err)
+	require.Zero(t, info.State.Msgs)
 }

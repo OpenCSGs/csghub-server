@@ -121,11 +121,20 @@ func (nsw *nonStreamResponseWriter) nonStreamWrite(originData []byte) (int, erro
 		slog.Debug("NonStreamResponseWriter nonStreamWrite checkresult is sensitive",
 			slog.Any("content", completion),
 			slog.Any("reason", result.Reason))
-		completion.Choices[0].Message.Content = "The message includes inappropriate content and has been blocked. We appreciate your understanding and cooperation."
-		// A gated response must not carry executable tool calls.
-		completion.Choices[0].Message.ToolCalls = nil
-		//nolint:staticcheck // legacy field still emitted by some upstreams and must stay cleared
-		completion.Choices[0].Message.FunctionCall = openai.ChatCompletionMessageFunctionCall{}
+		blockMessage := "The message includes inappropriate content and has been blocked. We appreciate your understanding and cooperation."
+		// The client receives every choice, so a gated response must not
+		// carry any rejected choice or executable tool call: all of them
+		// are replaced.
+		for i := range completion.Choices {
+			// Every audited named field must go: Refusal is a named SDK
+			// field and would otherwise survive re-encoding with the
+			// rejected text still in it.
+			completion.Choices[i].Message.Content = blockMessage
+			completion.Choices[i].Message.Refusal = ""
+			completion.Choices[i].Message.ToolCalls = nil
+			//nolint:staticcheck // legacy field still emitted by some upstreams and must stay cleared
+			completion.Choices[i].Message.FunctionCall = openai.ChatCompletionMessageFunctionCall{}
+		}
 
 		// Re-encode modified completion
 		modifiedData, _ := json.Marshal(completion)

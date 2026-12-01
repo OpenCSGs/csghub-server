@@ -76,6 +76,7 @@ func TestPromptComponent_CheckPermission(t *testing.T) {
 	pc.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, "ns").Return(database.Namespace{
 		NamespaceType: database.OrgNamespace,
 	}, nil).Once()
+	pc.mocks.components.repo.EXPECT().CheckCurrentUserPermission(ctx, "foo", "ns", rebac.NamespaceCanWrite).Return(true, nil).Once()
 	pc.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "foo", types.UserWithAdminPermissions).Return(database.User{
 		RoleAssignments: superAdminRoleAssignments(),
 	}, nil).Once()
@@ -117,6 +118,7 @@ func TestPromptComponent_CreatePrompt(t *testing.T) {
 			pc.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, "ns").Return(database.Namespace{
 				NamespaceType: database.OrgNamespace,
 			}, nil).Once()
+			pc.mocks.components.repo.EXPECT().CheckCurrentUserPermission(ctx, "foo", "ns", rebac.NamespaceCanWrite).Return(true, nil).Once()
 			pc.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "foo", types.UserWithAdminPermissions).Return(database.User{
 				UUID:            "user-uuid",
 				RoleAssignments: superAdminRoleAssignments(),
@@ -190,6 +192,7 @@ func TestPromptComponent_UpdatePrompt(t *testing.T) {
 			pc.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, "ns").Return(database.Namespace{
 				NamespaceType: database.OrgNamespace,
 			}, nil).Once()
+			pc.mocks.components.repo.EXPECT().CheckCurrentUserPermission(ctx, "foo", "ns", rebac.NamespaceCanWrite).Return(true, nil).Once()
 			pc.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "foo", types.UserWithAdminPermissions).Return(database.User{
 				RoleAssignments: superAdminRoleAssignments(),
 				Email:           "foo@bar.com",
@@ -259,6 +262,7 @@ func TestPromptComponent_DeletePrompt(t *testing.T) {
 	pc.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, "ns").Return(database.Namespace{
 		NamespaceType: database.OrgNamespace,
 	}, nil).Once()
+	pc.mocks.components.repo.EXPECT().CheckCurrentUserPermission(ctx, "foo", "ns", rebac.NamespaceCanWrite).Return(true, nil).Once()
 	pc.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "foo", types.UserWithAdminPermissions).Return(database.User{
 		UUID:            "user-uuid",
 		RoleAssignments: superAdminRoleAssignments(),

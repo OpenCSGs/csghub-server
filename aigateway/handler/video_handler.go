@@ -2,8 +2,7 @@ package handler
 
 import (
 	"fmt"
-
-	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"opencsg.com/csghub-server/aigateway/component/adapter/text2video"
@@ -71,11 +70,6 @@ func (h *videoPipelineHandler) Extract(c *gin.Context) (*types.RequestMetadata, 
 
 	input, parseErr, ok := parseCreateVideoInput(c)
 	if !ok {
-		if parseErr != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": types.Error{
-				Code: types.ErrCodeInvalidRequest, Message: parseErr.Error(), Type: types.ErrTypeInvalidRequest,
-			}})
-		}
 		return nil, parseErr
 	}
 
@@ -139,17 +133,16 @@ func (h *videoPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetada
 		return nil
 	}
 
-	// Content-safety check via CheckImagePrompts (stays in Execute — bypasses SensitivePolicy gate).
-	// Balance check was already done by the Planner.
-	result, err := h.handler.modComponent.CheckImagePrompts(ctx, input.adapterReq.Prompt, nsUUID)
-	if err != nil {
-		finishModalGenerationTraceWithError(generationRecorder, err, types.TraceErrUpstreamUnavailable)
-		writeVideoAPIError(c, http.StatusInternalServerError, types.ErrCodeModeration, "failed to check video prompts: "+err.Error(), types.ErrTypeServer)
-		return nil
-	}
-	if result != nil && result.IsSensitive {
-		finishModalGenerationTraceWithError(generationRecorder, ErrSensitiveContent, types.TraceErrSensitivePrompt)
-		writeVideoAPIError(c, http.StatusBadRequest, types.ErrCodeContentPolicyViolation, types.MsgSensitiveContent, types.ErrTypeInvalidRequest)
+	// Content-safety check via CheckImagePrompts (stays in Execute). The
+	// model-level enrollment gate applies here too: a model with the check
+	// disabled must not reach the moderation service. Balance check was
+	// already done by the Planner.
+	if strings.TrimSpace(input.adapterReq.Prompt) != "" && h.handler.checkModalPromptSensitive(modalPromptCheckInput{
+		Ctx: ctx, Response: c, Recorder: generationRecorder,
+		Model: mt.Model, Provider: mt.Upstream.Provider,
+		Prompt: input.adapterReq.Prompt, AccountID: nsUUID,
+		ErrorLabel: "failed to check video prompts: ",
+	}) {
 		return nil
 	}
 

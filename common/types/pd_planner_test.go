@@ -272,15 +272,15 @@ func TestPlanPD_LWSSizeCalculation(t *testing.T) {
 
 func TestPlanPD_FullMatrix(t *testing.T) {
 	models := map[string]PDModelSpec{
-		"DeepSeek-V3":          {TotalParamsB: 671, NonMoEParamsB: 37, TotalExperts: 256, Precision: "fp8"},
-		"DeepSeek-V4-Flash":    {TotalParamsB: 284, NonMoEParamsB: 13, TotalExperts: 256, Precision: "fp8"},
-		"GLM-5.1":              {TotalParamsB: 744, NonMoEParamsB: 40, TotalExperts: 256, Precision: "fp8"},
-		"Qwen3-235B-A22B":      {TotalParamsB: 235, NonMoEParamsB: 18.92, TotalExperts: 128, Precision: "bf16"},
-		"Qwen3-235B-A22B-FP8":  {TotalParamsB: 235, NonMoEParamsB: 18.92, TotalExperts: 128, Precision: "fp8"},
-		"GPT-120B":             {TotalParamsB: 120, NonMoEParamsB: 120, TotalExperts: 0, Precision: "bf16"},
-		"Qwen3-30B-A3B":        {TotalParamsB: 30, NonMoEParamsB: 3, TotalExperts: 128, Precision: "bf16"},
-		"Qwen1.5-MoE":          {TotalParamsB: 14.3, NonMoEParamsB: 2.5, TotalExperts: 60, Precision: "bf16"},
-		"K3-2.8T":              {TotalParamsB: 2800, NonMoEParamsB: 50, TotalExperts: 256, Precision: "fp8"},
+		"DeepSeek-V3":         {TotalParamsB: 671, NonMoEParamsB: 37, TotalExperts: 256, Precision: "fp8"},
+		"DeepSeek-V4-Flash":   {TotalParamsB: 284, NonMoEParamsB: 13, TotalExperts: 256, Precision: "fp8"},
+		"GLM-5.1":             {TotalParamsB: 744, NonMoEParamsB: 40, TotalExperts: 256, Precision: "fp8"},
+		"Qwen3-235B-A22B":     {TotalParamsB: 235, NonMoEParamsB: 18.92, TotalExperts: 128, Precision: "bf16"},
+		"Qwen3-235B-A22B-FP8": {TotalParamsB: 235, NonMoEParamsB: 18.92, TotalExperts: 128, Precision: "fp8"},
+		"GPT-120B":            {TotalParamsB: 120, NonMoEParamsB: 120, TotalExperts: 0, Precision: "bf16"},
+		"Qwen3-30B-A3B":       {TotalParamsB: 30, NonMoEParamsB: 3, TotalExperts: 128, Precision: "bf16"},
+		"Qwen1.5-MoE":         {TotalParamsB: 14.3, NonMoEParamsB: 2.5, TotalExperts: 60, Precision: "bf16"},
+		"K3-2.8T":             {TotalParamsB: 2800, NonMoEParamsB: 50, TotalExperts: 256, Precision: "fp8"},
 	}
 
 	// All combinations are now feasible thanks to multi-node TP support
@@ -477,8 +477,9 @@ func TestPlanPD_TotalGPUsEqualsTP(t *testing.T) {
 // the actual config.json parameters from deepseek-ai/DeepSeek-V4-Flash on OpenCSG.
 //
 // config.json values:
-//   hidden_size=4096, num_hidden_layers=43, n_routed_experts=256,
-//   num_experts_per_tok=6, quantization_config.quant_method=fp8, torch_dtype=bfloat16
+//
+//	hidden_size=4096, num_hidden_layers=43, n_routed_experts=256,
+//	num_experts_per_tok=6, quantization_config.quant_method=fp8, torch_dtype=bfloat16
 //
 // NonMoE = 43 * 12 * 4096^2 / 1e9 = 8.657B
 // Expert = 284 - 8.657 = 275.343B
@@ -486,13 +487,13 @@ func TestPlanPD_TotalGPUsEqualsTP(t *testing.T) {
 func TestPlanPDRecommendation_DeepSeekV4Flash_RealConfig(t *testing.T) {
 	rec, err := PlanPDRecommendation(
 		"deepseek-ai/DeepSeek-V4-Flash",
-		284,    // totalParamsB
-		256,    // totalExperts (n_routed_experts)
-		6,      // activeExperts (num_experts_per_tok)
-		"fp8",  // precision (quantization_config.quant_method)
-		4096,   // hiddenSize
-		43,     // numHiddenLayers
-		220,    // minInferenceVRAMGB (from metadata.mini_gpu_memory_gb)
+		284,   // totalParamsB
+		256,   // totalExperts (n_routed_experts)
+		6,     // activeExperts (num_experts_per_tok)
+		"fp8", // precision (quantization_config.quant_method)
+		4096,  // hiddenSize
+		43,    // numHiddenLayers
+		220,   // minInferenceVRAMGB (from metadata.mini_gpu_memory_gb)
 	)
 	require.NoError(t, err)
 	require.NotNil(t, rec)
@@ -524,9 +525,10 @@ func TestPlanPDRecommendation_DeepSeekV4Flash_RealConfig(t *testing.T) {
 // config.json parameters from moonshotai/Kimi-K3 on OpenCSG.
 //
 // config.json values (text_config):
-//   hidden_size=7168, num_hidden_layers=93, num_experts=896,
-//   num_experts_per_tok=16, quantization_config: mxfp4 (4-bit float),
-//   dtype=bfloat16
+//
+//	hidden_size=7168, num_hidden_layers=93, num_experts=896,
+//	num_experts_per_tok=16, quantization_config: mxfp4 (4-bit float),
+//	dtype=bfloat16
 //
 // The model is ~2.8T parameters. mxfp4 quantization is not yet supported by the
 // planner (no "mxfp4" in precisionBytes), so it falls back to fp8 (1.0 bytes/param),
@@ -536,24 +538,26 @@ func TestPlanPDRecommendation_DeepSeekV4Flash_RealConfig(t *testing.T) {
 // Expert = 2800 - 57.36 = 2742.64B
 //
 // On 80GB GPU (PlanPDRecommendation default):
-//   TP=32: 100.6GB > 68GB budget — infeasible
-//   TP=64: 896 % 64 = 0, (57.36/64 + 2742.64/64) * 1.15 = 50.3GB < 68GB — fits! (8 nodes)
+//
+//	TP=32: 100.6GB > 68GB budget — infeasible
+//	TP=64: 896 % 64 = 0, (57.36/64 + 2742.64/64) * 1.15 = 50.3GB < 68GB — fits! (8 nodes)
 //
 // On H200 (141GB) via PlanPD directly:
-//   TP=32: 100.6GB < 119.85GB budget — fits on 4 nodes!
-//   896 % 32 = 0, so EP=TP=32 is valid.
+//
+//	TP=32: 100.6GB < 119.85GB budget — fits on 4 nodes!
+//	896 % 32 = 0, so EP=TP=32 is valid.
 func TestPlanPDRecommendation_KimiK3_RealConfig(t *testing.T) {
 	// PlanPDRecommendation uses 80GB GPU by default.
 	// K3 fits on 80GB with TP=64 (8 nodes of 8 GPUs).
 	rec, err := PlanPDRecommendation(
 		"moonshotai/Kimi-K3",
-		2800,   // totalParamsB (~2.8T)
-		896,    // totalExperts (num_experts)
-		16,     // activeExperts (num_experts_per_tok)
-		"fp8",  // precision (mxfp4 not supported, falls back to fp8 conservative)
-		7168,   // hiddenSize
-		93,     // numHiddenLayers
-		1840,   // minInferenceVRAMGB
+		2800,  // totalParamsB (~2.8T)
+		896,   // totalExperts (num_experts)
+		16,    // activeExperts (num_experts_per_tok)
+		"fp8", // precision (mxfp4 not supported, falls back to fp8 conservative)
+		7168,  // hiddenSize
+		93,    // numHiddenLayers
+		1840,  // minInferenceVRAMGB
 	)
 	require.NoError(t, err)
 	require.NotNil(t, rec)

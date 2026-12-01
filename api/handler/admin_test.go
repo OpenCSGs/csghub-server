@@ -37,9 +37,13 @@ func newAdminHandlerTestRouter(t *testing.T, currentUser string) (*gin.Engine, *
 	})
 	group := engine.Group("/api/v1/admin/account/admin")
 	group.GET("/roles", h.Roles)
+	group.POST("/roles", h.CreateRole)
+	group.DELETE("/roles/:role_code", h.DeleteRole)
+	group.PUT("/roles/:role_code", h.UpdateRole)
 	group.GET("/me/roles", h.CurrentRoles)
 	group.POST("/me/permissions/check", h.CheckPermissions)
 	group.GET("/users", h.Users)
+	group.PATCH("/users/:user_id/roles", h.UpdateUserRoles)
 	group.PUT("/users/:user_id/roles/:role_code", h.AssignRole)
 	group.DELETE("/users/:user_id/roles/:role_code", h.RemoveRole)
 	return engine, admin
@@ -50,17 +54,17 @@ func TestAdminHandlerRoles(t *testing.T) {
 	engine, admin := newAdminHandlerTestRouter(t, "operator")
 	admin.EXPECT().Roles(mock.Anything).Return([]types.AdminRoleDetail{{
 		AdminRoleSummary: types.AdminRoleSummary{RoleCode: "asset_admin", DisplayName: "资产管理员", Description: "Asset management"},
-		IsAdmin:          true,
-		IsBuiltin:        true,
-		CanDelete:        true,
-		CreatedAt:        time.Date(2026, time.September, 29, 8, 0, 0, 0, time.UTC),
-		UserID:           7,
-		Permissions:      []types.AdminPermission{"asset/*", types.AdminSystemDashboard},
+		UUID:             adminRoleTestUUID, IsAdmin: true,
+		IsBuiltin:   true,
+		CanDelete:   true,
+		CreatedAt:   time.Date(2026, time.September, 29, 8, 0, 0, 0, time.UTC),
+		UserID:      7,
+		Permissions: []types.AdminPermission{"asset/*", types.AdminSystemDashboard},
 	}}, nil).Once()
 	response := httptest.NewRecorder()
 	engine.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/admin/account/admin/roles", nil))
 	require.Equal(t, http.StatusOK, response.Code)
-	require.JSONEq(t, `{"msg":"OK","data":[{"role_code":"asset_admin","display_name":"资产管理员","description":"Asset management","is_admin":true,"is_builtin":true,"can_delete":true,"created_at":"2026-09-29T08:00:00Z","user_id":7,"permissions":["asset/*","system/dashboard"]}]}`, response.Body.String())
+	require.JSONEq(t, `{"msg":"OK","data":[{"role_code":"asset_admin","display_name":"资产管理员","description":"Asset management","uuid":"135adfaa-839f-4bcd-9823-a2d684c70dfa","is_admin":true,"is_builtin":true,"can_delete":true,"created_at":"2026-09-29T08:00:00Z","user_id":7,"permissions":["asset/*","system/dashboard"]}]}`, response.Body.String())
 }
 
 // TestAdminHandlerCurrentRoles verifies multiple roles and ignores client-supplied identity filters.
@@ -139,6 +143,9 @@ func TestAdminHandlerInvalidUserQueries(t *testing.T) {
 	}
 }
 
+// adminRoleTestUUID identifies the role instance selected in HTTP mutation tests.
+const adminRoleTestUUID = "135adfaa-839f-4bcd-9823-a2d684c70dfa"
+
 // TestAdminHandlerRoleMutations keeps the target in the path and the operator in context across repeated requests.
 func TestAdminHandlerRoleMutations(t *testing.T) {
 	for _, operation := range []struct{ method, componentMethod string }{
@@ -151,10 +158,13 @@ func TestAdminHandlerRoleMutations(t *testing.T) {
 			t.Run(operation.method+"/"+target.roleCode, func(t *testing.T) {
 				engine, admin := newAdminHandlerTestRouter(t, "real-operator")
 				want := types.AdminUserRoleRequest{UserID: target.userID, RoleCode: target.roleCode, CurrentUser: "real-operator"}
+				if operation.method == http.MethodPut {
+					want.RoleUUID = adminRoleTestUUID
+				}
 				admin.On(operation.componentMethod, mock.Anything, want).Return(nil).Twice()
 				path := "/api/v1/admin/account/admin/users/" + strconv.FormatInt(target.userID, 10) + "/roles/" + url.PathEscape(target.roleCode) + "?current_user=forged&user_id=999&role_code=super_admin"
 				for range 2 {
-					request := httptest.NewRequest(operation.method, path, strings.NewReader(`{"current_user":"forged","user_id":999,"role_code":"super_admin"}`))
+					request := httptest.NewRequest(operation.method, path, strings.NewReader(`{"uuid":"`+adminRoleTestUUID+`","current_user":"forged","user_id":999,"role_code":"super_admin"}`))
 					request.Header.Set("Content-Type", "application/json")
 					response := httptest.NewRecorder()
 					engine.ServeHTTP(response, request)
@@ -195,6 +205,16 @@ func TestAdminHandlerInvalidRoleMutations(t *testing.T) {
 	}
 }
 
+// TestAdminAssignmentRequiresUUID rejects old or malformed requests before they can reach the store.
+func TestAdminAssignmentRequiresUUID(t *testing.T) {
+	engine, _ := newAdminHandlerTestRouter(t, "operator")
+	for _, body := range []string{"", "{}", `{"role_id":"123"}`, `{"uuid":"invalid"}`} {
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, httptest.NewRequest(http.MethodPut, "/api/v1/admin/account/admin/users/42/roles/ops", strings.NewReader(body)))
+		require.Equal(t, http.StatusBadRequest, response.Code)
+	}
+}
+
 // TestAdminHandlerErrors verifies wrapped component errors retain their HTTP classifications for every operation.
 func TestAdminHandlerErrors(t *testing.T) {
 	for _, operation := range []struct{ method, path, componentMethod string }{
@@ -212,6 +232,7 @@ func TestAdminHandlerErrors(t *testing.T) {
 			{"not found", errorx.ErrNotFound, http.StatusNotFound},
 			{"unauthorized", errorx.ErrUnauthorized, http.StatusUnauthorized},
 			{"forbidden", errorx.ErrForbidden, http.StatusForbidden},
+			{"stale role selection", errorx.ErrAdminRoleSelectionExpired, http.StatusConflict},
 			{"last account administrator", errorx.ErrLastAccountAdmin, http.StatusConflict},
 			{"invalid parameter", errorx.ErrReqParamInvalid, http.StatusBadRequest},
 			{"bad request", errorx.ErrBadRequest, http.StatusBadRequest},
@@ -228,10 +249,14 @@ func TestAdminHandlerErrors(t *testing.T) {
 				case "Users":
 					admin.EXPECT().Users(mock.Anything, types.AdminUserListRequest{Page: 1, Per: 50}).Return(nil, 0, err).Once()
 				default:
-					admin.On(operation.componentMethod, mock.Anything, types.AdminUserRoleRequest{UserID: 42, RoleCode: "asset_admin", CurrentUser: "operator"}).Return(err).Once()
+					req := types.AdminUserRoleRequest{UserID: 42, RoleCode: "asset_admin", CurrentUser: "operator"}
+					if operation.method == http.MethodPut {
+						req.RoleUUID = adminRoleTestUUID
+					}
+					admin.On(operation.componentMethod, mock.Anything, req).Return(err).Once()
 				}
 				response := httptest.NewRecorder()
-				engine.ServeHTTP(response, httptest.NewRequest(operation.method, "/api/v1/admin/account/admin"+operation.path, nil))
+				engine.ServeHTTP(response, httptest.NewRequest(operation.method, "/api/v1/admin/account/admin"+operation.path, strings.NewReader(`{"uuid":"`+adminRoleTestUUID+`"}`)))
 				require.Equal(t, failure.status, response.Code)
 			})
 		}
@@ -242,9 +267,9 @@ func TestAdminHandlerErrors(t *testing.T) {
 func TestAdminHandlerRemoveLastAccountAdmin(t *testing.T) {
 	i18n.InitLocalizersFromEmbedFile()
 	for _, tc := range []struct{ language, message string }{
-		{"zh-CN", "无法执行此操作：至少需要保留一名有权管理管理员的用户。"},
-		{"zh-HK", "無法執行此操作：至少需要保留一名有權管理管理員的使用者。"},
-		{"en-US", "Cannot perform this operation: at least one user must retain permission to manage administrators."},
+		{"zh-CN", "无法执行此操作：至少需要保留一名可登录且有权管理管理员的用户。"},
+		{"zh-HK", "無法執行此操作：至少需要保留一名可登入且有權管理管理員的使用者。"},
+		{"en-US", "Cannot perform this operation: at least one user must be able to sign in and manage administrators."},
 	} {
 		t.Run(tc.language, func(t *testing.T) {
 			gin.SetMode(gin.TestMode)
@@ -306,5 +331,77 @@ func TestAdminHandlerCheckPermissions(t *testing.T) {
 				require.JSONEq(t, `{"msg":"OK","data":{"allowed":true}}`, response.Body.String())
 			}
 		})
+	}
+}
+
+// TestAdminRoleDefinitionHTTP checks create conflicts, immutable role codes, and role updates.
+func TestAdminRoleDefinitionHTTP(t *testing.T) {
+	role := types.AdminRoleDefinition{AdminRoleSummary: types.AdminRoleSummary{RoleCode: "Ops", DisplayName: "Operator"}, Permissions: []types.AdminPermission{types.AdminAccountAdminRead}}
+	for _, tc := range []struct {
+		method, path string
+		err          error
+		status       int
+	}{
+		{"POST", "/roles", nil, 200}, {"POST", "/roles", errorx.ErrAlreadyExists, 409}, {"POST", "/roles", errorx.ErrForbidden, 403},
+		{"PUT", "/roles/Ops", nil, 200},
+		{"PUT", "/roles/Other", nil, 400}, {"PUT", "/roles/Ops", errorx.ErrForbidden, 403},
+	} {
+		engine, admin := newAdminHandlerTestRouter(t, "actor")
+		if tc.status != 400 {
+			admin.EXPECT().SaveDefinition(mock.Anything, "actor", role, tc.method == "POST").Return(tc.err).Once()
+		}
+		body, err := json.Marshal(role)
+		require.NoError(t, err)
+		req := httptest.NewRequest(tc.method, "/api/v1/admin/account/admin"+tc.path, strings.NewReader(string(body)))
+		req.Header.Set("Content-Type", "application/json")
+		resp := httptest.NewRecorder()
+		engine.ServeHTTP(resp, req)
+		require.Equal(t, tc.status, resp.Code)
+	}
+}
+
+// TestAdminDeleteRoleHTTP checks that the operator and the store's deletion decision reach the HTTP boundary.
+func TestAdminDeleteRoleHTTP(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		status int
+	}{
+		{nil, 200}, {errorx.ErrForbidden, 403}, {errorx.ErrNotFound, 404}, {errorx.ErrAdminRoleInUse, 409},
+	} {
+		engine, admin := newAdminHandlerTestRouter(t, "actor")
+		admin.EXPECT().DeleteDefinition(mock.Anything, "actor", "Ops").Return(tc.err).Once()
+		resp := httptest.NewRecorder()
+		engine.ServeHTTP(resp, httptest.NewRequest("DELETE", "/api/v1/admin/account/admin/roles/Ops", nil))
+		require.Equal(t, tc.status, resp.Code)
+		if tc.status == http.StatusConflict {
+			var result httpbase.R
+			require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &result))
+			require.Equal(t, "SYS-ERR-10", result.Code)
+		}
+	}
+}
+
+// TestAdminHandlerUpdateUserRoles validates the batch and binds identity only from the path and session.
+func TestAdminHandlerUpdateUserRoles(t *testing.T) {
+	engine, admin := newAdminHandlerTestRouter(t, "actor")
+	body := `{"grant":[{"role_code":"B","uuid":"` + adminRoleTestUUID + `"}],"revoke":["A"],"user_id":5,"current_user":"other","global_only":true}`
+	want := types.AdminUserRoleChanges{UserID: 42, CurrentUser: "actor", Grant: []types.AdminRoleGrant{{RoleCode: "B", UUID: adminRoleTestUUID}}, Revoke: []string{"A"}}
+	admin.EXPECT().UpdateUserRoles(mock.Anything, want).Return(nil).Once()
+	admin.EXPECT().UpdateUserRoles(mock.Anything, want).Return(errorx.ErrLastAccountAdmin).Once()
+	for _, tc := range []struct {
+		body   string
+		status int
+	}{
+		{body, http.StatusOK}, {body, http.StatusConflict},
+		{`{}`, http.StatusBadRequest},
+		{`{"grant":[{"role_code":"B"}]}`, http.StatusBadRequest},
+		{`{"grant":[{"role_code":"B","uuid":"invalid"}]}`, http.StatusBadRequest},
+		{`{"revoke":[" A"]}`, http.StatusBadRequest},
+		{`{"revoke":["A","A"]}`, http.StatusBadRequest},
+		{`{"grant":[{"role_code":"A","uuid":"` + adminRoleTestUUID + `"}],"revoke":["A"]}`, http.StatusBadRequest},
+	} {
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, httptest.NewRequest(http.MethodPatch, "/api/v1/admin/account/admin/users/42/roles", strings.NewReader(tc.body)))
+		require.Equal(t, tc.status, response.Code, response.Body.String())
 	}
 }

@@ -33,6 +33,8 @@ type JWTHandler struct {
 // @Success      200  {object}  types.CreateJWTResp "OK"
 // @Failure      400  {object}  types.APIBadRequest "Bad request"
 // @Failure      500  {object}  types.APIInternalServerError "Internal server error"
+// @Failure      403  {object}  types.APIForbidden "Account banned"
+// @Failure      401  {object}  types.APIUnauthorized "Invalid JWT"
 // @Router       /jwt/token [post]
 func (h *JWTHandler) Create(ctx *gin.Context) {
 	var req types.CreateJWTReq
@@ -73,12 +75,22 @@ func (h *JWTHandler) Create(ctx *gin.Context) {
 // @Success      200  {object}  types.User "OK"
 // @Failure      400  {object}  types.APIBadRequest "Bad request"
 // @Failure      500  {object}  types.APIInternalServerError "Internal server error"
+// @Failure      403  {object}  types.APIForbidden "Account banned"
+// @Failure      401  {object}  types.APIUnauthorized "Invalid JWT or user no longer exists"
 // @Router       /jwt/{token} [get]
 func (h *JWTHandler) Verify(ctx *gin.Context) {
 	token := ctx.Param("token")
 	user, err := h.c.ParseToken(ctx.Request.Context(), token)
 	if err != nil {
 		slog.ErrorContext(ctx.Request.Context(), "failed to verify JWT token", slog.Any("error", err))
+		// A valid signature cannot authenticate a deleted user; lookup failures remain server errors.
+		if errors.Is(err, errorx.ErrDatabaseNoRows) || errors.Is(err, errorx.ErrUserNotFound) {
+			err = errorx.ErrInvalidJWT
+		}
+		if errors.Is(err, errorx.ErrInvalidJWT) {
+			httpbase.UnauthorizedError(ctx, err)
+			return
+		}
 		httpbase.ServerError(ctx, err)
 		return
 	}

@@ -19,5 +19,11 @@
     },
     "error.LICENSE-ERR-6": {
         "other": "License product {{.actual}} does not match expected product {{.expected}}"
+    },
+    "error.LICENSE-ERR-7": {
+        "other": "License device limit reached ({{.used}}/{{.limit}})"
+    },
+    "error.LICENSE-ERR-8": {
+        "other": "License already imported, delete the existing license before importing it again"
     }
 }

@@ -102,19 +102,21 @@ type DeleteRepoReq struct {
 type GetRepoReq = DeleteRepoReq
 
 type GetBranchesReq struct {
-	Namespace string               `json:"namespace"`
-	Name      string               `json:"name"`
-	Per       int                  `json:"per"`
-	Page      int                  `json:"page"`
-	RepoType  types.RepositoryType `json:"repo_type"`
+	ExpectedRepoID int64                `json:"-"`
+	Namespace      string               `json:"namespace"`
+	Name           string               `json:"name"`
+	Per            int                  `json:"per"`
+	Page           int                  `json:"page"`
+	RepoType       types.RepositoryType `json:"repo_type"`
 }
 
 type CreateBranchReq struct {
-	Namespace  string               `json:"namespace"`
-	Name       string               `json:"name"`
-	BranchName string               `json:"branch_name"`
-	CommitID   string               `json:"commit_id"`
-	RepoType   types.RepositoryType `json:"repo_type"`
+	ExpectedRepoID int64                `json:"-"`
+	Namespace      string               `json:"namespace"`
+	Name           string               `json:"name"`
+	BranchName     string               `json:"branch_name"`
+	CommitID       string               `json:"commit_id"`
+	RepoType       types.RepositoryType `json:"repo_type"`
 }
 
 type SetDefaultBranchReq struct {
@@ -125,19 +127,23 @@ type SetDefaultBranchReq struct {
 }
 
 type GetBranchReq struct {
-	Namespace string               `json:"namespace"`
-	Name      string               `json:"name"`
-	Ref       string               `json:"ref"`
-	RepoType  types.RepositoryType `json:"repo_type"`
+	ExpectedRepoID int64                `json:"-"`
+	Namespace      string               `json:"namespace"`
+	Name           string               `json:"name"`
+	Ref            string               `json:"ref"`
+	RepoType       types.RepositoryType `json:"repo_type"`
 }
 
 type DeleteBranchReq struct {
-	Namespace string               `json:"namespace"`
-	Name      string               `json:"name"`
-	Ref       string               `json:"ref"`
-	RepoType  types.RepositoryType `json:"repo_type"`
-	Username  string               `json:"username"`
-	Email     string               `json:"email"`
+	ExpectedOldOID string               `json:"-"`
+	ExpectedRepoID int64                `json:"-"`
+	CommitSession  bool                 `json:"-"`
+	Namespace      string               `json:"namespace"`
+	Name           string               `json:"name"`
+	Ref            string               `json:"ref"`
+	RepoType       types.RepositoryType `json:"repo_type"`
+	Username       string               `json:"username"`
+	Email          string               `json:"email"`
 }
 
 type GetRepoCommitsReq struct {
@@ -160,22 +166,24 @@ type GetRepoLastCommitReq struct {
 }
 
 type GetArchiveReq struct {
-	Namespace string               `json:"namespace"`
-	Name      string               `json:"name"`
-	Revision  string               `json:"revision"`
-	RepoType  types.RepositoryType `json:"repo_type"`
+	ExpectedRepoID int64                `json:"-"`
+	Namespace      string               `json:"namespace"`
+	Name           string               `json:"name"`
+	Revision       string               `json:"revision"`
+	RepoType       types.RepositoryType `json:"repo_type"`
 }
 
 // GetDiffBetweenTwoCommitsReq identifies the repository and revisions used to build a push callback.
 type GetDiffBetweenTwoCommitsReq struct {
-	Namespace     string               `json:"namespace"`
-	Name          string               `json:"name"`
-	Ref           string               `json:"ref"`
-	RepoType      types.RepositoryType `json:"repo_type"`
-	LeftCommitId  string               `json:"left_commit_id"`
-	RightCommitId string               `json:"right_commit_id"`
-	Private       bool                 `json:"private"`
-	DefaultBranch string               `json:"default_branch"`
+	ExpectedRepoID int64                `json:"-"`
+	Namespace      string               `json:"namespace"`
+	Name           string               `json:"name"`
+	Ref            string               `json:"ref"`
+	RepoType       types.RepositoryType `json:"repo_type"`
+	LeftCommitId   string               `json:"left_commit_id"`
+	RightCommitId  string               `json:"right_commit_id"`
+	Private        bool                 `json:"private"`
+	DefaultBranch  string               `json:"default_branch"`
 	// RelativePath bypasses repository metadata lookup when the caller already knows the Gitaly path.
 	RelativePath string `json:"-"`
 }
@@ -237,7 +245,20 @@ type MirrorSyncReq struct {
 	RelativePath string `json:"-"`
 }
 
+type PublicGitTransferReq struct {
+	Namespace string
+	Name      string
+	RepoType  types.RepositoryType
+	RepoID    int64
+}
+
+type PublicGitTransfer struct {
+	RelativePath     string
+	GitConfigOptions []string
+}
+
 type InfoRefsReq struct {
+	RepoID      int64                `json:"-"`
 	Namespace   string               `json:"namespace"`
 	Name        string               `json:"name"`
 	RepoType    types.RepositoryType `json:"repo_type"`
@@ -246,6 +267,7 @@ type InfoRefsReq struct {
 }
 
 type UploadPackReq struct {
+	RepoID      int64                `json:"-"`
 	Namespace   string               `json:"namespace"`
 	Name        string               `json:"name"`
 	RepoType    types.RepositoryType `json:"repo_type"`
@@ -269,14 +291,49 @@ type GetRepoFilesReq struct {
 }
 
 type CommitFilesReq struct {
+	CommitSession bool                 `json:"-"`
+	Namespace     string               `json:"namespace"`
+	Name          string               `json:"name"`
+	RepoType      types.RepositoryType `json:"repo_type"`
+	Revision      string               `json:"revision"`
+	Username      string               `json:"username"`
+	Email         string               `json:"email"`
+	Message       string               `json:"message"`
+	Files         []CommitFile         `json:"files"`
+	// StartSha is the parent commit of the new commit. When set, the target
+	// reference must still point at StartSha, which makes the commit a
+	// compare-and-swap on that revision.
+	StartSha string `json:"start_sha"`
+	// Force allows the target reference to move to a non-fast-forward commit.
+	Force bool `json:"force"`
+}
+
+// SquashCommitReq describes a squash of a commit range into one commit.
+type SquashCommitReq struct {
 	Namespace string               `json:"namespace"`
 	Name      string               `json:"name"`
 	RepoType  types.RepositoryType `json:"repo_type"`
-	Revision  string               `json:"revision"`
 	Username  string               `json:"username"`
 	Email     string               `json:"email"`
+	StartSha  string               `json:"start_sha"`
+	EndSha    string               `json:"end_sha"`
 	Message   string               `json:"message"`
-	Files     []CommitFile         `json:"files"`
+}
+
+// FFBranchReq describes a fast-forward update of a branch.
+type FFBranchReq struct {
+	// Publish the target, consume staging and record the result in one transaction.
+	ResultBranch   string
+	StagingBranch  string
+	StagingTip     string
+	Namespace      string               `json:"namespace"`
+	Name           string               `json:"name"`
+	RepoType       types.RepositoryType `json:"repo_type"`
+	Username       string               `json:"username"`
+	Email          string               `json:"email"`
+	Branch         string               `json:"branch"`
+	CommitID       string               `json:"commit_id"`
+	ExpectedOldOid string               `json:"expected_old_oid"`
 }
 
 type CommitFile struct {
@@ -318,6 +375,8 @@ type ReplicateRepositoryReq struct {
 }
 
 type GetFilesByRevisionAndPathsReq struct {
+	// PathsOnly skips LFS metadata when testing file existence.
+	PathsOnly bool
 	Namespace string               `json:"namespace"`
 	Name      string               `json:"name"`
 	RepoType  types.RepositoryType `json:"repo_type"`

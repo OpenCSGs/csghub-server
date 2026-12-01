@@ -152,12 +152,15 @@ func (d *dataflowComponentImpl) buildWorkflow(req *types.DataflowArgoJobReq) (*v
 		NodeAffinity: req.NodeAffinity,
 		Tolerations:  req.Tolerations,
 	}
-	genRes := common.GenerateResources(rtypes.ResourceGeneratorParams{
+	genRes, err := common.GenerateResources(rtypes.ResourceGeneratorParams{
 		Hardware:  req.Template.HardWare,
 		Nodes:     req.Nodes,
 		DeployExt: deployExt,
 		Config:    d.config,
 	})
+	if err != nil {
+		return nil, err
+	}
 	resReq, nodeAffinity := genRes.ResourceRequirements, genRes.NodeAffinity
 	resources := corev1.ResourceRequirements{
 		Limits:   resReq,

@@ -72,6 +72,7 @@ func (h *HFDatasetHandler) DatasetPathsInfo(ctx *gin.Context) {
 	if err != nil {
 		slog.ErrorContext(ctx.Request.Context(), "fail to get dataset paths info", slog.Any("req", req), slog.Any("error", err))
 		httpbase.ServerError(ctx, err)
+		return
 	}
 	ctx.PureJSON(http.StatusOK, res)
 }
@@ -108,6 +109,11 @@ func (h *HFDatasetHandler) DatasetTree(ctx *gin.Context) {
 	if err != nil {
 		if errors.Is(err, errorx.ErrUnauthorized) {
 			httpbase.ForbiddenError(ctx, err)
+			return
+		}
+		// A missing revision or path is a client error, not a server failure.
+		if isHFTreeNotFound(err) {
+			hfTreeNotFound(ctx, pathInRepo, ref)
 			return
 		}
 		slog.ErrorContext(ctx.Request.Context(), "fail to get dataset tree", slog.Any("req", req), slog.Any("error", err))

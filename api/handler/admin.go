@@ -92,6 +92,80 @@ func (h *AdminHandler) Roles(ctx *gin.Context) {
 	httpbase.OK(ctx, roles)
 }
 
+// CreateRole creates a custom administrator role.
+// @Security ApiKey
+// @Summary Create a custom administrator role
+// @Description Available in EE and SaaS with account/admin:set_role permission. CE rejects role creation.
+// @Tags Admin Account Administrator
+// @Accept json
+// @Produce json
+// @Param role body types.AdminRoleDefinition true "Explicit grants; each operation requires its menu read grant"
+// @Success 200 {object} types.Response
+// @Failure 400 {object} types.APIBadRequest
+// @Failure 403 {object} types.APIForbidden
+// @Failure 409 {object} types.APIBadRequest
+// @Router /admin/account/admin/roles [post]
+func (h *AdminHandler) CreateRole(ctx *gin.Context) { h.saveRole(ctx, true) }
+
+// UpdateRole replaces the metadata and grants of an existing custom role.
+// @Security ApiKey
+// @Summary Update a custom administrator role
+// @Description Available in EE and SaaS with account/admin:set_role permission. CE role definitions are read-only.
+// @Tags Admin Account Administrator
+// @Accept json
+// @Produce json
+// @Param role_code path string true "Immutable role code"
+// @Param role body types.AdminRoleDefinition true "Explicit grants; each operation requires its menu read grant"
+// @Success 200 {object} types.Response
+// @Failure 400 {object} types.APIBadRequest
+// @Failure 403 {object} types.APIForbidden
+// @Failure 404 {object} types.APINotFound
+// @Failure 409 {object} types.APIBadRequest
+// @Router /admin/account/admin/roles/{role_code} [put]
+func (h *AdminHandler) UpdateRole(ctx *gin.Context) { h.saveRole(ctx, false) }
+
+// DeleteRole removes an unassigned administrator role.
+// @Security ApiKey
+// @Summary Delete an administrator role
+// @Description Available in EE and SaaS with account/admin:set_role and can_delete set to true. Returns 409 if the role is still assigned.
+// @Tags Admin Account Administrator
+// @Produce json
+// @Param role_code path string true "Role code"
+// @Success 200 {object} types.Response
+// @Failure 400 {object} types.APIBadRequest
+// @Failure 401 {object} types.APIUnauthorized
+// @Failure 403 {object} types.APIForbidden
+// @Failure 404 {object} types.APINotFound
+// @Failure 409 {object} types.APIBadRequest
+// @Router /admin/account/admin/roles/{role_code} [delete]
+func (h *AdminHandler) DeleteRole(ctx *gin.Context) {
+	code := ctx.Param("role_code")
+	if err := validateAdminRoleCode(code); err != nil {
+		respondAdminError(ctx, err)
+		return
+	}
+	if err := h.admin.DeleteDefinition(ctx.Request.Context(), httpbase.GetCurrentUser(ctx), code); err != nil {
+		respondAdminError(ctx, err)
+		return
+	}
+	httpbase.OK(ctx, nil)
+}
+
+// saveRole binds only editable fields and gets the operator from the authenticated request.
+func (h *AdminHandler) saveRole(ctx *gin.Context, create bool) {
+	ctx.Request.Body = http.MaxBytesReader(ctx.Writer, ctx.Request.Body, 64<<10)
+	var role types.AdminRoleDefinition
+	if err := ctx.ShouldBindJSON(&role); err != nil || (!create && ctx.Param("role_code") != role.RoleCode) {
+		respondAdminError(ctx, errorx.ReqParamInvalid(errors.New("invalid role definition"), errorx.Ctx().Set("param", "role")))
+		return
+	}
+	if err := h.admin.SaveDefinition(ctx.Request.Context(), httpbase.GetCurrentUser(ctx), role, create); err != nil {
+		respondAdminError(ctx, err)
+		return
+	}
+	httpbase.OK(ctx, nil)
+}
+
 // CurrentRoles lists the authenticated user's administrator roles and their permissions.
 // @Security ApiKey
 // @Summary List current user's administrator roles
@@ -115,7 +189,7 @@ func (h *AdminHandler) CurrentRoles(ctx *gin.Context) {
 // Users lists administrator users with their assigned administrator roles.
 // @Security ApiKey
 // @Summary List administrator users
-// @Description Requires account/admin administrator permission. EE/SaaS retain all roles when filtering. CE accepts any global administrator role filter and returns only roles carrying *; filtering module-only roles is forbidden.
+// @Description Requires account/admin:read permission. EE/SaaS retain all roles when filtering. CE accepts any global administrator role filter and returns only roles carrying *; filtering module-only roles is forbidden.
 // @Tags Admin Account Administrator
 // @Produce json
 // @Param role_code query string false "Administrator role code, at most 64 characters without surrounding whitespace"
@@ -159,7 +233,10 @@ func (h *AdminHandler) Users(ctx *gin.Context) {
 // AssignRole assigns an administrator role to a user without duplicating an existing assignment.
 // @Security ApiKey
 // @Summary Assign an administrator role
-// @Description Requires account/admin administrator permission. The operator is taken from the authenticated request context. Repeated assignment succeeds. CE can assign only administrator roles with a global * grant, regardless of their names.
+// @Accept json
+// @Param assignment body types.AdminRoleAssignment true "UUID captured when the role was selected"
+// @Failure 409 {object} types.APIBadRequest "Selected role was deleted or replaced"
+// @Description Requires account/admin:set_user permission. The operator is taken from the authenticated request context. Repeated assignment succeeds. CE can assign only administrator roles with a global * grant, regardless of their names.
 // @Tags Admin Account Administrator
 // @Produce json
 // @Param user_id path int true "Positive user ID" minimum(1)
@@ -177,6 +254,12 @@ func (h *AdminHandler) AssignRole(ctx *gin.Context) {
 		respondAdminError(ctx, err)
 		return
 	}
+	var selected types.AdminRoleAssignment
+	if err := ctx.ShouldBindJSON(&selected); err != nil {
+		respondAdminError(ctx, errorx.ReqParamInvalid(err, errorx.Ctx().Set("param", "uuid")))
+		return
+	}
+	req.RoleUUID = selected.UUID
 	if err := h.admin.AssignRole(ctx.Request.Context(), req); err != nil {
 		respondAdminError(ctx, err)
 		return
@@ -184,10 +267,73 @@ func (h *AdminHandler) AssignRole(ctx *gin.Context) {
 	httpbase.OK(ctx, nil)
 }
 
+// UpdateUserRoles applies one user's role grants and revocations in one transaction.
+// @Security ApiKey
+// @Summary Update administrator role assignments atomically
+// @Description Requires account/admin:set_user. Grant entries must include the UUID captured at selection. Unlisted assignments are preserved.
+// @Tags Admin Account Administrator
+// @Accept json
+// @Produce json
+// @Param user_id path int true "Positive user ID" minimum(1)
+// @Param changes body types.AdminUserRoleChanges true "Disjoint role grants and revocations"
+// @Success 200 {object} types.Response{data=nil}
+// @Failure 400 {object} types.APIBadRequest
+// @Failure 401 {object} types.APIUnauthorized
+// @Failure 403 {object} types.APIForbidden
+// @Failure 404 {object} types.APINotFound
+// @Failure 409 {object} types.APIBadRequest "The selected role expired or the last manager would be removed"
+// @Failure 500 {object} types.APIInternalServerError
+// @Router /admin/account/admin/users/{user_id}/roles [patch]
+func (h *AdminHandler) UpdateUserRoles(ctx *gin.Context) {
+	target, err := parseAdminRoleTarget(ctx)
+	if err != nil {
+		respondAdminError(ctx, err)
+		return
+	}
+	var changes types.AdminUserRoleChanges
+	if err := ctx.ShouldBindJSON(&changes); err != nil {
+		respondAdminError(ctx, errorx.ReqParamInvalid(err, errorx.Ctx().Set("param", "changes")))
+		return
+	}
+	if err := validateAdminRoleChanges(changes); err != nil {
+		respondAdminError(ctx, err)
+		return
+	}
+	changes.UserID, changes.CurrentUser = target.UserID, target.CurrentUser
+	if err := h.admin.UpdateUserRoles(ctx.Request.Context(), changes); err != nil {
+		respondAdminError(ctx, err)
+		return
+	}
+	httpbase.OK(ctx, nil)
+}
+
+// validateAdminRoleChanges rejects ambiguous changes before opening the transaction.
+func validateAdminRoleChanges(changes types.AdminUserRoleChanges) error {
+	codes := make([]string, 0, len(changes.Grant)+len(changes.Revoke))
+	for _, grant := range changes.Grant {
+		codes = append(codes, grant.RoleCode)
+	}
+	codes = append(codes, changes.Revoke...)
+	if len(codes) == 0 {
+		return errorx.ReqParamInvalid(errors.New("at least one role change is required"), errorx.Ctx().Set("param", "changes"))
+	}
+	seen := make(map[string]bool, len(codes))
+	for _, code := range codes {
+		if err := validateAdminRoleCode(code); err != nil {
+			return err
+		}
+		if seen[code] {
+			return errorx.ReqParamInvalid(errors.New("a role can appear only once per change"), errorx.Ctx().Set("param", "role_code"))
+		}
+		seen[code] = true
+	}
+	return nil
+}
+
 // RemoveRole revokes an administrator role and succeeds if that assignment is already absent.
 // @Security ApiKey
 // @Summary Remove an administrator role
-// @Description Requires account/admin administrator permission. At least one active user must retain administrator management permission through an administrator role. EE and SaaS accept account/admin, account/* or *; CE requires a remaining global * grant. The operator is taken from the authenticated request context. Repeated removal succeeds. CE can revoke any administrator role with a global * grant, regardless of its name.
+// @Description Requires account/admin:set_user permission. At least one active user must retain administrator management permission through an administrator role. EE and SaaS accept account/admin:set_user or its parent grants; CE requires a remaining global * grant. The operator is taken from the authenticated request context. Repeated removal succeeds. CE can revoke any administrator role with a global * grant, regardless of its name.
 // @Tags Admin Account Administrator
 // @Produce json
 // @Param user_id path int true "Positive user ID" minimum(1)
@@ -223,6 +369,19 @@ func validateAdminRoleCode(roleCode string) error {
 
 // parseAdminUserRoleRequest resolves the target from path parameters and the operator from authenticated context.
 func parseAdminUserRoleRequest(ctx *gin.Context) (types.AdminUserRoleRequest, error) {
+	req, err := parseAdminRoleTarget(ctx)
+	if err != nil {
+		return req, err
+	}
+	req.RoleCode = ctx.Param("role_code")
+	if err := validateAdminRoleCode(req.RoleCode); err != nil {
+		return req, err
+	}
+	return req, nil
+}
+
+// parseAdminRoleTarget binds the target from the path and operator from the authenticated context.
+func parseAdminRoleTarget(ctx *gin.Context) (types.AdminUserRoleRequest, error) {
 	req := types.AdminUserRoleRequest{CurrentUser: httpbase.GetCurrentUser(ctx)}
 	if req.CurrentUser == "" {
 		return req, errorx.ErrUnauthorized
@@ -232,17 +391,13 @@ func parseAdminUserRoleRequest(ctx *gin.Context) (types.AdminUserRoleRequest, er
 		return req, errorx.ReqParamInvalid(errors.New("user_id must be a positive integer"), errorx.Ctx().Set("param", "user_id"))
 	}
 	req.UserID = userID
-	req.RoleCode = ctx.Param("role_code")
-	if err := validateAdminRoleCode(req.RoleCode); err != nil {
-		return req, err
-	}
 	return req, nil
 }
 
 // respondAdminError maps administrator component failures to the public HTTP error contract.
 func respondAdminError(ctx *gin.Context, err error) {
 	switch {
-	case errors.Is(err, errorx.ErrLastAccountAdmin):
+	case errors.Is(err, errorx.ErrAlreadyExists), errors.Is(err, errorx.ErrLastAccountAdmin), errors.Is(err, errorx.ErrAdminRoleInUse), errors.Is(err, errorx.ErrAdminRoleSelectionExpired):
 		httpbase.ConflictError(ctx, err)
 	case errors.Is(err, errorx.ErrNotFound):
 		httpbase.NotFoundError(ctx, err)

@@ -6,6 +6,7 @@ import (
 	"context"
 
 	"opencsg.com/csghub-server/builder/store/database"
+	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/types"
 )
 
@@ -31,6 +32,10 @@ func (c *clusterComponentImpl) UpdateClusterNodeVXPU(ctx context.Context, req ty
 
 func (c *clusterComponentImpl) SetClusterNodeAccessMode(ctx context.Context, req types.SetNodeAccessModeReq) error {
 	return nil
+}
+
+func (c *clusterComponentImpl) SetClusterNodeSchedulable(ctx context.Context, nodeID int64, schedulable bool) (*database.ClusterNodeWithRegion, error) {
+	return nil, nil
 }
 
 func (c *clusterComponentImpl) CheckExclusiveResource(ctx context.Context, req types.CheckExclusiveReq) (*types.CheckExclusiveResp, error) {
@@ -71,4 +76,9 @@ func (c *clusterComponentImpl) StopWorkflow(ctx context.Context, stopReq types.A
 
 func (c *clusterComponentImpl) DeleteClusterNode(ctx context.Context, id int64) error {
 	return nil
+}
+
+// StartResourceStopWorker keeps enterprise resource shutdown disabled in CE.
+func StartResourceStopWorker(context.Context, *config.Config) (func(), error) {
+	return func() {}, nil
 }

@@ -54,9 +54,8 @@ func testRepoVisibilityWithWrite(t *testing.T) {
 			repo.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, "ns").Return(database.Namespace{
 				Path: "ns", NamespaceType: tc.namespaceType,
 			}, nil)
-			repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "writer", types.UserWithAdminPermissions).Return(database.User{
-				Username: "writer", UUID: "writer-uuid",
-			}, nil).Twice()
+			writer := database.User{Username: "writer", UUID: "writer-uuid"}
+			repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "writer").Return(writer, nil).Twice()
 			repoAuthorizerMock(repo).EXPECT().Check(ctx, mock.MatchedBy(func(req rebac.CheckRequest) bool {
 				return req.Relation == rebac.RepositoryCanWrite && req.Object == rebac.RepositoryObject(dbRepo.ID)
 			})).Return(rebac.Decision{Allowed: tc.canWrite}, nil).Once()

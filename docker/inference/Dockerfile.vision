@@ -1,0 +1,77 @@
+FROM docker.m.daocloud.io/pytorch/pytorch:2.9.1-cuda12.8-cudnn9-devel
+SHELL ["/bin/bash", "-c"]
+
+LABEL maintainer="opencsg"
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Rewrite the base image's Ubuntu sources to the Aliyun mirror before installing:
+# archive.ubuntu.com through the build proxy stalls. Same rewrite as
+# Dockerfile.diffusers, which builds from the same pytorch base.
+RUN for sourceFile in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do \
+        if [ -f "$sourceFile" ]; then \
+            sed -i \
+                -e 's|http://archive.ubuntu.com/ubuntu|http://mirrors.aliyun.com/ubuntu|g' \
+                -e 's|http://security.ubuntu.com/ubuntu|http://mirrors.aliyun.com/ubuntu|g' \
+                "$sourceFile"; \
+        fi; \
+    done && \
+    apt-get update && \
+    apt-get install -y \
+    curl \
+    git \
+    git-lfs \
+    libgl1 \
+    libglib2.0-0 \
+    dumb-init && \
+    rm -rf /var/lib/apt/lists/*
+
+WORKDIR /etc/csghub
+# Pin torchvision to the base image's torch 2.9.1+cu128 pairing before the rest,
+# same reason as the easyocr GPU image.
+# huggingface-hub pinned <1.0: hf_hub 1.x snapshot_download lists files via the
+# /tree API, which CSGHub's /hf endpoint does not implement (0.x uses
+# model_info + siblings, which works). Same note as Dockerfile.paddleocr.
+RUN pip config set global.index-url https://mirrors.aliyun.com/pypi/simple && \
+    pip install --no-cache-dir torchvision==0.24.1 \
+        --index-url https://download.pytorch.org/whl/cu128 && \
+    pip install --no-cache-dir transformers==4.57.6 accelerate scipy Pillow==11.3.0 \
+        fastapi uvicorn python-multipart \
+        csghub-sdk==0.7.10 huggingface-hub==0.36.2
+
+RUN python -c "import torch, torchvision, PIL; print(torch.__version__, torchvision.__version__, 'Pillow', PIL.__version__, torch.cuda.is_available())"
+
+COPY ./vision/ /etc/csghub/
+# Must run after COPY ./vision/: the check reads /etc/csghub/server.py and registry_tasks.json.
+# Two-sided manifest lock: REGISTRY must match registry_tasks.json.
+# Only module-level assignments (t.body) are scanned, so REGISTRY/ARCH_TO_TASK must be
+# assigned once as top-level literals (no type annotations).
+RUN python -c "import ast,json; \
+    t=ast.parse(open('/etc/csghub/server.py').read()); \
+    g=lambda n:[x.value for x in t.body if isinstance(x,ast.Assign) and any(getattr(y,'id',None)==n for y in x.targets)]; \
+    r=g('REGISTRY'); a=g('ARCH_TO_TASK'); \
+    assert len(r)==1 and isinstance(r[0],ast.Dict), 'REGISTRY must be a single literal dict with string keys'; \
+    assert all(isinstance(k,ast.Constant) and isinstance(k.value,str) for k in r[0].keys), 'REGISTRY keys must be string literals'; \
+    keys=sorted(k.value for k in r[0].keys); \
+    assert keys, 'REGISTRY must be a non-empty literal dict'; \
+    want=sorted(json.load(open('/etc/csghub/registry_tasks.json'))); \
+    assert keys==want, (keys,want); \
+    assert len(a)==1 and isinstance(a[0],ast.Dict), 'ARCH_TO_TASK must be a single literal dict with string keys'; \
+    vals=[v.value for v in a[0].values if isinstance(v,ast.Constant) and isinstance(v.value,str)]; \
+    assert len(vals)==len(a[0].values), 'ARCH_TO_TASK values must be string literals'; \
+    assert vals, 'ARCH_TO_TASK must be a non-empty literal dict'; \
+    assert set(vals)<=set(keys), (vals,keys); \
+    print('registry tasks ok:', keys)"
+# Regression checks for RLE/PNG sizing and SAM admission; removed in this layer.
+# selftest imports server.py, so drop the __pycache__ it leaves behind too.
+RUN python /etc/csghub/selftest.py && rm -rf /etc/csghub/selftest.py /etc/csghub/__pycache__
+RUN chmod +x /etc/csghub/*.sh
+
+WORKDIR /workspace/
+ENV HUGGINGFACE_HUB_CACHE=/workspace/ \
+    HF_HUB_ENABLE_HF_TRANSFER=0 \
+    VISION_DEVICE=cuda
+
+EXPOSE 8000
+ENTRYPOINT ["/usr/bin/dumb-init", "--"]
+CMD ["/etc/csghub/serve.sh"]

@@ -508,3 +508,12 @@ func TestContainsGraphicResource(t *testing.T) {
 		})
 	}
 }
+
+// TestDeploymentWorkflowIdentityRemainsStable protects cancellation from drifting from deployment naming.
+func TestDeploymentWorkflowIdentityRemainsStable(t *testing.T) {
+	require.Equal(t, "deploy-model-7", DeploymentWorkflowID(types.InferenceType, "", 7))
+	require.Equal(t, "deploy-space-spaces-alice-demo-9", DeploymentWorkflowID(types.SpaceType, "spaces-alice/demo", 9))
+	require.Equal(t, "deploy-sandbox-ephemeral-8", DeploymentWorkflowID(types.SandboxEphemeralType, "", 8))
+	require.Equal(t, "deploy-unknown-10", DeploymentWorkflowID(99, "", 10))
+	require.Equal(t, "deploy-model-abcdefghijklmnopqrst-11", DeploymentWorkflowID(types.InferenceType, "abcdefghijklmnopqrstuvwxyz", 11))
+}

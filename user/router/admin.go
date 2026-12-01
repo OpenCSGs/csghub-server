@@ -11,19 +11,22 @@ import (
 type adminUserRouteHandler struct{ target gin.HandlerFunc }
 
 // createAdminUserRoutes binds shared user operations to their calling submodule permissions.
-func createAdminUserRoutes(apiGroup *gin.RouterGroup, mc middleware.MiddlewareCollection, users *handler.UserHandler) {
-	apiGroup.DELETE("/user/:username", mc.Auth.PlatformAdmin(types.AdminAccountUser), users.Delete)
-	apiGroup.PUT("/user/labels", mc.Auth.PlatformAdmin(types.AdminAccountUser), users.UpdateUserLabels)
+func createAdminUserRoutes(apiGroup *gin.RouterGroup, mc middleware.MiddlewareCollection, users *handler.UserHandler, verificationEnabled bool) {
+	apiGroup.DELETE("/user/:username", mc.Auth.PlatformAdmin(types.AdminAccountUserDelete), users.Delete)
+	apiGroup.PUT("/user/labels", mc.Auth.PlatformAdmin(types.AdminAccountUserSetTags), users.UpdateUserLabels)
 	apiGroup.GET("/users/stream-export", mc.Auth.PlatformAdmin(types.AdminAccountUser), users.ExportUserInfo)
-	apiGroup.PUT("/user/verify/:id", mc.Auth.PlatformAdmin(types.AdminAccountUser), users.UpdateVerify)
-	account := apiGroup.Group("/admin/account/user", mc.Auth.PlatformAdmin(types.AdminAccountUser))
-	account.GET("/users", (&adminUserRouteHandler{target: users.Index}).AccountUsers)
-	apiGroup.GET("/admin/account/admin/users/search", mc.Auth.PlatformAdmin(types.AdminAccountAdmin), (&adminUserRouteHandler{target: users.Index}).AdminCandidateUsers)
-	account.GET("/user/:identifier", (&adminUserRouteHandler{target: users.Get}).AccountUser)
-	account.PUT("/user/:identifier", (&adminUserRouteHandler{target: users.Update}).UpdateAccountUser)
-	account.GET("/user/:identifier/tags", users.AdminGetUserTags)
-	account.PUT("/user/:identifier/tags", users.AdminResetUserTags)
-	account.GET("/user/verify/:id", (&adminUserRouteHandler{target: users.GetVerify}).UserVerification)
+	account := apiGroup.Group("/admin/account/user")
+	if verificationEnabled {
+		apiGroup.PUT("/user/verify/:id", mc.Auth.PlatformAdmin(types.AdminAccountUser), users.UpdateVerify)
+		account.GET("/user/verify/:id", mc.Auth.PlatformAdmin(types.AdminAccountUser), (&adminUserRouteHandler{target: users.GetVerify}).UserVerification)
+	}
+	account.GET("/users", mc.Auth.PlatformAdmin(types.AdminAccountUserRead), (&adminUserRouteHandler{target: users.Index}).AccountUsers)
+	createAdminAccountStatusRoutes(apiGroup, mc, users)
+	apiGroup.GET("/admin/account/admin/users/search", mc.Auth.PlatformAdmin(types.AdminAccountAdminSetUser), users.AdminCandidateUsers)
+	account.GET("/user/:identifier", mc.Auth.PlatformAdmin(types.AdminAccountUserRead), (&adminUserRouteHandler{target: users.Get}).AccountUser)
+	account.PUT("/user/:identifier", mc.Auth.PlatformAdmin(types.AdminAccountUser), (&adminUserRouteHandler{target: users.Update}).UpdateAccountUser)
+	account.GET("/user/:identifier/tags", mc.Auth.PlatformAdmin(types.AdminAccountUserRead), users.AdminGetUserTags)
+	account.PUT("/user/:identifier/tags", mc.Auth.PlatformAdmin(types.AdminAccountUserSetTags), users.AdminResetUserTags)
 	apiGroup.GET("/admin/account/organization/users", mc.Auth.PlatformAdmin(types.AdminAccountOrganization), (&adminUserRouteHandler{target: users.UserChoices}).OrganizationUsers)
 	apiGroup.GET("/admin/compute/node/users", mc.Auth.PlatformAdmin(types.AdminComputeNode), (&adminUserRouteHandler{target: users.UserChoices}).NodeUsers)
 	apiGroup.GET("/admin/asset/model/users", mc.Auth.PlatformAdmin(types.AdminAssetModel), (&adminUserRouteHandler{target: users.UserChoices}).ModelUsers)
@@ -149,7 +152,7 @@ func createAdminOrganizationCreateRoute(apiGroup *gin.RouterGroup, mc middleware
 // AccountUsers lists users after independent account/user authorization.
 // @Security ApiKey
 // @Summary Lists users for account/user administration
-// @Description Requires account/user administrator permission; the user service independently verifies the original user.
+// @Description Requires account/user:read administrator permission; the user service independently verifies the original user.
 // @Tags Admin account user
 // @Produce json
 // @Param page query int false "Page number"
@@ -168,28 +171,6 @@ func createAdminOrganizationCreateRoute(apiGroup *gin.RouterGroup, mc middleware
 // @Failure 500 {object} types.APIInternalServerError
 // @Router /admin/account/user/users [get]
 func (h *adminUserRouteHandler) AccountUsers(ctx *gin.Context) { h.target(ctx) }
-
-// AdminCandidateUsers searches users after independent administrator-assignment authorization.
-// @Security ApiKey
-// @Summary Search users for administrator role assignment
-// @Description Requires account/admin permission independently of the API server. Searches all users, including users without administrator roles, and returns the existing nested user-list response with numeric user IDs.
-// @Tags Admin account admin
-// @Produce json
-// @Param page query int false "Page number"
-// @Param per query int false "Page size"
-// @Param search query string false "Search text"
-// @Param verify_status query string false "Verification status"
-// @Param labels query []string false "User labels"
-// @Param exact_match query bool false "Match the search text exactly"
-// @Param sort_by query string false "Sort field; defaults to id" Enums(id, last_login_at)
-// @Param sort_order query string false "Sort direction, case-insensitive; defaults to asc" Enums(asc, desc)
-// @Success 200 {object} types.Response{}
-// @Failure 400 {object} types.APIBadRequest
-// @Failure 401 {object} types.APIUnauthorized
-// @Failure 403 {object} types.APIForbidden
-// @Failure 500 {object} types.APIInternalServerError
-// @Router /admin/account/admin/users/search [get]
-func (h *adminUserRouteHandler) AdminCandidateUsers(ctx *gin.Context) { h.target(ctx) }
 
 // OrganizationUsers lists users for account/organization administration after downstream administrator authorization.
 // @Security ApiKey
@@ -309,7 +290,7 @@ func (h *adminUserRouteHandler) AcademyUsers(ctx *gin.Context) { h.target(ctx) }
 // AccountUser returns a user profile for account administration after downstream administrator authorization.
 // @Security ApiKey
 // @Summary Returns a user profile for account administration
-// @Description Requires account/user administrator permission; the downstream service independently verifies the original user.
+// @Description Requires account/user:read administrator permission; the downstream service independently verifies the original user.
 // @Tags Admin account user
 // @Produce json
 // @Param identifier path string true "Username or user UUID"

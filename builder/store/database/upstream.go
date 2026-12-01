@@ -3,8 +3,11 @@ package database
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
 
 	"github.com/uptrace/bun"
 	"opencsg.com/csghub-server/common/config"
@@ -15,6 +18,8 @@ import (
 // Upstream represents a single upstream endpoint linked to an LLMConfig.
 type Upstream struct {
 	bun.BaseModel `bun:"table:ai_gateway_upstreams"`
+
+	ReasoningConfig *types.UpstreamReasoningConfig `bun:",type:jsonb,nullzero" json:"reasoning_config,omitempty"`
 
 	ID                    int64                `bun:",pk,autoincrement" json:"id"`
 	LLMConfigID           int64                `bun:",notnull" json:"llm_config_id"`
@@ -126,6 +131,9 @@ func NewUpstreamStoreWithDB(db *DB, _ *config.Config) UpstreamStore {
 
 // Create explicitly encrypts the external credential before inserting the upstream.
 func (s *upstreamStoreImpl) Create(ctx context.Context, upstream *Upstream) error {
+	if err := s.defaultReasoningConfig(ctx, upstream); err != nil {
+		return err
+	}
 	if err := upstream.encryptCredentials(); err != nil {
 		return err
 	}
@@ -290,6 +298,9 @@ func (s *upstreamStoreImpl) UpsertInternalDeployTarget(ctx context.Context, upst
 		return nil
 	}
 	// Create new upstream.
+	if err := s.defaultReasoningConfig(ctx, upstream); err != nil {
+		return err
+	}
 	if err := upstream.encryptCredentials(); err != nil {
 		return err
 	}
@@ -410,5 +421,37 @@ func decryptUpstreams(rows []*Upstream) error {
 			return err
 		}
 	}
+	return nil
+}
+
+// defaultReasoningConfig snapshots a matching template only for new rows.
+// Existing rows and explicitly supplied configurations are never overwritten.
+func (s *upstreamStoreImpl) defaultReasoningConfig(ctx context.Context, upstream *Upstream) error {
+	if upstream.ReasoningConfig != nil || (strings.TrimSpace(upstream.ModelName) == "" && upstream.LLMConfigID == 0) {
+		return nil
+	}
+	var raw []byte
+	err := s.db.Core.NewRaw(`SELECT profile - 'provider' - 'model' FROM aigateway_reasoning_profiles
+ WHERE jsonb_typeof(profile) = 'object' AND btrim(model) <> '' AND starts_with(
+   lower(COALESCE(NULLIF(btrim(?), ''), (SELECT btrim(model_name) FROM llm_configs WHERE id = ?), '')),
+   lower(btrim(model)))
+ ORDER BY length(btrim(model)) DESC, (lower(btrim(provider)) = lower(btrim(?))) DESC, id
+ LIMIT 1`, upstream.ModelName, upstream.LLMConfigID, upstream.Provider).Scan(ctx, &raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("find upstream reasoning template: %w", err)
+	}
+	var config types.UpstreamReasoningConfig
+	if err := json.Unmarshal(raw, &config); err != nil {
+		slog.WarnContext(ctx, "skipping invalid upstream reasoning template", "model", upstream.ModelName, "error", err)
+		return nil
+	}
+	if err := config.Validate(); err != nil {
+		slog.WarnContext(ctx, "skipping invalid upstream reasoning template", "model", upstream.ModelName, "error", err)
+		return nil
+	}
+	upstream.ReasoningConfig = &config
 	return nil
 }

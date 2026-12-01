@@ -136,14 +136,12 @@ func (c *datasetComponentImpl) Create(ctx context.Context, req *types.CreateData
 	if err != nil {
 		return nil, fmt.Errorf("user does not exist, error: %w", err)
 	}
-	if !user.CanAdmin() {
-		canWrite, err := c.repoComponent.CheckCurrentUserPermission(ctx, req.Username, req.Namespace, rebac.NamespaceCanWrite)
-		if err != nil {
-			return nil, err
-		}
-		if !canWrite {
-			return nil, errorx.ErrForbiddenMsg("users do not have permission to create datasets in this namespace")
-		}
+	canWrite, err := c.repoComponent.CheckCurrentUserPermission(ctx, req.Username, req.Namespace, rebac.NamespaceCanWrite)
+	if err != nil {
+		return nil, err
+	}
+	if !canWrite {
+		return nil, errorx.ErrForbiddenMsg("users do not have permission to create datasets in this namespace")
 	}
 
 	if req.Nickname != "" {

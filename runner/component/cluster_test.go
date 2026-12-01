@@ -2,8 +2,14 @@ package component
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -164,6 +170,9 @@ func TestClusterComponent_collectResourceByID_Success(t *testing.T) {
 	require.Equal(t, "aws", result.Provider)
 	require.Equal(t, "gp3", result.StorageClass)
 	require.True(t, result.Enable)
+	// Substrate is off in the default config, and the key is always sent
+	// so a disabled runner overwrites a stale "true".
+	require.Equal(t, "false", result.VXPUConfig[types.ClusterCFGSubstrateEnabledKey])
 }
 
 func TestClusterComponent_collectResourceByID_GetClusterInfoError(t *testing.T) {
@@ -340,4 +349,153 @@ func TestClusterComponent_collectAllClusters_ErrorContinue(t *testing.T) {
 	require.NotNil(t, result)
 	require.Len(t, result, 1)
 	require.Equal(t, "cluster-1", result[0].ClusterID)
+}
+
+// webhookEventRecorder captures heartbeat events pushed by the component so
+// tests can assert the report reason chain.
+type webhookEventRecorder struct {
+	mu      sync.Mutex
+	reasons []string
+}
+
+func (r *webhookEventRecorder) handler(w http.ResponseWriter, req *http.Request) {
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	event := types.WebHookRecvEvent{}
+	if err := json.Unmarshal(body, &event); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	r.mu.Lock()
+	r.reasons = append(r.reasons, event.Reason)
+	r.mu.Unlock()
+	w.WriteHeader(http.StatusOK)
+}
+
+func (r *webhookEventRecorder) snapshot() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.reasons...)
+}
+
+func newFastReportTestComponent(t *testing.T, clusterStore database.ClusterInfoStore, pool cluster.Pool, endpoint string) *clusterComponentImpl {
+	t.Helper()
+	cfg := &config.Config{}
+	cfg.Runner.WebHookEndpoint = endpoint
+	return &clusterComponentImpl{
+		cfg:          cfg,
+		clusterStore: clusterStore,
+		clusterPool:  pool,
+		reportStates: make(map[string]*fastReportState),
+	}
+}
+
+func TestClusterComponent_TriggerReport_DelayedRescan(t *testing.T) {
+	recorder := &webhookEventRecorder{}
+	srv := httptest.NewServer(http.HandlerFunc(recorder.handler))
+	defer srv.Close()
+
+	clusterStore := mockdb.NewMockClusterInfoStore(t)
+	pool := mockCluster.NewMockPool(t)
+	testCluster := &cluster.Cluster{
+		CID:           "config",
+		ID:            "test-cluster-id",
+		Client:        fake.NewClientset(),
+		KnativeClient: knativefake.NewSimpleClientset(),
+	}
+	clusterStore.EXPECT().ByClusterID(mock.Anything, "test-cluster-id").Return(database.ClusterInfo{
+		ClusterID: "test-cluster-id",
+		Enable:    true,
+	}, nil).Times(2)
+	pool.EXPECT().GetClusterByID(mock.Anything, "test-cluster-id").Return(testCluster, nil).Times(2)
+
+	c := newFastReportTestComponent(t, clusterStore, pool, srv.URL)
+
+	oldDelay := fastReportRescanDelay
+	fastReportRescanDelay = 50 * time.Millisecond
+	t.Cleanup(func() { fastReportRescanDelay = oldDelay })
+
+	c.TriggerReport("test-cluster-id", types.HeartbeatReasonStopService)
+
+	// the initial report plus exactly one delayed rescan must be pushed, and
+	// the rescan must not schedule another one (chain stays finite)
+	require.Eventually(t, func() bool {
+		reasons := recorder.snapshot()
+		return len(reasons) >= 2 &&
+			reasons[0] == types.HeartbeatReasonStopService &&
+			reasons[1] == types.HeartbeatReasonStopService+"_rescan"
+	}, 5*time.Second, 20*time.Millisecond)
+
+	require.Never(t, func() bool {
+		return len(recorder.snapshot()) > 2
+	}, 300*time.Millisecond, 50*time.Millisecond)
+
+	// report slot must be released after the chain finishes
+	require.Eventually(t, func() bool {
+		c.reportMu.Lock()
+		defer c.reportMu.Unlock()
+		state := c.reportStates["test-cluster-id"]
+		return state != nil && !state.inflight && !state.pending
+	}, 5*time.Second, 20*time.Millisecond)
+}
+
+func TestClusterComponent_TriggerReport_BlockedCollection_ReleasesSlot(t *testing.T) {
+	clusterStore := mockdb.NewMockClusterInfoStore(t)
+	pool := mockCluster.NewMockPool(t)
+	c := newFastReportTestComponent(t, clusterStore, pool, "http://127.0.0.1:0")
+
+	oldTimeout := fastReportTimeout
+	fastReportTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { fastReportTimeout = oldTimeout })
+
+	// the first collection blocks until its context deadline fires, which
+	// verifies the report budget propagates into the collection requests
+	blocked := make(chan struct{})
+	clusterStore.EXPECT().ByClusterID(mock.Anything, "test-cluster-id").
+		RunAndReturn(func(ctx context.Context, id string) (database.ClusterInfo, error) {
+			close(blocked)
+			<-ctx.Done()
+			return database.ClusterInfo{}, ctx.Err()
+		}).Times(1)
+
+	c.TriggerReport("test-cluster-id", types.HeartbeatReasonStopService)
+
+	// wait until the blocked call started, then for the slot to be released
+	// by the deadline instead of staying inflight forever
+	select {
+	case <-blocked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("collection was never started")
+	}
+	require.Eventually(t, func() bool {
+		c.reportMu.Lock()
+		defer c.reportMu.Unlock()
+		state := c.reportStates["test-cluster-id"]
+		return state != nil && !state.inflight
+	}, 5*time.Second, 20*time.Millisecond)
+
+	// a follow-up trigger must start a fresh report instead of queueing
+	// forever behind the stuck slot
+	secondCall := make(chan struct{})
+	clusterStore.EXPECT().ByClusterID(mock.Anything, "test-cluster-id").
+		Return(database.ClusterInfo{}, fmt.Errorf("stop here")).
+		Times(1).
+		Run(func(args mock.Arguments) { close(secondCall) })
+	c.TriggerReport("test-cluster-id", types.HeartbeatReasonPurgeService)
+
+	select {
+	case <-secondCall:
+	case <-time.After(5 * time.Second):
+		t.Fatal("follow-up report never started after the slot was released")
+	}
+	// wait until the follow-up report finishes so mock expectations settle
+	require.Eventually(t, func() bool {
+		c.reportMu.Lock()
+		defer c.reportMu.Unlock()
+		state := c.reportStates["test-cluster-id"]
+		return state != nil && !state.inflight
+	}, 5*time.Second, 10*time.Millisecond)
 }

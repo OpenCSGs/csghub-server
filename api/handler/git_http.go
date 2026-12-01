@@ -338,6 +338,10 @@ func (h *GitHTTPHandler) LfsDownload(ctx *gin.Context) {
 
 	url, err := h.gitHttp.LfsDownload(ctx.Request.Context(), downloadRequest)
 	if err != nil {
+		if errors.Is(err, errorx.ErrNotFound) {
+			httpbase.NotFoundError(ctx, err)
+			return
+		}
 		httpbase.ServerError(ctx, err)
 		return
 	}
@@ -373,8 +377,16 @@ func (h *GitHTTPHandler) LfsVerify(ctx *gin.Context) {
 
 	err := h.gitHttp.LfsVerify(ctx.Request.Context(), verifyRequest, pointer)
 	if err != nil {
-		slog.ErrorContext(ctx.Request.Context(), "Bad request format", "error", err)
-		httpbase.BadRequest(ctx, err.Error())
+		switch {
+		case errors.Is(err, errorx.ErrUnauthorized):
+			httpbase.UnauthorizedError(ctx, err)
+		case errors.Is(err, errorx.ErrForbidden):
+			httpbase.ForbiddenError(ctx, err)
+		case errors.Is(err, errorx.ErrNotFound):
+			httpbase.NotFoundError(ctx, err)
+		default:
+			httpbase.BadRequest(ctx, err.Error())
+		}
 		return
 	}
 	ctx.PureJSON(http.StatusOK, nil)

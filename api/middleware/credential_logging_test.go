@@ -63,7 +63,8 @@ func TestBlacklistedJWTDoesNotLogToken(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.JWT.SigningKey = signingKey
 
-	valid := isValidJWTToken(context, cfg, token, redisClient)
+	valid, err := isValidJWTToken(context, cfg, token, redisClient)
+	require.NoError(t, err)
 
 	require.False(t, valid)
 	require.NotContains(t, logs.String(), token)

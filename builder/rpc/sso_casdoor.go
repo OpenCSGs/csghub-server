@@ -92,6 +92,8 @@ func (c *casdoorClientImpl) UpdateUserInfo(ctx context.Context, userInfo *SSOUpd
 	return nil
 }
 
+// GetUserInfo verifies a Casdoor access token before mapping its user identity.
+// The SDK validates signatures and expiry but also accepts refresh tokens and omitted expiry.
 func (c *casdoorClientImpl) GetUserInfo(ctx context.Context, accessToken string) (*SSOUserInfo, error) {
 	claims, err := c.casClient.ParseJwtToken(accessToken)
 	if err != nil {
@@ -100,6 +102,9 @@ func (c *casdoorClientImpl) GetUserInfo(ctx context.Context, accessToken string)
 			errorx.Ctx().Set("service", "casdoor").
 				Set("operation", "parse access token"),
 		)
+	}
+	if claims == nil || claims.IsRefreshToken() || claims.ExpiresAt == nil {
+		return nil, errorx.InvalidJWT(fmt.Errorf("Casdoor access token with an expiration is required"), nil)
 	}
 
 	var phoneArea string

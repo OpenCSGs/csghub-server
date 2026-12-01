@@ -664,14 +664,12 @@ func (m *mcpServerComponentImpl) Deploy(ctx context.Context, req *types.DeployMC
 		return nil, errorx.ErrNoEmail
 	}
 
-	if !user.IsSuperAdmin() {
-		canWrite, err := m.repoComponent.CheckCurrentUserPermission(ctx, req.Username, req.Namespace, rebac.NamespaceCanWrite)
-		if err != nil {
-			return nil, fmt.Errorf("failed to check user %s permission for namespace %s, error: %w", req.CurrentUser, req.Namespace, err)
-		}
-		if !canWrite {
-			return nil, errorx.ErrForbiddenMsg("users do not have permission to create repo in this namespace")
-		}
+	canWrite, err := m.repoComponent.CheckCurrentUserPermission(ctx, req.CurrentUser, req.Namespace, rebac.NamespaceCanWrite)
+	if err != nil {
+		return nil, fmt.Errorf("failed to check user %s permission for namespace %s, error: %w", req.CurrentUser, req.Namespace, err)
+	}
+	if !canWrite {
+		return nil, errorx.ErrForbiddenMsg("users do not have permission to create repo in this namespace")
 	}
 
 	spaceEnv, err := mergeMCPSpaceDeployEnv(req.Env, m.config)

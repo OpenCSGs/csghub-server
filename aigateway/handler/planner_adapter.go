@@ -39,23 +39,28 @@ func (a *modelResolverAdapter) ResolveModelTarget(ctx context.Context, nsUUID, m
 // plan.ContentSafetyChecker.  It returns a simplified (bool, string, error)
 // contract so the Planner never depends on *rpc.CheckResult.
 type contentSafetyAdapter struct {
-	policy component.SensitivePolicy
+	handler *OpenAIHandlerImpl
+	policy  component.SensitivePolicy
 }
 
 func (a *contentSafetyAdapter) Check(ctx context.Context, req plan.ContentSafetyCheckRequest) (bool, string, error) {
-	// Only token-generating protocols (chat/responses/messages/systemone) go
-	// through the SensitivePolicy gate here.  Other tasks (text-to-image,
-	// text-to-video, audio, ocr, embedding, rerank) either skip content
-	// safety entirely or use CheckImagePrompts directly in their Execute
-	// phase, which bypasses the SensitivePolicy gate intentionally.
-	switch req.Task {
-	case "chat", "responses", "messages", "systemone", "decisions":
-		// fall through
-	default:
+	// Whether a request is checked is decided by the model configuration
+	// (need_sensitive_check plus the namespace/provider whitelist), not by the
+	// protocol: retrieval prompts such as embedding and rerank are checked
+	// when their model is enrolled.
+	//
+	// Speech is the one exception: its handler checks the prompt
+	// synchronously in Execute (there is no response-side consumer for an
+	// asynchronous verdict), so checking it here would duplicate the call.
+	if req.Task == "speech" {
 		return false, "", nil
 	}
 
-	shouldCheck, result, err := a.policy.CheckResponsesSensitive(ctx, req.Model, req.PromptText, req.TenantID, req.Streaming, req.Provider)
+	policy := a.policy
+	if a.handler != nil {
+		policy = a.handler.policyFor(ctx).sensitive
+	}
+	shouldCheck, result, err := policy.CheckResponsesSensitive(ctx, req.Model, req.PromptText, req.TenantID, req.Streaming, req.Provider)
 	if err != nil {
 		return false, "", err
 	}
@@ -79,7 +84,7 @@ func newPlannerDeps(h *OpenAIHandlerImpl) plan.PlannerDeps {
 	return plan.PlannerDeps{
 		ModelResolver:         &modelResolverAdapter{handler: h},
 		BalanceChecker:        h.openaiComponent,
-		ContentSafety:         &contentSafetyAdapter{policy: h.sensitivePolicy},
+		ContentSafety:         &contentSafetyAdapter{handler: h},
 		AdmissionChecker:      newAdmissionChecker(h),
 		MetricsEnricher:       metricsEnricherAdapter{},
 		TokenPlanQuotaChecker: h.tokenPlanQuotaChecker,

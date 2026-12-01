@@ -13,9 +13,10 @@ var _ Counter = (*OCRUsageCounter)(nil)
 // OCRUsageCounter derives OCR usage from the normalized OCR response.
 // Pages are the billing unit; recognized text must never be recorded here.
 type OCRUsageCounter struct {
-	usage  *Usage
-	images int64
-	pages  int64
+	usage      *Usage
+	images     int64
+	pages      int64
+	resolution string
 }
 
 func NewOCRUsageCounter() *OCRUsageCounter {
@@ -29,6 +30,16 @@ func (c *OCRUsageCounter) SetRequestDetails(images, pages int64) {
 	if pages > 0 {
 		c.pages = pages
 	}
+}
+
+// SetResolution records the request image resolution. It is stored on the
+// counter only; OCRResponse copies it into Usage.Resolution because the Usage
+// value is created there. Callers must not write c.usage directly.
+func (c *OCRUsageCounter) SetResolution(width, height int) {
+	if width <= 0 || height <= 0 {
+		return
+	}
+	c.resolution = fmt.Sprintf("%dx%d", width, height)
 }
 
 func (c *OCRUsageCounter) OCRResponse(resp *types.OCRResponse) {
@@ -46,6 +57,7 @@ func (c *OCRUsageCounter) OCRResponse(resp *types.OCRResponse) {
 	c.usage = &Usage{
 		DataType:       string(commontypes.DataTypeImage),
 		CompletionRC:   pages,
+		Resolution:     c.resolution,
 		CompletionDesc: fmt.Sprintf("pages=%d,images=%d", pages, images),
 	}
 }

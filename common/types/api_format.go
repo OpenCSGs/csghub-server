@@ -21,6 +21,10 @@ const (
 	// ApiFormatSystemOne is the SystemOne (jev) API (/v1/systemone), served
 	// natively by the AIGateway SystemOne handler.
 	ApiFormatSystemOne ApiFormat = "systemone"
+	// ApiFormatRealtime is the OpenAI Realtime API (/v1/realtime), a
+	// WebSocket bidirectional session protocol served natively by the
+	// AIGateway realtime handler.
+	ApiFormatRealtime ApiFormat = "realtime"
 	// ApiFormatDecisions is the OpenAI Decisions API (/v1/decisions).
 	ApiFormatDecisions ApiFormat = "decisions"
 )
@@ -34,6 +38,7 @@ var AllApiFormats = []ApiFormat{
 	ApiFormatMessages,
 	ApiFormatGemini,
 	ApiFormatSystemOne,
+	ApiFormatRealtime,
 	ApiFormatDecisions,
 }
 
@@ -45,6 +50,7 @@ var RoutableApiFormats = []ApiFormat{
 	ApiFormatResponses,
 	ApiFormatMessages,
 	ApiFormatSystemOne,
+	ApiFormatRealtime,
 	ApiFormatDecisions,
 }
 
@@ -93,6 +99,7 @@ const (
 	PathSegMessages    = "messages"
 	PathSegAnthropic   = "anthropic"
 	PathSegSystemOne   = "systemone"
+	PathSegRealtime    = "realtime"
 	PathSegDecisions   = "decisions"
 )
 
@@ -103,6 +110,7 @@ var standardPathSegments = map[ApiFormat][]string{
 	ApiFormatResponses: {PathSegV1, PathSegResponses},
 	ApiFormatMessages:  {PathSegV1, PathSegMessages},
 	ApiFormatSystemOne: {PathSegV1, PathSegSystemOne},
+	ApiFormatRealtime:  {PathSegV1, PathSegRealtime},
 	ApiFormatDecisions: {PathSegV1, PathSegDecisions},
 }
 

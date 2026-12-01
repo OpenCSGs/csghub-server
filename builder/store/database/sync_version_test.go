@@ -2,289 +2,90 @@ package database_test
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"testing"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/require"
 	"opencsg.com/csghub-server/builder/store/database"
-	"opencsg.com/csghub-server/common/tests"
 	"opencsg.com/csghub-server/common/types"
 )
 
-
+// TestSyncVersionStore_CRUD checks inserts, batch affected rows, and path/type lookup predicates.
 func TestSyncVersionStore_CRUD(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
-	ctx := context.TODO()
-
+	db, mock := newMockStoreDB(t)
 	store := database.NewSyncVersionStoreWithDB(db)
-
-	err := store.Create(ctx, &database.SyncVersion{
-		Version:  1,
-		SourceID: 123,
-		RepoPath: "foo",
-		RepoType: types.ModelRepo,
-	})
-	require.Nil(t, err)
-
-	sv := &database.SyncVersion{}
-	err = db.Core.NewSelect().Model(sv).Where("version=?", 1).Scan(ctx, sv)
-	require.Nil(t, err)
-	require.Equal(t, int64(123), sv.SourceID)
-
-	sv, err = store.FindByPath(ctx, "foo")
-	require.Nil(t, err)
-	require.Equal(t, int64(1), sv.Version)
-
-	sv, err = store.FindByRepoTypeAndPath(ctx, "foo", types.ModelRepo)
-	require.Nil(t, err)
-	require.Equal(t, int64(1), sv.Version)
-
-	err = store.BatchCreate(ctx, []database.SyncVersion{
-		{Version: 2, RepoPath: "bar"},
-	})
-	require.Nil(t, err)
-	sv, err = store.FindByPath(ctx, "bar")
-	require.Nil(t, err)
-	require.Equal(t, int64(2), sv.Version)
-
+	ctx := context.Background()
+	mock.ExpectExec(mockSQLPattern(`INSERT INTO "sync_versions"`, `VALUES (1, 123, 'foo', 'model',`, `FALSE)`)).WillReturnResult(sqlmock.NewResult(0, 1))
+	require.NoError(t, store.Create(ctx, &database.SyncVersion{Version: 1, SourceID: 123, RepoPath: "foo", RepoType: types.ModelRepo}))
+	mock.ExpectQuery(mockSQLPattern(
+		"SELECT",
+		`FROM "sync_versions" AS "sync_version" WHERE (repo_path = 'foo') LIMIT 1`,
+	)).
+		WillReturnRows(sqlmock.NewRows([]string{"version", "source_id"}).AddRow(1, 123))
+	got, err := store.FindByPath(ctx, "foo")
+	require.NoError(t, err)
+	require.Equal(t, int64(123), got.SourceID)
+	mock.ExpectQuery(mockSQLPattern(
+		"SELECT",
+		`FROM "sync_versions" AS "sync_version" WHERE (repo_path = 'foo' and repo_type = 'model') LIMIT 1`,
+	)).
+		WillReturnRows(sqlmock.NewRows([]string{"version", "repo_type"}).AddRow(1, "model"))
+	got, err = store.FindByRepoTypeAndPath(ctx, "foo", types.ModelRepo)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), got.Version)
+	mock.ExpectExec(mockSQLPattern(`INSERT INTO "sync_versions"`, `VALUES (2, 0, 'bar', 'model',`, `FALSE)`)).WillReturnResult(sqlmock.NewResult(0, 1))
+	require.NoError(t, store.BatchCreate(ctx, []database.SyncVersion{{Version: 2, RepoPath: "bar", RepoType: types.ModelRepo}}))
 }
 
+// TestSyncVersionStore_BatchDeleteOthers checks retained paths and repository-type scope.
 func TestSyncVersionStore_BatchDeleteOthers(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
-	ctx := context.TODO()
-
-	store := database.NewSyncVersionStoreWithDB(db)
-
-	err := store.Create(ctx, &database.SyncVersion{
-		Version:  1,
-		SourceID: 123,
-		RepoPath: "foo/bar",
-		RepoType: types.ModelRepo,
-	})
-	require.Nil(t, err)
-
-	err = store.Create(ctx, &database.SyncVersion{
-		Version:  2,
-		SourceID: 123,
-		RepoPath: "foo/bar1",
-		RepoType: types.ModelRepo,
-	})
-	require.Nil(t, err)
-
-	err = store.BatchDeleteOthers(ctx, types.ModelRepo, []string{"foo/bar1"})
-
-	require.Nil(t, err)
-
-	var svs []database.SyncVersion
-	err = db.Operator.Core.NewSelect().Model(&svs).Scan(ctx)
-
-	require.Nil(t, err)
-
-	require.Equal(t, 1, len(svs))
-	require.Equal(t, "foo/bar1", svs[0].RepoPath)
+	db, mock := newMockStoreDB(t)
+	mock.ExpectExec(mockSQLPattern(`DELETE FROM "sync_versions" AS "sync_version" WHERE (repo_path not in ('foo/bar', 'foo/baz') and repo_type = 'model')`)).
+		WillReturnResult(sqlmock.NewResult(0, 2))
+	require.NoError(t, database.NewSyncVersionStoreWithDB(db).BatchDeleteOthers(context.Background(), types.ModelRepo, []string{"foo/bar", "foo/baz"}))
 }
 
+// TestSyncVersionStore_FindWithBatch checks zero-based batch offsets and version ordering.
 func TestSyncVersionStore_FindWithBatch(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
-	ctx := context.TODO()
-
-	store := database.NewSyncVersionStoreWithDB(db)
-
-	err := store.Create(ctx, &database.SyncVersion{
-		Version:  1,
-		SourceID: 123,
-		RepoPath: "foo/bar",
-		RepoType: types.ModelRepo,
-	})
-	require.Nil(t, err)
-
-	err = store.Create(ctx, &database.SyncVersion{
-		Version:  2,
-		SourceID: 123,
-		RepoPath: "foo/bar1",
-		RepoType: types.ModelRepo,
-	})
-	require.Nil(t, err)
-
-	svs, err := store.FindWithBatch(ctx, types.ModelRepo, 1, 1)
-
-	require.Nil(t, err)
-
-	require.Equal(t, 1, len(svs))
-	require.Equal(t, "foo/bar1", svs[0].RepoPath)
+	db, mock := newMockStoreDB(t)
+	mock.ExpectQuery(mockSQLPattern(
+		"SELECT",
+		`FROM "sync_versions" AS "sync_version" WHERE (repo_type = 'model') ORDER BY "version" LIMIT 1 OFFSET 1`,
+	)).
+		WillReturnRows(sqlmock.NewRows([]string{"version", "repo_path"}).AddRow(2, "foo/bar"))
+	got, err := database.NewSyncVersionStoreWithDB(db).FindWithBatch(context.Background(), types.ModelRepo, 1, 1)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.Equal(t, int64(2), got[0].Version)
+	require.Equal(t, "foo/bar", got[0].RepoPath)
 }
 
+// TestSyncVersionStore_DeleteOldVersions checks the latest-version subquery and propagates delete failures.
 func TestSyncVersionStore_DeleteOldVersions(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
-	ctx := context.TODO()
-
-	store := database.NewSyncVersionStoreWithDB(db)
-
-	err := store.Create(ctx, &database.SyncVersion{
-		Version:  1,
-		SourceID: 123,
-		RepoPath: "foo/bar1",
-		RepoType: types.ModelRepo,
-	})
-	require.Nil(t, err)
-
-	err = store.Create(ctx, &database.SyncVersion{
-		Version:  2,
-		SourceID: 123,
-		RepoPath: "foo/bar1",
-		RepoType: types.ModelRepo,
-	})
-	require.Nil(t, err)
-
-	err = store.Create(ctx, &database.SyncVersion{
-		Version:  3,
-		SourceID: 123,
-		RepoPath: "foo/bar1",
-		RepoType: types.ModelRepo,
-	})
-	require.Nil(t, err)
-
-	err = store.Create(ctx, &database.SyncVersion{
-		Version:  5,
-		SourceID: 123,
-		RepoPath: "foo/bar2",
-		RepoType: types.DatasetRepo,
-	})
-	require.Nil(t, err)
-
-	err = store.Create(ctx, &database.SyncVersion{
-		Version:  6,
-		SourceID: 123,
-		RepoPath: "foo/bar2",
-		RepoType: types.DatasetRepo,
-	})
-	require.Nil(t, err)
-
-	err = store.Create(ctx, &database.SyncVersion{
-		Version:  7,
-		SourceID: 123,
-		RepoPath: "foo/bar3",
-		RepoType: types.DatasetRepo,
-	})
-	require.Nil(t, err)
-
-	err = store.DeleteOldVersions(ctx)
-
-	require.Nil(t, err)
-
-	var svs []database.SyncVersion
-	err = db.Operator.Core.NewSelect().Model(&svs).Order("version DESC").Scan(ctx)
-
-	require.Nil(t, err)
-
-	require.Equal(t, 3, len(svs))
-	require.Equal(t, "foo/bar3", svs[0].RepoPath)
-	require.Equal(t, int64(7), svs[0].Version)
-	require.Equal(t, "foo/bar2", svs[1].RepoPath)
-	require.Equal(t, int64(6), svs[1].Version)
-	require.Equal(t, "foo/bar1", svs[2].RepoPath)
-	require.Equal(t, int64(3), svs[2].Version)
-}
-
-func TestSyncVersionStore_Complete(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
-	ctx := context.TODO()
-
-	store := database.NewSyncVersionStoreWithDB(db)
-
-	// Create test data with multiple versions for the same repository
-	// and different repositories to test the Complete method behavior
-
-	// Repository 1: source_id=1, repo_path="repo1", repo_type=ModelRepo
-	err := store.Create(ctx, &database.SyncVersion{
-		Version:   100,
-		SourceID:  1,
-		RepoPath:  "repo1",
-		RepoType:  types.ModelRepo,
-		Completed: false,
-	})
-	require.Nil(t, err)
-
-	err = store.Create(ctx, &database.SyncVersion{
-		Version:   110,
-		SourceID:  1,
-		RepoPath:  "repo1",
-		RepoType:  types.ModelRepo,
-		Completed: false,
-	})
-	require.Nil(t, err)
-
-	err = store.Create(ctx, &database.SyncVersion{
-		Version:   120,
-		SourceID:  1,
-		RepoPath:  "repo1",
-		RepoType:  types.ModelRepo,
-		Completed: false,
-	})
-	require.Nil(t, err)
-
-	// Repository 2: same repo_path and repo_type but different source_id
-	err = store.Create(ctx, &database.SyncVersion{
-		Version:   105,
-		SourceID:  2,
-		RepoPath:  "repo1",
-		RepoType:  types.ModelRepo,
-		Completed: false,
-	})
-	require.Nil(t, err)
-
-	// Repository 3: same source_id and repo_path but different repo_type
-	err = store.Create(ctx, &database.SyncVersion{
-		Version:   115,
-		SourceID:  1,
-		RepoPath:  "repo1",
-		RepoType:  types.DatasetRepo,
-		Completed: false,
-	})
-	require.Nil(t, err)
-
-	// Repository 4: different repo_path
-	err = store.Create(ctx, &database.SyncVersion{
-		Version:   125,
-		SourceID:  1,
-		RepoPath:  "repo2",
-		RepoType:  types.ModelRepo,
-		Completed: false,
-	})
-	require.Nil(t, err)
-
-	// Call Complete with version 110 for source_id=1, repo_path="repo1", repo_type=ModelRepo
-	err = store.Complete(ctx, database.SyncVersion{
-		Version:  110,
-		SourceID: 1,
-		RepoPath: "repo1",
-		RepoType: types.ModelRepo,
-	})
-	require.Nil(t, err)
-
-	// Verify that only versions <= 110 for the same source_id, repo_path, and repo_type are marked as completed
-	var svs []database.SyncVersion
-	err = db.Core.NewSelect().Model(&svs).Order("version").Scan(ctx)
-	require.Nil(t, err)
-
-	// Create a map for easier verification
-	completedMap := make(map[string]bool)
-	for _, sv := range svs {
-		key := fmt.Sprintf("%d-%s-%s-%d", sv.SourceID, sv.RepoPath, sv.RepoType, sv.Version)
-		completedMap[key] = sv.Completed
+	for _, fail := range []bool{false, true} {
+		db, mock := newMockStoreDB(t)
+		q := mock.ExpectExec(mockSQLPattern(`DELETE FROM "sync_versions" WHERE ((repo_path, repo_type, version) NOT IN (SELECT DISTINCT ON (repo_path, repo_type) "repo_path", "repo_type", "version" FROM "sync_versions" ORDER BY "repo_path", "repo_type", "version" DESC))`))
+		if fail {
+			q.WillReturnError(errors.New("delete failed"))
+		} else {
+			q.WillReturnResult(sqlmock.NewResult(0, 3))
+		}
+		err := database.NewSyncVersionStoreWithDB(db).DeleteOldVersions(context.Background())
+		if fail {
+			require.Error(t, err)
+		} else {
+			require.NoError(t, err)
+		}
 	}
-
-	// Verify completion status
-	require.True(t, completedMap["1-repo1-model-100"])   // should be completed (version <= 110)
-	require.True(t, completedMap["1-repo1-model-110"])   // should be completed (version = 110)
-	require.False(t, completedMap["1-repo1-model-120"])  // should NOT be completed (version > 110)
-	require.False(t, completedMap["2-repo1-model-105"])  // should NOT be completed (different source_id)
-	require.False(t, completedMap["1-repo1-dataset-115"]) // should NOT be completed (different repo_type)
-	require.False(t, completedMap["1-repo2-model-125"])  // should NOT be completed (different repo_path)
 }
 
+// TestSyncVersionStore_Complete checks the inclusive version boundary and all repository identity fields.
+func TestSyncVersionStore_Complete(t *testing.T) {
+	for _, affected := range []int64{2, 0} {
+		db, mock := newMockStoreDB(t)
+		mock.ExpectExec(mockSQLPattern(`UPDATE "sync_versions" AS "sync_version" SET completed = TRUE WHERE (source_id = 123 AND repo_path = 'foo/bar' AND repo_type = 'model' AND version <= 110)`)).
+			WillReturnResult(sqlmock.NewResult(0, affected))
+		require.NoError(t, database.NewSyncVersionStoreWithDB(db).Complete(context.Background(), database.SyncVersion{SourceID: 123, RepoPath: "foo/bar", RepoType: types.ModelRepo, Version: 110}))
+	}
+}

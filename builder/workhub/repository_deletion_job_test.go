@@ -80,3 +80,18 @@ func TestRepositoryDeletionJobClientRequiresJobClient(t *testing.T) {
 
 	require.ErrorContains(t, err, "workhub job client is required")
 }
+
+// TestResourceStopJobsUseBusinessTransaction verifies batch snapshots, queue isolation and failure propagation.
+func TestResourceStopJobsUseBusinessTransaction(t *testing.T) {
+	tx := new(sql.Tx)
+	client := &fakeJobClient{}
+	request := database.ResourceStopRequest{StatusID: 7, Target: types.ResourceStopTarget{Kind: "deploy", ResourceID: 3, Name: "captured"}}
+	producer := NewResourceStopJobClient(client)
+	require.NoError(t, producer.InsertResourceStopJobsTx(context.Background(), tx, []database.ResourceStopRequest{request}))
+	require.Same(t, tx, client.tx)
+	require.Len(t, client.batch, 1)
+	require.Equal(t, ResourceStopQueue, client.batch[0].Opts.Queue)
+	require.Equal(t, ResourceStopArgs{StatusID: 7, Target: request.Target}, client.batch[0].Args)
+	require.Equal(t, 12, client.batch[0].Opts.MaxAttempts)
+	require.Error(t, NewResourceStopJobClient(nil).InsertResourceStopJobsTx(context.Background(), tx, []database.ResourceStopRequest{request}))
+}

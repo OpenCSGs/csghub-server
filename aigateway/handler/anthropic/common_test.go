@@ -454,6 +454,146 @@ func TestChatResponseToMessagesResponse(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "max_tokens", *resp.StopReason)
 	})
+
+	t.Run("stop finish reason with invalid arguments never reports tool_use", func(t *testing.T) {
+		chatJSON := `{
+			"id": "chatcmpl-5",
+			"object": "chat.completion",
+			"created": 1234567890,
+			"model": "qwen3",
+			"choices": [{
+				"index": 0,
+				"message": {
+					"role": "assistant",
+					"content": "",
+					"tool_calls": [{
+						"id": "call_1",
+						"type": "function",
+						"function": {"name": "get_weather", "arguments": "{\"city\":"}
+					}]
+				},
+				"finish_reason": "stop"
+			}],
+			"usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+		}`
+		resp, err := chatResponseToMessagesResponse([]byte(chatJSON), "claude-3")
+		require.NoError(t, err)
+		require.NotNil(t, resp.StopReason)
+		// A fabricated empty call must not be executed: without a usable
+		// argument payload the turn is not a tool_use turn.
+		assert.Equal(t, "end_turn", *resp.StopReason)
+		require.Len(t, resp.Content, 1)
+		assert.JSONEq(t, `{}`, string(resp.Content[0].Input))
+		_, err = json.Marshal(resp)
+		require.NoError(t, err)
+	})
+
+	t.Run("mixed calls drop the truncated tool call", func(t *testing.T) {
+		chatJSON := `{
+			"id": "chatcmpl-6",
+			"object": "chat.completion",
+			"created": 1234567890,
+			"model": "qwen3",
+			"choices": [{
+				"index": 0,
+				"message": {
+					"role": "assistant",
+					"content": "",
+					"tool_calls": [
+						{
+							"id": "call_ok",
+							"type": "function",
+							"function": {"name": "get_weather", "arguments": "{\"city\":\"Paris\"}"}
+						},
+						{
+							"id": "call_cut",
+							"type": "function",
+							"function": {"name": "get_time", "arguments": "{\"tz\":"}
+						}
+					]
+				},
+				"finish_reason": "tool_calls"
+			}],
+			"usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+		}`
+		resp, err := chatResponseToMessagesResponse([]byte(chatJSON), "claude-3")
+		require.NoError(t, err)
+		require.NotNil(t, resp.StopReason)
+		assert.Equal(t, "tool_use", *resp.StopReason)
+		require.Len(t, resp.Content, 1, "the truncated call must not reach the client as an executable tool_use block")
+		assert.Equal(t, "call_ok", resp.Content[0].ID)
+		assert.JSONEq(t, `{"city":"Paris"}`, string(resp.Content[0].Input))
+		_, err = json.Marshal(resp)
+		require.NoError(t, err)
+	})
+
+	t.Run("all arguments corrupted with tool_calls finish never reports tool_use", func(t *testing.T) {
+		chatJSON := `{
+			"id": "chatcmpl-6b",
+			"object": "chat.completion",
+			"created": 1234567890,
+			"model": "qwen3",
+			"choices": [{
+				"index": 0,
+				"message": {
+					"role": "assistant",
+					"content": "",
+					"tool_calls": [
+						{
+							"id": "call_cut",
+							"type": "function",
+							"function": {"name": "get_weather", "arguments": "{\"city\":"}
+						},
+						{
+							"id": "call_bad",
+							"type": "function",
+							"function": {"name": "get_time", "arguments": "not-json"}
+						}
+					]
+				},
+				"finish_reason": "tool_calls"
+			}],
+			"usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+		}`
+		resp, err := chatResponseToMessagesResponse([]byte(chatJSON), "claude-3")
+		require.NoError(t, err)
+		require.NotNil(t, resp.StopReason)
+		// No executable tool block survived, so the turn must not claim
+		// tool_use: clients would otherwise stop and wait for tool results
+		// that can never be produced.
+		assert.Equal(t, "end_turn", *resp.StopReason)
+		require.Len(t, resp.Content, 2)
+		assert.JSONEq(t, `{}`, string(resp.Content[0].Input))
+		assert.JSONEq(t, `{}`, string(resp.Content[1].Input))
+		_, err = json.Marshal(resp)
+		require.NoError(t, err)
+	})
+
+	t.Run("stop finish reason with valid tool arguments reports tool_use", func(t *testing.T) {
+		chatJSON := `{
+			"id": "chatcmpl-7",
+			"object": "chat.completion",
+			"created": 1234567890,
+			"model": "qwen3",
+			"choices": [{
+				"index": 0,
+				"message": {
+					"role": "assistant",
+					"content": "",
+					"tool_calls": [{
+						"id": "call_1",
+						"type": "function",
+						"function": {"name": "get_weather", "arguments": "{\"city\":\"SF\"}"}
+					}]
+				},
+				"finish_reason": "stop"
+			}],
+			"usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+		}`
+		resp, err := chatResponseToMessagesResponse([]byte(chatJSON), "claude-3")
+		require.NoError(t, err)
+		assert.Equal(t, "tool_use", *resp.StopReason)
+	})
 }
 
 func TestResponsesResponseToMessagesResponse(t *testing.T) {
@@ -531,6 +671,44 @@ func TestResponsesResponseToMessagesResponse(t *testing.T) {
 		_, err = json.Marshal(result)
 		require.NoError(t, err)
 		assert.JSONEq(t, `{}`, string(result.Content[0].Input))
+	})
+
+	t.Run("completed function call with invalid arguments never reports tool_use", func(t *testing.T) {
+		resp := &types.ResponsesResponse{
+			Status: "completed",
+			Output: []types.ResponsesOutputItem{
+				{Type: "function_call", CallID: "call_1", Name: "get_weather", Arguments: `{"city":`},
+			},
+		}
+		result, err := responsesResponseToMessagesResponse(resp, "claude-3")
+		require.NoError(t, err)
+		require.NotNil(t, result.StopReason)
+		// A fabricated empty call must not be executed: without a usable
+		// argument payload the turn is not a tool_use turn.
+		assert.Equal(t, "end_turn", *result.StopReason)
+		require.Len(t, result.Content, 1)
+		assert.JSONEq(t, `{}`, string(result.Content[0].Input))
+		_, err = json.Marshal(result)
+		require.NoError(t, err)
+	})
+
+	t.Run("completed mixed calls drop the truncated tool call", func(t *testing.T) {
+		resp := &types.ResponsesResponse{
+			Status: "completed",
+			Output: []types.ResponsesOutputItem{
+				{Type: "function_call", CallID: "call_ok", Name: "get_weather", Arguments: `{"city":"Paris"}`},
+				{Type: "function_call", CallID: "call_cut", Name: "get_time", Arguments: `{"tz":`},
+			},
+		}
+		result, err := responsesResponseToMessagesResponse(resp, "claude-3")
+		require.NoError(t, err)
+		require.NotNil(t, result.StopReason)
+		assert.Equal(t, "tool_use", *result.StopReason)
+		require.Len(t, result.Content, 1, "the truncated call must not reach the client as an executable tool_use block")
+		assert.Equal(t, "call_ok", result.Content[0].ID)
+		assert.JSONEq(t, `{"city":"Paris"}`, string(result.Content[0].Input))
+		_, err = json.Marshal(result)
+		require.NoError(t, err)
 	})
 
 	t.Run("incomplete function call keeps max_tokens", func(t *testing.T) {
@@ -824,25 +1002,6 @@ func TestExtractCarriesPriorityScope(t *testing.T) {
 	require.Equal(t, "high", meta.PriorityScope, "the Extract phase must carry the server-side priority scope")
 }
 
-func TestBuildChatCompletionFromResponsesResponseFinishReason(t *testing.T) {
-	call := types.ResponsesOutputItem{Type: "function_call", CallID: "call_1", Name: "get_weather", Arguments: `{"city":"SF"}`}
-	cases := []struct {
-		status string
-		output []types.ResponsesOutputItem
-		want   string
-	}{
-		{"completed", []types.ResponsesOutputItem{call}, "tool_calls"},
-		{"completed", nil, "stop"},
-		{"incomplete", []types.ResponsesOutputItem{call}, "length"},
-		{"failed", []types.ResponsesOutputItem{call}, "stop"},
-	}
-	for _, tc := range cases {
-		got := buildChatCompletionFromResponsesResponse(&types.ResponsesResponse{Status: tc.status, Output: tc.output}, "m")
-		require.Len(t, got.Choices, 1)
-		assert.Equal(t, tc.want, got.Choices[0].FinishReason, "status %q", tc.status)
-	}
-}
-
 func TestUncachedInputTokens(t *testing.T) {
 	assert.Equal(t, 70, uncachedInputTokens(100, 30))
 	assert.Equal(t, 100, uncachedInputTokens(100, 0))
@@ -901,4 +1060,23 @@ func TestUsageExcludesCacheReads(t *testing.T) {
 		assert.Equal(t, 70, result.Usage.InputTokens)
 		assert.Equal(t, 30, result.Usage.CacheReadInputTokens)
 	})
+}
+
+func TestBuildChatCompletionFromResponsesResponseFinishReason(t *testing.T) {
+	call := types.ResponsesOutputItem{Type: "function_call", CallID: "call_1", Name: "get_weather", Arguments: `{"city":"SF"}`}
+	cases := []struct {
+		status string
+		output []types.ResponsesOutputItem
+		want   string
+	}{
+		{"completed", []types.ResponsesOutputItem{call}, "tool_calls"},
+		{"completed", nil, "stop"},
+		{"incomplete", []types.ResponsesOutputItem{call}, "length"},
+		{"failed", []types.ResponsesOutputItem{call}, "stop"},
+	}
+	for _, tc := range cases {
+		got := buildChatCompletionFromResponsesResponse(&types.ResponsesResponse{Status: tc.status, Output: tc.output}, "m")
+		require.Len(t, got.Choices, 1)
+		assert.Equal(t, tc.want, got.Choices[0].FinishReason, "status %q", tc.status)
+	}
 }

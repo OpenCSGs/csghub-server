@@ -44,6 +44,8 @@ type Deployer interface {
 	Status(ctx context.Context, dr types.DeployRequest, needDetails bool) (srvName string, status int, instances []types.Instance, err error)
 	Logs(ctx context.Context, dr types.DeployRequest) (*MultiLogReader, error)
 	Stop(ctx context.Context, dr types.DeployRequest) (err error)
+	// ReleaseUserResourceByOrder unbinds the order after a caller accepts a forced or already-absent deployment stop.
+	ReleaseUserResourceByOrder(ctx context.Context, dr types.DeployRequest) error
 	StopBuild(ctx context.Context, req types.ImageBuildStopReq) (err error)
 	Purge(ctx context.Context, dr types.DeployRequest) (err error)
 	Wakeup(ctx context.Context, dr types.DeployRequest) (err error)
@@ -439,9 +441,10 @@ func (d *deployer) Stop(ctx context.Context, dr types.DeployRequest) error {
 	})
 	if err != nil {
 		slog.Error("deployer stop deploy", slog.Any("runner_resp", resp), slog.Int64("space_id", dr.SpaceID), slog.Any("deploy_id", dr.DeployID), slog.Any("error", err))
+		return err
 	}
 	// release resource if it's a order case, use original ctx to not be affected by stop timeout
-	err = d.releaseUserResourceByOrder(ctx, dr)
+	err = d.ReleaseUserResourceByOrder(ctx, dr)
 	if err != nil {
 		return err
 	}
@@ -519,7 +522,7 @@ func (d *deployer) wakeUpDeploy(target, host string, dr types.DeployRequest) {
 	timeout := 20 * time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, target, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		slog.ErrorContext(ctx, "failed to create wakeup request",
 			slog.String("path", fmt.Sprintf("%s/%s", dr.Namespace, dr.Name)),
