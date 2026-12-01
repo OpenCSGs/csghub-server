@@ -480,7 +480,7 @@ func TestNonStreamResponseWriter_BlockedResponseRedactsAllChoices(t *testing.T) 
 	mockMod.EXPECT().CheckChatNonStreamResponse(mock.Anything, mock.Anything).
 		Return(&rpc.CheckResult{IsSensitive: true, Reason: "toxic"}, nil).Once()
 
-	body := `{"choices":[{"index":0,"message":{"role":"assistant","content":"first answer"}},{"index":1,"message":{"role":"assistant","content":"second answer","tool_calls":[{"id":"call-1","type":"function","function":{"name":"run_shell","arguments":"{}"}}]}}]}`
+	body := `{"choices":[{"index":0,"message":{"role":"assistant","content":"first answer","annotations":[{"type":"url_citation","url_citation":{"title":"Example","url":"https://example.com","start_index":0,"end_index":5}}]}},{"index":1,"message":{"role":"assistant","content":"second answer","refusal":"sample refusal","audio":{"id":"audio-1","data":"c2FtcGxl","expires_at":123,"transcript":"sample transcript"},"tool_calls":[{"id":"call-1","type":"function","function":{"name":"run_shell","arguments":"{}"}}]}}]}`
 	_, err := nsw.Write([]byte(body))
 	require.NoError(t, err)
 
@@ -490,6 +490,12 @@ func TestNonStreamResponseWriter_BlockedResponseRedactsAllChoices(t *testing.T) 
 	for _, choice := range out.Choices {
 		assert.Contains(t, choice.Message.Content, "has been blocked")
 		assert.Empty(t, choice.Message.ToolCalls)
+		assert.Empty(t, choice.Message.Refusal)
+		assert.Empty(t, choice.Message.Annotations)
+		assert.Empty(t, choice.Message.Audio.ID)
+		assert.Empty(t, choice.Message.Audio.Data)
+		assert.Zero(t, choice.Message.Audio.ExpiresAt)
+		assert.Empty(t, choice.Message.Audio.Transcript)
 	}
 }
 

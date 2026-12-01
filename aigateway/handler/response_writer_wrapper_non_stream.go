@@ -125,6 +125,9 @@ func (nsw *nonStreamResponseWriter) nonStreamWrite(originData []byte) (int, erro
 		for i := range completion.Choices {
 			message := &completion.Choices[i].Message
 			message.Content = "The message includes inappropriate content and has been blocked. We appreciate your understanding and cooperation."
+			message.Refusal = ""
+			message.Annotations = nil
+			message.Audio = openai.ChatCompletionAudio{}
 			// A gated response must not carry executable tool calls.
 			message.ToolCalls = nil
 			//nolint:staticcheck // legacy field still emitted by some upstreams and must stay cleared
