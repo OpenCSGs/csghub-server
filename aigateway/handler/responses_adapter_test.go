@@ -3024,6 +3024,24 @@ func TestResponsesToChatRequestForwardsTopLogprobs(t *testing.T) {
 		require.NotContains(t, got, "logprobs")
 		require.NotContains(t, got, "top_logprobs")
 	})
+
+	t.Run("include only enables chat logprobs", func(t *testing.T) {
+		got := marshal(t, `{"model":"model","input":"hi","include":["message.output_text.logprobs"]}`)
+		require.Equal(t, true, got["logprobs"])
+		require.NotContains(t, got, "top_logprobs")
+	})
+
+	t.Run("include with top_logprobs forwards both", func(t *testing.T) {
+		got := marshal(t, `{"model":"model","input":"hi","include":["message.output_text.logprobs"],"top_logprobs":2}`)
+		require.Equal(t, true, got["logprobs"])
+		require.Equal(t, float64(2), got["top_logprobs"])
+	})
+
+	t.Run("unrelated include stays absent", func(t *testing.T) {
+		got := marshal(t, `{"model":"model","input":"hi","include":["reasoning.encrypted_content"]}`)
+		require.NotContains(t, got, "logprobs")
+		require.NotContains(t, got, "top_logprobs")
+	})
 }
 
 func TestChatResponseToResponsesMapsLogprobs(t *testing.T) {

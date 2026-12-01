@@ -91,11 +91,15 @@ func responsesToChatRequestResolved(ctx context.Context, req *types.ResponsesReq
 		mergeChatRawJSON(chatReq, "top_p", 0)
 	}
 	// Chat Completions returns token log probabilities only when logprobs is
-	// true. Responses expresses that request with top_logprobs alone, and an
-	// explicit 0 still asks for the sampled token (no alternatives).
-	if req.TopLogprobs != nil {
+	// true. Responses asks for them with include "message.output_text.logprobs".
+	// top_logprobs only sets how many alternatives to return; chat still
+	// requires logprobs when it is set, and an explicit 0 asks for the sampled
+	// token with no alternatives. top_logprobs is forwarded only when present.
+	if responsesIncludeLogprobs(req.Include) || req.TopLogprobs != nil {
 		mergeChatRawJSON(chatReq, "logprobs", true)
-		mergeChatRawJSON(chatReq, "top_logprobs", *req.TopLogprobs)
+		if req.TopLogprobs != nil {
+			mergeChatRawJSON(chatReq, "top_logprobs", *req.TopLogprobs)
+		}
 	}
 	// Convert tools before messages so history remapping can consult the aliases.
 	if len(req.Tools) > 0 {
@@ -183,6 +187,24 @@ func responsesTextFormatToChatResponseFormat(raw json.RawMessage) json.RawMessag
 		return raw
 	}
 	return converted
+}
+
+// responsesIncludeLogprobs reports whether include asks for output text log
+// probabilities. Other include values do not.
+func responsesIncludeLogprobs(include json.RawMessage) bool {
+	if len(include) == 0 || string(include) == "null" {
+		return false
+	}
+	var items []string
+	if err := json.Unmarshal(include, &items); err != nil {
+		return false
+	}
+	for _, item := range items {
+		if item == "message.output_text.logprobs" {
+			return true
+		}
+	}
+	return false
 }
 
 func mergeChatRawJSON(chatReq *types.ChatCompletionRequest, key string, value any) {
