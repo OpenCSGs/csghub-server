@@ -194,11 +194,15 @@ func (i ResponsesOutputItem) MarshalJSON() ([]byte, error) {
 	return json.Marshal(fields)
 }
 
+// ResponsesContentPart is one block of a message. Logprobs, when set, is the
+// Responses output_text.logprobs array: the chat completions
+// logprobs.content entries, passed through unchanged.
 type ResponsesContentPart struct {
-	Type        string `json:"type"`
-	Text        string `json:"text,omitempty"`
-	Refusal     string `json:"refusal,omitempty"`
-	Annotations []any  `json:"annotations,omitempty"`
+	Type        string          `json:"type"`
+	Text        string          `json:"text,omitempty"`
+	Refusal     string          `json:"refusal,omitempty"`
+	Annotations []any           `json:"annotations,omitempty"`
+	Logprobs    json.RawMessage `json:"logprobs,omitempty"`
 }
 
 type ResponsesSummaryPart struct {
