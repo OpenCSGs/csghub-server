@@ -1,6 +1,6 @@
 module opencsg.com/csghub-server
 
-go 1.26.10
+go 1.27.0
 
 require (
 	github.com/DATA-DOG/go-txdb v0.1.9
