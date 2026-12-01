@@ -8,14 +8,17 @@ import (
 	"strings"
 
 	"gitlab.com/gitlab-org/gitaly/v16/proto/go/gitalypb"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"opencsg.com/csghub-server/builder/git/gitserver"
+	"opencsg.com/csghub-server/common/commitsession"
 	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 )
 
 func (c *Client) GetRepoBranches(ctx context.Context, req gitserver.GetBranchesReq) ([]types.Branch, error) {
 	var branches []types.Branch
-	relativePath, err := c.BuildRelativePath(ctx, req.RepoType, req.Namespace, req.Name)
+	relativePath, err := c.branchRepositoryPath(ctx, req.RepoType, req.Namespace, req.Name, req.ExpectedRepoID)
 	if err != nil {
 		return nil, err
 	}
@@ -45,8 +48,12 @@ func (c *Client) GetRepoBranches(ctx context.Context, req gitserver.GetBranchesR
 		}
 		if resp != nil {
 			for _, branch := range resp.Branches {
+				branchName, local := strings.CutPrefix(string(branch.Name), "refs/heads/")
+				if !local {
+					branchName = filepath.Base(branchName)
+				}
 				branches = append(branches, types.Branch{
-					Name:    refName(branch.Name),
+					Name:    branchName,
 					Message: string(branch.Target.Subject),
 					Commit: types.RepoBranchCommit{
 						ID: branch.Target.Id,
@@ -61,7 +68,7 @@ func (c *Client) GetRepoBranches(ctx context.Context, req gitserver.GetBranchesR
 
 func (c *Client) GetRepoBranchByName(ctx context.Context, req gitserver.GetBranchReq) (*types.Branch, error) {
 	var branch types.Branch
-	relativePath, err := c.BuildRelativePath(ctx, req.RepoType, req.Namespace, req.Name)
+	relativePath, err := c.branchRepositoryPath(ctx, req.RepoType, req.Namespace, req.Name, req.ExpectedRepoID)
 	if err != nil {
 		return nil, err
 	}
@@ -89,7 +96,7 @@ func (c *Client) GetRepoBranchByName(ctx context.Context, req gitserver.GetBranc
 		return nil, nil
 	}
 
-	branch.Name = refName(resp.Branch.Name)
+	branch.Name = string(resp.Branch.Name)
 	branch.Message = string(resp.Branch.TargetCommit.Subject)
 	branch.Commit = types.RepoBranchCommit{
 		ID: resp.Branch.TargetCommit.Id,
@@ -98,28 +105,20 @@ func (c *Client) GetRepoBranchByName(ctx context.Context, req gitserver.GetBranc
 	return &branch, nil
 }
 
-func refName(ref []byte, refTypes ...string) string {
-	name := string(ref)
-	if len(refTypes) == 0 {
-		refTypes = []string{"heads", "remotes", "tags"}
-	}
-	for _, refType := range refTypes {
-		prefix := "refs/" + refType + "/"
-		if strings.HasPrefix(name, prefix) {
-			return strings.TrimPrefix(name, prefix)
-		}
-	}
-	return name
-}
-
 func (c *Client) DeleteRepoBranch(ctx context.Context, req gitserver.DeleteBranchReq) error {
 	repoType := fmt.Sprintf("%ss", string(req.RepoType))
-	relativePath, err := c.BuildRelativePath(ctx, req.RepoType, req.Namespace, req.Name)
+	relativePath, err := c.branchRepositoryPath(ctx, req.RepoType, req.Namespace, req.Name, req.ExpectedRepoID)
 	if err != nil {
 		return err
 	}
 
+	glID := "user-1"
+	if req.CommitSession {
+		glID = "user-" + commitsession.HookUserID
+	}
+
 	deleteBranchReq := &gitalypb.UserDeleteBranchRequest{
+		ExpectedOldOid: req.ExpectedOldOID,
 		Repository: &gitalypb.Repository{
 			StorageName:  c.config.GitalyServer.Storage,
 			RelativePath: relativePath,
@@ -127,7 +126,7 @@ func (c *Client) DeleteRepoBranch(ctx context.Context, req gitserver.DeleteBranc
 		},
 		BranchName: []byte(req.Ref),
 		User: &gitalypb.User{
-			GlId:       "user-1",
+			GlId:       glID,
 			Name:       []byte(req.Name),
 			GlUsername: req.Username,
 			Email:      []byte(req.Email),
@@ -136,6 +135,9 @@ func (c *Client) DeleteRepoBranch(ctx context.Context, req gitserver.DeleteBranc
 
 	_, err = c.operationClient.UserDeleteBranch(ctx, deleteBranchReq)
 	if err != nil {
+		if req.ExpectedOldOID != "" && status.Code(err) == codes.FailedPrecondition {
+			return fmt.Errorf("%w: %v", gitserver.ErrBranchUpdateConflict, err)
+		}
 		return errorx.DeleteBranchFailed(err, errorx.Ctx().
 			Set("repo_type", req.RepoType).
 			Set("path", relativePath).
@@ -148,7 +150,7 @@ func (c *Client) DeleteRepoBranch(ctx context.Context, req gitserver.DeleteBranc
 
 func (c *Client) CreateBranch(ctx context.Context, req gitserver.CreateBranchReq) error {
 	repoType := fmt.Sprintf("%ss", string(req.RepoType))
-	relativePath, err := c.BuildRelativePath(ctx, req.RepoType, req.Namespace, req.Name)
+	relativePath, err := c.branchRepositoryPath(ctx, req.RepoType, req.Namespace, req.Name, req.ExpectedRepoID)
 	if err != nil {
 		return err
 	}

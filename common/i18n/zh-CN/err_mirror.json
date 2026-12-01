@@ -25,5 +25,8 @@
     },
     "error.MIRROR-ERR-8": {
         "other": "镜像源地址无效或不受支持。"
+    },
+    "error.MIRROR-ERR-9": {
+        "other": "镜像目标与请求的导入条件不符。"
     }
 }

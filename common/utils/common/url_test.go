@@ -1,12 +1,101 @@
 package common
 
 import (
+	"bytes"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
+
+type imageRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f imageRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type imageReadError struct{}
+
+func (imageReadError) Read([]byte) (int, error) { return 0, errors.New("read failed") }
+func (imageReadError) Close() error             { return nil }
+
+func TestValidateImageURLGenericContentType(t *testing.T) {
+	png := []byte("\x89PNG\r\n\x1a\n")
+	jpeg := []byte("\xff\xd8\xff")
+	tests := []struct {
+		name, headType string
+		body           []byte
+		getStatus      int
+		getError       bool
+		readError      bool
+		wantError      bool
+	}{
+		{name: "generic PNG", headType: "application/octet-stream", body: png},
+		{name: "partial PNG", headType: "application/octet-stream", body: png, getStatus: http.StatusPartialContent},
+		{name: "generic JPEG with parameters", headType: "application/octet-stream; charset=binary", body: jpeg},
+		{name: "missing type PNG", body: png},
+		{name: "missing type JPEG", body: jpeg},
+		{name: "non image", headType: "application/octet-stream", body: []byte("hello"), wantError: true},
+		{name: "GIF", headType: "application/octet-stream", body: []byte("GIF89a"), wantError: true},
+		{name: "empty", headType: "application/octet-stream", wantError: true},
+		{name: "short signature", headType: "application/octet-stream", body: png[:4], wantError: true},
+		{name: "GET redirect", headType: "application/octet-stream", getStatus: 302, wantError: true},
+		{name: "GET failure status", headType: "application/octet-stream", getStatus: 404, wantError: true},
+		{name: "GET network failure", headType: "application/octet-stream", getError: true, wantError: true},
+		{name: "GET read failure", headType: "application/octet-stream", readError: true, wantError: true},
+		{name: "explicitly unsupported", headType: "text/html", body: png, wantError: true},
+		{name: "existing accepted type", headType: "image/png", body: []byte("not an image")},
+		{name: "bounded body", headType: "application/octet-stream", body: append(append([]byte{}, png...), bytes.Repeat([]byte("x"), 1024)...)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			oldHost, oldPort, oldClient := imageHostValidator, imagePortValidator, imageHTTPClient
+			t.Cleanup(func() { imageHostValidator, imagePortValidator, imageHTTPClient = oldHost, oldPort, oldClient })
+			imageHostValidator = func(string) error { return nil }
+			imagePortValidator = func(string) error { return nil }
+			gets := 0
+			reader := bytes.NewReader(tt.body)
+			imageHTTPClient = &http.Client{Transport: imageRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody, Request: req}
+				if req.Method == http.MethodHead {
+					resp.Header.Set("Content-Type", tt.headType)
+					return resp, nil
+				}
+				gets++
+				require.Equal(t, http.MethodGet, req.Method)
+				require.Equal(t, "bytes=0-511", req.Header.Get("Range"))
+				if tt.getError {
+					return nil, errors.New("network failed")
+				}
+				if tt.getStatus != 0 {
+					resp.StatusCode = tt.getStatus
+				}
+				resp.Body = io.NopCloser(reader)
+				if tt.readError {
+					resp.Body = imageReadError{}
+				}
+				return resp, nil
+			}), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+			err := ValidateImageURL("https://example.com/image")
+			if tt.wantError {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			if tt.headType == "text/html" || tt.headType == "image/png" {
+				require.Zero(t, gets)
+			} else {
+				require.Equal(t, 1, gets)
+			}
+			if tt.name == "bounded body" {
+				require.Equal(t, int64(512), reader.Size()-int64(reader.Len()))
+			}
+		})
+	}
+}
 
 func TestValidateHeader(t *testing.T) {
 	tests := []struct {
@@ -717,4 +806,23 @@ func TestIsPrivateIP(t *testing.T) {
 			t.Error("isPrivateIP(nil) = false, want true")
 		}
 	})
+}
+
+func TestValidatePublicURL(t *testing.T) {
+	for _, valid := range []string{"https://93.184.216.34/a.mp4", "http://93.184.216.34:80/a.wav", "https://93.184.216.34:443/a.png"} {
+		require.NoError(t, ValidatePublicURL(valid), valid)
+	}
+	for _, invalid := range []string{
+		"",
+		"/etc/passwd",
+		"file:///etc/passwd",
+		"ftp://93.184.216.34/a.png",
+		"http://127.0.0.1/a.png",
+		"http://10.0.0.8/a.png",
+		"http://169.254.169.254/latest/meta-data",
+		"http://[::1]/a.png",
+		"https://93.184.216.34:6443/a.png",
+	} {
+		require.Error(t, ValidatePublicURL(invalid), invalid)
+	}
 }

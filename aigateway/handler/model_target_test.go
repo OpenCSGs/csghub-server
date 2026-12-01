@@ -883,3 +883,25 @@ func TestResolveModelTarget_PriorityDominatesNativePreference(t *testing.T) {
 	require.Len(t, resolved.AttemptTargets, 1)
 	require.Equal(t, int64(1), resolved.AttemptTargets[0].ID)
 }
+
+func TestAutoReasoningUpstreamsUsesResolvedBackendProtocol(t *testing.T) {
+	model := &types.Model{BaseModel: types.BaseModel{ID: "test"}, Upstreams: []commontypes.UpstreamConfig{
+		{ID: 1, URL: "https://example.com/v1/chat/completions", IsFullURL: true},
+		{ID: 2, URL: "https://example.com/v1/messages", IsFullURL: true},
+		{ID: 3, URL: "https://example.com/v1/chat/completions", IsFullURL: true},
+	}}
+	decision := &types.AutoRouteDecision{EligibleUpstreams: map[int64]bool{1: true, 2: true}, SupportsReasoningProtocol: func(id int64, backend string) bool { return id == 1 && backend == "chat" }}
+	got := autoReasoningUpstreams(model, decision, commontypes.ApiFormat("messages"))
+	require.Len(t, got, 1)
+	require.Equal(t, int64(1), got[0].ID)
+	require.Len(t, model.Upstreams, 3)
+}
+
+func TestAutoReasoningUpstreamsChatFallback(t *testing.T) {
+	model := &types.Model{Upstreams: []commontypes.UpstreamConfig{
+		{ID: 1, URL: "https://example.com/v1/responses", IsFullURL: true},
+		{ID: 2, URL: "https://example.com/anthropic/messages", IsFullURL: true},
+	}}
+	decision := &types.AutoRouteDecision{EligibleUpstreams: map[int64]bool{1: true, 2: true}, SupportsReasoningProtocol: func(_ int64, wire string) bool { return wire == "chat" }}
+	require.Len(t, autoReasoningUpstreams(model, decision, commontypes.ApiFormatChat), 2)
+}

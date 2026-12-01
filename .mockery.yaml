@@ -73,6 +73,10 @@ packages:
   opencsg.com/csghub-server/builder/store/database:
     config:
       all: True
+    interfaces:
+      FederationAdapterOAuthTokenStore:
+        config:
+          filename: "mock_{{.InterfaceName}}.go"
   opencsg.com/csghub-server/builder/store/database/ee:
     config:
       all: True

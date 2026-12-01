@@ -9,6 +9,7 @@ import (
 	"opencsg.com/csghub-server/builder/rpc"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/config"
+	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 )
 
@@ -46,3 +47,16 @@ func (c *userComponentImpl) checkContactCodeRequestRisk(context.Context, string,
 func (c *userComponentImpl) OAuthExchangeToken(ctx context.Context, req *types.OAuthExchangeTokenReq) (*types.OAuthExchangeTokenResp, error) {
 	return nil, errors.New("not implemented")
 }
+
+// ChangeAccountStatus leaves account restrictions unavailable in CE.
+func (c *userComponentImpl) ChangeAccountStatus(context.Context, types.ChangeUserAccountStatusReq) (*types.UserAccountStatusResult, error) {
+	return nil, errorx.ErrNotFound
+}
+
+// IsAgentCustomUISigninTarget leaves agent custom-UI signin redirects unavailable in CE.
+func (c *userComponentImpl) IsAgentCustomUISigninTarget(context.Context, string) (bool, error) {
+	return false, nil
+}
+
+// configureResourceStopJobs leaves automatic runtime shutdown unavailable in CE.
+func (c *userComponentImpl) configureResourceStopJobs() error { return nil }

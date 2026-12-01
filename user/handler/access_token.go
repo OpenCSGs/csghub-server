@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 	"time"
 
 	"opencsg.com/csghub-server/common/errorx"
@@ -28,14 +29,16 @@ func NewAccessTokenHandler(config *config.Config) (*AccessTokenHandler, error) {
 		return nil, fmt.Errorf("error creating sensitive component:%w", err)
 	}
 	return &AccessTokenHandler{
-		c:  ac,
-		sc: sc,
+		c:        ac,
+		personal: ac,
+		sc:       sc,
 	}, nil
 }
 
 type AccessTokenHandler struct {
-	c  component.AccessTokenComponent
-	sc apicomponent.SensitiveComponent
+	c        component.AccessTokenComponent
+	personal component.PersonalAccessTokenComponent
+	sc       apicomponent.SensitiveComponent
 }
 
 // CreateAccessToken godoc
@@ -50,6 +53,7 @@ type AccessTokenHandler struct {
 // @Param        body body types.CreateUserTokenRequest true "body"
 // @Success      200  {object}  types.Response{data=database.AccessToken} "OK"
 // @Failure      400  {object}  types.APIBadRequest "Bad request"
+// @Failure      409  {object}  error "Organization API key name already in use"
 // @Failure      500  {object}  types.APIInternalServerError "Internal server error"
 // @Router       /user/{username}/tokens [post]
 func (h *AccessTokenHandler) Create(ctx *gin.Context) {
@@ -83,8 +87,12 @@ func (h *AccessTokenHandler) Create(ctx *gin.Context) {
 	}
 	token, err := h.c.Create(ctx, &req)
 	if err != nil {
-		if errors.Is(err, errorx.ErrAPIKeyLimitReached) {
-			httpbase.BadRequestWithExt(ctx, errorx.ErrAPIKeyLimitReached)
+		if errors.Is(err, errorx.ErrAPIKeyNameConflict) {
+			httpbase.ConflictError(ctx, errorx.ErrAPIKeyNameConflict)
+			return
+		}
+		if errors.Is(err, errorx.ErrAPIKeyLimitReached) || errors.Is(err, errorx.ErrAccessTokenLimitReached) || errors.Is(err, errorx.ErrAccessTokenNameExists) {
+			httpbase.BadRequestWithExt(ctx, err)
 			return
 		}
 		slog.ErrorContext(ctx.Request.Context(), "Failed to create user access token", slog.String("user_name", req.Username), slog.Any("error", err))
@@ -107,6 +115,7 @@ func (h *AccessTokenHandler) Create(ctx *gin.Context) {
 // @Param        body body types.CreateUserTokenRequest true "body"
 // @Success      200  {object}  types.Response{data=database.AccessToken} "OK"
 // @Failure      400  {object}  types.APIBadRequest "Bad request"
+// @Failure      409  {object}  error "Organization API key name already in use"
 // @Failure      500  {object}  types.APIInternalServerError "Internal server error"
 // @Router       /token/{app}/{token_name} [post]
 func (h *AccessTokenHandler) CreateAppToken(ctx *gin.Context) {
@@ -134,8 +143,12 @@ func (h *AccessTokenHandler) CreateAppToken(ctx *gin.Context) {
 	req.TokenName = ctx.Param("token_name")
 	token, err := h.c.Create(ctx, &req)
 	if err != nil {
-		if errors.Is(err, errorx.ErrAPIKeyLimitReached) {
-			httpbase.BadRequestWithExt(ctx, errorx.ErrAPIKeyLimitReached)
+		if errors.Is(err, errorx.ErrAPIKeyNameConflict) {
+			httpbase.ConflictError(ctx, errorx.ErrAPIKeyNameConflict)
+			return
+		}
+		if errors.Is(err, errorx.ErrAPIKeyLimitReached) || errors.Is(err, errorx.ErrAccessTokenLimitReached) || errors.Is(err, errorx.ErrAccessTokenNameExists) {
+			httpbase.BadRequestWithExt(ctx, err)
 			return
 		}
 		slog.ErrorContext(ctx.Request.Context(), "Failed to create user access token", slog.String("user_name", req.Username), slog.Any("error", err))
@@ -302,6 +315,7 @@ func (h *AccessTokenHandler) Refresh(ctx *gin.Context) {
 // @Success      200  {object}  types.Response{} "OK"
 // @Failure      400  {object}  types.APIBadRequest "Bad request"
 // @Failure      500  {object}  types.APIInternalServerError "Internal server error"
+// @Failure      403  {object}  types.APIForbidden "Account banned"
 // @Router       /token/{token_value} [get]
 func (h *AccessTokenHandler) Get(ctx *gin.Context) {
 	//!can not check current user here, because dont know user name when validate an access token
@@ -402,7 +416,7 @@ func (h *AccessTokenHandler) getUserTokens(ctx *gin.Context, masked bool) {
 // @Param        app query string false "application" Enums(git,starship)
 // @Param        token_name query string false "token name"
 // @Success      200  {object}  types.Response{} "OK"
-// @Failure      400  {object}  types.APIBadRequest "Bad request"
+// @Failure      400  {object}  types.APIBadRequest "Invalid request or personal access token limit reached"
 // @Failure      500  {object}  types.APIInternalServerError "Internal server error"
 // @Router       /user/{username}/tokens/first [get]
 func (h *AccessTokenHandler) GetOrCreateFirstAvaiTokens(ctx *gin.Context) {
@@ -419,6 +433,10 @@ func (h *AccessTokenHandler) GetOrCreateFirstAvaiTokens(ctx *gin.Context) {
 	}
 	resp, err := h.c.GetOrCreateFirstAvaiToken(ctx, currentUser, app, tokenName)
 	if err != nil {
+		if errors.Is(err, errorx.ErrAccessTokenLimitReached) {
+			httpbase.BadRequestWithExt(ctx, errorx.ErrAccessTokenLimitReached)
+			return
+		}
 		slog.ErrorContext(ctx.Request.Context(), "Failed to get user access tokens", slog.Any("error", err), slog.Any("application", app), slog.String("current_user", currentUser))
 		httpbase.ServerError(ctx, err)
 		return
@@ -438,6 +456,7 @@ func (h *AccessTokenHandler) GetOrCreateFirstAvaiTokens(ctx *gin.Context) {
 // @Success      200  {object}  types.Response{data=database.AccessToken} "OK"
 // @Failure      400  {object}  types.APIBadRequest "Bad request"
 // @Failure      403  {object}  error "Forbidden - user is not org admin"
+// @Failure      409  {object}  error "Organization API key name already in use"
 // @Failure      500  {object}  types.APIInternalServerError "Internal server error"
 // @Router       /namespaces/{uuid}/apikeys [post]
 func (h *AccessTokenHandler) CreateAPIKey(ctx *gin.Context) {
@@ -453,6 +472,12 @@ func (h *AccessTokenHandler) CreateAPIKey(ctx *gin.Context) {
 	if err := ctx.ShouldBindJSON(&req); err != nil {
 		slog.ErrorContext(ctx.Request.Context(), "Bad request format", "error", err)
 		httpbase.BadRequestWithExt(ctx, err)
+		return
+	}
+
+	boundUserUUID := strings.TrimSpace(req.BoundUserUUID)
+	if req.BoundUserUUID != "" && boundUserUUID == "" {
+		httpbase.BadRequestWithExt(ctx, errorx.ReqParamInvalid(errors.New("bound_user_uuid must identify an organization member"), nil))
 		return
 	}
 
@@ -481,12 +506,13 @@ func (h *AccessTokenHandler) CreateAPIKey(ctx *gin.Context) {
 	}
 
 	apikeyReq := types.CreateUserTokenRequest{
-		Username:    currentUser,
-		OpUUID:      userUUID,
-		NSUUID:      nsUUID,
-		TokenName:   req.KeyName,
-		Application: types.AccessTokenAppAIGateway,
-		Quotas:      req.Quotas,
+		Username:      currentUser,
+		OpUUID:        userUUID,
+		NSUUID:        nsUUID,
+		TokenName:     req.KeyName,
+		Application:   types.AccessTokenAppAIGateway,
+		Quotas:        req.Quotas,
+		BoundUserUUID: boundUserUUID,
 	}
 
 	if req.ExpiredAt != nil {
@@ -495,6 +521,14 @@ func (h *AccessTokenHandler) CreateAPIKey(ctx *gin.Context) {
 
 	key, err := h.c.Create(ctx, &apikeyReq)
 	if err != nil {
+		if errors.Is(err, errorx.ErrAPIKeyNameConflict) {
+			httpbase.ConflictError(ctx, errorx.ErrAPIKeyNameConflict)
+			return
+		}
+		if errors.Is(err, errorx.ErrReqParamInvalid) {
+			httpbase.BadRequestWithExt(ctx, err)
+			return
+		}
 		if errors.Is(err, errorx.ErrAPIKeyLimitReached) {
 			httpbase.BadRequestWithExt(ctx, errorx.ErrAPIKeyLimitReached)
 			return
@@ -561,6 +595,8 @@ func (h *AccessTokenHandler) GetAPIKeys(ctx *gin.Context) {
 // @Success      200  {object}  types.Response{data=database.AccessToken} "OK"
 // @Failure      400  {object}  types.APIBadRequest "Bad request"
 // @Failure      403  {object}  error "Forbidden - user is not org admin"
+// @Failure      404  {object}  error "API key not found or revoked"
+// @Failure      409  {object}  error "Organization API key name already in use or key state changed"
 // @Failure      500  {object}  types.APIInternalServerError "Internal server error"
 // @Router       /namespaces/{uuid}/apikeys/{id} [put]
 func (h *AccessTokenHandler) UpdateAPIKey(ctx *gin.Context) {
@@ -621,12 +657,19 @@ func (h *AccessTokenHandler) UpdateAPIKey(ctx *gin.Context) {
 
 	token, err := h.c.Update(ctx, &req)
 	if err != nil {
-		if errors.Is(err, errorx.ErrForbidden) {
+		switch {
+		case errors.Is(err, errorx.ErrForbidden):
 			httpbase.ForbiddenError(ctx, err)
-			return
+		case errors.Is(err, errorx.ErrNotFound):
+			httpbase.NotFoundError(ctx, err)
+		case errors.Is(err, errorx.ErrAPIKeyNameConflict):
+			httpbase.ConflictError(ctx, errorx.ErrAPIKeyNameConflict)
+		case errors.Is(err, errorx.ErrAPIKeyEditConflict):
+			httpbase.ConflictError(ctx, errorx.ErrAPIKeyEditConflict)
+		default:
+			slog.ErrorContext(ctx.Request.Context(), "Failed to update API key", slog.Any("req", req), slog.Any("error", err))
+			httpbase.ServerError(ctx, err)
 		}
-		slog.ErrorContext(ctx.Request.Context(), "Failed to update API key", slog.Any("req", req), slog.Any("error", err))
-		httpbase.ServerError(ctx, err)
 		return
 	}
 
@@ -636,6 +679,7 @@ func (h *AccessTokenHandler) UpdateAPIKey(ctx *gin.Context) {
 // UpdateAPIKeyStatus godoc
 // @Security     ApiKey
 // @Summary      Enable or disable an API key for an organization or user
+// @Description  Disabling a revoked key succeeds; enabling it returns 404.
 // @Tags         API Key
 // @Accept       json
 // @Produce      json
@@ -702,7 +746,8 @@ func (h *AccessTokenHandler) UpdateAPIKeyStatus(ctx *gin.Context) {
 
 // DeleteAPIKey godoc
 // @Security     ApiKey
-// @Summary      Delete an API key for an organization or user
+// @Summary      Revoke an API key for an organization or user
+// @Description  Repeated revocation of the same key succeeds.
 // @Tags         API Key
 // @Accept       json
 // @Produce      json
@@ -710,8 +755,10 @@ func (h *AccessTokenHandler) UpdateAPIKeyStatus(ctx *gin.Context) {
 // @Success      200  {object}  types.Response{} "OK"
 // @Failure      400  {object}  types.APIBadRequest "Bad request"
 // @Failure      403  {object}  error "Forbidden - user is not org admin"
+// @Failure      401  {object}  error "Builtin key cannot be revoked"
+// @Failure      404  {object}  error "API key not found"
 // @Failure      500  {object}  types.APIInternalServerError "Internal server error"
-// @Router       /namespace/{uuid}/apikeys/{id} [delete]
+// @Router       /namespaces/{uuid}/apikeys/{id} [delete]
 func (h *AccessTokenHandler) DeleteAPIKey(ctx *gin.Context) {
 	currentUser := httpbase.GetCurrentUser(ctx)
 	userUUID := httpbase.GetCurrentUserUUID(ctx)
@@ -742,12 +789,17 @@ func (h *AccessTokenHandler) DeleteAPIKey(ctx *gin.Context) {
 
 	err = h.c.Delete(ctx, req)
 	if err != nil {
-		if errors.Is(err, errorx.ErrForbidden) {
+		switch {
+		case errors.Is(err, errorx.ErrForbidden):
 			httpbase.ForbiddenError(ctx, err)
-			return
+		case errors.Is(err, errorx.ErrNotFound):
+			httpbase.NotFoundError(ctx, err)
+		case errors.Is(err, errorx.ErrUnauthorized):
+			httpbase.UnauthorizedError(ctx, err)
+		default:
+			slog.ErrorContext(ctx.Request.Context(), "Failed to delete API key", slog.String("org_uuid", nsUUID), slog.Any("error", err))
+			httpbase.ServerError(ctx, err)
 		}
-		slog.ErrorContext(ctx.Request.Context(), "Failed to delete API key", slog.String("org_uuid", nsUUID), slog.Any("error", err))
-		httpbase.ServerError(ctx, err)
 		return
 	}
 
@@ -812,6 +864,51 @@ func (h *AccessTokenHandler) GetBuiltinKeysDisplay(ctx *gin.Context) {
 	h.getBuiltinKeys(ctx, true)
 }
 
+// GetPlaygroundBuiltinKey godoc
+// @Security     ApiKey
+// @Summary      Resolve the builtin AI Gateway key for a playground request (internal)
+// @Tags         API Key
+// @Accept       json
+// @Produce      json
+// @Param        namespace_type  query string false "user or organization"
+// @Param        namespace_uuid  query string false "organization namespace uuid"
+// @Param        current_user    query string true "authenticated user name (set by the API service)"
+// @Description  Internal server-to-server entry used by the model playground proxy. The raw key is returned only to the API service; membership is checked on every request.
+// @Success      200  {object}  types.Response{data=types.CheckAccessTokenResp} "OK"
+// @Failure      401  {object}  error "Unauthorized"
+// @Failure      403  {object}  error "Forbidden - user cannot use the selected namespace"
+// @Failure      500  {object}  types.APIInternalServerError "Internal server error"
+// @Router       /internal/playground/builtin-key [get]
+func (h *AccessTokenHandler) GetPlaygroundBuiltinKey(ctx *gin.Context) {
+	req := &types.GetAccessTokenRequest{
+		Username:      httpbase.GetCurrentUser(ctx),
+		OpUUID:        httpbase.GetCurrentUserUUID(ctx),
+		NamespaceType: ctx.Query("namespace_type"),
+		NSUUID:        ctx.Query("namespace_uuid"),
+		Application:   types.AccessTokenAppAIGateway,
+	}
+	if req.Username == "" {
+		httpbase.UnauthorizedError(ctx, errors.New("current_user is required"))
+		return
+	}
+
+	key, err := h.c.GetPlaygroundBuiltinKey(ctx.Request.Context(), req)
+	if err != nil {
+		if errors.Is(err, errorx.ErrForbidden) {
+			httpbase.ForbiddenError(ctx, err)
+			return
+		}
+		slog.ErrorContext(ctx.Request.Context(), "Failed to get playground builtin API key",
+			slog.String("namespace_type", req.NamespaceType),
+			slog.String("ns_uuid", req.NSUUID),
+			slog.Any("error", err))
+		httpbase.ServerError(ctx, err)
+		return
+	}
+
+	httpbase.OK(ctx, key)
+}
+
 // getBuiltinKeys shares request parsing while keeping raw resolution and display reads separate.
 func (h *AccessTokenHandler) getBuiltinKeys(ctx *gin.Context, masked bool) {
 	currentUser := httpbase.GetCurrentUser(ctx)
@@ -856,6 +953,8 @@ func (h *AccessTokenHandler) getBuiltinKeys(ctx *gin.Context, masked bool) {
 // @Success      200  {object}  types.Response{data=types.CheckAccessTokenResp} "OK"
 // @Failure      400  {object}  types.APIBadRequest "Bad request"
 // @Failure      403  {object}  error "Forbidden - user is not org admin"
+// @Failure      404  {object}  error "Builtin API key not found"
+// @Failure      409  {object}  error "Builtin API key state changed concurrently"
 // @Failure      500  {object}  types.APIInternalServerError "Internal server error"
 // @Router       /namespaces/{uuid}/apikeys/builtin/refresh [put]
 func (h *AccessTokenHandler) RefreshBuiltinKey(ctx *gin.Context) {
@@ -878,8 +977,17 @@ func (h *AccessTokenHandler) RefreshBuiltinKey(ctx *gin.Context) {
 
 	token, err := h.c.RefreshToken(ctx.Request.Context(), req)
 	if err != nil {
-		slog.ErrorContext(ctx.Request.Context(), "Failed to refresh builtin API key", slog.Any("req", req), slog.Any("error", err))
-		httpbase.ServerError(ctx, err)
+		switch {
+		case errors.Is(err, errorx.ErrForbidden):
+			httpbase.ForbiddenError(ctx, err)
+		case errors.Is(err, errorx.ErrNotFound):
+			httpbase.NotFoundError(ctx, err)
+		case errors.Is(err, errorx.ErrAPIKeyEditConflict):
+			httpbase.ConflictError(ctx, errorx.ErrAPIKeyEditConflict)
+		default:
+			slog.ErrorContext(ctx.Request.Context(), "Failed to refresh builtin API key", slog.Any("req", req), slog.Any("error", err))
+			httpbase.ServerError(ctx, err)
+		}
 		return
 	}
 

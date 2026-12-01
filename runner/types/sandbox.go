@@ -24,6 +24,9 @@ type SandboxRequest struct {
 	Port           int                          `json:"port,omitempty"`
 	DeployName     string                       `json:"deploy_name,omitempty"`
 	ReadinessProbe *types.SandboxReadinessProbe `json:"readiness_probe,omitempty"`
+	// Nodes carries the cluster node list (including the admin-disabled flag)
+	// so the runner can keep the sandbox off nodes disabled for scheduling.
+	Nodes []types.Node `json:"nodes,omitempty"`
 }
 
 type SandboxResponse struct {

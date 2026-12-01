@@ -1269,34 +1269,46 @@ func TestModelComponent_IndexV2_Empty(t *testing.T) {
 
 func TestModelComponent_Deploy_TypedDecisionsTask(t *testing.T) {
 	tests := []struct {
-		name      string
-		frameName string
-		tags      []database.Tag
-		wantTask  string
+		name         string
+		frameName    string
+		frameVersion string
+		tags         []database.Tag
+		wantTask     string
 	}{
 		{
-			name:      "laya model tags on the laya engine",
-			frameName: "laya",
-			tags:      []database.Tag{{Name: "system-one"}, {Name: "laya"}},
-			wantTask:  string(types.TypedDecisions),
+			name:         "laya model tags on the laya engine",
+			frameName:    "laya",
+			frameVersion: "0.3.22",
+			tags:         []database.Tag{{Name: "system-one"}, {Name: "laya"}},
+			wantTask:     string(types.TypedDecisions),
 		},
 		{
-			name:      "decision model tag on llama.cpp",
-			frameName: "llama.cpp",
-			tags:      []database.Tag{{Name: "decision-model"}},
-			wantTask:  string(types.TypedDecisions),
+			name:         "decision model tag on llama.cpp",
+			frameName:    "llama.cpp",
+			frameVersion: "b6123",
+			tags:         []database.Tag{{Name: "decision-model"}},
+			wantTask:     string(types.TypedDecisions),
 		},
 		{
-			name:      "decision model tag on an engine without SystemOne",
-			frameName: "vllm",
-			tags:      []database.Tag{{Name: "decision-model"}},
-			wantTask:  string(types.TextGeneration),
+			name:         "decision model tag on vllm",
+			frameName:    "vllm",
+			frameVersion: "v0.32.0",
+			tags:         []database.Tag{{Name: "decision-model"}},
+			wantTask:     string(types.TypedDecisions),
 		},
 		{
-			name:      "plain model keeps built-in task",
-			frameName: "vllm",
-			tags:      []database.Tag{{Name: string(types.TextGeneration)}},
-			wantTask:  string(types.TextGeneration),
+			name:         "decision model tag on an engine without SystemOne",
+			frameName:    "sglang",
+			frameVersion: "v0.5.22",
+			tags:         []database.Tag{{Name: "decision-model"}},
+			wantTask:     string(types.TextGeneration),
+		},
+		{
+			name:         "plain model on an old vllm image keeps built-in task",
+			frameName:    "vllm",
+			frameVersion: "v0.24.0",
+			tags:         []database.Tag{{Name: string(types.TextGeneration)}},
+			wantTask:     string(types.TextGeneration),
 		},
 	}
 
@@ -1319,7 +1331,7 @@ func TestModelComponent_Deploy_TypedDecisionsTask(t *testing.T) {
 				UUID:            "user-uuid",
 			}, nil)
 			mc.mocks.stores.RuntimeFrameworkMock().EXPECT().FindEnabledByID(ctx, int64(11)).Return(
-				&database.RuntimeFramework{FrameName: tt.frameName}, nil,
+				&database.RuntimeFramework{FrameName: tt.frameName, FrameVersion: tt.frameVersion}, nil,
 			)
 			mc.mocks.stores.SpaceResourceMock().EXPECT().FindByID(ctx, int64(123)).Return(
 				&database.SpaceResource{
@@ -1355,6 +1367,74 @@ func TestModelComponent_Deploy_TypedDecisionsTask(t *testing.T) {
 			})
 			require.Nil(t, err)
 			require.Equal(t, int64(333), id)
+		})
+	}
+}
+
+// A decision model must not be deployed on an engine image that the deploy
+// would label typed-decisions while the image predates the SystemOne API.
+func TestModelComponent_Deploy_RejectsOldVLLMForTypedDecisions(t *testing.T) {
+	tests := []struct {
+		name    string
+		frame   database.RuntimeFramework
+		wantMsg string
+	}{
+		{
+			name:    "vllm image before the minimum version",
+			frame:   database.RuntimeFramework{ID: 11, FrameName: "vllm", FrameVersion: "v0.24.0", FrameImage: "opencsghq/vllm:v0.24.0"},
+			wantMsg: "opencsghq/vllm:v0.24.0 does not serve typed decisions",
+		},
+		{
+			// Vendor builds such as metax-vllm register under the vllm engine
+			// name, so they are gated by the same version rule.
+			name:    "vendor vllm image before the minimum version",
+			frame:   database.RuntimeFramework{ID: 11, FrameName: "vllm", FrameVersion: "v0.25.0", FrameImage: "opencsghq/metax-vllm:0.25.0"},
+			wantMsg: "opencsghq/metax-vllm:0.25.0 does not serve typed decisions",
+		},
+		{
+			name:    "vllm image without a version fails closed",
+			frame:   database.RuntimeFramework{ID: 11, FrameName: "vllm", FrameVersion: ""},
+			wantMsg: "vllm does not serve typed decisions",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.TODO()
+			mc := initializeTestModelComponent(ctx, t)
+
+			mc.mocks.stores.ModelMock().EXPECT().FindByPath(ctx, "ns", "n").Return(&database.Model{
+				RepositoryID: int64(123),
+				Repository: &database.Repository{
+					ID:   1,
+					Path: "foo",
+					Tags: []database.Tag{{Name: "decision-model"}},
+				},
+			}, nil)
+			mc.mocks.stores.DeployTaskMock().EXPECT().GetServerlessDeployByRepID(ctx, int64(1)).Return(nil, nil)
+			mc.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "user").Return(database.User{
+				RoleAssignments: superAdminRoleAssignments(),
+				UUID:            "user-uuid",
+			}, nil)
+			frame := tt.frame
+			mc.mocks.stores.RuntimeFrameworkMock().EXPECT().FindEnabledByID(ctx, int64(11)).Return(&frame, nil)
+
+			id, err := mc.Deploy(ctx, types.DeployActReq{
+				Namespace:   "ns",
+				Name:        "n",
+				CurrentUser: "user",
+				DeployType:  types.ServerlessType,
+			}, types.ModelRunReq{
+				RuntimeFrameworkID: 11,
+				ResourceID:         123,
+				ClusterID:          "cluster",
+				DeployName:         "dp",
+				OwnerNamespace:     "ns",
+			})
+			require.Error(t, err)
+			require.Equal(t, int64(-1), id)
+			require.Contains(t, err.Error(), tt.wantMsg)
+			require.Contains(t, err.Error(), "use v"+types.MinVLLMSystemOneVersion+" or later")
 		})
 	}
 }

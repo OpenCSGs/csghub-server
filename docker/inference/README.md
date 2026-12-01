@@ -54,6 +54,8 @@ docker buildx build --platform linux/amd64 \
 # The same image serves LLMs and SGLang Diffusion video models (MiniMax-H3,
 # FastH3); serve.sh switches on HF_TASK (text-to-video or image-to-video). sglang/overlays/ bundles the FastH3
 # overlay (kevin-mi/FastH3-8step-V2-overlay@308e2dd) so deploys stay offline.
+# It also bundles the FastH3 Omni overlay (Niehen6174/FastH3-Omni-overlay@953ede5),
+# and sglang/patches/ backports FastH3 Omni support onto v0.5.22.
 export IMAGE_TAG=v0.5.22-cu130
 docker buildx build --platform linux/amd64,linux/arm64 \
   -t ${OPENCSG_ACR}/opencsghq/sglang:${IMAGE_TAG} \
@@ -135,6 +137,30 @@ export IMAGE_TAG=3.7.0
 docker buildx build --platform linux/amd64,linux/arm64 \
   -t ${OPENCSG_ACR}/opencsghq/paddleocr-cpu:${IMAGE_TAG} \
   -f Dockerfile.paddleocr-cpu \
+  --push .
+# For vision (Grounding DINO / OWLv2 / SAM): opencsg-registry.cn-beijing.cr.aliyuncs.com/opencsghq/vision:1.0.0
+# Only the version tag is published; configs/inference/vision.json pins it.
+# --provenance=false --sbom=false keeps the tag a single-platform manifest, the
+# same shape as the easyocr GPU tag; without them buildx pushes an index that
+# also lists an "unknown" platform for the attestation.
+export IMAGE_TAG=1.0.0
+docker buildx build --platform linux/amd64 \
+  --provenance=false --sbom=false \
+  -t ${OPENCSG_ACR}/opencsghq/vision:${IMAGE_TAG} \
+  -f Dockerfile.vision \
+  --push .
+# For EasyOCR GPU: opencsg-registry.cn-beijing.cr.aliyuncs.com/opencsghq/easyocr:1.7.2
+export IMAGE_TAG=1.7.2
+docker buildx build --platform linux/amd64 \
+  -t ${OPENCSG_ACR}/opencsghq/easyocr:${IMAGE_TAG} \
+  -f Dockerfile.easyocr \
+  --push .
+# For EasyOCR CPU: opencsg-registry.cn-beijing.cr.aliyuncs.com/opencsghq/easyocr-cpu:1.7.2
+# The CPU image ships amd64 and arm64, like the other -cpu images.
+export IMAGE_TAG=1.7.2
+docker buildx build --platform linux/amd64,linux/arm64 \
+  -t ${OPENCSG_ACR}/opencsghq/easyocr-cpu:${IMAGE_TAG} \
+  -f Dockerfile.easyocr-cpu \
   --push .
 # For Diffusers image generation and editing: opencsg-registry.cn-beijing.cr.aliyuncs.com/opencsghq/diffusers:0.39.0
 export IMAGE_TAG=0.39.0
@@ -310,6 +336,69 @@ curl -X POST http://127.0.0.1:8000/v1/systemone \
   -H "Content-Type: application/json" \
   -d '{"model":"english","state":"Is water wet?","questions":{"answer":{"type":"noul","instructions":"Is water wet?"}}}'
 
+# Run the vision engine (Grounding DINO / OWLv2 / SAM) with a CSGHub model
+# HF_TASK is optional for SAM: its config.json architectures (SamModel) resolve
+# mask-generation, so an auto-segmentation run can omit HF_TASK entirely.
+docker run -d \
+  --name vision-test \
+  --gpus device=0 \
+  -p 8000:8000 \
+  -e REPO_ID="IDEA-Research/grounding-dino-tiny" \
+  -e REVISION="main" \
+  -e ACCESS_TOKEN="xxx" \
+  -e HF_ENDPOINT="https://hub.opencsg.com" \
+  -e HF_TASK=zero-shot-object-detection \
+  opencsg-registry.cn-beijing.cr.aliyuncs.com/opencsghq/vision:1.0.0
+
+# Call the detection endpoint (the gateway forwards the same multipart fields)
+curl -X POST http://127.0.0.1:8000/detect \
+  -F "file=@/path/to/image.png" \
+  -F "labels=cat,dog" \
+  -F "box_threshold=0.3" \
+  -F "text_threshold=0.25" \
+  -F "max_boxes=100"
+
+# Labels are comma separated and each one is matched on its own. OWLv2 scores
+# lower than Grounding DINO for the same object, so the default 0.3 can return
+# only the most obvious box; lower box_threshold (for example 0.1) when a
+# request needs more boxes.
+
+# Automatic segmentation needs its own SAM container: the detection container
+# above only registers /detect. Stop it first (every example binds 8000).
+docker stop vision-test
+docker run -d \
+  --name vision-sam-test \
+  --gpus device=0 \
+  -p 8000:8000 \
+  -e REPO_ID="facebook/sam-vit-base" \
+  -e REVISION="main" \
+  -e ACCESS_TOKEN="xxx" \
+  -e HF_ENDPOINT="https://hub.opencsg.com" \
+  opencsg-registry.cn-beijing.cr.aliyuncs.com/opencsghq/vision:1.0.0
+
+# Call the automatic segmentation endpoint
+curl -X POST http://127.0.0.1:8000/segment \
+  -F "file=@/path/to/image.png" \
+  -F "mode=auto" \
+  -F "max_masks=100" \
+  -F "mask_format=rle"
+
+# Run EasyOCR (the CPU image is the same except for the tag and EASYOCR_DEVICE=cpu)
+docker stop vision-sam-test
+docker run -d \
+  --name easyocr-cpu-test \
+  -p 8000:8000 \
+  -e REPO_ID="Ceceliachenen/EasyOCR" \
+  -e REVISION="master" \
+  -e ACCESS_TOKEN="xxx" \
+  -e HF_ENDPOINT="https://hub.opencsg.com" \
+  opencsg-registry.cn-beijing.cr.aliyuncs.com/opencsghq/easyocr-cpu:1.7.2
+
+# Call the OCR endpoint
+curl -X POST http://127.0.0.1:8000/ocr \
+  -F "file=@/path/to/image.png" \
+  -F "lang=ch_sim,en"
+
 # Run image editing with a CSGHub Diffusers model
 docker run -d \
   --name diffusers-test \
@@ -397,6 +486,9 @@ curl -o result.mp4 \
 *Note: Diffusers image generation and editing uses a PyTorch CUDA 12.8 base image and downloads `REPO_ID` to `/workspace/${REPO_ID}` before loading the local Diffusers pipeline. The 0.39.0 image pins `diffusers==0.39.0` with `transformers==5.13.0`; the 0.38.0 runtime remains registered for models that do not require the new pipelines.*
 *Note: vLLM text-to-speech is served by vLLM-Omni (`vllm serve --omni`) and exposes `POST /v1/audio/speech` plus `GET /v1/audio/voices`. Supported architectures (see `configs/inference/vllm.json` extra_archs): Qwen3-TTS, Fish Speech S2 Pro, Fish Drama 3, Voxtral TTS, CosyVoice3, OmniVoice, VoxCPM2, MOSS-TTS-Nano. `FishOmniModel` is served in its block-FP8 form (`fishaudio/drama-3`); vLLM-Omni 0.32.0 does not support the `drama3-int4` variant (`fishaudio/drama-3-int4`). The architecture is registered for the ROCm `amd-vllm` image but has not been validated there; its FP8 MoE path is verified on CUDA only.*
 *Note: AudioFly is a latent-diffusion text-to-audio (sound effect) model, not an LLM-based TTS, so vLLM-Omni cannot serve it; the dedicated `audiofly` image wraps the model's own `ldm` inference code with the same OpenAI speech API (`/v1/audio/speech`, `/v1/audio/speech/batch`, `/v1/audio/voices`). Generation is non-streaming and wav-only; see `docker/inference/audiofly/README.md`.*
+*Note: The `vision` image downloads `REPO_ID` to `/workspace/${REPO_ID}` and loads the model before serving. It resolves the task from `HF_TASK` (`zero-shot-object-detection` or `mask-generation`) and falls back to the model's `config.json` architectures; a task/architecture mismatch fails startup instead of guessing. `/health` reports `task`, `tasks`, `arch`, `device` and `protocol`.*
+*Note: `vision/decode_image.py` and `easyocr/decode_image.py` are byte-identical copies (a Go test enforces it). They validate 40MP / 8192px before decoding, apply EXIF rotation, scale 16-bit and 32-bit integer images by their own maximum, and reject float TIFF (`F`) with HTTP 400. Both images return the gateway error body `{"error":{...}}` for 4xx/5xx.*
+*Note: EasyOCR needs `craft_mlt_25k.pth`, `zh_sim_g2.pth` and `english_g2.pth` in the model directory; any other language returns 400 until its weights are synced into the repository. The `Ceceliachenen/EasyOCR` repository was synced from ModelScope and its default branch is `master` (HF-synced models use `main`), so a manual `docker run` must pass `REVISION=master`; otherwise `entry.py` asks for `revision/main`, gets no `sha` back, and exits with `Repo info returned from server must have a revision sha`. Platform deployments inject `REVISION` from the selected branch/commit, so they are unaffected. `EASYOCR_LANG_CACHE_SIZE` (default 4, including the default `ch_sim,en` group) bounds the Reader cache and `EASYOCR_CANVAS_SIZE` (default 2560) trades small-text accuracy on large images for speed. `VISION_DEVICE` / `EASYOCR_DEVICE` override the container device.*
 
 ### TGI ROCm model compatibility
 
@@ -447,6 +539,9 @@ ROCm-specific limits:
 |text to audio| audiofly-rocm | 1.0 | - |iFLYTEK AudioFly LDM model, ROCm 7.2.2|
 |audio-driven video| longcat-video | 1.5-cu124 | 12.4 |LongCat-Video-Avatar and 1.5 asynchronous runtime|
 |audio-driven video| longcat-video-rocm | 1.5-rocm7.2.2 | - |LongCat-Video-Avatar and 1.5, experimental ROCm 7.2.2 port|
+|zero-shot detection / segmentation| vision | 1.0.0 | 12.8 |Grounding DINO / OWLv2 detection and SAM automatic segmentation|
+|OCR| easyocr | 1.7.2 | 12.8 |EasyOCR, /ocr API, per-language Reader cache|
+|OCR| easyocr-cpu | 1.7.2 | - |EasyOCR CPU build|
 
 
 ## API to Call Inference

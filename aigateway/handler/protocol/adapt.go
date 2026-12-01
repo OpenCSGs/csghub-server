@@ -50,6 +50,15 @@ type RoutingDecision struct {
 	Reason           string
 }
 
+// WireProtocol reports the body format actually sent to the upstream.
+// Chat fallback rewrites the endpoint to chat without adapting the body.
+func (d RoutingDecision) WireProtocol() types.Protocol {
+	if d.Reason == "chat_fallback" {
+		return types.ProtocolChat
+	}
+	return d.UpstreamProtocol
+}
+
 // RoutingTarget carries the information needed to detect the upstream protocol
 // and compute the backend URL.
 type RoutingTarget struct {
@@ -92,6 +101,12 @@ var adapterMatrix = map[types.Protocol]map[types.Protocol]AdapterKind{
 	// either direction: a systemone request is only served by a systemone
 	// upstream (native passthrough), and vice versa.
 	types.ProtocolSystemOne: {},
+	// Realtime is a self-contained WebSocket session protocol with no
+	// adapters in either direction: a realtime request is only served by a
+	// realtime upstream (native passthrough), and vice versa.
+	types.ProtocolRealtime: {},
+	// Decisions is likewise self-contained: served natively by a decisions
+	// upstream only.
 	types.ProtocolDecisions: {},
 }
 
@@ -118,6 +133,23 @@ func ResolveRouting(clientProtocol types.Protocol, target RoutingTarget) (Routin
 	}
 
 	upstreamProtocol := DetectUpstreamProtocol(target)
+
+	// Realtime protocol isolation: a realtime session is served only by an
+	// upstream that explicitly declares realtime (supported_endpoints or
+	// metadata.protocol) or whose URL infers it, and a realtime-declared
+	// upstream serves only realtime sessions.  The legacy unknown-format
+	// passthrough and the chat fallback below must not bridge realtime in
+	// either direction — a clear plan-time rejection beats a session that
+	// silently fails on the wrong endpoint.
+	upstreamRealtime := supported[types.ProtocolRealtime] || upstreamProtocol == types.ProtocolRealtime
+	if (clientProtocol == types.ProtocolRealtime) != upstreamRealtime {
+		return RoutingDecision{
+			Mode:             ModeDisabled,
+			UpstreamProtocol: upstreamProtocol,
+			Reason: fmt.Sprintf("realtime_isolation_%s_to_%s",
+				clientProtocol, upstreamProtocol),
+		}, nil
+	}
 
 	// When the upstream protocol cannot be determined from metadata or URL
 	// (step 4 fallback in DetectUpstreamProtocol), and the model is not
@@ -195,7 +227,7 @@ func DetectUpstreamProtocol(target RoutingTarget) types.Protocol {
 	if target.ProtocolOverride != "" {
 		p := strings.TrimSpace(strings.ToLower(target.ProtocolOverride))
 		switch types.Protocol(p) {
-		case types.ProtocolChat, types.ProtocolResponses, types.ProtocolMessages, types.ProtocolSystemOne, types.ProtocolDecisions:
+		case types.ProtocolChat, types.ProtocolResponses, types.ProtocolMessages, types.ProtocolSystemOne, types.ProtocolRealtime, types.ProtocolDecisions:
 			return types.Protocol(p)
 		}
 	}
@@ -361,7 +393,8 @@ func StripProtocolTail(rawURL string) string {
 		kept = parts[:n-2]
 	case strings.EqualFold(parts[n-1], commontypes.PathSegResponses),
 		strings.EqualFold(parts[n-1], commontypes.PathSegMessages),
-		strings.EqualFold(parts[n-1], commontypes.PathSegDecisions):
+		strings.EqualFold(parts[n-1], commontypes.PathSegDecisions),
+		strings.EqualFold(parts[n-1], commontypes.PathSegRealtime):
 		kept = parts[:n-1]
 	default:
 		return rawURL
@@ -381,7 +414,7 @@ func hasExplicitProtocolMetadata(target RoutingTarget) bool {
 	}
 	p := strings.TrimSpace(strings.ToLower(target.ProtocolOverride))
 	switch types.Protocol(p) {
-	case types.ProtocolChat, types.ProtocolResponses, types.ProtocolMessages, types.ProtocolSystemOne, types.ProtocolDecisions:
+	case types.ProtocolChat, types.ProtocolResponses, types.ProtocolMessages, types.ProtocolSystemOne, types.ProtocolRealtime, types.ProtocolDecisions:
 		return true
 	}
 	return false

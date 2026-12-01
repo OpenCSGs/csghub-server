@@ -69,6 +69,9 @@ saved_model/**/* filter=lfs diff=lfs merge=lfs -text
 
 type ModelComponent interface {
 	Index(ctx context.Context, filter *types.RepoFilter, per, page int, needOpWeight bool) ([]*types.Model, int, error)
+	// ListLocalModelFilter returns models that are confirmed runnable on the
+	// caller's hardware plus the candidates that need a local check.
+	ListLocalModelFilter(ctx context.Context, req *types.LocalModelFilterRequest, currentUser string) (*types.LocalModelFilterResponse, error)
 	// IndexV2 returns basic model data only (no tags, mirror, enrichment) for fast list rendering
 	IndexV2(ctx context.Context, filter *types.RepoFilter, per, page int, needOpWeight bool) ([]*types.Model, int, error)
 	Create(ctx context.Context, req *types.CreateModelReq) (*types.Model, error)
@@ -143,6 +146,7 @@ func NewModelComponent(config *config.Config) (ModelComponent, error) {
 	c.lfsMetaObjectStore = database.NewLfsMetaObjectStore()
 	c.inferenceArchStore = database.NewInferenceArchStore()
 	c.metadataStore = database.NewMetadataStore()
+	c.repositoryStatisticsStore = database.NewRepositoryStatisticsStore()
 
 	c.clusterComponent, err = NewClusterComponent(config)
 	if err != nil {
@@ -187,9 +191,18 @@ type modelComponentImpl struct {
 	clusterComponent          ClusterComponent
 	inferenceArchStore        database.InferenceArchStore
 	metadataStore             database.MetadataStore
+	repositoryStatisticsStore database.RepositoryStatisticsStore
 }
 
 func (c *modelComponentImpl) Index(ctx context.Context, filter *types.RepoFilter, per, page int, needOpWeight bool) ([]*types.Model, int, error) {
+	resModels, _, total, err := c.indexReposAndModels(ctx, filter, per, page, needOpWeight)
+	return resModels, total, err
+}
+
+// indexReposAndModels keeps the existing list mapping in one place so the
+// local-model-filter endpoint can reuse it and still see the repos (for repo_size
+// and default_branch) instead of duplicating the repo -> model mapping.
+func (c *modelComponentImpl) indexReposAndModels(ctx context.Context, filter *types.RepoFilter, per, page int, needOpWeight bool) ([]*types.Model, []*database.Repository, int, error) {
 	var (
 		err       error
 		resModels []*types.Model
@@ -197,7 +210,7 @@ func (c *modelComponentImpl) Index(ctx context.Context, filter *types.RepoFilter
 	repos, total, err := c.repoComponent.PublicToUser(ctx, types.ModelRepo, filter.Username, filter, per, page)
 	if err != nil {
 		newError := fmt.Errorf("failed to get public model repos,error:%w", err)
-		return nil, 0, newError
+		return nil, nil, 0, newError
 	}
 	var repoIDs []int64
 	for _, repo := range repos {
@@ -206,7 +219,7 @@ func (c *modelComponentImpl) Index(ctx context.Context, filter *types.RepoFilter
 	models, err := c.modelStore.ByRepoIDs(ctx, repoIDs)
 	if err != nil {
 		newError := fmt.Errorf("failed to get models by repo ids,error:%w", err)
-		return nil, 0, newError
+		return nil, nil, 0, newError
 	}
 
 	// loop through repos to keep the repos in sort order
@@ -286,7 +299,7 @@ func (c *modelComponentImpl) Index(ctx context.Context, filter *types.RepoFilter
 	if needOpWeight {
 		c.addOpWeightToModel(ctx, repoIDs, resModels)
 	}
-	return resModels, total, nil
+	return resModels, repos, total, nil
 }
 
 // IndexV2 returns basic model data only (no tags, mirror status, or other enrichment data).
@@ -1258,7 +1271,10 @@ func (c *modelComponentImpl) Deploy(ctx context.Context, deployReq types.DeployA
 	if err != nil {
 		return -1, fmt.Errorf("cannot find available runtime framework, %w", err)
 	}
-	task := resolveDeployTask(m.Repository.Tags, frame.FrameName)
+	if err := validateTypedDecisionsEngine(m.Repository.Tags, frame); err != nil {
+		return -1, err
+	}
+	task := resolveDeployTask(m.Repository.Tags, frame.FrameName, frame.FrameVersion)
 
 	varStr, err := c.buildVariables(req, frame)
 	if err != nil {
@@ -1653,16 +1669,76 @@ func (c *modelComponentImpl) ListQuantizations(ctx context.Context, namespace, n
 	return ggufFiles, nil
 }
 
+// frameLacksSystemOneSupport reports whether the frame is an engine image that
+// should serve SystemOne but predates the API. Engines outside the SystemOne
+// set are not "lacking": they host a decision model as a regular chat or
+// multimodal deployment.
+func frameLacksSystemOneSupport(frame database.RuntimeFramework) bool {
+	return types.EngineServesSystemOne(frame.FrameName) &&
+		!types.EngineVersionServesSystemOne(frame.FrameName, frame.FrameVersion)
+}
+
+// validateTypedDecisionsEngine rejects a decision model deploy on an engine
+// image that the deploy would label typed-decisions while the image cannot
+// serve /v1/systemone.
+func validateTypedDecisionsEngine(tags []database.Tag, frame *database.RuntimeFramework) error {
+	if !isTypedDecisionModel(tags) || !frameLacksSystemOneSupport(*frame) {
+		return nil
+	}
+	image := frame.FrameImage
+	if image == "" {
+		image = frame.FrameName
+		if frame.FrameVersion != "" {
+			image = fmt.Sprintf("%s:%s", frame.FrameName, frame.FrameVersion)
+		}
+	}
+	err := fmt.Errorf("%s does not serve typed decisions, use v%s or later",
+		image, types.MinVLLMSystemOneVersion)
+	// BadRequest names the error class, not the HTTP status: the deploy-update
+	// handler maps it to 400, while the create handler still wraps every
+	// component error in httpbase.ServerError, so there it reaches clients as a
+	// 500 with Msg and Context intact.
+	return errorx.BadRequest(err, errorx.Ctx().
+		Set("runtime_framework_id", frame.ID).
+		Set("frame_name", frame.FrameName).
+		Set("frame_version", frame.FrameVersion))
+}
+
+// engineServesVisionTasks reports whether the engine can serve the vision
+// pipeline tasks (detection / mask generation). Only engines listed here get
+// the new deploy task; every other engine keeps the built-in tag mapping so a
+// model deployed elsewhere keeps its original task (same intent as
+// EngineVersionServesSystemOne for typed-decisions). Adding a new vision engine
+// requires adding its name here.
+func engineServesVisionTasks(runtimeFramework string) bool {
+	switch strings.ToLower(strings.TrimSpace(runtimeFramework)) {
+	case "vision":
+		return true
+	default:
+		return false
+	}
+}
+
 // resolveDeployTask resolves the task recorded on a deploy. Decision models
-// serve typed decisions; everything else keeps the built-in tag mapping.
+// serve typed decisions; vision engines serve the vision pipeline tasks; every
+// other case keeps the built-in tag mapping.
 // typed-decisions is only assigned on engines that implement the SystemOne
 // API: on any other engine the model keeps its built-in task, so a
 // decision-tagged model deployed there stays a regular chat or multimodal
 // deployment instead of losing its capability labels to a protocol the engine
-// cannot serve.
-func resolveDeployTask(tags []database.Tag, runtimeFramework string) string {
-	if isTypedDecisionModel(tags) && types.EngineServesSystemOne(runtimeFramework) {
+// cannot serve. The image version takes part in the decision, so an old vllm
+// image is not labelled typed-decisions even though the engine name matches.
+// Vision tasks are resolved before the generic mapping for the same reason:
+// a repository may carry text-generation next to mask-generation, and the tag
+// order returned by the database is not guaranteed.
+func resolveDeployTask(tags []database.Tag, runtimeFramework, frameVersion string) string {
+	if isTypedDecisionModel(tags) && types.EngineVersionServesSystemOne(runtimeFramework, frameVersion) {
 		return string(types.TypedDecisions)
+	}
+	if engineServesVisionTasks(runtimeFramework) {
+		if task := visionTaskTag(tags); task != "" {
+			return task
+		}
 	}
 	for _, tag := range tags {
 		if tag.Name == string(types.TextGeneration) {
@@ -1689,6 +1765,11 @@ func resolveDeployTask(tags []database.Tag, runtimeFramework string) string {
 		if tag.Name == string(types.Image2Video) {
 			return tag.Name
 		}
+		// Reference-conditioned video models, such as FastH3 Omni, deploy on the
+		// image-to-video path.
+		if tag.Name == string(types.Reference2Video) {
+			return string(types.Image2Video)
+		}
 		if tag.Name == string(types.AudioText2Video) {
 			return tag.Name
 		}
@@ -1712,6 +1793,21 @@ func resolveDeployTask(tags []database.Tag, runtimeFramework string) string {
 		}
 	}
 	return string(types.TextGeneration)
+}
+
+// visionTaskTag returns the vision pipeline task carried by tags, or "" when
+// the repository has none. mask-generation wins over
+// zero-shot-object-detection so a repository carrying both still resolves to
+// the same task regardless of tag order.
+func visionTaskTag(tags []database.Tag) string {
+	for _, want := range []string{string(types.MaskGeneration), string(types.ZeroShotObjectDetection)} {
+		for _, tag := range tags {
+			if tag.Name == want {
+				return want
+			}
+		}
+	}
+	return ""
 }
 
 // isTypedDecisionModel reports whether the tags mark the model as a typed

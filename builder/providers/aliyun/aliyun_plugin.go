@@ -23,7 +23,7 @@ type pluginAliyunChecker struct {
 var _ ss_type.SensitiveChecker = (*pluginAliyunChecker)(nil)
 var _ ss_type.MediaSensitiveChecker = (*pluginAliyunChecker)(nil)
 
-func NewPluginAliyunChecker(cfg *config.Config) ss_type.SensitiveChecker {
+func NewPluginAliyunChecker(cfg *config.Config) *pluginAliyunChecker {
 	checker := &pluginAliyunChecker{
 		path:       cfg.PluginPath,
 		pluginName: aliyunchecker.PluginName,

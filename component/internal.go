@@ -32,6 +32,7 @@ type internalComponentImpl struct {
 }
 
 type InternalComponent interface {
+	RepositoryID(ctx context.Context, kind types.RepositoryType, namespace, name string) (int64, error)
 	Allowed(ctx context.Context) (bool, error)
 	SSHAllowed(ctx context.Context, req types.SSHAllowedReq) (*types.SSHAllowedResp, error)
 	GetAuthorizedKeys(ctx context.Context, key string) (*database.SSHKey, error)
@@ -76,10 +77,22 @@ func NewInternalComponent(config *config.Config) (InternalComponent, error) {
 	return c, nil
 }
 
+func (c *internalComponentImpl) RepositoryID(ctx context.Context, kind types.RepositoryType, namespace, name string) (int64, error) {
+	repo, err := c.repoStore.FindByPath(ctx, kind, namespace, name)
+	if err != nil {
+		return 0, err
+	}
+	if repo == nil {
+		return 0, errors.New("repository not found")
+	}
+	return repo.ID, nil
+}
+
 func (c *internalComponentImpl) Allowed(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
+// SSHAllowed checks the key owner account before authorizing each SSH operation.
 func (c *internalComponentImpl) SSHAllowed(ctx context.Context, req types.SSHAllowedReq) (*types.SSHAllowedResp, error) {
 	namespace, err := c.namespaceStore.FindByPath(ctx, req.Namespace)
 	if err != nil {
@@ -99,6 +112,9 @@ func (c *internalComponentImpl) SSHAllowed(ctx context.Context, req types.SSHAll
 	sshKey, err := c.sshKeyStore.FindByID(ctx, keyId)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find ssh key by id, err: %v", err)
+	}
+	if err := checkUserAccountStatus(sshKey.User); err != nil {
+		return nil, err
 	}
 	switch req.Action {
 	case "git-receive-pack":
@@ -121,7 +137,7 @@ func (c *internalComponentImpl) SSHAllowed(ctx context.Context, req types.SSHAll
 		}
 	}
 	repoType := fmt.Sprintf("%ss", string(req.RepoType))
-	relativePath, err := c.gitServer.BuildRelativePath(ctx, req.RepoType, req.Namespace, req.Name)
+	transfer, err := c.gitServer.PublicGitTransfer(ctx, gitserver.PublicGitTransferReq{RepoID: repo.ID, RepoType: req.RepoType, Namespace: req.Namespace, Name: req.Name})
 	if err != nil {
 		return nil, err
 	}
@@ -135,11 +151,11 @@ func (c *internalComponentImpl) SSHAllowed(ctx context.Context, req types.SSHAll
 		KeyID:            int(sshKey.ID),
 		ProjectID:        int(repo.ID),
 		RootNamespaceID:  int(namespace.ID),
-		GitConfigOptions: []string{"uploadpack.allowFilter=true", "uploadpack.allowAnySHA1InWant=true"},
+		GitConfigOptions: append([]string{"uploadpack.allowFilter=true", "uploadpack.allowAnySHA1InWant=true"}, transfer.GitConfigOptions...),
 		Gitaly: types.Gitaly{
 			Repo: pb.Repository{
 				StorageName:  c.config.GitalyServer.Storage,
-				RelativePath: relativePath,
+				RelativePath: transfer.RelativePath,
 				GlRepository: filepath.Join(repoType, req.Namespace, req.Name),
 			},
 			Address: c.config.GitalyServer.Address,
@@ -149,6 +165,7 @@ func (c *internalComponentImpl) SSHAllowed(ctx context.Context, req types.SSHAll
 	}, nil
 }
 
+// GetAuthorizedKeys resolves an SSH key only while its owner account is allowed.
 func (c *internalComponentImpl) GetAuthorizedKeys(ctx context.Context, key string) (*database.SSHKey, error) {
 	fingerprint, err := common.CalculateAuthorizedSSHKeyFingerprint(key)
 	if err != nil {
@@ -157,6 +174,9 @@ func (c *internalComponentImpl) GetAuthorizedKeys(ctx context.Context, key strin
 	sshKey, err := c.sshKeyStore.FindByFingerpringSHA256(ctx, fingerprint)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get authorized keys, error: %v", err)
+	}
+	if err := checkUserAccountStatus(sshKey.User); err != nil {
+		return nil, err
 	}
 	return sshKey, nil
 }
@@ -185,6 +205,7 @@ func (c *internalComponentImpl) GetCommitDiff(ctx context.Context, req types.Get
 	return diffs, nil
 }
 
+// LfsAuthenticate checks the SSH key owner before issuing LFS credentials.
 func (c *internalComponentImpl) LfsAuthenticate(ctx context.Context, req types.LfsAuthenticateReq) (*types.LfsAuthenticateResp, error) {
 	repo, err := c.repoStore.FindByPath(ctx, req.RepoType, req.Namespace, req.Name)
 	if err != nil {
@@ -200,6 +221,9 @@ func (c *internalComponentImpl) LfsAuthenticate(ctx context.Context, req types.L
 	sshKey, err := c.sshKeyStore.FindByID(ctx, keyId)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find ssh key by id, err: %v", err)
+	}
+	if err := checkUserAccountStatus(sshKey.User); err != nil {
+		return nil, err
 	}
 	if repo.Private {
 		allowed, err := c.repoComponent.AllowReadAccess(ctx, req.RepoType, req.Namespace, req.Name, sshKey.User.Username)

@@ -91,6 +91,7 @@ func TestNotebookComponentImpl_CreateNotebook(t *testing.T) {
 		},
 	}).Return(int64(123), nil)
 
+	nc.mocks.components.repo.EXPECT().CheckCurrentUserPermission(ctx, "testuser", "testuser", rebac.NamespaceCanWrite).Return(true, nil).Once()
 	res, err := nc.CreateNotebook(ctx, &types.CreateNotebookReq{
 		CurrentUser:        username,
 		DeployName:         "notebook-deploy",

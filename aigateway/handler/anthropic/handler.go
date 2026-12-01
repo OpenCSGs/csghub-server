@@ -125,13 +125,22 @@ func (h *Handler) Execute(c *gin.Context, meta *types.RequestMetadata, p *types.
 	c.Request.Body = types.NewRequestBody(adapted.Body)
 	c.Request.ContentLength = int64(len(adapted.Body))
 
-	// 2. Apply auth headers.
-	if p.ModelTarget != nil && p.ModelTarget.Upstream.AuthHeader != "" {
-		if err := types.ApplyRequestAuthHeaders(c.Request.Header, p.ModelTarget.Upstream.AuthHeader); err != nil {
-			slog.WarnContext(c.Request.Context(), "invalid auth header",
-				slog.String("model", p.ModelTarget.ModelName),
-				slog.Any("error", err))
-		}
+	// 2. Apply auth headers. This must run even when the upstream has no
+	// configured auth: ApplyRequestAuthHeaders also removes the gateway's inbound
+	// bearer, which must never reach a model provider.
+	upstreamAuthHeader := ""
+	modelName := ""
+	if p.ModelTarget != nil {
+		upstreamAuthHeader = p.ModelTarget.Upstream.AuthHeader
+		modelName = p.ModelTarget.ModelName
+	}
+	if err := types.ApplyRequestAuthHeaders(c.Request.Header, upstreamAuthHeader); err != nil {
+		finishLLMTraceWithError(generationRecorder, err, types.TraceErrUpstreamUnavailable)
+		slog.ErrorContext(c.Request.Context(), "invalid auth header",
+			slog.String("model", modelName),
+			slog.Any("error", err))
+		writeError(c, http.StatusInternalServerError, ErrTypeAPI, "an internal error occurred while processing the request")
+		return nil
 	}
 
 	// 3. Set SSE headers for streaming.
@@ -249,7 +258,7 @@ func (h *Handler) startMessagesTrace(ctx context.Context, headers http.Header, m
 // createLogCapture creates an LLM log recorder for training log capture.
 // Returns nil when the factory is not configured.
 func (h *Handler) createLogCapture(ctx context.Context, meta *types.RequestMetadata, p *types.RequestPlan, requestID string) LLMLogRecorder {
-	if h.LLMLogRecorderFactory == nil || p.ModelTarget == nil {
+	if h.LLMLogRecorderFactory == nil || p.ModelTarget == nil || p.ModelTarget.Model.ServedByEdgeNode() {
 		return nil
 	}
 	req := meta.ParsedBody.(*types.AnthropicMessagesRequest)
@@ -330,7 +339,7 @@ func (h *Handler) runPostProcessAsync(ctx context.Context, input postProcessInpu
 		}
 
 		// Publish LLM training log.
-		if h.LLMLogPublisher != nil && input.LogCapture != nil {
+		if h.LLMLogPublisher != nil && input.LogCapture != nil && !input.Model.ServedByEdgeNode() {
 			record, recordErr := input.LogCapture.Record()
 			if recordErr != nil {
 				// This can happen when the upstream returns an empty response

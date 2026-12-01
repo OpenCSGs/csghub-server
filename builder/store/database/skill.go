@@ -189,7 +189,6 @@ func (s *skillStoreImpl) FindByPath(ctx context.Context, namespace string, repoP
 		Relation("Repository.User").
 		Relation("Repository.Mirror").
 		Relation("Repository.Mirror.CurrentTask").
-		Relation("Repository.Statistics").
 		Where("LOWER(repository.path) = LOWER(?)", fmt.Sprintf("%s/%s", namespace, repoPath)).
 		Scan(ctx)
 	if err != nil {

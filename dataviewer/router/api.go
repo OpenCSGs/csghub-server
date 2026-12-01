@@ -54,7 +54,7 @@ func NewDataViewerRouter(config *config.Config, tc temporal.Client) (*gin.Engine
 	}
 
 	createDataViewerRoutes(datasetsGrp, dvService.viewerHandler)
-	createCallbackRoutes(datasetsGrp, dvService.callbackHandler)
+	createCallbackRoutes(datasetsGrp, dvService.callbackHandler, needAPIKey)
 
 	return r, nil
 }
@@ -97,9 +97,10 @@ func createDataViewerRoutes(datasetsGrp *gin.RouterGroup, dsViewerHandler *handl
 	}
 }
 
-func createCallbackRoutes(datasetsGrp *gin.RouterGroup, dsCallbackHandler *handler.CallbackHandler) {
+func createCallbackRoutes(datasetsGrp *gin.RouterGroup, dsCallbackHandler *handler.CallbackHandler, internal gin.HandlerFunc) {
 	callbackGrp := datasetsGrp.Group("/callback")
 	{
+		callbackGrp.POST("", internal, dsCallbackHandler.Callback)
 		callbackGrp.POST("/:branch", dsCallbackHandler.Callback)
 	}
 }

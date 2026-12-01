@@ -314,6 +314,80 @@ type CommitFilesResp struct {
 	Files []string `json:"files"`
 }
 
+// CommitSessionStagingBranchPrefix marks temporary branches created by
+// batched commit sessions. These branches are internal and must not be
+// exposed through branch listing APIs.
+const CommitSessionStagingBranchPrefix = "__staging_"
+
+// CreateCommitSessionReq starts a batched commit session on a branch.
+type CreateCommitSessionReq struct {
+	Namespace   string         `json:"-"`
+	Name        string         `json:"-"`
+	RepoType    RepositoryType `json:"-"`
+	Revision    string         `json:"-"`
+	CurrentUser string         `json:"-"`
+}
+
+type CreateCommitSessionResp struct {
+	SessionID     string `json:"session_id"`
+	StagingBranch string `json:"staging_branch"`
+	BaseSha       string `json:"base_sha"`
+	ExpiresAt     string `json:"expires_at"`
+}
+
+// CommitSessionBatchReq appends one batch of file actions to a session.
+type CommitSessionBatchReq struct {
+	Namespace      string          `json:"-"`
+	Name           string          `json:"-"`
+	RepoType       RepositoryType  `json:"-"`
+	Revision       string          `json:"-"`
+	CurrentUser    string          `json:"-"`
+	SessionID      string          `json:"session_id"`
+	ExpectedOldSha string          `json:"expected_old_sha"`
+	Message        string          `json:"message"`
+	Files          []CommitFileReq `json:"files"`
+}
+
+type CommitSessionBatchResp struct {
+	CommitSha string `json:"commit_sha"`
+}
+
+// FinalizeCommitSessionReq collapses the session's staging branch into a
+// single commit on the target branch.
+type FinalizeCommitSessionReq struct {
+	Namespace   string         `json:"-"`
+	Name        string         `json:"-"`
+	RepoType    RepositoryType `json:"-"`
+	Revision    string         `json:"-"`
+	CurrentUser string         `json:"-"`
+	SessionID   string         `json:"session_id"`
+	Message     string         `json:"message"`
+}
+
+type FinalizeCommitSessionResp struct {
+	RepoID    int64  `json:"-"`
+	BaseSHA   string `json:"-"`
+	CommitSha string `json:"commit_sha"`
+}
+
+// PublishedPackage identifies the immutable revisions of one session publication.
+type PublishedPackage struct {
+	RepoID    int64
+	BaseSHA   string
+	CommitSHA string
+	Branch    string
+}
+
+// AbortCommitSessionReq discards a session and deletes its staging branch.
+type AbortCommitSessionReq struct {
+	Namespace   string         `json:"-"`
+	Name        string         `json:"-"`
+	RepoType    RepositoryType `json:"-"`
+	Revision    string         `json:"-"`
+	CurrentUser string         `json:"-"`
+	SessionID   string         `json:"session_id"`
+}
+
 type CommitHeader struct {
 	Summary     string `json:"summary"`
 	Description string `json:"description"`

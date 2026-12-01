@@ -24,6 +24,77 @@ func (_m *MockAgentSkillStore) EXPECT() *MockAgentSkillStore_Expecter {
 	return &MockAgentSkillStore_Expecter{mock: &_m.Mock}
 }
 
+// ListAccessible provides a mock function with given fields: ctx, userUUID, username, filter, scope, per, page
+func (_m *MockAgentSkillStore) ListAccessible(ctx context.Context, userUUID string, username string, filter database.AgentSkillFilter, scope database.RepositoryAccessScope, per int, page int) ([]types.AgentSkillListItem, int, error) {
+	ret := _m.Called(ctx, userUUID, username, filter, scope, per, page)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListAccessible")
+	}
+
+	var r0 []types.AgentSkillListItem
+	var r1 int
+	var r2 error
+	if rf, ok := ret.Get(0).(func(context.Context, string, string, database.AgentSkillFilter, database.RepositoryAccessScope, int, int) ([]types.AgentSkillListItem, int, error)); ok {
+		return rf(ctx, userUUID, username, filter, scope, per, page)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, string, string, database.AgentSkillFilter, database.RepositoryAccessScope, int, int) []types.AgentSkillListItem); ok {
+		r0 = rf(ctx, userUUID, username, filter, scope, per, page)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]types.AgentSkillListItem)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, string, string, database.AgentSkillFilter, database.RepositoryAccessScope, int, int) int); ok {
+		r1 = rf(ctx, userUUID, username, filter, scope, per, page)
+	} else {
+		r1 = ret.Get(1).(int)
+	}
+
+	if rf, ok := ret.Get(2).(func(context.Context, string, string, database.AgentSkillFilter, database.RepositoryAccessScope, int, int) error); ok {
+		r2 = rf(ctx, userUUID, username, filter, scope, per, page)
+	} else {
+		r2 = ret.Error(2)
+	}
+
+	return r0, r1, r2
+}
+
+// MockAgentSkillStore_ListAccessible_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ListAccessible'
+type MockAgentSkillStore_ListAccessible_Call struct {
+	*mock.Call
+}
+
+// ListAccessible is a helper method to define mock.On call
+//   - ctx context.Context
+//   - userUUID string
+//   - username string
+//   - filter database.AgentSkillFilter
+//   - scope database.RepositoryAccessScope
+//   - per int
+//   - page int
+func (_e *MockAgentSkillStore_Expecter) ListAccessible(ctx interface{}, userUUID interface{}, username interface{}, filter interface{}, scope interface{}, per interface{}, page interface{}) *MockAgentSkillStore_ListAccessible_Call {
+	return &MockAgentSkillStore_ListAccessible_Call{Call: _e.mock.On("ListAccessible", ctx, userUUID, username, filter, scope, per, page)}
+}
+
+func (_c *MockAgentSkillStore_ListAccessible_Call) Run(run func(ctx context.Context, userUUID string, username string, filter database.AgentSkillFilter, scope database.RepositoryAccessScope, per int, page int)) *MockAgentSkillStore_ListAccessible_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(string), args[2].(string), args[3].(database.AgentSkillFilter), args[4].(database.RepositoryAccessScope), args[5].(int), args[6].(int))
+	})
+	return _c
+}
+
+func (_c *MockAgentSkillStore_ListAccessible_Call) Return(_a0 []types.AgentSkillListItem, _a1 int, _a2 error) *MockAgentSkillStore_ListAccessible_Call {
+	_c.Call.Return(_a0, _a1, _a2)
+	return _c
+}
+
+func (_c *MockAgentSkillStore_ListAccessible_Call) RunAndReturn(run func(context.Context, string, string, database.AgentSkillFilter, database.RepositoryAccessScope, int, int) ([]types.AgentSkillListItem, int, error)) *MockAgentSkillStore_ListAccessible_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // ListForAgent provides a mock function with given fields: ctx, userUUID, username, filter, per, page
 func (_m *MockAgentSkillStore) ListForAgent(ctx context.Context, userUUID string, username string, filter database.AgentSkillFilter, per int, page int) ([]types.AgentSkillListItem, int, error) {
 	ret := _m.Called(ctx, userUUID, username, filter, per, page)

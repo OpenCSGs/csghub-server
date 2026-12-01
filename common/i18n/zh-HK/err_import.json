@@ -6,6 +6,12 @@
         "other": "無法訪問 GitLab 實例"
     },
     "error.IMPORT-ERR-2": {
-        "other": "無權訪問 GitLab 實例，請檢查訪問令牌"
+        "other": "訪問令牌無效或已過期，請重新生成令牌後重試"
+    },
+    "error.IMPORT-ERR-3": {
+        "other": "訪問令牌權限不足，請使用具有 read_api 或 api scope 的 Personal Access Token"
+    },
+    "error.IMPORT-ERR-4": {
+        "other": "GitLab 拒絕訪問，請檢查帳號狀態、SSO 限制或 IP 白名單"
     }
 }

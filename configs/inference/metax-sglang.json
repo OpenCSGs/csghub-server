@@ -6,6 +6,29 @@
   "engine_images": [
     {
       "compute_type": "gpgpu",
+      "image": "opencsghq/metax-sglang:0.5.14",
+      "engine_version": "v0.5.14",
+      "extra_archs": [
+        "Cohere2MoeForCausalLM",
+        "Cohere2VisionForConditionalGeneration",
+        "DSparkDraftModel",
+        "DeepseekV4ForCausalLMDSpark",
+        "Gemma4UnifiedAssistantForCausalLM",
+        "Gemma4UnifiedForConditionalGeneration",
+        "Glm4MoeLiteForCausalLMNextN",
+        "MiMoV2ASRForCausalLM",
+        "MiniMaxM3SparseForCausalLM",
+        "MiniMaxM3SparseForConditionalGeneration",
+        "NemotronHPuzzleForCausalLM",
+        "Qwen3DSparkModel",
+        "Qwen3MoeForCausalLMMTP",
+        "Step3p7ForConditionalGeneration",
+        "UnlimitedOCRForCausalLM",
+        "ZayaForCausalLM"
+      ]
+    },
+    {
+      "compute_type": "gpgpu",
       "image": "opencsghq/metax-sglang:0.5.12",
       "engine_version": "v0.5.12"
     }
@@ -28,8 +51,9 @@
     },
     {
       "name": "cpu-offload-gb",
-      "value": "1",
-      "format": "--cpu-offload-gb %s"
+      "value": "0",
+      "format": "--cpu-offload-gb %s",
+      "omit_when_default": true
     },
     {
       "name": "dp-size",

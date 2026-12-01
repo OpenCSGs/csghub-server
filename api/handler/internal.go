@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"opencsg.com/csghub-server/api/httpbase"
 	"opencsg.com/csghub-server/api/workflow"
 	"opencsg.com/csghub-server/builder/temporal"
+	"opencsg.com/csghub-server/common/commitsession"
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/types"
 	"opencsg.com/csghub-server/component"
@@ -42,24 +44,39 @@ type InternalHandler struct {
 	emptyRepoPath  string
 }
 
-type allowedRequest struct {
-	Action       string `json:"action,omitempty"`
-	GLRepository string `json:"gl_repository,omitempty"`
-	Project      string `json:"project,omitempty"`
-	Changes      string `json:"changes,omitempty"`
-	Protocol     string `json:"protocol,omitempty"`
-	Env          string `json:"env,omitempty"`
-	Username     string `json:"username,omitempty"`
-	KeyID        string `json:"key_id,omitempty"`
-	UserID       string `json:"user_id,omitempty"`
+// allowRefChanges resolves the trusted repository ID from the hook's repository
+// path. A branch copied from a different repository is a user-owned branch.
+func (h *InternalHandler) allowRefChanges(ctx *gin.Context, req types.GitalyAllowedReq) bool {
+	var id int64
+	if commitsession.HasRepositoryRefChanges(req.Changes) {
+		parts := strings.Split(strings.TrimPrefix(req.GlRepository, "/"), "/")
+		if len(parts) != 3 {
+			httpbase.BadRequest(ctx, "invalid repository path")
+			return false
+		}
+		var err error
+		id, err = h.internal.RepositoryID(ctx.Request.Context(), types.RepositoryType(strings.TrimSuffix(parts[0], "s")), parts[1], parts[2])
+		if err != nil {
+			httpbase.ServerError(ctx, err)
+			return false
+		}
+	}
+	if commitsession.AllowsRefChanges(h.config.Git.CommitSessionSigningKey, id, req) {
+		return true
+	}
+	ctx.PureJSON(http.StatusOK, gin.H{"status": false, "message": "commit session staging branch is read-only"})
+	return false
 }
 
 // TODO: add prmission check
 func (h *InternalHandler) Allowed(ctx *gin.Context) {
-	var req allowedRequest
+	var req types.GitalyAllowedReq
 	if err := ctx.ShouldBind(&req); err != nil {
 		slog.ErrorContext(ctx.Request.Context(), "Bad request format", "error", err)
 		httpbase.BadRequest(ctx, err.Error())
+		return
+	}
+	if !h.allowRefChanges(ctx, req) {
 		return
 	}
 	allowed, err := h.internal.Allowed(ctx.Request.Context())
@@ -95,6 +112,9 @@ func (h *InternalHandler) SSHAllowed(ctx *gin.Context) {
 		return
 	}
 
+	if !h.allowRefChanges(ctx, rawReq) {
+		return
+	}
 	if rawReq.Env != "" {
 		err := json.Unmarshal([]byte(rawReq.Env), &gitEnv)
 		if err != nil {
@@ -220,57 +240,120 @@ func (h *InternalHandler) PostReceive(ctx *gin.Context) {
 		return
 	}
 
-	strs := strings.Split(req.Changes, " ")
-	// the format of originalRef is refs/heads/main
-	originalRef := strings.ReplaceAll(strs[2], "\n", "")
-	ref := strings.Split(strs[2], "/")[2]
-	// the format of ref is main
-	ref = strings.ReplaceAll(ref, "\n", "")
-	paths := strings.Split(req.GlRepository, "/")
-
-	diffReq := types.GetDiffBetweenTwoCommitsReq{
-		LeftCommitId:  strs[0],
-		RightCommitId: strs[1],
-		Namespace:     paths[1],
-		Name:          paths[2],
-		Ref:           ref,
-		RepoType:      types.RepositoryType(strings.TrimSuffix(paths[0], "s")),
+	paths := strings.Split(strings.TrimPrefix(req.GlRepository, "/"), "/")
+	if len(paths) != 3 {
+		httpbase.BadRequest(ctx, "invalid repository path")
+		return
 	}
-	callback, err := h.internal.GetCommitDiff(ctx.Request.Context(), diffReq)
-	if err != nil {
-		slog.ErrorContext(ctx.Request.Context(), "post receive: failed to get commit diff", slog.Any("error", err))
-		if diffReq.RightCommitId == types.NoCommitID {
-			// delete branch action
-			ctx.PureJSON(http.StatusOK, successResp)
-			return
-		} else {
+	kind := types.RepositoryType(strings.TrimSuffix(paths[0], "s"))
+	var failures []error
+	sessionPublish := req.Identifier == "user-"+commitsession.PublishHookUserID
+	lines := strings.Split(strings.TrimRight(req.Changes, "\n"), "\n")
+	if sessionPublish {
+		published, err := h.publishedPackage(ctx.Request.Context(), kind, paths, lines)
+		if err == nil {
+			err = workflow.EnqueuePublication(ctx.Request.Context(), h.temporalClient, kind, published)
+		}
+		if err != nil {
 			httpbase.ServerError(ctx, err)
 			return
 		}
+		ctx.PureJSON(http.StatusOK, successResp)
+		return
+	}
+	for _, line := range lines {
+		change, valid := commitsession.ParseRefChange(line)
+		if !valid {
+			httpbase.BadRequest(ctx, "invalid ref update")
+			return
+		}
+		refParts := strings.SplitN(change.Ref, "/", 3)
+		if len(refParts) != 3 {
+			httpbase.BadRequest(ctx, "invalid ref name")
+			return
+		}
+		diffReq := types.GetDiffBetweenTwoCommitsReq{
+			LeftCommitId:  change.OldOID,
+			RightCommitId: change.NewOID,
+			Namespace:     paths[1],
+			Name:          paths[2],
+			RepoType:      kind,
+			Ref:           refParts[2],
+		}
+		if err := h.handlePostReceiveRef(ctx.Request.Context(), diffReq, change.Ref, len(lines) > 1); err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", change.Ref, err))
+		}
+	}
+	if err := errors.Join(failures...); err != nil {
+		httpbase.ServerError(ctx, err)
+		return
+	}
+	ctx.PureJSON(http.StatusOK, successResp)
+}
+
+func (h *InternalHandler) publishedPackage(ctx context.Context, kind types.RepositoryType, paths, lines []string) (types.PublishedPackage, error) {
+	id, err := h.internal.RepositoryID(ctx, kind, paths[1], paths[2])
+	if err != nil {
+		return types.PublishedPackage{}, err
+	}
+	target, ok := commitsession.PublishedTarget(h.config.Git.CommitSessionSigningKey, kind, id, paths[1]+"/"+paths[2], lines)
+	if !ok {
+		return types.PublishedPackage{}, errors.New("publication refs do not match this repository")
+	}
+	return types.PublishedPackage{
+		RepoID: id, Branch: strings.TrimPrefix(target.Ref, "refs/heads/"), BaseSHA: target.OldOID, CommitSHA: target.NewOID,
+	}, nil
+}
+
+func (h *InternalHandler) handlePostReceiveRef(ctx context.Context, diffReq types.GetDiffBetweenTwoCommitsReq, originalRef string, multi bool) error {
+	if strings.HasPrefix(originalRef, "refs/heads/") {
+		var id int64
+		if commitsession.NeedsRepositoryID(diffReq.Ref) {
+			var err error
+			id, err = h.internal.RepositoryID(ctx, diffReq.RepoType, diffReq.Namespace, diffReq.Name)
+			if err != nil {
+				return err
+			}
+		}
+		if commitsession.IsRepositoryStagingBranch(h.config.Git.CommitSessionSigningKey, diffReq.RepoType, id, diffReq.Namespace+"/"+diffReq.Name, diffReq.Ref) {
+			return nil
+		}
+	}
+	callback, err := h.internal.GetCommitDiff(ctx, diffReq)
+	if err != nil {
+		slog.ErrorContext(ctx, "post receive: failed to get commit diff", slog.Any("error", err))
+		if diffReq.RightCommitId == types.NoCommitID {
+			// delete branch action
+			return nil
+		}
+		return err
 	}
 	callback.Ref = originalRef
 
 	//start workflow to handle push request
 	workflowOptions := client.StartWorkflowOptions{
 		TaskQueue: workflow.HandlePushQueueName,
+		ID:        fmt.Sprintf("post-receive-%s-%s-%s-%s", diffReq.RepoType, diffReq.Namespace, diffReq.Name, diffReq.RightCommitId),
 	}
 
+	if multi {
+		workflowOptions.ID += "-" + originalRef
+	}
 	we, err := h.temporalClient.ExecuteWorkflow(
-		ctx.Request.Context(), workflowOptions, workflow.HandlePushWorkflow, callback,
+		ctx, workflowOptions, workflow.HandlePushWorkflow, callback,
 	)
 	if err != nil {
-		slog.ErrorContext(ctx.Request.Context(), "failed to handle git push callback", slog.Any("error", err))
-		httpbase.ServerError(ctx, err)
-		return
+		slog.ErrorContext(ctx, "failed to handle git push callback", slog.Any("error", err))
+		return err
 	}
 
 	if diffReq.RepoType == types.DatasetRepo {
-		h.CallDataViewer(ctx.Request.Context(), diffReq.Namespace, diffReq.Name, diffReq.Ref)
+		h.CallDataViewer(ctx, diffReq.Namespace, diffReq.Name, diffReq.Ref)
 	}
 
 	slog.Info("start handle push workflow", slog.String("workflow_id", we.GetID()), slog.Any("req", callback))
 
-	ctx.PureJSON(http.StatusOK, successResp)
+	return nil
 }
 
 func (h *InternalHandler) CallDataViewer(ctx context.Context, namespace, name, branch string) {

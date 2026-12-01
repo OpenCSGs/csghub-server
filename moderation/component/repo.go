@@ -11,12 +11,13 @@ import (
 	"go.temporal.io/sdk/client"
 	"opencsg.com/csghub-server/builder/git"
 	"opencsg.com/csghub-server/builder/git/gitserver"
-	"opencsg.com/csghub-server/builder/sensitive"
+
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/builder/temporal"
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/types"
 	ss_type "opencsg.com/csghub-server/common/types/sensitive"
+	servercomponent "opencsg.com/csghub-server/component"
 	"opencsg.com/csghub-server/moderation/checker"
 	wfCommon "opencsg.com/csghub-server/moderation/workflow/common"
 )
@@ -30,10 +31,13 @@ type repoComponentImpl struct {
 	git              gitserver.GitServer
 	concurrencyLimit int
 	config           *config.Config
+	// syncAgentTemplateSensitiveCheck mirrors a repository's sensitive check status onto the
+	// agent template it manages, so agents can be created once the check is skipped or passed.
+	syncAgentTemplateSensitiveCheck func(ctx context.Context, repo *database.Repository) error
 }
 
 func NewRepoComponent(cfg *config.Config) (RepoComponent, error) {
-	c := &repoComponentImpl{checker: sensitive.NewChainCheckerFromConfig(cfg)}
+	c := &repoComponentImpl{checker: checker.Initial(cfg)}
 	gs, err := git.NewGitServer(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create git server for sensitive component: %w", err)
@@ -45,6 +49,9 @@ func NewRepoComponent(cfg *config.Config) (RepoComponent, error) {
 	c.git = gs
 	c.concurrencyLimit = cfg.Moderation.RepoFileCheckConcurrency
 	c.config = cfg
+	c.syncAgentTemplateSensitiveCheck = func(ctx context.Context, repo *database.Repository) error {
+		return servercomponent.SyncAgentTemplateSensitiveCheckResult(ctx, repo, database.NewAgentTemplateStore(), database.NewRepoFileCheckStore())
+	}
 	return c, nil
 }
 
@@ -85,6 +92,13 @@ func (c *repoComponentImpl) SkipSensitiveCheckForWhiteList(ctx context.Context, 
 		err = c.UpdateRepoSensitiveCheckStatus(ctx, repo.ID, types.SensitiveCheckSkip)
 		if err != nil {
 			return false, fmt.Errorf("failed to update repo sensitive check status to skip, repo_id: %d, error: %w", repo.ID, err)
+		}
+		repo.SensitiveCheckStatus = types.SensitiveCheckSkip
+		if c.syncAgentTemplateSensitiveCheck != nil {
+			// The template keeps the Pending status written by the push callback until it is synced.
+			if err := c.syncAgentTemplateSensitiveCheck(ctx, repo); err != nil {
+				slog.WarnContext(ctx, "failed to sync agent template sensitive check skip status", slog.String("repo_path", repo.Path), slog.Any("error", err))
+			}
 		}
 		slog.InfoContext(ctx, "namespace in white list, skip repo full check", slog.String("namespace", req.Namespace),
 			slog.String("name", req.Name),
@@ -233,7 +247,7 @@ func (c *repoComponentImpl) saveCheckResult(ctx context.Context, file *database.
 func (cc *repoComponentImpl) CheckRequestV2(ctx context.Context, req types.SensitiveRequestV2) (bool, error) {
 	fields := req.GetSensitiveFields()
 	for _, field := range fields {
-		pass, err := cc.checker.PassTextCheck(ctx, field.Scenario, field.Value())
+		pass, err := checker.Current(cc.checker).PassTextCheck(ctx, field.Scenario, field.Value())
 		if err != nil {
 			slog.ErrorContext(ctx, "fail to check request sensitivity", slog.String("field", field.Name), slog.Any("error", err))
 			return false, fmt.Errorf("fail to check '%s' sensitivity, error: %w", field.Name, err)

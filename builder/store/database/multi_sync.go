@@ -73,7 +73,6 @@ func (s *multiSyncStoreImpl) GetAfterDistinct(ctx context.Context, version int64
 	return vs, err
 }
 
-
 // get not completed sync version distinct
 func (s *multiSyncStoreImpl) GetNotCompletedDistinct(ctx context.Context) ([]SyncVersion, error) {
 	var vs []SyncVersion
@@ -83,7 +82,6 @@ func (s *multiSyncStoreImpl) GetNotCompletedDistinct(ctx context.Context) ([]Syn
 		Where("completed = ?", false).
 		Order("source_id", "repo_path", "repo_type", "version DESC").
 		Scan(ctx, &vs)
-
 
 	return vs, err
 }

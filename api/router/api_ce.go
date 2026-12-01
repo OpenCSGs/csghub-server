@@ -11,29 +11,30 @@ import (
 	bldmq "opencsg.com/csghub-server/builder/mq"
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/types"
-	"opencsg.com/csghub-server/component"
 )
+
+// registerEditionDeprecatedRoutes leaves the shared retirement list unchanged in CE.
+func registerEditionDeprecatedRoutes(_ *gin.RouterGroup) {}
 
 func addBatchMirrorRoutes(_ *gin.RouterGroup, _ *handler.MirrorHandler) {}
 
 func useAdvancedMiddleware(r *gin.Engine, config *config.Config) {}
+
+// addOrganizationKeyMemberRoutes leaves member binding lookup unavailable in CE.
+func addOrganizationKeyMemberRoutes(_ *gin.RouterGroup, _ middleware.MiddlewareCollection, _ *handler.InternalServiceProxyHandler) {
+}
 
 // addOrgRoutes registers edition-specific hierarchy organization routes.
 func addOrgRoutes(_ *gin.RouterGroup, _ middleware.MiddlewareCollection, _ *config.Config) error {
 	return nil
 }
 
-func createAdvancedRoutes(apiGroup *gin.RouterGroup, adminGroup *gin.RouterGroup, middlewareCollection middleware.MiddlewareCollection, config *config.Config, mqFactory bldmq.MessageQueueFactory, activityLogComp component.ActivityLogComponent) error {
+func createAdvancedRoutes(apiGroup *gin.RouterGroup, middlewareCollection middleware.MiddlewareCollection, config *config.Config, mqFactory bldmq.MessageQueueFactory) error {
 	repoHandler, err := handler.NewRepoHandler(config)
 	if err != nil {
 		return fmt.Errorf("failed to create repo handler: %w", err)
 	}
 	createRepoRoutes(apiGroup, middlewareCollection, repoHandler)
-
-	err = createActivityLogRoutes(apiGroup, middlewareCollection, activityLogComp)
-	if err != nil {
-		return err
-	}
 
 	return nil
 }

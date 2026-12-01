@@ -6,7 +6,7 @@
   "engine_images": [
     {
       "compute_type": "gpu",
-      "image": "opencsghq/sglang:v0.5.22-cu130",
+      "image": "opencsghq/sglang:v0.5.22-cu130-r1",
       "driver_version": "13.0",
       "engine_version": "v0.5.22",
       "extra_archs": [
@@ -208,8 +208,9 @@
     },
     {
       "name": "cpu-offload-gb",
-      "value": "1",
-      "format": "--cpu-offload-gb %s"
+      "value": "0",
+      "format": "--cpu-offload-gb %s",
+      "omit_when_default": true
     },
     {
       "name": "dp-size",
@@ -220,6 +221,49 @@
       "name": "enable-dp-attention",
       "value": "enable",
       "format": "--enable-dp-attention"
+    },
+    {
+      "name": "spec-decode-method",
+      "value": "",
+      "format": "%s",
+      "options": [
+        "off",
+        "mtp",
+        "eagle3",
+        "ngram"
+      ],
+      "virtual": true
+    },
+    {
+      "name": "spec-num-tokens",
+      "value": "",
+      "format": "%s",
+      "virtual": true
+    },
+    {
+      "name": "spec-draft-model",
+      "value": "",
+      "format": "%s",
+      "virtual": true
+    },
+    {
+      "name": "spec-decode-scene",
+      "value": "",
+      "format": "%s",
+      "options": [
+        "rag",
+        "code-completion",
+        "rewrite",
+        "summarization",
+        "other"
+      ],
+      "recommend_ngram": [
+        "rag",
+        "code-completion",
+        "rewrite",
+        "summarization"
+      ],
+      "virtual": true
     },
     {
       "name": "enable-tool-calling",

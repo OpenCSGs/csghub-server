@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"opencsg.com/csghub-server/builder/moderationpolicy"
 	"slices"
 
 	"opencsg.com/csghub-server/builder/rpc"
@@ -33,10 +34,10 @@ type TagComponent interface {
 }
 
 func NewTagComponent(config *config.Config) (TagComponent, error) {
-	tc := &tagComponentImpl{}
+	tc := &tagComponentImpl{config: config}
 	tc.tagStore = database.NewTagStore()
 	tc.repoStore = database.NewRepoStore()
-	if config.SensitiveCheck.Enable {
+	if moderationpolicy.CanEnable(config) {
 		tc.sensitiveChecker = rpc.NewModerationSvcHttpClient(fmt.Sprintf("%s:%d", config.Moderation.Host, config.Moderation.Port))
 	}
 	tc.userStore = database.NewUserStore()
@@ -44,6 +45,7 @@ func NewTagComponent(config *config.Config) (TagComponent, error) {
 }
 
 type tagComponentImpl struct {
+	config           *config.Config
 	tagStore         database.TagStore
 	repoStore        database.RepoStore
 	sensitiveChecker rpc.ModerationSvcClient
@@ -145,7 +147,7 @@ func (c *tagComponentImpl) UpdateMetaTags(ctx context.Context, tagScope types.Ta
 		return nil, fmt.Errorf("failed to process tags, cause: %w", err)
 	}
 
-	if c.sensitiveChecker != nil {
+	if c.sensitiveChecker != nil && moderationpolicy.Enabled(c.config) {
 		// TODO:do tag name sensitive checking in batch
 		// remove sensitive tags by checking tag name of tag to create
 		tagToCreate = slices.DeleteFunc(tagToCreate, func(t *database.Tag) bool {
@@ -293,7 +295,7 @@ func (c *tagComponentImpl) RemoveRepoTagsByCategoryAndSource(ctx context.Context
 }
 
 func (c *tagComponentImpl) CreateTag(ctx context.Context, req types.CreateTag) (*database.Tag, error) {
-	if c.sensitiveChecker != nil {
+	if c.sensitiveChecker != nil && moderationpolicy.Enabled(c.config) {
 		result, err := c.sensitiveChecker.PassTextCheck(ctx, types.ScenarioNicknameDetection, req.Name)
 		if err != nil {
 			return nil, fmt.Errorf("failed to check tag name sensitivity, error: %w", err)
@@ -328,7 +330,7 @@ func (c *tagComponentImpl) GetTagByID(ctx context.Context, id int64) (*database.
 }
 
 func (c *tagComponentImpl) UpdateTag(ctx context.Context, id int64, req types.UpdateTag) (*database.Tag, error) {
-	if c.sensitiveChecker != nil {
+	if c.sensitiveChecker != nil && moderationpolicy.Enabled(c.config) {
 		result, err := c.sensitiveChecker.PassTextCheck(ctx, types.ScenarioNicknameDetection, req.Name)
 		if err != nil {
 			return nil, fmt.Errorf("failed to check tag name sensitivity, error: %w", err)

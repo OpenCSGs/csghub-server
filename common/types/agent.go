@@ -10,6 +10,8 @@ import (
 
 var ErrCSGClawAgentNameInvalid = errors.New("invalid CSGClaw manifest agent name")
 
+const AgentTemplateSystemUserUUID = "system"
+
 // AgentCustomUIProxyInfo contains the trusted routing context needed by RProxy.
 type AgentCustomUIProxyInfo struct {
 	AgentContentID     string
@@ -225,26 +227,39 @@ type UpdateAgentConfigReq struct {
 
 // AgentTemplate represents the template for an agent
 type AgentTemplate struct {
-	ID          int64           `json:"id"`
-	Type        *string         `json:"type" binding:"required"`                        // Possible values: langflow, agno, code, etc.
-	UserUUID    *string         `json:"-"`                                              // Will be set from HTTP header using httpbase.GetCurrentUserUUID
-	Name        *string         `json:"name" binding:"required,max=255"`                // Agent template name
-	Nickname    *string         `json:"nickname,omitempty" binding:"omitempty,max=255"` // Agent template display name
-	Description *string         `json:"description" binding:"omitempty,max=500"`        // Agent template description
-	Content     *string         `json:"content,omitempty"`                              // Used to store the complete content of the template
-	Public      *bool           `json:"public,omitempty"`                               // Whether the template is public
-	Editable    bool            `json:"editable"`                                       // Whether the template is editable (only the owner can delete)
-	Metadata    *map[string]any `json:"metadata,omitempty"`                             // Template metadata
-	IsPinned    bool            `json:"is_pinned"`                                      // Whether the template is pinned by the user
-	Recommended bool            `json:"recommended"`                                    // Whether the template carries the admin recommended badge
-	CreatedAt   time.Time       `json:"created_at"`                                     // When the template was created
-	UpdatedAt   time.Time       `json:"updated_at"`                                     // When the template was last updated
+	ID             int64           `json:"id"`
+	RepositoryID   *int64          `json:"repository_id,omitempty"`
+	RepositoryPath string          `json:"repository_path,omitempty"`
+	Type           *string         `json:"type" binding:"required"`                        // Possible values: langflow, agno, code, etc.
+	UserUUID       *string         `json:"-"`                                              // Will be set from HTTP header using httpbase.GetCurrentUserUUID
+	Name           *string         `json:"name" binding:"required,max=255"`                // Agent template name
+	Nickname       *string         `json:"nickname,omitempty" binding:"omitempty,max=255"` // Agent template display name
+	Description    *string         `json:"description" binding:"omitempty,max=500"`        // Agent template description
+	Content        *string         `json:"content,omitempty"`                              // Used to store the complete content of the template
+	Public         *bool           `json:"public,omitempty"`                               // Whether the template is public
+	Editable       bool            `json:"editable"`                                       // Whether the template is editable (only the owner can delete)
+	Metadata       *map[string]any `json:"metadata,omitempty"`                             // Template metadata
+	Owner          string          `json:"owner,omitempty"`                                // Namespace path (code templates) or creator username
+	OwnerAvatar    string          `json:"owner_avatar,omitempty"`                         // Namespace avatar (org logo or user avatar)
+	IsPinned       bool            `json:"is_pinned"`                                      // Whether the template is pinned by the user
+	Recommended    bool            `json:"recommended"`                                    // Whether the template carries the admin recommended badge
+	CreatedAt      time.Time       `json:"created_at"`                                     // When the template was created
+	UpdatedAt      time.Time       `json:"updated_at"`                                     // When the template was last updated
 }
 
 type AgentTemplateFilter struct {
-	Search   string
-	Type     string
-	Editable *bool
+	Quickstart bool
+	Search     string
+	Type       string
+	Editable   *bool
+	Scope      string // "", all, public or personal (AgentSkillScope* values)
+}
+
+// AgentTemplateRepositoryScope contains effective repository access for template listing.
+type AgentTemplateRepositoryScope struct {
+	ReadableIDs []int64
+	AdminIDs    []int64
+	IsAdmin     bool
 }
 
 // UpdateAgentTemplateRequest is a partial update for an agent template.
@@ -261,39 +276,46 @@ type UpdateAgentTemplateRequest struct {
 
 // AgentInstance represents an instance created from an agent template
 type AgentInstance struct {
-	ID                int64                           `json:"id"`
-	Name              *string                         `json:"name"`                                  // Instance name
-	Type              *string                         `json:"type"`                                  // Possible values: langflow, agno, code, etc.
-	Description       *string                         `json:"description" binding:"omitempty"`       // Instance description
-	TemplateID        *int64                          `json:"template_id" binding:"omitempty,gte=1"` // Associated with the id in the template table
-	UserUUID          *string                         `json:"-"`                                     // Will be set from HTTP header using httpbase.GetCurrentUserUUID
-	WorkerName        string                          `json:"worker_name,omitempty"`
-	BuiltinTemplateID string                          `json:"-"`
-	Endpoint          string                          `json:"endpoint,omitempty"`
-	CredentialMode    string                          `json:"credential_mode,omitempty"`
-	AutoSuspend       *bool                           `json:"auto_suspend,omitempty"`
-	ContentID         *string                         `json:"content_id" binding:"omitempty"` // Used to specify the unique id of the instance resource
-	Public            *bool                           `json:"public"`                         // Whether the instance is public
-	Editable          bool                            `json:"editable"`                       // Whether the instance is editable
-	IsRunning         bool                            `json:"is_running"`                     // Whether the instance is running
-	BuiltIn           bool                            `json:"built_in"`                       // Whether the instance is built-in
-	IsPinned          bool                            `json:"is_pinned"`                      // Whether the instance is pinned by the user
-	IsShared          bool                            `json:"is_shared"`                      // Whether the instance has been shared via agent_shares
-	Recommended       bool                            `json:"recommended"`                    // Whether the instance carries the admin recommended badge
-	Config            map[string]any                  `json:"config,omitempty"`               // Per-user instance configuration from user preferences
-	Metadata          *map[string]any                 `json:"metadata,omitempty"`             // Instance metadata
-	Relay             *AgentInstanceRelayRegistration `json:"relay,omitempty"`                // CSGRelay runtime registration reported by the worker
-	Data              json.RawMessage                 `json:"-"`                              // Request-only flow data; excluded from responses
-	Kind              AgentInstanceKind               `json:"kind"`
-	Source            AgentInstanceSource             `json:"source"` // Runtime provenance: platform or external
-	EffectiveMode     *AgentServingMode               `json:"mode,omitempty"`
-	StoragePolicy     *AgentStoragePolicy             `json:"storage_policy,omitempty"`
-	CreatedAt         time.Time                       `json:"created_at"` // When the instance was created
-	UpdatedAt         time.Time                       `json:"updated_at"` // When the instance was last updated
+	ID                    int64                              `json:"id"`
+	PublicationState      AgentPublicationState              `json:"publication_state,omitempty"`
+	Deploy                *bool                              `json:"deploy,omitempty"`
+	TemplateConfig        *AgentInstanceTemplateConfig       `json:"template_config,omitempty"`
+	TemplateConfiguration *AgentTemplateConfigurationPreview `json:"template_configuration,omitempty"`
+	DesiredPublic         *bool                              `json:"desired_public,omitempty"`
+	Name                  *string                            `json:"name"`                                  // Instance name
+	Type                  *string                            `json:"type"`                                  // Possible values: langflow, agno, code, etc.
+	Description           *string                            `json:"description" binding:"omitempty"`       // Instance description
+	TemplateID            *int64                             `json:"template_id" binding:"omitempty,gte=1"` // Associated with the id in the template table
+	UserUUID              *string                            `json:"-"`                                     // Will be set from HTTP header using httpbase.GetCurrentUserUUID
+	WorkerName            string                             `json:"worker_name,omitempty"`
+	BuiltinTemplateID     string                             `json:"-"`
+	Endpoint              string                             `json:"endpoint,omitempty"`
+	CredentialMode        string                             `json:"credential_mode,omitempty"`
+	AutoSuspend           *bool                              `json:"auto_suspend,omitempty"`
+	ContentID             *string                            `json:"content_id" binding:"omitempty"` // Used to specify the unique id of the instance resource
+	Public                *bool                              `json:"public"`                         // Whether the instance is public
+	Editable              bool                               `json:"editable"`                       // Whether the instance is editable
+	IsRunning             bool                               `json:"is_running"`                     // Whether the instance is running
+	BuiltIn               bool                               `json:"built_in"`                       // Whether the instance is built-in
+	IsPinned              bool                               `json:"is_pinned"`                      // Whether the instance is pinned by the user
+	IsShared              bool                               `json:"is_shared"`                      // Whether the instance has been shared via agent_shares
+	Recommended           bool                               `json:"recommended"`                    // Whether the instance carries the admin recommended badge
+	Config                map[string]any                     `json:"config,omitempty"`               // Per-user instance configuration from user preferences
+	Metadata              *map[string]any                    `json:"metadata,omitempty"`             // Instance metadata
+	Relay                 *AgentInstanceRelayRegistration    `json:"relay,omitempty"`                // CSGRelay runtime registration reported by the worker
+	Data                  json.RawMessage                    `json:"-"`                              // Request-only flow data; excluded from responses
+	Kind                  AgentInstanceKind                  `json:"kind"`
+	Source                AgentInstanceSource                `json:"source"` // Runtime provenance: platform or external
+	EffectiveMode         *AgentServingMode                  `json:"mode,omitempty"`
+	StoragePolicy         *AgentStoragePolicy                `json:"storage_policy,omitempty"`
+	CreatedAt             time.Time                          `json:"created_at"` // When the instance was created
+	UpdatedAt             time.Time                          `json:"updated_at"` // When the instance was last updated
 }
 
 // CreateAgentInstanceRequest represents a request to create an agent instance.
 type CreateAgentInstanceRequest struct {
+	Deploy                  *bool                           `json:"deploy,omitempty"`
+	TemplateConfig          *AgentInstanceTemplateConfig    `json:"template_config,omitempty"`
 	BuiltinTemplateID       string                          `json:"builtin_template_id,omitempty"`
 	AutoSuspend             *bool                           `json:"auto_suspend,omitempty"`
 	WorkerName              string                          `json:"worker_name,omitempty"`
@@ -424,7 +446,7 @@ type AgentExecutionAdmissionRequest struct {
 type AgentAllocationProxyRequest struct {
 	AllocationID             int64
 	LogicalInstanceID        int64
-	ObservedState            string
+	ObservedState            AgentAllocationObservedState
 	Actor                    AgentActor
 	ExpectedRuntimePrincipal string
 	PinnedRuntimeGeneration  int64
@@ -438,16 +460,16 @@ type AuthorizedAgentAllocationProxyTarget struct {
 }
 
 type AgentExecutionAdmissionResponse struct {
-	AdmissionID       int64  `json:"admission_id"`
-	ExecutionID       string `json:"execution_id"`
-	RuntimeGeneration int64  `json:"runtime_generation"`
-	Status            string `json:"status"`
+	AdmissionID       int64                         `json:"admission_id"`
+	ExecutionID       string                        `json:"execution_id"`
+	RuntimeGeneration int64                         `json:"runtime_generation"`
+	Status            AgentExecutionAdmissionStatus `json:"status"`
 }
 
 type AgentAllocationOperationDispatch struct {
-	ID            int64  `json:"id"`
-	OperationKey  string `json:"operation_key"`
-	OperationType string `json:"operation_type"`
+	ID            int64                        `json:"id"`
+	OperationKey  string                       `json:"operation_key"`
+	OperationType AgentAllocationOperationType `json:"operation_type"`
 }
 
 type AgentAllocationProvisionPrepareResult struct {
@@ -559,22 +581,34 @@ func (t AgentType) String() string {
 }
 
 type AgentInstanceFilter struct {
-	Search     string
-	Type       string
-	TemplateID *int64               `json:"template_id,omitempty"`
-	BuiltIn    *bool                `json:"built_in"`
-	Public     *bool                `json:"public"`
-	Editable   *bool                `json:"editable"`
-	Kind       *AgentInstanceKind   `json:"kind,omitempty"`
-	Source     *AgentInstanceSource `json:"source,omitempty"`
+	Search            string
+	Type              string
+	IncludeUndeployed bool
+	TemplateID        *int64               `json:"template_id,omitempty"`
+	BuiltIn           *bool                `json:"built_in"`
+	Public            *bool                `json:"public"`
+	Editable          *bool                `json:"editable"`
+	Kind              *AgentInstanceKind   `json:"kind,omitempty"`
+	Source            *AgentInstanceSource `json:"source,omitempty"`
 	// Registered filters by whether a CSGRelay agent id has been reported.
 	Registered *bool `json:"registered,omitempty"`
+}
+
+// AgentUIOptionFilter narrows the agent UI option list. Namespace is a path
+// prefix filter; Scope uses the AgentSkillScope* values ("", all, public or personal).
+type AgentUIOptionFilter struct {
+	Namespace string
+	Scope     string
 }
 
 type AgentUIOption struct {
 	SpaceID int64  `json:"space_id" bun:"space_id"`
 	Path    string `json:"path"`
 	Name    string `json:"name"`
+	// Owner is the space's namespace path (user or organization) and OwnerAvatar
+	// its avatar (org logo or user avatar), not the creating user.
+	Owner       string `json:"owner,omitempty" bun:"owner"`
+	OwnerAvatar string `json:"owner_avatar,omitempty" bun:"owner_avatar"`
 	// Private is the space's repo visibility. A private bound space is only
 	// reachable through the agent's custom domain, never via its own endpoint.
 	Private  bool   `json:"private"`
@@ -622,6 +656,9 @@ type AgentInstanceCreationResult struct {
 	Name        string
 	Description string
 	Metadata    map[string]any // Additional metadata for the agent instance
+	// SandboxProvider is the provider the adapter created the sandbox on.
+	// Empty means the adapter's default provider.
+	SandboxProvider AgentSandboxProviderKind
 }
 
 // DeleteAgentInstanceResult carries the outcome of an agent instance deletion.
@@ -1058,9 +1095,11 @@ type UpdateAgentMCPServerRequest struct {
 
 // InspectMCPServerRequest represents a request to inspect an MCP server directly.
 type InspectMCPServerRequest struct {
-	Protocol string         `json:"protocol" binding:"required,oneof=streamable sse"`
-	URL      string         `json:"url" binding:"required"`
-	Headers  map[string]any `json:"headers,omitempty"`
+	Protocol             string         `json:"protocol" binding:"required,oneof=streamable sse"`
+	URL                  string         `json:"url" binding:"required"`
+	Headers              map[string]any `json:"headers,omitempty"`
+	CurrentUser          string         `json:"-"`
+	UnsupportedSpaceAuth bool           `json:"-"`
 }
 
 // AgentMCPServerListItem represents an MCP server in list responses
@@ -1120,11 +1159,14 @@ type AgentMCPServerStatus struct {
 }
 
 type AgentMCPServerInspectTarget struct {
-	ServerID string         `json:"server_id"`
-	UserUUID string         `json:"user_uuid,omitempty"`
-	Protocol string         `json:"protocol"`
-	URL      string         `json:"url"`
-	Headers  map[string]any `json:"headers,omitempty"`
+	ServerID string `json:"server_id"`
+	UserUUID string `json:"user_uuid,omitempty"`
+	Protocol string `json:"protocol"`
+	URL      string `json:"url"`
+	// SvcName identifies a platform MCP deployed in a Space. When set, the
+	// inspector resolves the latest deployment instead of using URL.
+	SvcName string         `json:"svc_name,omitempty"`
+	Headers map[string]any `json:"headers,omitempty"`
 }
 
 type AgentMCPServerInspectAllRequest struct {
@@ -1284,16 +1326,27 @@ type AgentKnowledgeBaseListItem struct {
 }
 
 // AgentPromptListItem represents a prompt in list responses
+// AgentPromptFilter for prompt list filtering. Scope uses the AgentSkillScope* values:
+// "", all, public or personal.
+type AgentPromptFilter struct {
+	Search string `json:"search,omitempty"`
+	Scope  string `json:"scope,omitempty"`
+}
+
 type AgentPromptListItem struct {
-	Recommended bool      `bun:",scanonly" json:"recommended"`
-	ID          int64     `json:"id"`
-	Name        string    `json:"name"`
-	Description string    `json:"description"`
-	Path        string    `json:"path"`
-	Public      bool      `json:"public"`
-	IsPinned    bool      `json:"is_pinned"` // Whether the prompt is pinned by the user
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	Recommended    bool           `bun:",scanonly" json:"recommended"`
+	ID             int64          `json:"id"`
+	RepositoryID   int64          `json:"repository_id"`
+	RepositoryType RepositoryType `json:"repository_type"`
+	Name           string         `json:"name"`
+	Description    string         `json:"description"`
+	Path           string         `json:"path"`
+	Owner          string         `json:"owner,omitempty"`        // namespace path (user or organization)
+	OwnerAvatar    string         `json:"owner_avatar,omitempty"` // namespace avatar (org logo or user avatar)
+	Public         bool           `json:"public"`
+	IsPinned       bool           `json:"is_pinned"` // Whether the prompt is pinned by the user
+	CreatedAt      time.Time      `json:"created_at"`
+	UpdatedAt      time.Time      `json:"updated_at"`
 }
 
 // AgentPromptOptimizeRequest represents a request to optimize a prompt.
@@ -1382,23 +1435,33 @@ type AgentSkillListItem struct {
 	Description   string     `bun:",scanonly" json:"description"`
 	Path          string     `bun:",scanonly" json:"path"`
 	DefaultBranch string     `bun:",scanonly" json:"-"`
+	CommitID      string     `json:"commit_id"`
 	DownloadURL   string     `json:"download_url"`
 	Repository    Repository `json:"repository"`
-	Private       bool       `bun:",scanonly" json:"-"`                   // from DB; Public is derived as !Private
-	Public        bool       `json:"public"`                              // set after scan
-	IsPinned      bool       `bun:",scanonly" json:"is_pinned"`           // true if pinned by user
-	PinnedAt      time.Time  `bun:",scanonly" json:"pinned_at,omitempty"` // when pinned (optional in API)
-	BuiltIn       bool       `bun:",scanonly" json:"built_in"`            // true if platform skill (has agentichub-skills tag)
-	Owner         string     `bun:",scanonly" json:"owner,omitempty"`
-	OwnerAvatar   string     `bun:",scanonly" json:"owner_avatar,omitempty"`
+	Private       bool       `bun:",scanonly" json:"-"`                      // from DB; Public is derived as !Private
+	Public        bool       `json:"public"`                                 // set after scan
+	IsPinned      bool       `bun:",scanonly" json:"is_pinned"`              // true if pinned by user
+	PinnedAt      time.Time  `bun:",scanonly" json:"pinned_at,omitempty"`    // when pinned (optional in API)
+	BuiltIn       bool       `bun:",scanonly" json:"built_in"`               // true if platform skill (has agentichub-skills tag)
+	Owner         string     `bun:",scanonly" json:"owner,omitempty"`        // namespace path (user or organization)
+	OwnerAvatar   string     `bun:",scanonly" json:"owner_avatar,omitempty"` // namespace avatar (org logo or user avatar)
 	CreatedAt     time.Time  `bun:",scanonly" json:"created_at"`
 	UpdatedAt     time.Time  `bun:",scanonly" json:"updated_at"`
 }
 
+// Agent skill list scopes: all visible skills, public skills only, or the user's own namespace only.
+const (
+	AgentSkillScopeAll      = "all"
+	AgentSkillScopePublic   = "public"
+	AgentSkillScopePersonal = "personal"
+)
+
 // AgentSkillFilter for list filtering
 type AgentSkillFilter struct {
-	Search     string `json:"search,omitempty" form:"search"`
-	UserUUID   string `json:"user_uuid"`
-	PinEnabled bool   `json:"pin_enabled,omitempty"`
-	BuiltIn    *bool  `json:"built_in,omitempty" form:"built_in"` // nil = all, true = built-in only, false = user-created only
+	Search        string `json:"search,omitempty" form:"search"`
+	Scope         string `json:"scope,omitempty" form:"scope"` // "", all, public or personal
+	UserUUID      string `json:"user_uuid"`
+	PinEnabled    bool   `json:"pin_enabled,omitempty"`
+	BuiltIn       *bool  `json:"built_in,omitempty" form:"built_in"` // nil = all, true = built-in only, false = user-created only
+	IncludeCommit bool   `json:"include_commit,omitempty" form:"include_commit"`
 }

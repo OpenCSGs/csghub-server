@@ -33,29 +33,28 @@ func (h *Handler) adaptNative(c *gin.Context, req *types.AnthropicMessagesReques
 	return &types.AdaptResult{Body: body, Writer: writer}, nil
 }
 
-
 // nativeResponseWriter wraps the gin response writer for native passthrough.
 // For streaming responses, it passes SSE events through while extracting usage.
 // For non-streaming responses, it buffers the body and extracts usage on Finalize.
 type nativeResponseWriter struct {
-	ginWriter     gin.ResponseWriter
-	stream        bool
-	model         string // public model name (what the client sees)
-	recorder      LLMLogRecorder
-	bodyBuf       bytes.Buffer
-	decoder       streamdecoder.Decoder
-	inputTokens   int64
-	outputTokens  int64
+	ginWriter    gin.ResponseWriter
+	stream       bool
+	model        string // public model name (what the client sees)
+	recorder     LLMLogRecorder
+	bodyBuf      bytes.Buffer
+	decoder      streamdecoder.Decoder
+	inputTokens  int64
+	outputTokens int64
 	// Cache token fields for billing/metering.
 	cacheReadTokens     int64
 	cacheCreationTokens int64
-	headerWritten bool
-	statusCode    int
-	header        http.Header
+	headerWritten       bool
+	statusCode          int
+	header              http.Header
 	// Stream error tracking.
-	streamFailed   bool
+	streamFailed    bool
 	streamErrStatus int
-	streamErrBody  []byte
+	streamErrBody   []byte
 	// response ID for recorder chunks (captured from message_start).
 	respID string
 }
@@ -153,27 +152,37 @@ func (w *nativeResponseWriter) extractUsageFromNativeSSE(eventType string, data 
 				StopReason string `json:"stop_reason"`
 			} `json:"delta"`
 			Usage struct {
-				InputTokens              *int `json:"input_tokens"`
-				OutputTokens             int  `json:"output_tokens"`
-				CacheReadInputTokens     *int `json:"cache_read_input_tokens"`
-				CacheCreationInputTokens *int `json:"cache_creation_input_tokens"`
+				OutputTokens int `json:"output_tokens"`
 			} `json:"usage"`
 		}
 		if err := json.Unmarshal(data, &event); err == nil {
 			w.outputTokens = int64(event.Usage.OutputTokens)
+		}
+		// The optional cumulative usage fields are decoded per field so a
+		// malformed value cannot discard the other valid counts in the same
+		// batch, nor the valid output count captured above.
+		var optUsage struct {
+			Usage map[string]json.RawMessage `json:"usage"`
+		}
+		if err := json.Unmarshal(data, &optUsage); err == nil {
 			// Anthropic documents message_delta usage as cumulative and newer
 			// responses include input/cache counts there; only override the
 			// message_start values with positive counts so a proxy that sends
 			// zeros does not wipe them.
-			if event.Usage.InputTokens != nil && *event.Usage.InputTokens > 0 {
-				w.inputTokens = int64(*event.Usage.InputTokens)
+			applyPositive := func(key string, dst *int64) {
+				raw, ok := optUsage.Usage[key]
+				if !ok {
+					return
+				}
+				var v int
+				if err := json.Unmarshal(raw, &v); err != nil || v <= 0 {
+					return
+				}
+				*dst = int64(v)
 			}
-			if event.Usage.CacheReadInputTokens != nil && *event.Usage.CacheReadInputTokens > 0 {
-				w.cacheReadTokens = int64(*event.Usage.CacheReadInputTokens)
-			}
-			if event.Usage.CacheCreationInputTokens != nil && *event.Usage.CacheCreationInputTokens > 0 {
-				w.cacheCreationTokens = int64(*event.Usage.CacheCreationInputTokens)
-			}
+			applyPositive("input_tokens", &w.inputTokens)
+			applyPositive("cache_read_input_tokens", &w.cacheReadTokens)
+			applyPositive("cache_creation_input_tokens", &w.cacheCreationTokens)
 		}
 		if w.recorder != nil {
 			finishReason := messagesStopReasonToFinishReason(event.Delta.StopReason)
@@ -305,7 +314,15 @@ func (w *nativeResponseWriter) Finalize() error {
 		resp.Model = w.model
 		// Feed the recorder a ChatCompletion built from the Anthropic response.
 		if w.recorder != nil {
-			w.recorder.Completion(buildChatCompletionFromAnthropicResponse(&resp))
+			completion := buildChatCompletionFromAnthropicResponse(&resp)
+			// Log the same cache-inclusive prompt totals the streaming writer
+			// and metering use, not Anthropic's cache-exclusive input count.
+			completion.Usage = openai.CompletionUsage{
+				PromptTokens:     w.promptTokens(),
+				CompletionTokens: w.outputTokens,
+				TotalTokens:      w.promptTokens() + w.outputTokens,
+			}
+			w.recorder.Completion(completion)
 		}
 		remapped, err := json.Marshal(&resp)
 		if err == nil {
@@ -404,4 +421,3 @@ func buildChatCompletionFromAnthropicResponse(resp *types.AnthropicMessagesRespo
 		},
 	}
 }
-

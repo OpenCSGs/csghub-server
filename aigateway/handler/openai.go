@@ -80,7 +80,7 @@ func NewOpenAIHandlerFromConfig(config *config.Config) (*OpenAIHandlerImpl, erro
 	}
 	var modSvcClient rpc.ModerationSvcClient
 	var cacheClient cache.RedisClient
-	if config.SensitiveCheck.Enable {
+	if startGatewayPolicy == nil && config.SensitiveCheck.Enable {
 		modSvcClient = rpc.NewModerationSvcHttpClient(fmt.Sprintf("%s:%d", config.Moderation.Host, config.Moderation.Port))
 		cacheClient, err = cache.NewCache(context.Background(), cache.RedisConfig{
 			Addr:     config.Redis.Endpoint,
@@ -113,6 +113,14 @@ func NewOpenAIHandlerFromConfig(config *config.Config) (*OpenAIHandlerImpl, erro
 		whitelistRule:       whitelistRule,
 		aiGenerationStore:   aiGenerationStore,
 	})
+
+	if startGatewayPolicy != nil {
+		if err := startGatewayPolicy(handler, config); err != nil {
+			return nil, fmt.Errorf("initialize gateway moderation: %w", err)
+		}
+	}
+
+	handler.configureUpstreamLoadRouter(config)
 
 	// Build the token plan quota checker once here so every protocol handler
 	// built from this instance shares it. Nil in editions without token plans,
@@ -194,20 +202,22 @@ func newOpenAIHandler(deps openAIHandlerDeps) *OpenAIHandlerImpl {
 }
 
 func (h *OpenAIHandlerImpl) Shutdown(ctx context.Context) error {
-	// Stop the admission controller's background queue subscription before
-	// the process exits (idempotent; a no-op when queueing never started).
-	if h != nil {
-		if comp, ok := h.openaiComponent.(interface{ ShutdownAutoRouteCache() }); ok {
-			comp.ShutdownAutoRouteCache()
-		}
-		if comp, ok := h.openaiComponent.(interface{ ShutdownCapacityAdmission() }); ok {
-			comp.ShutdownCapacityAdmission()
-		}
-	}
 	if h == nil {
 		return nil
 	}
+	if h.policyRuntime.stop != nil {
+		h.policyRuntime.stop()
+	}
 	var shutdownErrors []error
+	if sampler, ok := h.sessionRouter.(interface{ Shutdown(context.Context) error }); ok {
+		shutdownErrors = append(shutdownErrors, sampler.Shutdown(ctx))
+	}
+	if comp, ok := h.openaiComponent.(interface{ ShutdownAutoRouteCache() }); ok {
+		comp.ShutdownAutoRouteCache()
+	}
+	if comp, ok := h.openaiComponent.(interface{ ShutdownCapacityAdmission() }); ok {
+		comp.ShutdownCapacityAdmission()
+	}
 	if h.availabilityManager != nil {
 		shutdownErrors = append(shutdownErrors, h.availabilityManager.Stop())
 	}
@@ -217,12 +227,13 @@ func (h *OpenAIHandlerImpl) Shutdown(ctx context.Context) error {
 	return errors.Join(shutdownErrors...)
 }
 
-func insufficientBalanceMessage(frontendURL string) string {
-	rechargeURL := strings.TrimRight(frontendURL, "/") + "/settings/recharge-payment"
-	return fmt.Sprintf(
-		"**Insufficient balance**\n\n👉 [Recharge your account](%s) to continue.",
-		rechargeURL,
-	)
+func (h *OpenAIHandlerImpl) UpstreamLoadAtStart(model string, id int64) *types.UpstreamLoadAtStart {
+	if sampler, ok := h.sessionRouter.(interface {
+		UpstreamLoadAtStart(string, int64) *types.UpstreamLoadAtStart
+	}); ok {
+		return sampler.UpstreamLoadAtStart(model, id)
+	}
+	return nil
 }
 
 func (h *OpenAIHandlerImpl) handleProxyError(c *gin.Context, isStream bool, err error) {
@@ -232,11 +243,17 @@ func (h *OpenAIHandlerImpl) handleProxyError(c *gin.Context, isStream bool, err 
 	slog.ErrorContext(c.Request.Context(), "failed to create reverse proxy",
 		slog.Any("error", err))
 	SetMetricsError(c, "proxy_error", err.Error())
+	var rewriteErr *types.ReasoningRewriteError
+	if errors.As(err, &rewriteErr) {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": types.Error{Code: types.ErrCodeInternalServer, Type: types.ErrTypeAPI, Message: err.Error()}})
+		return
+	}
 	httpbase.ServerError(c, err)
 }
 
 // OpenAIHandlerImpl implements the OpenAIHandler interface
 type OpenAIHandlerImpl struct {
+	policyRuntime              gatewayPolicyRuntime
 	openaiComponent            component.OpenAIComponent
 	repoComp                   apicomp.RepoComponent
 	modComponent               component.Moderation
@@ -276,6 +293,8 @@ type OpenAIHandlerImpl struct {
 // @Param        llm_types query []string false "Filter by LLM types" Enums(external_llm, serverless, inference)
 // @Param        task query string false "Filter by task (e.g., text-generation, text-to-image, image-to-image)"
 // @Param        has_associated_model query bool false "Filter by whether models are linked to a CSGHub model repository"
+// @Param        namespace_type query string false "Namespace kind picked by a JWT/token caller" Enums(user, organization)
+// @Param        namespace_uuid query string false "Organization namespace uuid picked by the caller; validated against the caller's memberships"
 // @Param        per query int false "Models per page, must be provided with page (max 100)"
 // @Param        page query int false "Page number, must be provided with per (1-based)"
 // @Success      200  {object}  types.ModelList "OK"
@@ -283,7 +302,30 @@ type OpenAIHandlerImpl struct {
 // @Failure      500  {object}  error "Internal server error"
 // @Router       /v1/models [get]
 func (h *OpenAIHandlerImpl) ListModels(c *gin.Context) {
+	h.listModels(c, modelCallerWithSelectedNamespace(c))
+}
+
+// modelCallerWithSelectedNamespace derives the whitelist caller and attaches
+// the namespace a personal JWT/token caller explicitly picked, if any. The
+// selection only affects personal identities; API-key and platform identities
+// carry a fixed namespace and anonymous callers have nothing to validate
+// against. Validation happens once in the component.
+func modelCallerWithSelectedNamespace(c *gin.Context) *commonType.GatewayWhitelistCaller {
+	caller := plan.ModelCallerFromGin(c)
+	caller.SelectedNamespaceType = strings.TrimSpace(c.Query("namespace_type"))
+	caller.SelectedNamespaceUUID = strings.TrimSpace(c.Query("namespace_uuid"))
+	return caller
+}
+
+func (h *OpenAIHandlerImpl) listModels(c *gin.Context, caller *commonType.GatewayWhitelistCaller) {
 	currentUser := httpbase.GetCurrentUser(c)
+	// Administrator catalogue entries (e.g. the saas token-plan model picker)
+	// are authorized by the admin middleware rather than by a namespace
+	// grant: they keep the full catalogue, otherwise whitelist models would
+	// silently disappear from subscription administration.
+	if commonType.IsAdminAuthorized(c.Request.Context()) {
+		caller.Bypass = true
+	}
 	// Validate llm_types parameter
 	llmTypes := c.QueryArray("llm_types")
 	for _, llmType := range llmTypes {
@@ -332,7 +374,7 @@ func (h *OpenAIHandlerImpl) ListModels(c *gin.Context) {
 		Per:                per,
 		Page:               page,
 		ModelScope:         types.ParseModelScope(httpbase.GetAPIKeyModelScope(c)),
-		Caller:             plan.ModelCallerFromGin(c),
+		Caller:             caller,
 	})
 	if err != nil {
 		slog.ErrorContext(c.Request.Context(), "failed to get available models", "error", err.Error(), "current_user", currentUser)
@@ -399,6 +441,8 @@ func parseListModelsPagination(c *gin.Context) (int, int, *types.Error) {
 // @Accept       json
 // @Produce      json
 // @Param        model path string true "Model ID"
+// @Param        namespace_type query string false "Namespace kind picked by a JWT/token caller" Enums(user, organization)
+// @Param        namespace_uuid query string false "Organization namespace uuid picked by the caller; validated against the caller's memberships"
 // @Success      200  {object}  types.Model "OK"
 // @Failure      404  {object}  error "Model not found"
 // @Failure      500  {object}  error "Internal server error"
@@ -417,7 +461,7 @@ func (h *OpenAIHandlerImpl) GetModel(c *gin.Context) {
 	}
 
 	model, err := h.openaiComponent.GetModelByID(c.Request.Context(), &types.GetModelByIDReq{
-		Caller:  plan.ModelCallerFromGin(c),
+		Caller:  modelCallerWithSelectedNamespace(c),
 		ModelID: modelID,
 	})
 	if err != nil {
@@ -517,6 +561,32 @@ type chatContext struct {
 	responseWriter CommonResponseWriter
 }
 
+// sensitiveModeration returns the moderation component that must run this
+// model's response-side and multimodal checks, or nil when the model is not
+// enrolled in sensitive checking. The gate is the same for every protocol
+// (model-level NeedSensitiveCheck plus the namespace/provider whitelist), so
+// a model with the check disabled never reaches the moderation service from
+// any endpoint. A whitelist lookup failure skips the check, matching the
+// planner's fail-open handling of check errors.
+func (h *OpenAIHandlerImpl) sensitiveModeration(ctx context.Context, model *types.Model, provider string) component.Moderation {
+	if h == nil {
+		return nil
+	}
+	policy := h.policyFor(ctx)
+	if policy.moderation == nil || policy.sensitive == nil {
+		return nil
+	}
+	shouldCheck, err := policy.sensitive.ShouldCheckSensitive(ctx, model, provider)
+	if err != nil {
+		slog.WarnContext(ctx, "sensitive policy check error, skipping sensitive check", slog.Any("error", err))
+		return nil
+	}
+	if !shouldCheck {
+		return nil
+	}
+	return policy.moderation
+}
+
 func (h *OpenAIHandlerImpl) setupChatContext(
 	ctx context.Context,
 	modelTarget *resolvedModelTarget,
@@ -534,23 +604,29 @@ func (h *OpenAIHandlerImpl) setupChatContext(
 		Provider: modelTarget.Model.Provider,
 	})
 
-	logCapture, err := component.NewLLMLogRecorder(
-		traceID,
-		modelTarget.ModelName,
-		nsUUID,
-		commonType.LLMLogRequest{
-			Messages: chatReq.Messages,
-			Tools:    chatReq.Tools,
-			Stream:   chatReq.Stream,
-		},
-		map[string]any{
-			"source":   "aigateway",
-			"api":      "/v1/chat/completions",
-			"stream":   chatReq.Stream,
-			"provider": modelTarget.Model.Provider,
-			"svc_name": modelTarget.Model.SvcName,
-		},
-	)
+	// Edge-served requests carry a remote caller's content to a community
+	// node; the gateway never captures it for training logs.
+	var logCapture component.LLMLogRecorder
+	var err error
+	if !modelTarget.Model.ServedByEdgeNode() {
+		logCapture, err = component.NewLLMLogRecorder(
+			traceID,
+			modelTarget.ModelName,
+			nsUUID,
+			commonType.LLMLogRequest{
+				Messages: chatReq.Messages,
+				Tools:    chatReq.Tools,
+				Stream:   chatReq.Stream,
+			},
+			map[string]any{
+				"source":   "aigateway",
+				"api":      "/v1/chat/completions",
+				"stream":   chatReq.Stream,
+				"provider": modelTarget.Model.Provider,
+				"svc_name": modelTarget.Model.SvcName,
+			},
+		)
+	}
 	if err != nil {
 		slog.WarnContext(ctx, "failed to initialize llmlog training capture", slog.Any("error", err))
 	}
@@ -760,7 +836,14 @@ func (h *OpenAIHandlerImpl) applyChatAlternateModel(
 	p *types.RequestPlan,
 	clientProtocol types.Protocol,
 ) error {
-	resolved, err := h.resolveModelTarget(resolveModelTargetReq{C: c, ModelID: modelID, Headers: c.Request.Header})
+	if decision := types.AutoRouteDecisionFromContext(c.Request.Context()); decision != nil && decision.SupportsReasoningProtocol != nil {
+		// This execution path already has a Chat body, including adapted Responses.
+		clientProtocol = types.ProtocolChat
+	}
+	resolved, err := h.resolveModelTargetWithOptions(resolveModelTargetWithOptionsReq{
+		Ctx: c.Request.Context(), Caller: plan.ModelCallerFromGin(c),
+		ModelID: modelID, Headers: c.Request.Header, ClientProtocol: commonType.ApiFormat(clientProtocol),
+	})
 	if err != nil {
 		return err
 	}
@@ -943,7 +1026,7 @@ func (h *OpenAIHandlerImpl) runChatPostProcessAsync(ctx context.Context, input c
 			}
 		}
 
-		if h.config.AIGateway.EnableLLMLog && input.LogCapture != nil && h.llmLogPublisher != nil {
+		if h.config.AIGateway.EnableLLMLog && input.LogCapture != nil && h.llmLogPublisher != nil && !input.Model.ServedByEdgeNode() {
 			record, recordErr := input.LogCapture.Record()
 			if recordErr != nil {
 				slog.ErrorContext(usageCtx, "failed to build llmlog training record", slog.Any("error", recordErr))
@@ -979,7 +1062,16 @@ func (h *OpenAIHandlerImpl) executeChatProxyAttempt(c *gin.Context, w CommonResp
 	if p != nil && p.AutoRoute != nil {
 		body = types.CapMaxTokens(body, modelTarget.ModelName)
 	}
+	if decision := types.AutoRouteDecisionFromContext(c.Request.Context()); decision != nil && decision.RewriteReasoning != nil {
+		body, err = decision.RewriteReasoning(modelTarget.Upstream.ID, "chat", body)
+		if err != nil {
+			return nil, err
+		}
+	}
 	proxyToAPI := resolveProxyPathFromModelEndpoint(modelTarget.Model.Endpoint, modelTarget.ModelName)
+	// The final attempt can differ from the originally planned target after a
+	// retry. Keep the request-level event aligned with the attempted upstream.
+	SetMetricsModelTarget(SetMetricsModelParams{C: c, ModelTarget: modelTarget, IsStream: chatReq.Stream})
 	observation := component.ObserveRouteCall(c.Request.Context(), types.RouteCallTarget{Model: modelTarget.Model.ID, UpstreamID: modelTarget.Upstream.ID, Protocol: "chat"}, body)
 	options := []proxy.ReverseProxyOption{proxy.WithResponseModifier(observation.Modify)}
 	if observation.Enabled() {
@@ -993,6 +1085,9 @@ func (h *OpenAIHandlerImpl) executeChatProxyAttempt(c *gin.Context, w CommonResp
 	c.Request.Body = io.NopCloser(bytes.NewReader(body))
 	c.Request.ContentLength = int64(len(body))
 	retryWriter := newChatRetryResponseWriterWithClientErrors(w, p.AutoRouteAlternatesRemaining() > 0)
+	if chatReq.Stream && c.GetBool(chatRouteMetadataContextKey) {
+		retryWriter.routedModel = modelTarget.Model.ID
+	}
 	proxyErr := rp.(proxy.ErrorReportingReverseProxy).ServeHTTPWithError(retryWriter, c.Request, proxyToAPI, modelTarget.Host)
 	observation.Finish(proxyErr)
 	return retryWriter, nil
@@ -1008,6 +1103,15 @@ func (h *OpenAIHandlerImpl) retryChatWithFallback(c *gin.Context, w CommonRespon
 	clientProtocol := ""
 	if p != nil {
 		clientProtocol = p.ClientProtocol
+	}
+	if decision := types.AutoRouteDecisionFromContext(c.Request.Context()); decision != nil && decision.SupportsReasoningProtocol != nil {
+		clientProtocol = string(types.ProtocolChat)
+		// A pinned request can only retry its original upstream.
+		if len(fallbackTargets) != 1 || fallbackTargets[0].ID != modelTarget.Upstream.ID {
+			fallbackTargets = buildChatAttemptTargets(modelTarget.Upstream,
+				chatReasoningFallbacks(modelTarget.Model.Upstreams, decision.SupportsReasoningProtocol),
+				h.chatMaxFallbackAttempts())
+		}
 	}
 	for idx, fallbackTarget := range fallbackTargets {
 		applyChatFallbackTarget(chatFallbackAttempt{
@@ -1055,6 +1159,17 @@ func (h *OpenAIHandlerImpl) retryChatWithFallback(c *gin.Context, w CommonRespon
 		}
 	}
 	return nil, nil
+}
+
+// Chat retries send a Chat body even when the incoming request used Responses.
+func chatReasoningFallbacks(targets []commonType.UpstreamConfig, supports func(int64, string) bool) []commonType.UpstreamConfig {
+	eligible := make([]commonType.UpstreamConfig, 0, len(targets))
+	for _, target := range targets {
+		if supports(target.ID, string(types.ProtocolChat)) {
+			eligible = append(eligible, target)
+		}
+	}
+	return eligible
 }
 
 func resolveFailureEventModelID(requestModelID string, model *types.Model) string {

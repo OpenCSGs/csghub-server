@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"opencsg.com/csghub-server/builder/moderationpolicy"
 	"time"
 
 	"go.temporal.io/sdk/client"
@@ -66,6 +67,11 @@ var cmdLaunch = &cobra.Command{
 			return fmt.Errorf("database initialization failed: %w", err)
 		}
 
+		policyCtx, stopPolicy := context.WithCancel(cmd.Context())
+		defer stopPolicy()
+		if err := moderationpolicy.StartClient(policyCtx, cfg); err != nil {
+			return fmt.Errorf("initialize moderation policy: %w", err)
+		}
 		wfClient, err := temporal.NewClient(client.Options{
 			HostPort: cfg.WorkFLow.Endpoint,
 			Logger:   log.NewStructuredLogger(slog.Default()),
@@ -91,6 +97,23 @@ var cmdLaunch = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("failed to init router: %w", err)
 		}
+
+		// Substrate credential provider gRPC server (runs alongside HTTP
+		// when OPENCSG_USER_SERVER_GRPC_PORT is set).
+		accessTokenComp, err := component.NewAccessTokenComponent(cfg)
+		if err != nil {
+			return fmt.Errorf("failed to build access token component: %w", err)
+		}
+		userComp, err := component.NewUserComponent(cfg)
+		if err != nil {
+			return fmt.Errorf("failed to build user component: %w", err)
+		}
+		stopCredProvider, err := router.NewCredentialProviderServer(cfg, accessTokenComp, userComp)
+		if err != nil {
+			return fmt.Errorf("failed to start credential provider: %w", err)
+		}
+		defer stopCredProvider()
+
 		slog.Info("http server is running", slog.Any("port", cfg.User.Port))
 		server := httpbase.NewGracefulServer(
 			httpbase.GraceServerOpt{

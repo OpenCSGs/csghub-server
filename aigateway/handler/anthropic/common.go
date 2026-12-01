@@ -394,16 +394,20 @@ func chatResponseToMessagesResponse(data []byte, model string) (*types.Anthropic
 	}
 
 	// Tool calls.
+	var invalidToolCallIdxs []int
+	hasToolUse := false
 	if len(msg.ToolCalls) > 0 {
 		for _, call := range msg.ToolCalls {
 			inputArgs := json.RawMessage(call.Function.Arguments)
-			// Arguments cut off by max_tokens are not valid JSON and would
-			// make json.Marshal of the whole Messages response fail. Send an
-			// empty object instead, as responsesResponseToMessagesResponse
-			// already does. A truncated turn (finish_reason length) reports
-			// max_tokens rather than tool_use, so clients do not run the tool.
-			if len(inputArgs) == 0 || !json.Valid(inputArgs) {
+			switch {
+			case len(inputArgs) == 0:
+				// An empty argument list is a valid no-argument call.
 				inputArgs = json.RawMessage(`{}`)
+				hasToolUse = true
+			case !json.Valid(inputArgs):
+				invalidToolCallIdxs = append(invalidToolCallIdxs, len(contentBlocks))
+			default:
+				hasToolUse = true
 			}
 			contentBlocks = append(contentBlocks, types.AnthropicContentBlock{
 				Type:  "tool_use",
@@ -414,13 +418,38 @@ func chatResponseToMessagesResponse(data []byte, model string) (*types.Anthropic
 		}
 	}
 
+	stopReason := chatStopReason(string(choice.FinishReason), hasToolUse, msg.Refusal != "")
+	// Truncated arguments cannot produce a usable tool call. When another call
+	// in the same turn keeps the stop reason at tool_use, the client executes
+	// every tool_use block, so drop these blocks instead of letting them run
+	// with a fabricated empty input. Otherwise no tool runs for this stop
+	// reason, and an empty object keeps the response serializable.
+	if len(invalidToolCallIdxs) > 0 {
+		if stopReason == "tool_use" {
+			invalid := make(map[int]struct{}, len(invalidToolCallIdxs))
+			for _, idx := range invalidToolCallIdxs {
+				invalid[idx] = struct{}{}
+			}
+			kept := contentBlocks[:0]
+			for i, block := range contentBlocks {
+				if _, drop := invalid[i]; drop {
+					continue
+				}
+				kept = append(kept, block)
+			}
+			contentBlocks = kept
+		} else {
+			for _, idx := range invalidToolCallIdxs {
+				contentBlocks[idx].Input = json.RawMessage(`{}`)
+			}
+		}
+	}
+
 	if len(contentBlocks) == 0 {
 		// Ensure content is never null.
 		contentBlocks = []types.AnthropicContentBlock{{Type: "text", Text: ""}}
 	}
 	resp.Content = contentBlocks
-
-	stopReason := chatStopReason(string(choice.FinishReason), len(msg.ToolCalls) > 0, msg.Refusal != "")
 	resp.StopReason = &stopReason
 
 	return resp, nil
@@ -485,6 +514,12 @@ func chatStopReason(finishReason string, hasToolUse, hasRefusal bool) string {
 	stopReason := chatFinishReasonToStopReason(finishReason)
 	if hasToolUse && stopReason != "max_tokens" && stopReason != "refusal" {
 		return "tool_use"
+	}
+	if stopReason == "tool_use" && !hasToolUse {
+		// The upstream signalled tool calls but no executable tool block
+		// survived conversion; a tool_use stop reason would send clients
+		// hunting for tools that are not there.
+		return "end_turn"
 	}
 	return stopReason
 }
@@ -557,6 +592,13 @@ func responsesResponseToMessagesResponse(resp *types.ResponsesResponse, model st
 	}
 
 	var contentBlocks []types.AnthropicContentBlock
+	// invalidToolCallIdxs records blocks whose function-call arguments are not
+	// valid JSON, typically because max_output_tokens cut them off. They must
+	// not count towards the tool_use stop reason: a fabricated empty call
+	// would otherwise be executed by the client. See the post-processing after
+	// the loop.
+	var invalidToolCallIdxs []int
+	hasToolUse := false
 
 	for _, item := range resp.Output {
 		switch item.Type {
@@ -577,12 +619,15 @@ func responsesResponseToMessagesResponse(resp *types.ResponsesResponse, model st
 			}
 		case "function_call":
 			inputArgs := json.RawMessage(item.Arguments)
-			// Arguments cut off by max_output_tokens are not valid JSON and
-			// would make the whole response fail to serialize; send an empty
-			// object instead. The stop reason is not tool_use in that case,
-			// so clients do not run the tool.
-			if len(inputArgs) == 0 || !json.Valid(inputArgs) {
+			switch {
+			case len(inputArgs) == 0:
+				// An empty argument list is a valid no-argument call.
 				inputArgs = json.RawMessage(`{}`)
+				hasToolUse = true
+			case !json.Valid(inputArgs):
+				invalidToolCallIdxs = append(invalidToolCallIdxs, len(contentBlocks))
+			default:
+				hasToolUse = true
 			}
 			contentBlocks = append(contentBlocks, types.AnthropicContentBlock{
 				Type:  "tool_use",
@@ -602,19 +647,37 @@ func responsesResponseToMessagesResponse(resp *types.ResponsesResponse, model st
 		}
 	}
 
+	stopReason := responsesStopReason(resp.Status, responsesIncompleteReason(resp.IncompleteDetails), hasToolUse)
+	// Truncated arguments cannot produce a usable tool call. When another call
+	// in the same turn keeps the stop reason at tool_use, the client executes
+	// every tool_use block, so drop these blocks instead of letting them run
+	// with a fabricated empty input. Otherwise no tool runs for this stop
+	// reason, and an empty object keeps the response serializable.
+	if len(invalidToolCallIdxs) > 0 {
+		if stopReason == "tool_use" {
+			invalid := make(map[int]struct{}, len(invalidToolCallIdxs))
+			for _, idx := range invalidToolCallIdxs {
+				invalid[idx] = struct{}{}
+			}
+			kept := contentBlocks[:0]
+			for i, block := range contentBlocks {
+				if _, drop := invalid[i]; drop {
+					continue
+				}
+				kept = append(kept, block)
+			}
+			contentBlocks = kept
+		} else {
+			for _, idx := range invalidToolCallIdxs {
+				contentBlocks[idx].Input = json.RawMessage(`{}`)
+			}
+		}
+	}
+
 	if len(contentBlocks) == 0 {
 		contentBlocks = []types.AnthropicContentBlock{{Type: "text", Text: ""}}
 	}
 	result.Content = contentBlocks
-
-	hasToolUse := false
-	for _, block := range contentBlocks {
-		if block.Type == "tool_use" {
-			hasToolUse = true
-			break
-		}
-	}
-	stopReason := responsesStopReason(resp.Status, responsesIncompleteReason(resp.IncompleteDetails), hasToolUse)
 	result.StopReason = &stopReason
 
 	return result, nil

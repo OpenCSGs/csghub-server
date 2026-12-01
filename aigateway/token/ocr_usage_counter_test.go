@@ -47,3 +47,32 @@ func TestOCRUsageCounter_NilResponse(t *testing.T) {
 	_, err := c.Usage(context.Background())
 	require.Error(t, err)
 }
+
+func TestOCRUsageCounter_Resolution(t *testing.T) {
+	c := NewOCRUsageCounter()
+	c.SetResolution(1920, 1080)
+	c.OCRResponse(&types.OCRResponse{Usage: types.OCRUsage{Pages: 1, Images: 1}})
+
+	usage, err := c.Usage(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, "1920x1080", usage.Resolution)
+}
+
+func TestOCRUsageCounter_ResolutionIgnoredWhenInvalid(t *testing.T) {
+	c := NewOCRUsageCounter()
+	c.SetResolution(0, 0)
+	c.OCRResponse(&types.OCRResponse{Usage: types.OCRUsage{Pages: 1, Images: 1}})
+
+	usage, err := c.Usage(context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, usage.Resolution)
+}
+
+func TestOCRUsageCounter_NoResolutionByDefault(t *testing.T) {
+	c := NewOCRUsageCounter()
+	c.OCRResponse(&types.OCRResponse{Usage: types.OCRUsage{Pages: 1, Images: 1}})
+
+	usage, err := c.Usage(context.Background())
+	require.NoError(t, err)
+	assert.Empty(t, usage.Resolution)
+}

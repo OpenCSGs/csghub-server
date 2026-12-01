@@ -7,5 +7,8 @@
     },
     "error.INVITATION-ERR-2": {
         "other": "邀请码已存在"
+    },
+    "error.INVITATION-ERR-3": {
+        "other": "未通过实名认证，不能创建邀请码"
     }
 }

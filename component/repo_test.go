@@ -37,6 +37,7 @@ import (
 	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/tests"
 	"opencsg.com/csghub-server/common/types"
+	"opencsg.com/csghub-server/common/utils/common"
 )
 
 // TestRepoComponent_CreateRepoForAuthorizedUser preserves the authorized identity and transactional tuple namespace.
@@ -107,7 +108,8 @@ func TestRepoComponent_CreateRepo(t *testing.T) {
 		RoleMask: "user",
 		Email:    "foo@bar.com",
 	}
-	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "user", types.UserWithAdminPermissions).Return(dbuser, nil).Times(2)
+	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "user", types.UserWithAdminPermissions).Return(dbuser, nil).Once()
+	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "user").Return(dbuser, nil).Once()
 	gitrepo := &gitserver.CreateRepoResp{
 		GitPath:       "gp",
 		DefaultBranch: "main",
@@ -181,9 +183,9 @@ func TestRepoComponentCreateForkWritesOwnerTuple(t *testing.T) {
 		NamespaceType: database.UserNamespace,
 		User:          database.User{UUID: "alice-uuid"},
 	}, nil).Twice()
-	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "alice", types.UserWithAdminPermissions).Return(database.User{
-		ID: 1, Username: "alice", UUID: "alice-uuid",
-	}, nil).Times(3)
+	user := database.User{ID: 1, Username: "alice", UUID: "alice-uuid"}
+	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, user.Username, types.UserWithAdminPermissions).Return(user, nil).Once()
+	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, user.Username).Return(user, nil).Twice()
 	repoAuthorizerMock(repo).EXPECT().Check(ctx, rebac.CheckRequest{
 		Subject:     rebac.UserSubject("alice-uuid"),
 		Relation:    rebac.RepositoryCanRead,
@@ -256,7 +258,7 @@ func TestRepoComponent_CreateForkRejectsUnreadableSource(t *testing.T) {
 	user := database.User{ID: 1, Username: "alice", UUID: "alice-uuid"}
 
 	repo.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "source-ns", "source").Return(sourceRepo, nil).Once()
-	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, user.Username, types.UserWithAdminPermissions).Return(user, nil).Once()
+	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, user.Username).Return(user, nil).Once()
 	repoAuthorizerMock(repo).EXPECT().Check(ctx, rebac.CheckRequest{
 		Subject:     rebac.UserSubject(user.UUID),
 		Relation:    rebac.RepositoryCanRead,
@@ -285,7 +287,8 @@ func TestRepoComponent_CreateForkRejectsUnwritableTargetNamespace(t *testing.T) 
 	targetNamespace := database.Namespace{Path: "team", UUID: "team-namespace-uuid", NamespaceType: database.OrgNamespace}
 
 	repo.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "source-ns", "source").Return(sourceRepo, nil).Once()
-	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, user.Username, types.UserWithAdminPermissions).Return(user, nil).Times(3)
+	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, user.Username, types.UserWithAdminPermissions).Return(user, nil).Once()
+	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, user.Username).Return(user, nil).Twice()
 	repoAuthorizerMock(repo).EXPECT().Check(ctx, rebac.CheckRequest{
 		Subject:     rebac.UserSubject(user.UUID),
 		Relation:    rebac.RepositoryCanRead,
@@ -343,7 +346,8 @@ func TestRepoComponent_UpdateRepo(t *testing.T) {
 		RoleAssignments: superAdminRoleAssignments(),
 		Email:           "foo@bar.com",
 	}
-	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "user", types.UserWithAdminPermissions).Return(dbuser, nil)
+	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "user").Return(dbuser, nil).Twice()
+	expectReBACCheck(repo, true)
 	gitrepo := &gitserver.CreateRepoResp{
 		GitPath:       "gp",
 		DefaultBranch: "main",
@@ -382,6 +386,7 @@ func TestRepoComponent_UpdateRepo(t *testing.T) {
 func TestRepoComponent_DeleteRepo(t *testing.T) {
 	ctx := context.TODO()
 	repo := initializeTestRepoComponent(ctx, t)
+	expectReBACCheck(repo, true)
 
 	dbrepo := &database.Repository{
 		ID:             1,
@@ -410,7 +415,8 @@ func TestRepoComponent_DeleteRepo(t *testing.T) {
 		RoleAssignments: superAdminRoleAssignments(),
 		Email:           "foo@bar.com",
 	}
-	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "user", types.UserWithAdminPermissions).Return(dbuser, nil)
+	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "user", types.UserWithAdminPermissions).Return(dbuser, nil).Once()
+	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "user").Return(dbuser, nil).Once()
 	repo.mocks.stores.RepoMock().EXPECT().DeleteRepo(ctx, *dbrepo).Return(nil)
 	repo.repoComponentImpl.repositoryAccessCache = mockcache.NewMockRedisClient(t)
 	accessCache := repo.repoComponentImpl.repositoryAccessCache.(*mockcache.MockRedisClient)
@@ -439,6 +445,7 @@ func (c *recordingMirrorSvcClient) CancelMirror(context.Context, int64) error {
 func TestRepoComponent_DeleteRepoEnqueueFailureDoesNotCancelMirror(t *testing.T) {
 	ctx := context.Background()
 	repo := initializeTestRepoComponent(ctx, t)
+	expectReBACCheck(repo, true)
 	canceler := &recordingMirrorSvcClient{}
 	repo.mirrorSvcClient = canceler
 
@@ -454,10 +461,9 @@ func TestRepoComponent_DeleteRepoEnqueueFailureDoesNotCancelMirror(t *testing.T)
 		Path:          "ns",
 		NamespaceType: database.UserNamespace,
 	}, nil)
-	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "user", types.UserWithAdminPermissions).Return(database.User{
-		ID:              123,
-		RoleAssignments: superAdminRoleAssignments(),
-	}, nil)
+	user := database.User{ID: 123, RoleAssignments: superAdminRoleAssignments()}
+	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "user", types.UserWithAdminPermissions).Return(user, nil).Once()
+	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "user").Return(user, nil).Once()
 	enqueueErr := errors.New("enqueue repository deletion job")
 	repo.mocks.stores.RepoMock().EXPECT().DeleteRepo(ctx, *dbrepo).Return(enqueueErr)
 
@@ -506,7 +512,7 @@ func TestRepoComponent_PublicToUser(t *testing.T) {
 	require.Nil(t, err)
 }
 
-// TestRepoComponent_RPCSuperAdminAuthorization keeps list and batch scopes tied to the explicit RPC grant.
+// TestRepoComponent_RPCSuperAdminAuthorization verifies ordinary lists and batch reads use personal grants for every role.
 func TestRepoComponent_RPCSuperAdminAuthorization(t *testing.T) {
 	for _, tc := range []struct {
 		name, role string
@@ -524,26 +530,20 @@ func TestRepoComponent_RPCSuperAdminAuthorization(t *testing.T) {
 			repo.mocks.userSvcClient.EXPECT().GetUserInfo(ctx, "alice", "alice").Return(&rpc.User{
 				UUID: "alice-uuid", Roles: []string{tc.role}, SuperAdmin: tc.superAdmin,
 			}, nil).Twice()
-			if !tc.superAdmin {
-				repoAuthorizerMock(repo).EXPECT().ListObjects(ctx, rebac.ListObjectsRequest{
-					Subject: rebac.UserSubject("alice-uuid"), Relation: rebac.RepositoryCanRead,
-					ObjectType: rebac.ObjectTypeRepository, Consistency: rebac.ConsistencyHigher,
-				}).Return(rebac.ListObjectsResult{Objects: []rebac.Object{rebac.RepositoryObject(42)}}, nil).Once()
-				expectBatchRepositoryRead(repo, ctx, "alice-uuid", map[int64]bool{42: true})
-			}
+			repoAuthorizerMock(repo).EXPECT().ListObjects(ctx, rebac.ListObjectsRequest{
+				Subject: rebac.UserSubject("alice-uuid"), Relation: rebac.RepositoryCanRead,
+				ObjectType: rebac.ObjectTypeRepository, Consistency: rebac.ConsistencyHigher,
+			}).Return(rebac.ListObjectsResult{Objects: []rebac.Object{rebac.RepositoryObject(42)}}, nil).Once()
 			scope, err := repo.loadRepositoryReadScope(ctx, "alice")
 			require.NoError(t, err)
+			require.Equal(t, database.RepositoryAccessReadable, scope.Mode)
+			require.Equal(t, []int64{42}, scope.ReadableRepositoryIDs)
+
+			expectBatchRepositoryRead(repo, ctx, "alice-uuid", map[int64]bool{42: true})
 			repositories := []*database.Repository{{ID: 42, Private: true}, {ID: 99, Private: true}}
 			readable, err := repo.batchReadableRepositories(ctx, repositories, "alice")
 			require.NoError(t, err)
-			if tc.superAdmin {
-				require.Equal(t, database.RepositoryAccessAdmin, scope.Mode)
-				require.Equal(t, repositories, readable)
-			} else {
-				require.Equal(t, database.RepositoryAccessReadable, scope.Mode)
-				require.Equal(t, []int64{42}, scope.ReadableRepositoryIDs)
-				require.Equal(t, repositories[:1], readable)
-			}
+			require.Equal(t, repositories[:1], readable)
 		})
 	}
 }
@@ -610,13 +610,9 @@ func TestRepoComponentLoadRepositoryReadScopeUsesOneMinuteFallback(t *testing.T)
 	require.Equal(t, []int64{42}, scope.ReadableRepositoryIDs)
 }
 
-// mockUserRepoAdminPermission returns a super administrator fixture with the expected query options.
-func mockUserRepoAdminPermission(ctx context.Context, stores *tests.MockStores, userName string, options ...types.UserQueryOption) {
-	queryOptions := make([]interface{}, len(options))
-	for i, option := range options {
-		queryOptions[i] = option
-	}
-	stores.UserMock().EXPECT().FindByUsername(ctx, userName, queryOptions...).Return(database.User{
+// mockUserRepoAdminPermission returns a user with the legacy administrator role.
+func mockUserRepoAdminPermission(ctx context.Context, stores *tests.MockStores, userName string) {
+	stores.UserMock().EXPECT().FindByUsername(ctx, userName).Return(database.User{
 		RoleAssignments: superAdminRoleAssignments(),
 	}, nil).Once()
 	stores.NamespaceMock().EXPECT().FindByPath(ctx, "ns").Return(
@@ -722,7 +718,7 @@ func TestRepoComponent_RelatedRepos(t *testing.T) {
 	}
 	repo.mocks.stores.RepoMock().EXPECT().FindByIds(ctx, []int64{1, 2, 3, 4}, opts...).Return(repos, nil)
 
-	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "user", types.UserWithAdminPermissions).Return(database.User{UUID: "user-uuid", RoleMask: "foo"}, nil)
+	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "user").Return(database.User{UUID: "user-uuid", RoleMask: "foo"}, nil)
 	repoAuthorizerMock(repo).EXPECT().Check(ctx, rebac.CheckRequest{
 		Subject: rebac.UserSubject("user-uuid"), Relation: rebac.RepositoryCanRead, Object: rebac.RepositoryObject(repos[2].ID),
 		Consistency: rebac.ConsistencyHigher,
@@ -763,7 +759,8 @@ func TestRepoComponent_CreateFile(t *testing.T) {
 
 			mockedRepo := &database.Repository{ID: 123, DefaultBranch: "main"}
 			repo.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").Return(mockedRepo, nil)
-			mockUserRepoAdminPermission(ctx, repo.mocks.stores, "user", types.UserWithAdminPermissions)
+			mockUserRepoAdminPermission(ctx, repo.mocks.stores, "user")
+			expectReBACCheck(repo, true)
 			repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "un").Return(database.User{
 				Email: "foo@bar.com",
 			}, nil)
@@ -867,7 +864,8 @@ func TestRepoComponent_UpdateFile(t *testing.T) {
 
 			mockedRepo := &database.Repository{ID: 123, DefaultBranch: "main"}
 			repo.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").Return(mockedRepo, nil)
-			mockUserRepoAdminPermission(ctx, repo.mocks.stores, "user", types.UserWithAdminPermissions)
+			mockUserRepoAdminPermission(ctx, repo.mocks.stores, "user")
+			expectReBACCheck(repo, true)
 			repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "un").Return(database.User{
 				Email: "foo@bar.com",
 			}, nil)
@@ -976,7 +974,8 @@ func TestRepoComponent_DeleteFile(t *testing.T) {
 
 			mockedRepo := &database.Repository{ID: 123, DefaultBranch: "main"}
 			repo.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").Return(mockedRepo, nil)
-			mockUserRepoAdminPermission(ctx, repo.mocks.stores, "user", types.UserWithAdminPermissions)
+			mockUserRepoAdminPermission(ctx, repo.mocks.stores, "user")
+			expectReBACCheck(repo, true)
 			repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "un").Return(database.User{
 				Email: "foo@bar.com",
 			}, nil)
@@ -1101,7 +1100,8 @@ func setupSkillFileWrite(t *testing.T, repo *testRepoWithMocks, ctx context.Cont
 	}
 	repo.repositoryPackageSyncer = newRepositoryPackageSyncer(repo.config, repo.mocks.stores.RepoMock(), repo.mocks.gitServer, repo.mocks.s3Client, nil)
 	repo.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.SkillRepo, "ns", "n").Return(dbRepo, nil)
-	mockUserRepoAdminPermission(ctx, repo.mocks.stores, "user", types.UserWithAdminPermissions)
+	mockUserRepoAdminPermission(ctx, repo.mocks.stores, "user")
+	expectReBACCheck(repo, true)
 	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "un").Return(database.User{Email: "foo@bar.com"}, nil)
 	repo.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, "ns").Return(database.Namespace{}, nil)
 	if includeGitattributes {
@@ -1152,7 +1152,8 @@ func TestRepoComponent_Commits(t *testing.T) {
 			r := &database.Repository{Private: true}
 			repo.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").Return(r, nil)
 			if user != "" {
-				mockUserRepoAdminPermission(ctx, repo.mocks.stores, "user", types.UserWithAdminPermissions)
+				mockUserRepoAdminPermission(ctx, repo.mocks.stores, "user")
+				expectReBACCheck(repo, true)
 				repo.mocks.gitServer.EXPECT().GetRepoCommits(ctx, gitserver.GetRepoCommitsReq{
 					Namespace: "ns",
 					Name:      "n",
@@ -1227,7 +1228,8 @@ func TestRepoComponent_FileRaw(t *testing.T) {
 			}
 
 			currentUser = "user"
-			mockUserRepoAdminPermission(ctx, repo.mocks.stores, "user", types.UserWithAdminPermissions)
+			mockUserRepoAdminPermission(ctx, repo.mocks.stores, "user")
+			expectReBACCheck(repo, true)
 			rawContent := "readme1"
 			if c.source != types.LocalSource && c.path == "README.md" {
 				if c.mirrored {
@@ -1282,7 +1284,8 @@ func TestRepoComponent_FileRawNotFound(t *testing.T) {
 	}
 	repo.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").Return(r, nil)
 	currentUser := "user"
-	mockUserRepoAdminPermission(ctx, repo.mocks.stores, "user", types.UserWithAdminPermissions)
+	mockUserRepoAdminPermission(ctx, repo.mocks.stores, "user")
+	expectReBACCheck(repo, true)
 
 	repo.mocks.gitServer.EXPECT().GetRepoFileRaw(ctx, gitserver.GetRepoInfoByPathReq{
 		Namespace: "ns",
@@ -1304,6 +1307,9 @@ func TestRepoComponent_FileRawNotFound(t *testing.T) {
 	require.Equal(t, err, errorx.ErrNotFound)
 }
 
+const downloadTestOID = "a3f8e1b4f77bb24e508906c6972f81928f0d926e6daef1b29d12e348b8a3547e"
+const downloadTestKey = "lfs/a3/f8/e1b4f77bb24e508906c6972f81928f0d926e6daef1b29d12e348b8a3547e"
+
 // TestRepoComponent_DownloadFile checks the expected user query options.
 func TestRepoComponent_DownloadFile(t *testing.T) {
 	for _, lfs := range []bool{false, true} {
@@ -1311,7 +1317,8 @@ func TestRepoComponent_DownloadFile(t *testing.T) {
 			ctx := context.TODO()
 			repo := initializeTestRepoComponent(ctx, t)
 
-			mockUserRepoAdminPermission(ctx, repo.mocks.stores, "user", types.UserWithAdminPermissions)
+			mockUserRepoAdminPermission(ctx, repo.mocks.stores, "user")
+			expectReBACCheck(repo, true)
 			mockedRepo := &database.Repository{}
 			repo.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").Return(
 				mockedRepo, nil,
@@ -1319,11 +1326,14 @@ func TestRepoComponent_DownloadFile(t *testing.T) {
 
 			repo.mocks.stores.RepoMock().EXPECT().UpdateRepoFileDownloads(ctx, mockedRepo, mock.Anything, int64(1)).Return(nil)
 
+			filePath := "path"
 			if lfs {
+				filePath = downloadTestOID
+				repo.mocks.stores.LfsMetaObjectMock().EXPECT().FindByOID(ctx, mockedRepo.ID, downloadTestOID).Return(&database.LfsMetaObject{Existing: true}, nil).Once()
 				reqParams := make(url.Values)
 				reqParams.Set("response-content-disposition", fmt.Sprintf("attachment;filename=%s", "zzz"))
 				repo.mocks.s3Client.EXPECT().PresignedGetObject(
-					ctx, repo.lfsBucket, "lfs/pa/th", types.OssFileExpire, reqParams,
+					ctx, repo.lfsBucket, downloadTestKey, types.OssFileExpire, reqParams,
 				).Return(&url.URL{Path: "foobar"}, nil)
 			} else {
 				repo.mocks.gitServer.EXPECT().GetRepoFileReader(ctx, gitserver.GetRepoInfoByPathReq{
@@ -1339,7 +1349,7 @@ func TestRepoComponent_DownloadFile(t *testing.T) {
 				Namespace:   "ns",
 				Name:        "n",
 				Ref:         "main",
-				Path:        "path",
+				Path:        filePath,
 				RepoType:    types.ModelRepo,
 				Lfs:         lfs,
 				SaveAs:      "zzz",
@@ -1360,6 +1370,49 @@ func TestRepoComponent_DownloadFile(t *testing.T) {
 
 }
 
+func TestRepoComponent_DownloadFileRejectsUnverifiedLegacyOID(t *testing.T) {
+	ctx := context.Background()
+	dbErr := errors.New("metadata unavailable")
+	for _, tc := range []struct {
+		name      string
+		path      string
+		meta      *database.LfsMetaObject
+		lookupErr error
+		wantErr   error
+	}{
+		{"OID belongs only to another repo", downloadTestOID, nil, sql.ErrNoRows, errorx.ErrNotFound},
+		{"unverified association", downloadTestOID, &database.LfsMetaObject{}, nil, errorx.ErrNotFound},
+		{"metadata lookup failed", downloadTestOID, nil, dbErr, dbErr},
+		{"malformed OID", "a", nil, nil, errorx.ErrNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := initializeTestRepoComponent(ctx, t)
+			public := &database.Repository{ID: 17}
+			c.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "public").Return(public, nil)
+			c.mocks.stores.RepoMock().EXPECT().UpdateRepoFileDownloads(ctx, public, mock.Anything, int64(1)).Return(nil)
+			if tc.path == downloadTestOID {
+				c.mocks.stores.LfsMetaObjectMock().EXPECT().FindByOID(ctx, public.ID, tc.path).Return(tc.meta, tc.lookupErr).Once()
+			}
+			_, _, link, err := c.DownloadFile(ctx, &types.GetFileReq{Namespace: "ns", Name: "public", RepoType: types.ModelRepo, Path: tc.path, Lfs: true}, "")
+			require.ErrorIs(t, err, tc.wantErr)
+			require.Empty(t, link)
+		})
+	}
+}
+
+func TestRepoComponent_MigratedLFSDownloadUsesRepositoryKey(t *testing.T) {
+	ctx := context.Background()
+	c := initializeTestRepoComponent(ctx, t)
+	public := &database.Repository{ID: 17, Migrated: true}
+	c.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "public").Return(public, nil)
+	c.mocks.stores.RepoMock().EXPECT().UpdateRepoFileDownloads(ctx, public, mock.Anything, int64(1)).Return(nil)
+	c.mocks.s3Client.EXPECT().PresignedGetObject(ctx, c.lfsBucket, common.BuildLfsPath(public.ID, downloadTestOID, true), types.OssFileExpire, url.Values{}).Return(&url.URL{Path: "signed"}, nil)
+	path := downloadTestOID[:2] + "/" + downloadTestOID[2:4] + "/" + downloadTestOID[4:]
+	_, _, link, err := c.DownloadFile(ctx, &types.GetFileReq{Namespace: "ns", Name: "public", RepoType: types.ModelRepo, Path: path, Lfs: true}, "")
+	require.NoError(t, err)
+	require.Equal(t, "signed", link)
+}
+
 func TestRepoComponent_InternalDownloadFile(t *testing.T) {
 	for _, lfs := range []bool{true} {
 		t.Run(fmt.Sprintf("is lfs: %v", lfs), func(t *testing.T) {
@@ -1370,7 +1423,7 @@ func TestRepoComponent_InternalDownloadFile(t *testing.T) {
 			repo.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").Return(
 				mockedRepo, nil,
 			)
-			file := &types.File{Name: "zzz", LfsSHA256: "abcdefghi"}
+			file := &types.File{Name: "zzz", LfsSHA256: downloadTestOID}
 			repo.mocks.gitServer.EXPECT().GetRepoFileContents(ctx, gitserver.GetRepoInfoByPathReq{
 				Namespace: "ns",
 				Name:      "n",
@@ -1380,10 +1433,11 @@ func TestRepoComponent_InternalDownloadFile(t *testing.T) {
 			}).Return(file, nil)
 
 			if lfs {
+				repo.mocks.stores.LfsMetaObjectMock().EXPECT().FindByOID(ctx, mockedRepo.ID, downloadTestOID).Return(&database.LfsMetaObject{Existing: true}, nil).Once()
 				reqParams := make(url.Values)
 				reqParams.Set("response-content-disposition", fmt.Sprintf("attachment;filename=%s", "zzz"))
 				repo.mocks.s3Client.EXPECT().PresignedGetObject(
-					ctx, repo.lfsBucket, "lfs/ab/cd/efghi", types.OssFileExpire, reqParams,
+					ctx, repo.lfsBucket, downloadTestKey, types.OssFileExpire, reqParams,
 				).Return(&url.URL{Path: "foobar"}, nil)
 			} else {
 				repo.mocks.gitServer.EXPECT().GetRepoFileReader(ctx, gitserver.GetRepoInfoByPathReq{
@@ -1612,6 +1666,7 @@ func TestRepoComponent_SDKDownloadFile(t *testing.T) {
 			)
 
 			if lfs {
+				repo.mocks.stores.LfsMetaObjectMock().EXPECT().FindByOID(ctx, mockedRepo.ID, downloadTestOID).Return(&database.LfsMetaObject{Existing: true}, nil).Once()
 
 				repo.mocks.gitServer.EXPECT().GetRepoFileContents(ctx, gitserver.GetRepoInfoByPathReq{
 					Namespace: "ns",
@@ -1619,12 +1674,12 @@ func TestRepoComponent_SDKDownloadFile(t *testing.T) {
 					Ref:       "main",
 					Path:      "path",
 					RepoType:  types.ModelRepo,
-				}).Return(&types.File{LfsRelativePath: "qqq", LfsSHA256: "123456"}, nil)
+				}).Return(&types.File{LfsRelativePath: "qqq", LfsSHA256: downloadTestOID}, nil)
 
 				reqParams := make(url.Values)
 				reqParams.Set("response-content-disposition", fmt.Sprintf("attachment;filename=%s", "zzz"))
 				repo.mocks.s3Client.EXPECT().PresignedGetObject(
-					ctx, repo.lfsBucket, "lfs/12/34/56", types.OssFileExpire, reqParams,
+					ctx, repo.lfsBucket, downloadTestKey, types.OssFileExpire, reqParams,
 				).Return(&url.URL{Path: "foobar"}, nil)
 			} else {
 				repo.mocks.gitServer.EXPECT().GetRepoFileReader(ctx, gitserver.GetRepoInfoByPathReq{
@@ -1748,6 +1803,121 @@ func TestRepoComponent_ListRuntimeFramework(t *testing.T) {
 
 }
 
+func TestRepoComponent_ListRuntimeFramework_TypedDecisionsHidesOldSystemOneImages(t *testing.T) {
+	ctx := context.TODO()
+	repo := initializeTestRepoComponent(ctx, t)
+
+	repo.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").Return(&database.Repository{
+		ID:   123,
+		Name: "test",
+		Tags: []database.Tag{
+			{Name: "safetensors", Category: "framework"},
+			{Name: "decision-model"},
+		},
+		Metadata: database.Metadata{Architecture: "qwen"},
+	}, nil)
+
+	frames := []database.RuntimeFramework{
+		{ID: 1, FrameName: "vllm", FrameVersion: "v0.32.0", FrameImage: "img:v0.32.0", ModelFormat: "safetensors"},
+		{ID: 2, FrameName: "vllm", FrameVersion: "v0.24.0", FrameImage: "img:v0.24.0", ModelFormat: "safetensors"},
+		{ID: 3, FrameName: "sglang", FrameVersion: "v0.5.22", FrameImage: "img:sglang", ModelFormat: "safetensors"},
+		{ID: 4, FrameName: "laya", FrameVersion: "0.3.22", FrameImage: "img:laya", ModelFormat: "safetensors"},
+	}
+	repo.mocks.stores.RuntimeFrameworkMock().EXPECT().ListByArchsNameAndType(ctx, "test", "safetensors", []string{"qwen"}, types.InferenceType).Return(frames, nil)
+
+	list, err := repo.ListRuntimeFramework(ctx, types.ModelRepo, "ns", "n", types.InferenceType)
+	require.Nil(t, err)
+	// The vllm image that predates SystemOne is dropped; engines outside the
+	// SystemOne set stay listed.
+	require.Len(t, list, 3)
+	require.Equal(t, "vllm", list[0].FrameName)
+	require.Equal(t, "v0.32.0", list[0].FrameVersion)
+	require.Equal(t, "sglang", list[1].FrameName)
+	require.Equal(t, "laya", list[2].FrameName)
+}
+
+func TestRepoComponent_ListRuntimeFramework_PlainModelKeepsOldSystemOneImages(t *testing.T) {
+	ctx := context.TODO()
+	repo := initializeTestRepoComponent(ctx, t)
+
+	repo.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").Return(&database.Repository{
+		ID:   123,
+		Name: "test",
+		Tags: []database.Tag{
+			{Name: "safetensors", Category: "framework"},
+			{Name: string(types.TextGeneration)},
+		},
+		Metadata: database.Metadata{Architecture: "qwen"},
+	}, nil)
+
+	frames := []database.RuntimeFramework{
+		{ID: 1, FrameName: "vllm", FrameVersion: "v0.32.0", FrameImage: "img:v0.32.0", ModelFormat: "safetensors"},
+		{ID: 2, FrameName: "vllm", FrameVersion: "v0.24.0", FrameImage: "img:v0.24.0", ModelFormat: "safetensors"},
+	}
+	repo.mocks.stores.RuntimeFrameworkMock().EXPECT().ListByArchsNameAndType(ctx, "test", "safetensors", []string{"qwen"}, types.InferenceType).Return(frames, nil)
+
+	list, err := repo.ListRuntimeFramework(ctx, types.ModelRepo, "ns", "n", types.InferenceType)
+	require.Nil(t, err)
+	// Only decision models are filtered; a plain chat model keeps every image.
+	require.Len(t, list, 2)
+}
+
+func TestRepoComponent_ListRuntimeFrameworkV2_TypedDecisionsHidesOldSystemOneImages(t *testing.T) {
+	ctx := context.TODO()
+	repo := initializeTestRepoComponent(ctx, t)
+
+	repo.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").Return(&database.Repository{
+		ID:   123,
+		Name: "test",
+		Tags: []database.Tag{
+			{Name: "safetensors", Category: "framework"},
+			{Name: "system-one"},
+			{Name: "jev"},
+		},
+		Metadata: database.Metadata{Architecture: "qwen"},
+	}, nil)
+
+	frames := []database.RuntimeFramework{
+		{ID: 1, FrameName: "vllm", FrameVersion: "v0.24.0", FrameImage: "img:v0.24.0", ModelFormat: "safetensors"},
+		{ID: 2, FrameName: "vllm", FrameVersion: "v0.32.0", FrameImage: "img:v0.32.0", ModelFormat: "safetensors"},
+	}
+	repo.mocks.stores.RuntimeFrameworkMock().EXPECT().ListByArchsNameAndType(ctx, "test", "safetensors", []string{"qwen"}, types.InferenceType).Return(frames, nil)
+
+	list, err := repo.ListRuntimeFrameworkV2(ctx, types.ModelRepo, "ns", "n", types.InferenceType)
+	require.Nil(t, err)
+	require.Len(t, list, 1)
+	require.Equal(t, "vllm", list[0].FrameName)
+	require.Len(t, list[0].Versions, 1)
+	require.Equal(t, "v0.32.0", list[0].Versions[0].FrameVersion)
+}
+
+func TestRepoComponent_ListRuntimeFrameworkV2_PlainModelKeepsOldSystemOneImages(t *testing.T) {
+	ctx := context.TODO()
+	repo := initializeTestRepoComponent(ctx, t)
+
+	repo.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").Return(&database.Repository{
+		ID:   123,
+		Name: "test",
+		Tags: []database.Tag{
+			{Name: "safetensors", Category: "framework"},
+			{Name: string(types.TextGeneration)},
+		},
+		Metadata: database.Metadata{Architecture: "qwen"},
+	}, nil)
+
+	frames := []database.RuntimeFramework{
+		{ID: 1, FrameName: "vllm", FrameVersion: "v0.24.0", FrameImage: "img:v0.24.0", ModelFormat: "safetensors"},
+		{ID: 2, FrameName: "vllm", FrameVersion: "v0.32.0", FrameImage: "img:v0.32.0", ModelFormat: "safetensors"},
+	}
+	repo.mocks.stores.RuntimeFrameworkMock().EXPECT().ListByArchsNameAndType(ctx, "test", "safetensors", []string{"qwen"}, types.InferenceType).Return(frames, nil)
+
+	list, err := repo.ListRuntimeFrameworkV2(ctx, types.ModelRepo, "ns", "n", types.InferenceType)
+	require.Nil(t, err)
+	// Only decision models are filtered; a plain chat model keeps every version.
+	require.Len(t, list, 1)
+	require.Len(t, list[0].Versions, 2)
+}
+
 func TestRepoComponent_ListRuntimeFrameworkV2_VLLMFirstWhenDeployTypeInference(t *testing.T) {
 	ctx := context.TODO()
 	repo := initializeTestRepoComponent(ctx, t)
@@ -1861,9 +2031,113 @@ func TestRepoComponent_ListRuntimeFrameworkV2_VLLMAlreadyFirst(t *testing.T) {
 	require.Equal(t, "sglang", list[1].FrameName)
 }
 
+func TestRepoComponent_ListRuntimeFrameworkV2_SortsVersionsByFrameVersionNewestFirst(t *testing.T) {
+	ctx := context.TODO()
+	repo := initializeTestRepoComponent(ctx, t)
+
+	repo.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").Return(&database.Repository{
+		ID:       123,
+		Name:     "test",
+		Tags:     []database.Tag{{Name: "safetensors", Category: "framework"}},
+		Metadata: database.Metadata{Architecture: "qwen"},
+	}, nil)
+
+	// frames arrive in store order (production queries return id desc);
+	// FrameVersion is the config engine_version synced into the database and
+	// is deliberately unsorted. Frame 99 has no FrameVersion (manually
+	// created) and must sort last.
+	frames := []database.RuntimeFramework{
+		{ID: 88, FrameName: "vllm", FrameVersion: "0.31.0", FrameImage: "opencsghq/vllm:v0.31.0", Enabled: 1, ContainerPort: 8000, Type: 1, ModelFormat: "safetensors", ComputeType: "gpu", DriverVersion: "12.0"},
+		{ID: 77, FrameName: "vllm", FrameVersion: "0.25.0", FrameImage: "opencsghq/vllm:0.25.0", Enabled: 1, ContainerPort: 8000, Type: 1, ModelFormat: "safetensors", ComputeType: "gpu", DriverVersion: "12.0"},
+		{ID: 75, FrameName: "vllm", FrameVersion: "0.28.0", FrameImage: "opencsghq/vllm:v0.28.0", Enabled: 1, ContainerPort: 8000, Type: 1, ModelFormat: "safetensors", ComputeType: "gpu", DriverVersion: "12.0"},
+		{ID: 63, FrameName: "vllm", FrameVersion: "0.24.0", FrameImage: "opencsghq/vllm:v0.24.0", Enabled: 1, ContainerPort: 8000, Type: 1, ModelFormat: "safetensors", ComputeType: "gpu", DriverVersion: "12.0"},
+		{ID: 36, FrameName: "vllm", FrameVersion: "2.4", FrameImage: "opencsghq/vllm:2.4", Enabled: 1, ContainerPort: 8000, Type: 1, ModelFormat: "safetensors", ComputeType: "gpu", DriverVersion: "12.0"},
+		{ID: 35, FrameName: "vllm", FrameVersion: "0.8.5", FrameImage: "opencsghq/vllm:v0.8.5-dtk25.04", Enabled: 1, ContainerPort: 8000, Type: 1, ModelFormat: "safetensors", ComputeType: "gpu", DriverVersion: "12.0"},
+		{ID: 34, FrameName: "vllm", FrameVersion: "0.9.2", FrameImage: "opencsghq/vllm:v0.9.2-cu118", Enabled: 1, ContainerPort: 8000, Type: 1, ModelFormat: "safetensors", ComputeType: "gpu", DriverVersion: "12.0"},
+		{ID: 99, FrameName: "vllm", FrameImage: "opencsghq/vllm:v0.10.0", Enabled: 1, ContainerPort: 8000, Type: 1, ModelFormat: "safetensors", ComputeType: "gpu", DriverVersion: "12.0"},
+		{ID: 33, FrameName: "vllm", FrameVersion: "0.24.0", FrameImage: "opencsghq/vllm:v0.24.0", Enabled: 1, ContainerPort: 8000, Type: 1, ModelFormat: "safetensors", ComputeType: "gpu", DriverVersion: "12.0"},
+		{ID: 89, FrameName: "amd-vllm", FrameVersion: "0.28.0", FrameImage: "opencsghq/vllm:rocm7.2.1_vllm_0.28.0", Enabled: 1, ContainerPort: 8000, Type: 1, ModelFormat: "safetensors", ComputeType: "gpu", DriverVersion: "12.0"},
+		{ID: 74, FrameName: "amd-vllm", FrameVersion: "0.31.0", FrameImage: "opencsghq/vllm:rocm7.2.3_vllm_0.31.0", Enabled: 1, ContainerPort: 8000, Type: 1, ModelFormat: "safetensors", ComputeType: "gpu", DriverVersion: "12.0"},
+		{ID: 23, FrameName: "nvidia-sglang", FrameVersion: "25.10", FrameImage: "opencsghq/sglang:25.10-py3", Enabled: 1, ContainerPort: 8000, Type: 1, ModelFormat: "safetensors", ComputeType: "gpu", DriverVersion: "12.0"},
+		{ID: 82, FrameName: "nvidia-sglang", FrameVersion: "25.12", FrameImage: "opencsghq/sglang:25.12-py3", Enabled: 1, ContainerPort: 8000, Type: 1, ModelFormat: "safetensors", ComputeType: "gpu", DriverVersion: "12.0"},
+		// tei: cpu variant shares engine_version 1.7 with the gpu release
+		{ID: 52, FrameName: "tei", FrameVersion: "1.7", FrameImage: "opencsghq/tei:cpu-1.7", Enabled: 1, ContainerPort: 8000, Type: 1, ModelFormat: "safetensors", ComputeType: "cpu"},
+		{ID: 51, FrameName: "tei", FrameVersion: "2.0", FrameImage: "opencsghq/tei:2.0", Enabled: 1, ContainerPort: 8000, Type: 1, ModelFormat: "safetensors", ComputeType: "gpu"},
+		{ID: 53, FrameName: "tei", FrameVersion: "1.7", FrameImage: "opencsghq/tei:1.7", Enabled: 1, ContainerPort: 8000, Type: 1, ModelFormat: "safetensors", ComputeType: "gpu"},
+		// llama.cpp: cpu variant shares engine_version b11785; base tag comes
+		// first in store order and must stay first
+		{ID: 62, FrameName: "llama.cpp", FrameVersion: "b11785", FrameImage: "opencsghq/llama.cpp:b11785", Enabled: 1, ContainerPort: 8000, Type: 1, ModelFormat: "gguf", ComputeType: "cpu"},
+		{ID: 61, FrameName: "llama.cpp", FrameVersion: "b11785", FrameImage: "opencsghq/llama.cpp:b11785-cpu", Enabled: 1, ContainerPort: 8000, Type: 1, ModelFormat: "gguf", ComputeType: "cpu"},
+		// llama-factory: the npu variant shares the base engine_version; the
+		// gpu release carries build metadata in production data
+		// (0.9.5+f6355ab), which does not compare equal and sorts first via
+		// the longer-token tie-break
+		{ID: 71, FrameName: "llama-factory", FrameVersion: "0.9.3", FrameImage: "opencsghq/llama-factory:0.9.3-dtk25.04", Enabled: 1, ContainerPort: 8000, Type: 2, ModelFormat: "safetensors", ComputeType: "dcu"},
+		{ID: 72, FrameName: "llama-factory", FrameVersion: "0.9.5", FrameImage: "opencsghq/llama-factory:0.9.5-npu", Enabled: 1, ContainerPort: 8000, Type: 2, ModelFormat: "safetensors", ComputeType: "npu"},
+		{ID: 70, FrameName: "llama-factory", FrameVersion: "0.9.5+f6355ab", FrameImage: "opencsghq/llama-factory:0.9.5", Enabled: 1, ContainerPort: 8000, Type: 2, ModelFormat: "safetensors", ComputeType: "gpu"},
+	}
+	repo.mocks.stores.RuntimeFrameworkMock().EXPECT().ListByArchsNameAndType(ctx, "test", "safetensors", []string{"qwen"}, types.InferenceType).Return(frames, nil)
+
+	list, err := repo.ListRuntimeFrameworkV2(ctx, types.ModelRepo, "ns", "n", types.InferenceType)
+	require.Nil(t, err)
+	require.Len(t, list, 6)
+
+	// deploy_type=1 keeps vllm first
+	require.Equal(t, "vllm", list[0].FrameName)
+	require.Equal(t, []string{
+		"2.4", "v0.31.0", "v0.28.0", "0.25.0", "v0.24.0", "v0.24.0", "v0.9.2-cu118", "v0.8.5-dtk25.04", "v0.10.0",
+	}, frameworkVersionTags(list[0].Versions))
+	// duplicate engine_versions keep store order (63 before 33)
+	require.Equal(t, int64(63), list[0].Versions[4].ID)
+	require.Equal(t, int64(33), list[0].Versions[5].ID)
+	// empty frame_version sorts last
+	require.Equal(t, int64(99), list[0].Versions[8].ID)
+
+	require.Equal(t, "amd-vllm", list[1].FrameName)
+	require.Equal(t, []string{"rocm7.2.3_vllm_0.31.0", "rocm7.2.1_vllm_0.28.0"}, frameworkVersionTags(list[1].Versions))
+
+	require.Equal(t, "nvidia-sglang", list[2].FrameName)
+	require.Equal(t, []string{"25.12-py3", "25.10-py3"}, frameworkVersionTags(list[2].Versions))
+
+	// tei: 2.0 is first; cpu-1.7 and 1.7 share engine_version and keep store
+	// order instead of comparing "cpu" against "2" lexicographically
+	require.Equal(t, "tei", list[3].FrameName)
+	require.Equal(t, []string{"2.0", "cpu-1.7", "1.7"}, frameworkVersionTags(list[3].Versions))
+
+	// llama.cpp: same engine_version keeps store order; the -cpu suffix is
+	// not treated as newer
+	require.Equal(t, "llama.cpp", list[4].FrameName)
+	require.Equal(t, []string{"b11785", "b11785-cpu"}, frameworkVersionTags(list[4].Versions))
+
+	// llama-factory: build metadata (0.9.5+f6355ab) sorts deterministically
+	// before the equal 0.9.5 variants, then 0.9.3
+	require.Equal(t, "llama-factory", list[5].FrameName)
+	require.Equal(t, []string{"0.9.5", "0.9.5-npu", "0.9.3-dtk25.04"}, frameworkVersionTags(list[5].Versions))
+	require.Equal(t, int64(70), list[5].Versions[0].ID)
+	require.Equal(t, int64(72), list[5].Versions[1].ID)
+}
+
+func TestCompareVersionTagsDesc(t *testing.T) {
+	require.Negative(t, compareVersionTagsDesc("v0.31.0", "0.25.0"))
+	require.Positive(t, compareVersionTagsDesc("0.9.2-cu118", "0.24.0"))
+	require.Positive(t, compareVersionTagsDesc("0.5.12", "0.5.22-cu130"))
+	require.Zero(t, compareVersionTagsDesc("0.31.0", "v0.31.0"))
+	require.Zero(t, compareVersionTagsDesc("", ""))
+	require.Positive(t, compareVersionTagsDesc("", "0.31.0"))
+	require.Negative(t, compareVersionTagsDesc("0.27.1rc1-310p", "0.27.1rc1"))
+}
+
+func frameworkVersionTags(versions []types.RuntimeFramework) []string {
+	tags := make([]string, 0, len(versions))
+	for _, v := range versions {
+		tags = append(tags, v.FrameVersion)
+	}
+	return tags
+}
+
 // TestRepoComponent_CreateRuntimeFramework checks the expected user query options.
 func TestRepoComponent_CreateRuntimeFramework(t *testing.T) {
-	ctx := context.TODO()
+	ctx := types.WithAdminAuthorization(context.Background())
 	repo := initializeTestRepoComponent(ctx, t)
 
 	frame := database.RuntimeFramework{
@@ -1874,7 +2148,7 @@ func TestRepoComponent_CreateRuntimeFramework(t *testing.T) {
 		ContainerPort: 321,
 		Type:          2,
 	}
-	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "user", types.UserWithAdminPermissions).Return(database.User{ID: 1, RoleAssignments: superAdminRoleAssignments()}, nil)
+	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "user").Return(database.User{ID: 1}, nil)
 	repo.mocks.stores.RuntimeFrameworkMock().EXPECT().Add(ctx, frame).Return(nil, nil)
 
 	fn, err := repo.CreateRuntimeFramework(ctx, &types.RuntimeFrameworkReq{
@@ -1900,7 +2174,7 @@ func TestRepoComponent_CreateRuntimeFramework(t *testing.T) {
 
 // TestRepoComponent_UpdateRuntimeFramework checks the expected user query options.
 func TestRepoComponent_UpdateRuntimeFramework(t *testing.T) {
-	ctx := context.TODO()
+	ctx := types.WithAdminAuthorization(context.Background())
 	repo := initializeTestRepoComponent(ctx, t)
 
 	frame := database.RuntimeFramework{
@@ -1912,7 +2186,7 @@ func TestRepoComponent_UpdateRuntimeFramework(t *testing.T) {
 		ContainerPort: 321,
 		Type:          2,
 	}
-	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "user", types.UserWithAdminPermissions).Return(database.User{ID: 1, RoleAssignments: superAdminRoleAssignments()}, nil)
+	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "user").Return(database.User{ID: 1}, nil)
 	repo.mocks.stores.RuntimeFrameworkMock().EXPECT().Update(ctx, frame).Return(&frame, nil)
 
 	fn, err := repo.UpdateRuntimeFramework(ctx, 123, &types.RuntimeFrameworkReq{
@@ -1939,7 +2213,7 @@ func TestRepoComponent_UpdateRuntimeFramework(t *testing.T) {
 
 // TestRepoComponent_DeleteRuntimeFramework checks the expected user query options.
 func TestRepoComponent_DeleteRuntimeFramework(t *testing.T) {
-	ctx := context.TODO()
+	ctx := types.WithAdminAuthorization(context.Background())
 	repo := initializeTestRepoComponent(ctx, t)
 
 	frame := database.RuntimeFramework{
@@ -1950,7 +2224,7 @@ func TestRepoComponent_DeleteRuntimeFramework(t *testing.T) {
 		ContainerPort: 321,
 		Type:          2,
 	}
-	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "user", types.UserWithAdminPermissions).Return(database.User{ID: 1, RoleAssignments: superAdminRoleAssignments()}, nil)
+	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "user").Return(database.User{ID: 1}, nil)
 	repo.mocks.stores.RuntimeFrameworkMock().EXPECT().FindByID(ctx, int64(123)).Return(&frame, nil)
 	repo.mocks.stores.RuntimeFrameworkMock().EXPECT().Delete(ctx, frame).Return(nil)
 
@@ -2319,7 +2593,7 @@ func TestRepoComponent_AllowAccessEndpoint_PrivateOrgMemberAllowed(t *testing.T)
 				Username: "owner",
 			}, nil)
 		}
-		repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "member", types.UserWithAdminPermissions).Return(database.User{
+		repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "member").Return(database.User{
 			ID:   456,
 			UUID: "member-uuid",
 		}, nil)
@@ -2396,6 +2670,64 @@ func TestRepoComponent_DeployStop(t *testing.T) {
 	})
 	require.Nil(t, err)
 
+}
+
+// TestRepoComponent_DeployStop_OrderRelease preserves tolerant stops without leaving an order bound to Stopped.
+func TestRepoComponent_DeployStop_OrderRelease(t *testing.T) {
+	failure := errors.New("database unavailable")
+	for _, tc := range []struct {
+		name       string
+		force      bool
+		exists     bool
+		existErr   error
+		releaseErr error
+	}{
+		{name: "forced", force: true},
+		{name: "already absent"},
+		{name: "not found", existErr: sql.ErrNoRows},
+		{name: "still running", exists: true},
+		{name: "exist check failed", existErr: failure},
+		{name: "forced release failed", force: true, releaseErr: failure},
+		{name: "absent release failed", releaseErr: failure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			repo := initializeTestRepoComponent(ctx, t)
+			dr := types.DeployRequest{DeployID: 3, OrderDetailID: 9, UserUUID: "billing-owner"}
+			repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "user").Return(database.User{ID: 2}, nil)
+			repo.mocks.stores.DeployTaskMock().EXPECT().GetDeployByID(ctx, int64(3)).Return(&database.Deploy{
+				ID: 3, UserID: 2, UserUUID: dr.UserUUID, OrderDetailID: dr.OrderDetailID, SecureLevel: types.EndpointPublic,
+			}, nil)
+			repo.mocks.deployer.EXPECT().Stop(ctx, dr).Return(context.DeadlineExceeded).Once()
+			if !tc.force {
+				repo.mocks.deployer.EXPECT().Exist(ctx, dr).Return(tc.exists, tc.existErr).Once()
+			}
+			accepted := tc.force || (!tc.exists && (tc.existErr == nil || errors.Is(tc.existErr, sql.ErrNoRows)))
+			released := false
+			if accepted {
+				repo.mocks.deployer.EXPECT().ReleaseUserResourceByOrder(ctx, dr).Run(func(context.Context, types.DeployRequest) {
+					released = tc.releaseErr == nil
+				}).Return(tc.releaseErr).Once()
+				if tc.releaseErr == nil {
+					repo.mocks.stores.DeployTaskMock().EXPECT().StopDeploy(ctx, types.ModelRepo, int64(0), int64(3)).
+						Run(func(context.Context, types.RepositoryType, int64, int64) { require.True(t, released) }).Return(nil).Once()
+				}
+			}
+			err := repo.DeployStop(ctx, types.DeployActReq{RepoType: types.ModelRepo, CurrentUser: "user", DeployID: 3, Force: tc.force})
+			if accepted && tc.releaseErr == nil {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+				if tc.releaseErr != nil {
+					require.ErrorIs(t, err, tc.releaseErr)
+				}
+				repo.mocks.stores.DeployTaskMock().AssertNotCalled(t, "StopDeploy", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+			}
+			if !accepted {
+				repo.mocks.deployer.AssertNotCalled(t, "ReleaseUserResourceByOrder", mock.Anything, mock.Anything)
+			}
+		})
+	}
 }
 
 func TestRepoComponent_DeployStop_ErrNoRows(t *testing.T) {
@@ -2552,6 +2884,7 @@ func TestRepoComponent_Tags(t *testing.T) {
 func TestRepoComponent_UpdateTags(t *testing.T) {
 	ctx := context.TODO()
 	repo := initializeTestRepoComponent(ctx, t)
+	expectReBACCheck(repo, true)
 	mockedRepo := &database.Repository{Source: types.HuggingfaceSource, Private: false, ID: 123}
 	repo.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").Return(
 		mockedRepo, nil,
@@ -2559,7 +2892,7 @@ func TestRepoComponent_UpdateTags(t *testing.T) {
 	repo.mocks.components.tag.EXPECT().UpdateRepoTagsByCategory(
 		ctx, types.ModelTagScope, int64(123), "cat", []string{"foo", "bar"},
 	).Return(nil)
-	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "user", types.UserWithAdminPermissions).Return(database.User{
+	repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "user").Return(database.User{
 		RoleAssignments: superAdminRoleAssignments(),
 	}, nil)
 
@@ -2606,7 +2939,7 @@ func TestRepoComponent_GetUserRepoPermissionUsesReBAC(t *testing.T) {
 	repoComp := initializeTestRepoComponent(ctx, t)
 	repository := &database.Repository{ID: 42, Path: "organization/repository", Private: true}
 	user := database.User{Username: "member", UUID: "user-uuid"}
-	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, user.Username, types.UserWithAdminPermissions).Return(user, nil).Once()
+	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, user.Username).Return(user, nil).Once()
 
 	readCorrelationID := rebac.BatchCheckCorrelationID(0)
 	writeCorrelationID := rebac.BatchCheckCorrelationID(1)
@@ -2636,7 +2969,7 @@ func TestRepoComponent_GetUserRepoPermissionUsesReBAC(t *testing.T) {
 	require.Equal(t, &types.UserRepoPermission{CanRead: true, CanWrite: true, CanAdmin: false}, permission)
 }
 
-// TestRepoComponent_AdminRepositoryPermissions verifies request grants and legacy global grants preserve all repository permissions.
+// TestRepoComponent_AdminRepositoryPermissions verifies only authorized requests bypass repository permissions.
 func TestRepoComponent_AdminRepositoryPermissions(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -2659,9 +2992,9 @@ func TestRepoComponent_AdminRepositoryPermissions(t *testing.T) {
 				user.RoleAssignments = superAdminRoleAssignments()
 			}
 			repository := &database.Repository{ID: 42, Private: true}
-			repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, user.Username, types.UserWithAdminPermissions).
+			repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, user.Username).
 				Return(user, nil).Times(4)
-			allowed := tc.authorized || tc.superAdmin
+			allowed := tc.authorized
 			if !allowed {
 				repoAuthorizerMock(repo).EXPECT().BatchCheck(ctx, mock.Anything).Return(rebac.BatchCheckResult{
 					Results: map[string]rebac.BatchCheckOutcome{
@@ -2707,7 +3040,7 @@ func TestRepoComponent_CheckUserRepoPermissionUsesRepository(t *testing.T) {
 	repoComp := initializeTestRepoComponent(ctx, t)
 	repository := &database.Repository{ID: 42, Path: "organization/repository", Private: true}
 	user := database.User{Username: "member", UUID: "user-uuid"}
-	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, user.Username, types.UserWithAdminPermissions).Return(user, nil).Once()
+	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, user.Username).Return(user, nil).Once()
 	repoAuthorizerMock(repoComp).EXPECT().Check(ctx, rebac.CheckRequest{
 		Subject:     rebac.UserSubject(user.UUID),
 		Relation:    rebac.RepositoryCanWrite,
@@ -2729,7 +3062,7 @@ func TestRepoComponentCheckUserRepoPermissionInvalidatesPrivateReadDenial(t *tes
 		cache := repoComp.repositoryAccessCache.(*mockcache.MockRedisClient)
 		user := database.User{Username: "member", UUID: "private-denied-user-uuid"}
 		repository := &database.Repository{ID: 42, Private: true}
-		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, user.Username, types.UserWithAdminPermissions).Return(user, nil).Once()
+		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, user.Username).Return(user, nil).Once()
 		repoAuthorizerMock(repoComp).EXPECT().Check(ctx, mock.AnythingOfType("rebac.CheckRequest")).Return(rebac.Decision{Allowed: false}, nil).Once()
 		cache.EXPECT().Del(ctx, "repo:access:read:v2:private-denied-user-uuid").Return(errors.New("redis unavailable")).Once()
 
@@ -2744,7 +3077,7 @@ func TestRepoComponentCheckUserRepoPermissionInvalidatesPrivateReadDenial(t *tes
 		repoComp.repositoryAccessCache = mockcache.NewMockRedisClient(t)
 		user := database.User{Username: "member", UUID: "public-user-uuid"}
 		repository := &database.Repository{ID: 42, Private: false}
-		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, user.Username, types.UserWithAdminPermissions).Return(user, nil).Once()
+		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, user.Username).Return(user, nil).Once()
 		repoAuthorizerMock(repoComp).EXPECT().Check(ctx, mock.AnythingOfType("rebac.CheckRequest")).Return(rebac.Decision{Allowed: false}, nil).Once()
 
 		allowed, err := repoComp.CheckUserRepoPermission(ctx, user.Username, repository, rebac.RepositoryCanRead)
@@ -2758,7 +3091,7 @@ func TestRepoComponentCheckUserRepoPermissionInvalidatesPrivateReadDenial(t *tes
 		repoComp.repositoryAccessCache = mockcache.NewMockRedisClient(t)
 		user := database.User{Username: "member", UUID: "error-user-uuid"}
 		repository := &database.Repository{ID: 42, Private: true}
-		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, user.Username, types.UserWithAdminPermissions).Return(user, nil).Once()
+		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, user.Username).Return(user, nil).Once()
 		repoAuthorizerMock(repoComp).EXPECT().Check(ctx, mock.AnythingOfType("rebac.CheckRequest")).Return(rebac.Decision{}, errors.New("rebac unavailable")).Once()
 
 		allowed, err := repoComp.CheckUserRepoPermission(ctx, user.Username, repository, rebac.RepositoryCanRead)
@@ -2801,7 +3134,7 @@ func TestRepoComponent_checkCurrentUserPermission(t *testing.T) {
 		user := database.User{}
 		user.Username = "user_name"
 		user.UUID = "user-uuid"
-		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username, types.UserWithAdminPermissions).Return(user, nil)
+		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username).Return(user, nil)
 
 		expectNamespaceCheck(repoComp, user.UUID, ns.UUID, rebac.NamespaceCanRead, true)
 		yes, err := repoComp.CheckCurrentUserPermission(context.Background(), user.Username, ns.Path, rebac.NamespaceCanRead)
@@ -2827,7 +3160,7 @@ func TestRepoComponent_checkCurrentUserPermission(t *testing.T) {
 			Path:          "user_name",
 			UUID:          "namespace-uuid",
 		}, nil)
-		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "user_name", types.UserWithAdminPermissions).Return(database.User{
+		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "user_name").Return(database.User{
 			Username: "user_name",
 			UUID:     "user-uuid",
 		}, nil)
@@ -2847,7 +3180,7 @@ func TestRepoComponent_checkCurrentUserPermission(t *testing.T) {
 			Path:          "Org_Name",
 			UUID:          "namespace-uuid",
 		}, nil)
-		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "member", types.UserWithAdminPermissions).Return(database.User{
+		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "member").Return(database.User{
 			Username: "member",
 			UUID:     "user-uuid",
 		}, nil)
@@ -2872,7 +3205,7 @@ func TestRepoComponent_checkCurrentUserPermission(t *testing.T) {
 		user := database.User{}
 		user.Username = "user_name"
 		user.UUID = "user-uuid"
-		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username, types.UserWithAdminPermissions).Return(user, nil)
+		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username).Return(user, nil)
 
 		expectNamespaceCheck(repoComp, user.UUID, ns.UUID, rebac.NamespaceCanRead, false)
 		yes, err := repoComp.CheckCurrentUserPermission(context.Background(), user.Username, ns.Path, rebac.NamespaceCanRead)
@@ -2903,7 +3236,7 @@ func TestRepoComponent_checkCurrentUserPermission(t *testing.T) {
 		user := database.User{}
 		user.Username = "user_name"
 		user.UUID = "user-uuid"
-		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username, types.UserWithAdminPermissions).Return(user, nil)
+		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username).Return(user, nil)
 
 		// The provider denies all requested relations for a non-member.
 		expectNamespaceCheck(repoComp, user.UUID, ns.UUID, rebac.NamespaceCanRead, false)
@@ -2936,7 +3269,7 @@ func TestRepoComponent_checkCurrentUserPermission(t *testing.T) {
 		user := database.User{}
 		user.Username = "user_name"
 		user.UUID = "user-uuid"
-		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username, types.UserWithAdminPermissions).Return(user, nil)
+		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username).Return(user, nil)
 
 		// The provider returns the member's read-only decision.
 		expectNamespaceCheck(repoComp, user.UUID, ns.UUID, rebac.NamespaceCanRead, true)
@@ -2957,48 +3290,39 @@ func TestRepoComponent_checkCurrentUserPermission(t *testing.T) {
 		require.NoError(t, err)
 	})
 
-	t.Run("admin read org's", func(t *testing.T) {
-		ctx := context.TODO()
-		repoComp := initializeTestRepoComponent(ctx, t)
-
-		user := database.User{}
-		user.Username = "user_name_admin"
-		user.RoleAssignments = superAdminRoleAssignments()
-		user.UUID = "user-uuid"
-		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username, types.UserWithAdminPermissions).Return(user, nil).Times(3)
-
-		yes, err := repoComp.CheckCurrentUserPermission(context.Background(), user.Username, "org_name", rebac.NamespaceCanRead)
-		require.True(t, yes)
-		require.NoError(t, err)
-
-		yes, err = repoComp.CheckCurrentUserPermission(context.Background(), user.Username, "org_name", rebac.NamespaceCanWrite)
-		require.True(t, yes)
-		require.NoError(t, err)
-
-		yes, err = repoComp.CheckCurrentUserPermission(context.Background(), user.Username, "org_name", rebac.NamespaceCanAdmin)
-		require.True(t, yes)
-		require.NoError(t, err)
+	t.Run("global grant without organization access", func(t *testing.T) {
+		ctx := context.Background()
+		repo := initializeTestRepoComponent(ctx, t)
+		user := database.User{Username: "admin", UUID: "user-uuid", RoleAssignments: superAdminRoleAssignments()}
+		ns := database.Namespace{Path: "org", UUID: "namespace-uuid", NamespaceType: database.OrgNamespace}
+		repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, user.Username).Return(user, nil).Times(3)
+		repo.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, ns.Path).Return(ns, nil).Times(3)
+		for _, permission := range []rebac.Permission{rebac.NamespaceCanRead, rebac.NamespaceCanWrite, rebac.NamespaceCanAdmin} {
+			expectNamespaceCheck(repo, user.UUID, ns.UUID, permission, false)
+			allowed, err := repo.CheckCurrentUserPermission(ctx, user.Username, ns.Path, permission)
+			require.NoError(t, err)
+			require.False(t, allowed)
+		}
 	})
-
-	t.Run("admin read other's", func(t *testing.T) {
-		ctx := context.TODO()
+	t.Run("authorized request bypasses namespace access", func(t *testing.T) {
+		ctx := types.WithAdminAuthorization(context.Background())
 		repoComp := initializeTestRepoComponent(ctx, t)
 
 		user := database.User{}
 		user.Username = "user_name_admin"
-		user.RoleAssignments = superAdminRoleAssignments()
+
 		user.UUID = "user-uuid"
-		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username, types.UserWithAdminPermissions).Return(user, nil).Times(3)
+		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username).Return(user, nil).Times(3)
 
-		yes, err := repoComp.CheckCurrentUserPermission(context.Background(), user.Username, "missing-namespace", rebac.NamespaceCanRead)
+		yes, err := repoComp.CheckCurrentUserPermission(ctx, user.Username, "missing-namespace", rebac.NamespaceCanRead)
 		require.True(t, yes)
 		require.NoError(t, err)
 
-		yes, err = repoComp.CheckCurrentUserPermission(context.Background(), user.Username, "missing-namespace", rebac.NamespaceCanWrite)
+		yes, err = repoComp.CheckCurrentUserPermission(ctx, user.Username, "missing-namespace", rebac.NamespaceCanWrite)
 		require.True(t, yes)
 		require.NoError(t, err)
 
-		yes, err = repoComp.CheckCurrentUserPermission(context.Background(), user.Username, "missing-namespace", rebac.NamespaceCanAdmin)
+		yes, err = repoComp.CheckCurrentUserPermission(ctx, user.Username, "missing-namespace", rebac.NamespaceCanAdmin)
 		require.True(t, yes)
 		require.NoError(t, err)
 	})
@@ -3021,7 +3345,7 @@ func TestRepoComponent_LastCommit(t *testing.T) {
 		user := database.User{}
 		user.Username = "user_name"
 		user.UUID = "user-uuid"
-		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username, types.UserWithAdminPermissions).Return(user, nil)
+		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username).Return(user, nil)
 
 		commit := &types.Commit{}
 		repoComp.mocks.gitServer.EXPECT().GetRepoLastCommit(mock.Anything, mock.Anything).Return(commit, nil)
@@ -3064,7 +3388,7 @@ func TestRepoComponent_Tree(t *testing.T) {
 
 			user := database.User{}
 			user.Username = "user_name"
-			repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username, types.UserWithAdminPermissions).Return(user, nil)
+			repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username).Return(user, nil)
 			expectReBACCheck(repoComp, true)
 
 			ns := database.Namespace{}
@@ -3164,7 +3488,7 @@ func TestRepoComponent_AllowWriteAccess(t *testing.T) {
 			Email:    "user@example.com",
 			RoleMask: "",
 		}
-		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, user.Username, types.UserWithAdminPermissions).Return(user, nil)
+		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, user.Username).Return(user, nil)
 		repoAuthorizerMock(repoComp).EXPECT().Check(ctx, rebac.CheckRequest{
 			Subject:     rebac.UserSubject(user.UUID),
 			Relation:    rebac.RepositoryCanWrite,
@@ -3220,7 +3544,7 @@ func TestRepoComponent_AllowAdminAccess(t *testing.T) {
 			Email:    "user@example.com",
 			RoleMask: "",
 		}
-		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, user.Username, types.UserWithAdminPermissions).Return(user, nil)
+		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, user.Username).Return(user, nil)
 		repoAuthorizerMock(repoComp).EXPECT().Check(ctx, rebac.CheckRequest{
 			Subject:     rebac.UserSubject(user.UUID),
 			Relation:    rebac.RepositoryCanAdmin,
@@ -3269,7 +3593,7 @@ func TestRepoComponent_AllowReadAccessRepo(t *testing.T) {
 		repoComp := initializeTestRepoComponent(ctx, t)
 		repository := &database.Repository{ID: 42, Path: "namespace/name", Private: true}
 		user := database.User{Username: "reader", UUID: "reader-uuid"}
-		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, user.Username, types.UserWithAdminPermissions).Return(user, nil)
+		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, user.Username).Return(user, nil)
 		repoAuthorizerMock(repoComp).EXPECT().Check(ctx, rebac.CheckRequest{
 			Subject:     rebac.UserSubject(user.UUID),
 			Relation:    rebac.RepositoryCanRead,
@@ -3291,7 +3615,7 @@ func TestRepoComponent_AllFilesUsesRepositoryPermission(t *testing.T) {
 	repository := &database.Repository{ID: 42, Path: "namespace/name", Private: true}
 	user := database.User{Username: "reader", UUID: "reader-uuid"}
 	repoComp.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "namespace", "name").Return(repository, nil)
-	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, user.Username, types.UserWithAdminPermissions).Return(user, nil)
+	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, user.Username).Return(user, nil)
 	repoAuthorizerMock(repoComp).EXPECT().Check(ctx, rebac.CheckRequest{
 		Subject:     rebac.UserSubject(user.UUID),
 		Relation:    rebac.RepositoryCanRead,
@@ -3331,7 +3655,7 @@ func TestRepoComponent_VisiableToUserUsesRepositoryPermission(t *testing.T) {
 	privateRepo := &database.Repository{ID: 42, Path: "namespace/private", Private: true}
 	publicRepo := &database.Repository{ID: 43, Path: "namespace/public", Private: false}
 	user := database.User{Username: "reader", UUID: "reader-uuid"}
-	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, user.Username, types.UserWithAdminPermissions).Return(user, nil)
+	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, user.Username).Return(user, nil)
 	repoAuthorizerMock(repoComp).EXPECT().Check(ctx, rebac.CheckRequest{
 		Subject:     rebac.UserSubject(user.UUID),
 		Relation:    rebac.RepositoryCanRead,
@@ -3354,7 +3678,7 @@ func TestRepoComponent_TreeV2(t *testing.T) {
 
 			user := database.User{}
 			user.Username = "user_name"
-			repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username, types.UserWithAdminPermissions).Return(user, nil)
+			repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username).Return(user, nil)
 			expectReBACCheck(repoComp, true)
 
 			ns := database.Namespace{}
@@ -3412,7 +3736,7 @@ func TestRepoComponent_TreeV2Remote(t *testing.T) {
 
 	user := database.User{}
 	user.Username = "user_name"
-	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username, types.UserWithAdminPermissions).Return(user, nil)
+	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username).Return(user, nil)
 	expectReBACCheckTimes(repoComp, true, 3)
 
 	ns := database.Namespace{}
@@ -3469,7 +3793,7 @@ func TestRepoComponent_LogsTree(t *testing.T) {
 
 			user := database.User{}
 			user.Username = "user_name"
-			repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username, types.UserWithAdminPermissions).Return(user, nil)
+			repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username).Return(user, nil)
 			expectReBACCheck(repoComp, true)
 
 			ns := database.Namespace{}
@@ -3527,7 +3851,7 @@ func TestRepoComponent_LogsTreeRemote(t *testing.T) {
 
 	user := database.User{}
 	user.Username = "user_name"
-	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username, types.UserWithAdminPermissions).Return(user, nil)
+	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username).Return(user, nil)
 	expectReBACCheckTimes(repoComp, true, 3)
 
 	ns := database.Namespace{}
@@ -3613,7 +3937,7 @@ func TestRepoComponent_RemoteTree(t *testing.T) {
 
 	user := database.User{}
 	user.Username = "user_name"
-	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username, types.UserWithAdminPermissions).Return(user, nil)
+	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username).Return(user, nil)
 	expectReBACCheckTimes(repoComp, true, 3)
 
 	ns := database.Namespace{}
@@ -3668,7 +3992,7 @@ func TestRepoComponent_GetRepoSizeByBranch(t *testing.T) {
 
 		user := database.User{}
 		user.Username = "user_name"
-		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username, types.UserWithAdminPermissions).Return(user, nil)
+		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username).Return(user, nil)
 		expectReBACCheck(repoComp, true)
 
 		ns := database.Namespace{}
@@ -3708,7 +4032,7 @@ func TestRepoComponent_GetRepoSizeByBranch(t *testing.T) {
 
 		user := database.User{}
 		user.Username = "user_name"
-		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username, types.UserWithAdminPermissions).Return(user, nil)
+		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username).Return(user, nil)
 		expectReBACCheck(repoComp, false)
 
 		ns := database.Namespace{}
@@ -3734,7 +4058,7 @@ func TestRepoComponent_GetRepoSizeByBranch(t *testing.T) {
 
 		user := database.User{}
 		user.Username = "user_name"
-		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username, types.UserWithAdminPermissions).Return(user, nil)
+		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username).Return(user, nil)
 		expectReBACCheck(repoComp, true)
 
 		ns := database.Namespace{}
@@ -3759,16 +4083,15 @@ func TestRepoComponent_GetRepoSizeByBranch(t *testing.T) {
 }
 
 func TestRepoComponent_BatchGetRepoExtra(t *testing.T) {
-	t.Run("admin user can read all repos", func(t *testing.T) {
+	t.Run("super admin receives metadata only for readable repos", func(t *testing.T) {
 		ctx := context.TODO()
 		repoComp := initializeTestRepoComponent(ctx, t)
 
 		repoComp.mocks.userSvcClient.EXPECT().GetUserInfo(ctx, "admin", "admin").Return(&rpc.User{
-			ID:         1,
-			Roles:      []string{"maintainer"},
+			UUID:       "admin-uuid",
 			SuperAdmin: true,
-			Orgs:       []rpc.Organization{},
 		}, nil)
+		expectBatchRepositoryRead(repoComp, ctx, "admin-uuid", map[int64]bool{1: true})
 
 		repos := []*database.Repository{
 			{ID: 1, UserID: 10, Private: true, DefaultBranch: "main"},
@@ -3778,16 +4101,15 @@ func TestRepoComponent_BatchGetRepoExtra(t *testing.T) {
 
 		stats := []*database.RepositoryStatistics{
 			{RepositoryID: 1, Branch: "main", TotalSize: 1024, LastCommitSize: 100},
-			{RepositoryID: 2, Branch: "main", TotalSize: 2048},
 		}
-		repoComp.mocks.stores.RepositoryStatisticsMock().EXPECT().FindByRepositoryIDs(ctx, []int64{1, 2}).Return(stats, nil)
+		repoComp.mocks.stores.RepositoryStatisticsMock().EXPECT().FindByRepositoryIDs(ctx, []int64{1}).Return(stats, nil)
 
-		repoComp.mocks.stores.TagMock().EXPECT().ByRepoIDs(ctx, []int64{1, 2}).Return(nil, nil)
-		repoComp.mocks.stores.ModelMock().EXPECT().ByRepoIDs(ctx, []int64{1, 2}).Return(nil, nil)
+		repoComp.mocks.stores.TagMock().EXPECT().ByRepoIDs(ctx, []int64{1}).Return(nil, nil)
+		repoComp.mocks.stores.ModelMock().EXPECT().ByRepoIDs(ctx, []int64{1}).Return(nil, nil)
 
 		result, err := repoComp.BatchGetRepoExtra(ctx, []int64{1, 2}, "admin")
 		require.Nil(t, err)
-		require.Equal(t, []types.RepoExtraItem{{RepoID: 1, Size: 1024, LastCommitSize: 100}, {RepoID: 2, Size: 2048}}, result)
+		require.Equal(t, []types.RepoExtraItem{{RepoID: 1, Size: 1024, LastCommitSize: 100}}, result)
 	})
 
 	t.Run("regular user can read own repos and public repos", func(t *testing.T) {
@@ -4070,7 +4392,7 @@ func TestRepoComponent_DownloadCodeZip(t *testing.T) {
 		}
 
 		user := database.User{Username: "user_name", UUID: "user-uuid"}
-		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username, types.UserWithAdminPermissions).Return(user, nil)
+		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username).Return(user, nil)
 		expectReBACCheck(repoComp, true)
 		ns := database.Namespace{NamespaceType: "user", Path: "user_name"}
 		repo := &database.Repository{
@@ -4116,7 +4438,7 @@ func TestRepoComponent_DownloadCodeZip(t *testing.T) {
 		}
 
 		user := database.User{Username: "user_name", UUID: "user-uuid"}
-		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username, types.UserWithAdminPermissions).Return(user, nil)
+		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username).Return(user, nil)
 		expectReBACCheck(repoComp, true)
 		ns := database.Namespace{NamespaceType: "user", Path: "user_name"}
 		repo := &database.Repository{
@@ -4158,7 +4480,7 @@ func TestRepoComponent_DownloadCodeZip(t *testing.T) {
 		}
 
 		user := database.User{Username: "user_name", UUID: "user-uuid"}
-		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username, types.UserWithAdminPermissions).Return(user, nil)
+		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username).Return(user, nil)
 		expectReBACCheck(repoComp, true)
 		ns := database.Namespace{NamespaceType: "user", Path: "user_name"}
 		repo := &database.Repository{
@@ -4207,7 +4529,7 @@ func TestRepoComponent_DownloadCodeZip(t *testing.T) {
 		}
 
 		user := database.User{Username: "user_name", UUID: "user-uuid"}
-		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username, types.UserWithAdminPermissions).Return(user, nil)
+		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username).Return(user, nil)
 		expectReBACCheck(repoComp, true)
 		ns := database.Namespace{NamespaceType: "user", Path: "user_name"}
 		repo := &database.Repository{
@@ -4252,7 +4574,7 @@ func TestRepoComponent_DownloadCodeZip(t *testing.T) {
 
 		user := database.User{}
 		user.Username = "user_name"
-		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username, types.UserWithAdminPermissions).Return(user, nil)
+		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username).Return(user, nil)
 		expectReBACCheck(repoComp, true)
 
 		ns := database.Namespace{}
@@ -4301,7 +4623,7 @@ func TestRepoComponent_DownloadCodeZip(t *testing.T) {
 
 		user := database.User{}
 		user.Username = "user_name"
-		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username, types.UserWithAdminPermissions).Return(user, nil)
+		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username).Return(user, nil)
 		expectReBACCheck(repoComp, true)
 
 		ns := database.Namespace{}
@@ -4367,7 +4689,7 @@ func TestRepoComponent_DownloadCodeZip(t *testing.T) {
 
 		user := database.User{}
 		user.Username = "user_name"
-		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username, types.UserWithAdminPermissions).Return(user, nil)
+		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username).Return(user, nil)
 		expectReBACCheck(repoComp, false)
 
 		ns := database.Namespace{}
@@ -4401,7 +4723,7 @@ func TestRepoComponent_DownloadCodeZip(t *testing.T) {
 
 		user := database.User{}
 		user.Username = "user_name"
-		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username, types.UserWithAdminPermissions).Return(user, nil)
+		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username).Return(user, nil)
 		expectReBACCheck(repoComp, true)
 
 		ns := database.Namespace{}
@@ -4442,7 +4764,7 @@ func TestRepoComponent_DownloadCodeZip(t *testing.T) {
 
 		user := database.User{}
 		user.Username = "user_name"
-		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username, types.UserWithAdminPermissions).Return(user, nil)
+		repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username).Return(user, nil)
 		expectReBACCheck(repoComp, true)
 
 		ns := database.Namespace{}
@@ -4477,7 +4799,7 @@ func TestRepoComponent_DiffBetweenTwoCommits(t *testing.T) {
 
 	user := database.User{}
 	user.Username = "user_name"
-	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username, types.UserWithAdminPermissions).Return(user, nil)
+	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username).Return(user, nil)
 	expectReBACCheck(repoComp, true)
 
 	ns := database.Namespace{}
@@ -4521,140 +4843,240 @@ func TestRepoComponent_DiffBetweenTwoCommits(t *testing.T) {
 	}, diff)
 }
 
-// TestRepoComponent_Preupload checks the expected user query options.
 func TestRepoComponent_Preupload(t *testing.T) {
-	ctx := context.TODO()
-	repoComp := initializeTestRepoComponent(ctx, t)
-	repoComp.config.Git.MaxUnLfsFileSize = 100000
+	for _, missingRules := range []bool{false, true} {
+		t.Run(fmt.Sprintf("missingRules=%t", missingRules), func(t *testing.T) {
+			ctx := context.TODO()
+			repoComp := initializeTestRepoComponent(ctx, t)
+			repoComp.config.Git.MaxUnLfsFileSize = 100000
 
-	user := database.User{}
-	user.Username = "user_name"
-	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username, types.UserWithAdminPermissions).Return(user, nil)
-	expectReBACCheck(repoComp, true)
+			user := database.User{}
+			user.Username = "user_name"
+			repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username).Return(user, nil)
+			expectReBACCheck(repoComp, true)
 
-	ns := database.Namespace{}
-	ns.NamespaceType = "user"
-	ns.Path = "user_name"
+			ns := database.Namespace{}
+			ns.NamespaceType = "user"
+			ns.Path = "user_name"
 
-	repo := &database.Repository{
-		ID:      1,
-		Private: true,
-		User:    user,
-		Path:    fmt.Sprintf("%s/%s", ns.Path, "repo_name"),
-		Source:  types.OpenCSGSource,
-	}
+			repo := &database.Repository{
+				ID:      1,
+				Private: true,
+				User:    user,
+				Path:    fmt.Sprintf("%s/%s", ns.Path, "repo_name"),
+				Source:  types.OpenCSGSource,
+			}
 
-	req := types.PreuploadReq{
-		Namespace:   ns.Path,
-		Name:        repo.Name,
-		RepoType:    types.ModelRepo,
-		Revision:    "revision",
-		CurrentUser: user.Username,
-		Files: []types.PreuploadFile{
-			{
-				Path:   "a.go",
-				Sample: "",
-				Size:   123,
-			},
-			{
-				Path:   "b.example",
-				Sample: "",
-				Size:   1234,
-			},
-			{
-				Path:   "c.parquet",
-				Sample: "",
-				Size:   123,
-			},
-			{
-				Path:   "c.txt",
-				Sample: "",
-				Size:   10000000000,
-			},
-			{
-				Path:   "dir",
-				Sample: "",
-				Size:   100,
-			},
-		},
-	}
+			req := types.PreuploadReq{
+				Namespace:   ns.Path,
+				Name:        repo.Name,
+				RepoType:    types.ModelRepo,
+				Revision:    "revision",
+				CurrentUser: user.Username,
+				Files: []types.PreuploadFile{
+					{
+						Path:   "a.go",
+						Sample: "",
+						Size:   123,
+					},
+					{
+						Path:   "b.example",
+						Sample: "",
+						Size:   1234,
+					},
+					{
+						Path:   "c.parquet",
+						Sample: "",
+						Size:   123,
+					},
+					{
+						Path:   "c.txt",
+						Sample: "",
+						Size:   10000000000,
+					},
+					{
+						Path:   "dir",
+						Sample: "",
+						Size:   100,
+					},
+				},
+			}
 
-	repoComp.mocks.stores.RepoMock().EXPECT().FindByPath(mock.Anything, types.ModelRepo, ns.Path, repo.Name).Return(repo, nil)
-	repoComp.mocks.gitServer.EXPECT().GetFilesByRevisionAndPaths(mock.Anything, mock.Anything).Return([]*types.File{
-		{
-			Path: "a.go",
-			SHA:  "sha",
-		},
-		{
-			Path: "dir/a.go",
-			SHA:  "sha",
-		},
-	}, nil)
+			repoComp.mocks.stores.RepoMock().EXPECT().FindByPath(mock.Anything, types.ModelRepo, ns.Path, repo.Name).Return(repo, nil)
+			repoComp.mocks.gitServer.EXPECT().GetFilesByRevisionAndPaths(mock.Anything, mock.Anything).Return([]*types.File{
+				{
+					Path: "a.go",
+					SHA:  "sha",
+				},
+				{
+					Path: "dir/a.go",
+					SHA:  "sha",
+				},
+			}, nil)
 
-	content := `
+			content := `
 *.parquet filter=lfs diff=lfs merge=lfs -text
 `
-	encodedContent := base64.StdEncoding.EncodeToString([]byte(content))
-	repoComp.mocks.gitServer.EXPECT().GetRepoFileContents(mock.Anything, gitserver.GetRepoInfoByPathReq{
-		RepoType:  req.RepoType,
-		Namespace: req.Namespace,
-		Name:      req.Name,
-		Ref:       req.Revision,
-		Path:      GitAttributesFileName,
-	}).Return(&types.File{
-		Content: encodedContent,
-	}, nil)
+			encodedContent := base64.StdEncoding.EncodeToString([]byte(content))
+			ignoreContent := `*.example`
 
-	ignoreContent := `*.example`
+			encodedIgnoreContent := base64.StdEncoding.EncodeToString([]byte(ignoreContent))
+			attributesFile := &types.File{Content: encodedContent}
+			ignoreFile := &types.File{Content: encodedIgnoreContent}
+			var ruleErr error
+			parquetMode := types.UploadModeLFS
+			if missingRules {
+				attributesFile, ignoreFile = nil, nil
+				ruleErr = errorx.GitFileNotFound(errors.New("no tree entries for the requested path"), errorx.Ctx())
+				parquetMode = types.UploadModeRegular
+			}
+			repoComp.mocks.gitServer.EXPECT().GetRepoFileContents(mock.Anything, gitserver.GetRepoInfoByPathReq{
+				RepoType:  req.RepoType,
+				Namespace: req.Namespace,
+				Name:      req.Name,
+				Ref:       req.Revision,
+				Path:      GitAttributesFileName,
+			}).Return(attributesFile, ruleErr)
 
-	encodedIgnoreContent := base64.StdEncoding.EncodeToString([]byte(ignoreContent))
-	repoComp.mocks.gitServer.EXPECT().GetRepoFileContents(mock.Anything, gitserver.GetRepoInfoByPathReq{
-		RepoType:  req.RepoType,
-		Namespace: req.Namespace,
-		Name:      req.Name,
-		Ref:       req.Revision,
-		Path:      GitIgnoreFileName,
-	}).Return(&types.File{
-		Content: encodedIgnoreContent,
-	}, nil)
+			repoComp.mocks.gitServer.EXPECT().GetRepoFileContents(mock.Anything, gitserver.GetRepoInfoByPathReq{
+				RepoType:  req.RepoType,
+				Namespace: req.Namespace,
+				Name:      req.Name,
+				Ref:       req.Revision,
+				Path:      GitIgnoreFileName,
+			}).Return(ignoreFile, ruleErr)
 
-	res, err := repoComp.Preupload(ctx, req)
-	require.Equal(t, nil, err)
-	require.Equal(t, &types.PreuploadResp{
-		Files: []types.PreuploadRespFile{
-			{
-				OID:          "sha",
-				Path:         "a.go",
-				ShouldIgnore: false,
-				UploadMode:   types.UploadModeRegular,
-			},
-			{
-				OID:          "",
-				Path:         "b.example",
-				ShouldIgnore: true,
-				UploadMode:   types.UploadModeRegular,
-			},
-			{
-				OID:          "",
-				Path:         "c.parquet",
-				ShouldIgnore: false,
-				UploadMode:   types.UploadModeLFS,
-			},
-			{
-				OID:          "",
-				Path:         "c.txt",
-				ShouldIgnore: false,
-				UploadMode:   types.UploadModeLFS,
-			},
-			{
-				OID:          "",
-				Path:         "dir",
-				ShouldIgnore: false,
-				UploadMode:   types.UploadModeRegular,
-				IsDir:        true,
-			},
-		},
-	}, res)
+			res, err := repoComp.Preupload(ctx, req)
+			require.Equal(t, nil, err)
+			require.Equal(t, &types.PreuploadResp{
+				Files: []types.PreuploadRespFile{
+					{
+						OID:          "sha",
+						Path:         "a.go",
+						ShouldIgnore: false,
+						UploadMode:   types.UploadModeRegular,
+					},
+					{
+						OID:          "",
+						Path:         "b.example",
+						ShouldIgnore: !missingRules,
+						UploadMode:   types.UploadModeRegular,
+					},
+					{
+						OID:          "",
+						Path:         "c.parquet",
+						ShouldIgnore: false,
+						UploadMode:   parquetMode,
+					},
+					{
+						OID:          "",
+						Path:         "c.txt",
+						ShouldIgnore: false,
+						UploadMode:   types.UploadModeLFS,
+					},
+					{
+						OID:          "",
+						Path:         "dir",
+						ShouldIgnore: false,
+						UploadMode:   types.UploadModeRegular,
+						IsDir:        true,
+					},
+				},
+			}, res)
+		})
+	}
+}
+
+func TestCommitFilesRequireRepositoryLFSObject(t *testing.T) {
+	ctx := context.Background()
+	const oid = "fc540792608c9ebf82be43f06fddb87ed455438c974cae7d233fe49e89c80523"
+	content := base64.StdEncoding.EncodeToString([]byte("version https://git-lfs.github.com/spec/v1\noid sha256:" + oid + "\nsize 42"))
+	for _, tc := range []struct {
+		name      string
+		meta      *database.LfsMetaObject
+		wantError bool
+	}{
+		{"foreign oid", nil, true},
+		{"missing object", &database.LfsMetaObject{Oid: oid, Size: 42}, true},
+		{"size mismatch", &database.LfsMetaObject{Oid: oid, Size: 99, Existing: true}, true},
+		{"verified upload", &database.LfsMetaObject{Oid: oid, Size: 42, Existing: true}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := initializeTestRepoComponent(ctx, t)
+			repo := &database.Repository{ID: 7}
+			var err error
+			if tc.meta == nil {
+				err = sql.ErrNoRows
+			}
+			c.mocks.stores.LfsMetaObjectMock().EXPECT().FindByOID(ctx, repo.ID, oid).Return(tc.meta, err).Once()
+			_, err = c.prepareFileActions(ctx, repo, gitserver.CommitFilesReq{CommitSession: true}, []types.CommitFileReq{
+				{Path: "model", Action: types.CommitActionUpdate, Content: content},
+			})
+			if tc.wantError {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+	t.Run("delete ignores attached pointer", func(t *testing.T) {
+		c := initializeTestRepoComponent(ctx, t)
+		_, err := c.prepareFileActions(ctx, &database.Repository{ID: 7}, gitserver.CommitFilesReq{}, []types.CommitFileReq{
+			{Path: "model", Action: types.CommitActionDelete, Content: content},
+		})
+		require.NoError(t, err)
+	})
+	t.Run("migrated upload must match the size in repository storage", func(t *testing.T) {
+		c := initializeTestRepoComponent(ctx, t)
+		repo := &database.Repository{ID: 7, Migrated: true}
+		store := c.mocks.stores.LfsMetaObjectMock()
+		store.EXPECT().FindByOID(ctx, repo.ID, oid).Return(nil, sql.ErrNoRows).Twice()
+		key := common.BuildLfsPath(repo.ID, oid, true)
+		c.mocks.s3Client.EXPECT().StatObject(ctx, c.config.S3.Bucket, key, minio.StatObjectOptions{}).Return(minio.ObjectInfo{Size: 42}, nil).Twice()
+		require.ErrorIs(t, c.checkCommitLFSPointer(ctx, repo, types.Pointer{Oid: oid, Size: 41}), types.ErrSizeMismatch)
+		store.EXPECT().UpdateOrCreate(ctx, database.LfsMetaObject{Oid: oid, RepositoryID: 7, Size: 42, Existing: true}).Return(nil, nil).Once()
+		require.NoError(t, c.checkCommitLFSPointer(ctx, repo, types.Pointer{Oid: oid, Size: 42}))
+	})
+	t.Run("XNet requires repo scoped upload", func(t *testing.T) {
+		c := initializeTestRepoComponent(ctx, t)
+		repo := &database.Repository{ID: 7, XnetEnabled: true}
+		store := c.mocks.stores.LfsMetaObjectMock()
+		store.EXPECT().FindByOID(ctx, repo.ID, oid).Return(nil, sql.ErrNoRows).Twice()
+		req := &types.XetFileExistsReq{RepoID: "7", ObjectKey: oid}
+		c.mocks.xnetClient.EXPECT().FileExists(ctx, req).Return(false, nil).Once()
+		pointer := types.Pointer{Oid: oid, Size: 42}
+		require.Error(t, c.checkCommitLFSPointer(ctx, repo, pointer))
+		c.mocks.xnetClient.EXPECT().FileExists(ctx, req).Return(true, nil).Once()
+		store.EXPECT().UpdateOrCreate(ctx, database.LfsMetaObject{Oid: oid, RepositoryID: 7, Size: 42, Existing: true}).Return(nil, nil).Once()
+		require.NoError(t, c.checkCommitLFSPointer(ctx, repo, pointer))
+	})
+}
+
+func TestCommitSessionLFSConflictDoesNotRewriteOwnership(t *testing.T) {
+	ctx := context.Background()
+	c := initializeCommitSessionTestComponent(ctx, t)
+	p := testSessionPayload()
+	user := database.User{Username: p.Username}
+	repo := &database.Repository{ID: 7}
+	expectReBACCheck(c, true)
+	c.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, p.RepoType, p.Namespace, p.Name).Return(repo, nil)
+	c.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, p.Username).Return(user, nil)
+	for _, ref := range []string{p.StagingBranch, p.Revision} {
+		branch := gitserver.GetBranchReq{
+			RepoType: p.RepoType, Namespace: p.Namespace, Name: p.Name, Ref: ref, ExpectedRepoID: repo.ID,
+		}
+		c.mocks.gitServer.EXPECT().GetRepoBranchByName(ctx, branch).Return(&types.Branch{Commit: types.RepoBranchCommit{ID: p.BaseSha}}, nil).Once()
+	}
+	oid := strings.Repeat("a", 64)
+	content := base64.StdEncoding.EncodeToString([]byte("version https://git-lfs.github.com/spec/v1\noid sha256:" + oid + "\nsize 42"))
+	c.mocks.stores.LfsMetaObjectMock().EXPECT().FindByOID(ctx, repo.ID, oid).Return(&database.LfsMetaObject{Oid: oid, Size: 42, Existing: true}, nil).Once()
+	c.mocks.gitServer.EXPECT().CommitFilesWithResult(ctx, mock.Anything).Return("", gitserver.ErrBranchUpdateConflict).Once()
+	_, err := c.CommitSessionBatch(ctx, types.CommitSessionBatchReq{
+		RepoType: p.RepoType, Namespace: p.Namespace, Name: p.Name, Revision: p.Revision,
+		CurrentUser: p.Username, SessionID: testSessionToken(t, c, p), ExpectedOldSha: p.BaseSha,
+		Files: []types.CommitFileReq{{Path: "model", Action: types.CommitActionUpdate, Content: content}},
+	})
+	require.ErrorIs(t, err, ErrCommitSessionConflict)
 }
 
 // TestRepoComponent_CommitFiles checks the expected user query options.
@@ -4664,8 +5086,7 @@ func TestRepoComponent_CommitFiles(t *testing.T) {
 
 	user := database.User{}
 	user.Username = "user_name"
-	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username).Return(user, nil).Once()
-	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username, types.UserWithAdminPermissions).Return(user, nil).Once()
+	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username).Return(user, nil).Twice()
 	expectReBACCheck(repoComp, true)
 
 	ns := database.Namespace{}
@@ -4696,19 +5117,6 @@ func TestRepoComponent_CommitFiles(t *testing.T) {
 			{Path: "old.go", Action: types.CommitActionDelete},
 		},
 	}
-	repoComp.mocks.gitServer.EXPECT().GetRepoAllFiles(ctx, gitserver.GetRepoAllFilesReq{
-		Namespace: ns.Path,
-		Name:      repo.Name,
-		Ref:       "main",
-		RepoType:  types.ModelRepo,
-	}).Return([]*types.File{
-		{
-			Path: "a.go",
-			Size: 1024 * 1024 * 1024 * 1024,
-		},
-		{Path: "old.go"},
-	}, nil)
-
 	repoComp.mocks.stores.RepoMock().EXPECT().FindByPath(mock.Anything, types.ModelRepo, ns.Path, repo.Name).Return(repo, nil)
 	repoComp.mocks.gitServer.EXPECT().CommitFiles(mock.Anything, gitserver.CommitFilesReq{
 		Namespace: req.Namespace,
@@ -4732,71 +5140,13 @@ func TestRepoComponent_CommitFiles(t *testing.T) {
 	require.Equal(t, nil, err)
 }
 
-func TestRepoComponent_CommitFilesRejectsOversizedNonLFSFile(t *testing.T) {
-	ctx := context.TODO()
-	repoComp := initializeTestRepoComponent(ctx, t)
-	repoComp.config.Git.MaxUnLfsFileSize = 4
-
-	user := database.User{Username: "user_name", UUID: "user-uuid"}
-	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username, types.UserWithAdminPermissions).Return(user, nil).Once()
-	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username).Return(user, nil).Once()
-
-	ns := database.Namespace{NamespaceType: "user", Path: user.Username}
-
-	repo := &database.Repository{
-		ID:      1,
-		Name:    "repo_name",
-		Private: true,
-		User:    user,
-		Path:    fmt.Sprintf("%s/%s", ns.Path, "repo_name"),
-		Source:  types.OpenCSGSource,
-	}
-	repoComp.mocks.stores.RepoMock().EXPECT().FindByPath(
-		mock.Anything, types.ModelRepo, ns.Path, repo.Name,
-	).Return(repo, nil)
-	expectReBACCheck(repoComp, true)
-	repoComp.mocks.gitServer.EXPECT().GetRepoAllFiles(ctx, gitserver.GetRepoAllFilesReq{
-		Namespace: ns.Path,
-		Name:      repo.Name,
-		Ref:       "main",
-		RepoType:  types.ModelRepo,
-	}).Return(nil, nil)
-
-	pointerPrefix := fmt.Sprintf(
-		"version https://git-lfs.github.com/spec/v1\noid sha256:%s\nsize 1\n",
-		strings.Repeat("a", 64),
-	)
-	err := repoComp.CommitFiles(ctx, types.CommitFilesReq{
-		Namespace:   ns.Path,
-		Name:        repo.Name,
-		RepoType:    types.ModelRepo,
-		Revision:    "main",
-		CurrentUser: user.Username,
-		Message:     "msg",
-		Files: []types.CommitFileReq{
-			{
-				Path:    "oversized.json",
-				Action:  types.CommitActionCreate,
-				Content: base64.StdEncoding.EncodeToString([]byte(pointerPrefix + "trailing content")),
-			},
-		},
-	})
-
-	require.ErrorContains(t, err, "exceeds the maximum allowed size for non-LFS files")
-	require.ErrorIs(t, err, errorx.ErrFileTooLarge)
-	repoComp.mocks.gitServer.AssertNotCalled(t, "CommitFiles", mock.Anything, mock.Anything)
-	repoComp.mocks.stores.LfsMetaObjectMock().AssertNotCalled(t, "UpdateOrCreate", mock.Anything, mock.Anything)
-}
-
-// TestRepoComponent_CommitFilesIgnoresPackageSyncFailure checks the expected user query options.
 func TestRepoComponent_CommitFilesIgnoresPackageSyncFailure(t *testing.T) {
 	ctx := context.TODO()
 	repoComp := initializeTestRepoComponent(ctx, t)
 	repoComp.repositoryPackageSyncer = newRepositoryPackageSyncer(repoComp.config, repoComp.mocks.stores.RepoMock(), repoComp.mocks.gitServer, repoComp.mocks.s3Client, nil)
 
 	user := database.User{Username: "user_name", UUID: "user-uuid"}
-	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username).Return(user, nil).Once()
-	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username, types.UserWithAdminPermissions).Return(user, nil).Once()
+	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username).Return(user, nil).Twice()
 	expectReBACCheck(repoComp, true)
 
 	ns := database.Namespace{NamespaceType: "user", Path: "user_name"}
@@ -4825,12 +5175,6 @@ func TestRepoComponent_CommitFilesIgnoresPackageSyncFailure(t *testing.T) {
 			},
 		},
 	}
-	repoComp.mocks.gitServer.EXPECT().GetRepoAllFiles(ctx, gitserver.GetRepoAllFilesReq{
-		Namespace: ns.Path,
-		Name:      req.Name,
-		Ref:       "main",
-		RepoType:  types.SkillRepo,
-	}).Return([]*types.File{{Path: "a.go"}}, nil)
 	repoComp.mocks.stores.RepoMock().EXPECT().FindByPath(mock.Anything, types.SkillRepo, ns.Path, req.Name).Return(repo, nil)
 	repoComp.mocks.gitServer.EXPECT().CommitFiles(mock.Anything, gitserver.CommitFilesReq{
 		Namespace: req.Namespace,
@@ -5277,7 +5621,7 @@ func TestRepoComponent_TransferOwnership_Success(t *testing.T) {
 	repoComp.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, "targetorg").
 		Return(database.Namespace{Path: "targetorg", NamespaceType: database.OrgNamespace, UserID: 99}, nil)
 	// Mock current user (non-platform-admin, username matches source)
-	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "sourceuser", types.UserWithAdminPermissions).
+	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "sourceuser").
 		Return(database.User{RoleMask: ""}, nil)
 	expectNamespacePermissionCheck(repoComp, rebac.NamespaceCanAdmin, true)
 	expectNamespacePermissionCheck(repoComp, rebac.NamespaceCanAdmin, true)
@@ -5332,7 +5676,7 @@ func TestRepoComponent_TransferOwnership_NoSourcePermission(t *testing.T) {
 	repoComp.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, "otheruser").
 		Return(database.Namespace{Path: "otheruser", NamespaceType: database.UserNamespace}, nil)
 	// Mock current user (non-admin, different from source namespace)
-	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "currentuser", types.UserWithAdminPermissions).
+	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "currentuser").
 		Return(database.User{RoleMask: ""}, nil)
 
 	// Mock source repo exists
@@ -5364,7 +5708,7 @@ func TestRepoComponent_TransferOwnership_NoTargetPermission(t *testing.T) {
 	repoComp.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, "targetuser").
 		Return(database.Namespace{Path: "targetuser", NamespaceType: database.UserNamespace}, nil)
 	// Mock current user
-	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "currentuser", types.UserWithAdminPermissions).
+	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "currentuser").
 		Return(database.User{RoleMask: ""}, nil)
 
 	// Mock source repo exists
@@ -5394,7 +5738,7 @@ func TestRepoComponent_TransferOwnership_SameNamespace(t *testing.T) {
 	repoComp.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, "sameuser").
 		Return(database.Namespace{Path: "sameuser", NamespaceType: database.UserNamespace}, nil)
 	// Mock current user
-	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "sameuser", types.UserWithAdminPermissions).
+	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "sameuser").
 		Return(database.User{RoleMask: ""}, nil)
 
 	// Mock source repo exists
@@ -5427,7 +5771,7 @@ func TestRepoComponent_TransferOwnership_TargetExists(t *testing.T) {
 	repoComp.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, "targetorg").
 		Return(database.Namespace{Path: "targetorg", NamespaceType: database.OrgNamespace}, nil)
 	// Mock current user
-	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "sourceuser", types.UserWithAdminPermissions).
+	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "sourceuser").
 		Return(database.User{RoleMask: ""}, nil)
 	expectNamespacePermissionCheck(repoComp, rebac.NamespaceCanAdmin, true)
 	expectNamespacePermissionCheck(repoComp, rebac.NamespaceCanAdmin, true)
@@ -5463,7 +5807,7 @@ func TestRepoComponent_TransferOwnership_NotHashed(t *testing.T) {
 	repoComp.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, "targetorg").
 		Return(database.Namespace{Path: "targetorg", NamespaceType: database.OrgNamespace}, nil)
 	// Mock current user
-	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "sourceuser", types.UserWithAdminPermissions).
+	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "sourceuser").
 		Return(database.User{RoleMask: ""}, nil)
 	expectNamespacePermissionCheck(repoComp, rebac.NamespaceCanAdmin, true)
 	expectNamespacePermissionCheck(repoComp, rebac.NamespaceCanAdmin, true)
@@ -5499,7 +5843,7 @@ func TestRepoComponent_TransferOwnership_DependencyExists(t *testing.T) {
 	repoComp.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, "targetorg").
 		Return(database.Namespace{Path: "targetorg", NamespaceType: database.OrgNamespace}, nil)
 	// Mock current user
-	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "sourceuser", types.UserWithAdminPermissions).
+	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "sourceuser").
 		Return(database.User{RoleMask: ""}, nil)
 	expectNamespacePermissionCheck(repoComp, rebac.NamespaceCanAdmin, true)
 	expectNamespacePermissionCheck(repoComp, rebac.NamespaceCanAdmin, true)
@@ -5818,7 +6162,7 @@ func TestRepoComponent_UpdateRepo_PermissionChecks(t *testing.T) {
 					RepositoryType:       types.ModelRepo,
 				}, nil)
 				repo.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, req.Namespace).Return(database.Namespace{Path: req.Namespace, NamespaceType: database.OrgNamespace}, nil)
-				repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, req.Username, types.UserWithAdminPermissions).Return(database.User{Username: "test-user"}, nil)
+				repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, req.Username).Return(database.User{Username: "test-user"}, nil).Twice()
 				expectReBACCheck(repo, true)
 				repo.mocks.gitServer.EXPECT().UpdateRepo(ctx, mock.MatchedBy(func(updateReq gitserver.UpdateRepoReq) bool {
 					return !updateReq.Private
@@ -5842,7 +6186,7 @@ func TestRepoComponent_UpdateRepo_PermissionChecks(t *testing.T) {
 			setupMocks: func(repo *testRepoWithMocks, req types.UpdateRepoReq) {
 				repo.mocks.stores.RepoMock().EXPECT().Find(ctx, req.Namespace, string(req.RepoType), req.Name).Return(&database.Repository{}, nil)
 				repo.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, req.Namespace).Return(database.Namespace{Path: req.Namespace, NamespaceType: database.OrgNamespace}, nil)
-				repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, req.Username, types.UserWithAdminPermissions).Return(database.User{Username: "test-user"}, nil)
+				repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, req.Username).Return(database.User{Username: "test-user"}, nil).Twice()
 				expectReBACCheck(repo, true)
 				repo.mocks.gitServer.EXPECT().UpdateRepo(ctx, mock.Anything).Return(&gitserver.CreateRepoResp{}, nil)
 				repo.mocks.stores.RepoMock().EXPECT().UpdateRepo(ctx, mock.Anything).Return(&database.Repository{}, nil)
@@ -5860,7 +6204,7 @@ func TestRepoComponent_UpdateRepo_PermissionChecks(t *testing.T) {
 			setupMocks: func(repo *testRepoWithMocks, req types.UpdateRepoReq) {
 				repo.mocks.stores.RepoMock().EXPECT().Find(ctx, req.Namespace, string(req.RepoType), req.Name).Return(&database.Repository{}, nil)
 				repo.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, req.Namespace).Return(database.Namespace{Path: req.Namespace, NamespaceType: database.OrgNamespace}, nil)
-				repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, req.Username, types.UserWithAdminPermissions).Return(database.User{Username: "test-user"}, nil)
+				repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, req.Username).Return(database.User{Username: "test-user"}, nil).Twice()
 				expectReBACCheck(repo, false)
 			},
 			expectError:      true,
@@ -5877,7 +6221,7 @@ func TestRepoComponent_UpdateRepo_PermissionChecks(t *testing.T) {
 			setupMocks: func(repo *testRepoWithMocks, req types.UpdateRepoReq) {
 				repo.mocks.stores.RepoMock().EXPECT().Find(ctx, req.Namespace, string(req.RepoType), req.Name).Return(&database.Repository{}, nil)
 				repo.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, req.Namespace).Return(database.Namespace{Path: "another-user", NamespaceType: database.UserNamespace}, nil)
-				repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, req.Username, types.UserWithAdminPermissions).Return(database.User{Username: "test-user"}, nil)
+				repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, req.Username).Return(database.User{Username: "test-user"}, nil).Twice()
 				expectReBACCheck(repo, false)
 			},
 			expectError:      true,
@@ -5898,7 +6242,7 @@ func TestRepoComponent_UpdateRepo_PermissionChecks(t *testing.T) {
 					RepositoryType:       types.ModelRepo,
 				}, nil)
 				repo.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, req.Namespace).Return(database.Namespace{Path: "test-user", NamespaceType: database.UserNamespace}, nil)
-				repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, req.Username, types.UserWithAdminPermissions).Return(database.User{Username: "test-user"}, nil)
+				repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, req.Username).Return(database.User{Username: "test-user"}, nil).Twice()
 				expectReBACCheck(repo, true)
 				repo.mocks.gitServer.EXPECT().UpdateRepo(ctx, mock.Anything).Return(&gitserver.CreateRepoResp{}, nil)
 				repo.mocks.stores.RepoMock().EXPECT().UpdateRepo(ctx, mock.Anything,
@@ -5907,28 +6251,15 @@ func TestRepoComponent_UpdateRepo_PermissionChecks(t *testing.T) {
 			expectError: false,
 		},
 		{
-			name: "Platform admin changes dataset visibility",
-			req: types.UpdateRepoReq{
-				Username:  "admin-user",
-				Namespace: "org-ns",
-				Name:      "test-repo",
-				RepoType:  types.DatasetRepo,
-				Private:   tea.Bool(false),
-			},
+			name: "Global role without request authorization cannot update compliance",
+			req:  types.UpdateRepoReq{Username: "operator", Namespace: "org", Name: "repo", RepoType: types.ModelRepo, ComplianceStatus: new(types.ComplianceStatusCompliant)},
 			setupMocks: func(repo *testRepoWithMocks, req types.UpdateRepoReq) {
-				repo.mocks.stores.RepoMock().EXPECT().Find(ctx, req.Namespace, string(req.RepoType), req.Name).Return(&database.Repository{
-					Private: true,
-				}, nil)
-				repo.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, req.Namespace).Return(database.Namespace{Path: req.Namespace, NamespaceType: database.OrgNamespace}, nil)
-				repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, req.Username, types.UserWithAdminPermissions).Return(database.User{Username: "admin-user", RoleAssignments: superAdminRoleAssignments()}, nil)
-				repo.mocks.gitServer.EXPECT().UpdateRepo(ctx, mock.MatchedBy(func(updateReq gitserver.UpdateRepoReq) bool {
-					return !updateReq.Private
-				})).Return(&gitserver.CreateRepoResp{}, nil)
-				repo.mocks.stores.RepoMock().EXPECT().UpdateRepo(ctx, mock.MatchedBy(func(updated database.Repository) bool {
-					return !updated.Private
-				})).Return(&database.Repository{Private: false}, nil)
+				repo.mocks.stores.RepoMock().EXPECT().Find(ctx, req.Namespace, string(req.RepoType), req.Name).Return(&database.Repository{}, nil).Once()
+				repo.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, req.Namespace).Return(database.Namespace{}, nil).Once()
+				repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, req.Username).Return(database.User{Username: req.Username, RoleAssignments: superAdminRoleAssignments()}, nil).Once()
 			},
-			expectError: false,
+			expectError:      true,
+			expectedErrorMsg: "only admins can update license compliance",
 		},
 	}
 
@@ -5971,7 +6302,7 @@ func TestRepoComponent_UpdateRepoAdminAuthorized(t *testing.T) {
 			repo.mocks.stores.RepoMock().EXPECT().Find(ctx, req.Namespace, string(repoType), req.Name).Return(repository, nil).Once()
 			repo.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, req.Namespace).
 				Return(database.Namespace{NamespaceType: database.OrgNamespace}, nil).Once()
-			repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, req.Username, types.UserWithAdminPermissions).
+			repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, req.Username).
 				Return(database.User{Username: req.Username}, nil).Once()
 			repo.mocks.gitServer.EXPECT().UpdateRepo(ctx, mock.MatchedBy(func(request gitserver.UpdateRepoReq) bool {
 				return request.RepoType == repoType && request.Namespace == req.Namespace && request.Name == req.Name && !request.Private
@@ -6012,7 +6343,7 @@ func TestRepoComponent_UpdateRepoAdminAuthorizedValidatesCompliance(t *testing.T
 			req := types.UpdateRepoReq{Username: "module-admin", Namespace: "organization", Name: "repository", RepoType: tc.repoType, ComplianceStatus: &tc.compliance}
 			repo.mocks.stores.RepoMock().EXPECT().Find(ctx, req.Namespace, string(req.RepoType), req.Name).Return(&database.Repository{ID: 42}, nil).Once()
 			repo.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, req.Namespace).Return(database.Namespace{}, nil).Once()
-			repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, req.Username, types.UserWithAdminPermissions).Return(database.User{}, nil).Once()
+			repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, req.Username).Return(database.User{}, nil).Once()
 
 			_, err := repo.UpdateRepo(ctx, req)
 			require.ErrorContains(t, err, tc.message)
@@ -6067,8 +6398,8 @@ func TestRepoComponent_ServerlessModuleGrant(t *testing.T) {
 				ctx = types.WithAdminAuthorization(ctx)
 			}
 			c := initializeTestRepoComponent(ctx, t)
-			user := database.User{Username: "operator"}
-			c.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "operator", types.UserWithAdminPermissions).Return(user, nil)
+			user := database.User{Username: "operator", RoleAssignments: superAdminRoleAssignments()}
+			c.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "operator").Return(user, nil)
 			if authorized {
 				c.mocks.stores.DeployTaskMock().EXPECT().GetDeployByID(ctx, int64(42)).Return(&database.Deploy{ID: 42, Type: types.ServerlessType}, nil)
 			}
@@ -6077,7 +6408,14 @@ func TestRepoComponent_ServerlessModuleGrant(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, int64(42), deployment.ID)
 			} else {
-				require.Error(t, err)
+				require.ErrorIs(t, err, errorx.ErrForbidden)
+			}
+			allowed, err := c.checkAccessDeployForServerless(ctx, 7, "operator", &database.Deploy{RepoID: 7, Type: types.ServerlessType})
+			require.Equal(t, authorized, allowed)
+			if authorized {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, errorx.ErrForbidden)
 			}
 		})
 	}
@@ -6087,7 +6425,7 @@ func TestRepoComponent_ServerlessModuleGrant(t *testing.T) {
 func TestRepoComponent_ServerlessGrantRejectsOtherDeployTypes(t *testing.T) {
 	ctx := types.WithAdminAuthorization(context.Background())
 	c := initializeTestRepoComponent(ctx, t)
-	c.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "operator", types.UserWithAdminPermissions).Return(database.User{Username: "operator"}, nil)
+	c.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "operator").Return(database.User{Username: "operator"}, nil)
 	c.mocks.stores.DeployTaskMock().EXPECT().GetDeployByID(ctx, int64(42)).Return(&database.Deploy{ID: 42, Type: types.InferenceType}, nil)
 	_, _, err := c.checkDeployPermissionForServerless(ctx, types.DeployActReq{CurrentUser: "operator", DeployID: 42})
 	require.ErrorContains(t, err, "not a Serverless instance")
@@ -6099,7 +6437,7 @@ func TestRepoComponent_RuntimeFrameworkModuleGrant(t *testing.T) {
 		t.Run(operation, func(t *testing.T) {
 			ctx := types.WithAdminAuthorization(context.Background())
 			c := initializeTestRepoComponent(ctx, t)
-			c.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "operator", types.UserWithAdminPermissions).Return(database.User{Username: "operator"}, nil)
+			c.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "operator").Return(database.User{Username: "operator"}, nil)
 			reached := errors.New("runtime store reached")
 			req := &types.RuntimeFrameworkReq{CurrentUser: "operator"}
 			var err error
@@ -6119,11 +6457,25 @@ func TestRepoComponent_RuntimeFrameworkModuleGrant(t *testing.T) {
 	}
 }
 
+// TestRepoComponent_RuntimeFrameworkRejectsUnmarkedAdmin requires route authorization for each mutation.
+func TestRepoComponent_RuntimeFrameworkRejectsUnmarkedAdmin(t *testing.T) {
+	ctx := context.Background()
+	c := initializeTestRepoComponent(ctx, t)
+	operator := database.User{Username: "operator", RoleAssignments: superAdminRoleAssignments()}
+	c.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, operator.Username).Return(operator, nil).Times(3)
+	req := &types.RuntimeFrameworkReq{CurrentUser: operator.Username}
+	_, err := c.CreateRuntimeFramework(ctx, req)
+	require.ErrorIs(t, err, errorx.ErrForbidden)
+	_, err = c.UpdateRuntimeFramework(ctx, 1, req)
+	require.ErrorIs(t, err, errorx.ErrForbidden)
+	require.ErrorIs(t, c.DeleteRuntimeFramework(ctx, operator.Username, 1), errorx.ErrForbidden)
+}
+
 // TestRepoComponent_NamespaceModuleGrant avoids additional ReBAC checks but rejects unsupported permission names.
 func TestRepoComponent_NamespaceModuleGrant(t *testing.T) {
 	ctx := types.WithAdminAuthorization(context.Background())
 	c := initializeTestRepoComponent(ctx, t)
-	c.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "operator", types.UserWithAdminPermissions).Return(database.User{Username: "operator"}, nil)
+	c.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "operator").Return(database.User{Username: "operator"}, nil)
 	allowed, err := c.CheckCurrentUserPermission(ctx, "operator", "other-organization", rebac.NamespaceCanWrite)
 	require.NoError(t, err)
 	require.True(t, allowed)
@@ -6169,6 +6521,9 @@ func TestRepoComponent_UpdateRepoPendingPublish(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
+			if !tc.writer {
+				ctx = types.WithAdminAuthorization(ctx)
+			}
 			comp := initializeTestRepoComponent(ctx, t)
 			repo := &database.Repository{ID: 1, Path: "ns/model", RepositoryType: types.ModelRepo,
 				Private: tc.private, PendingPublish: tc.pending, SyncStatus: tc.syncStatus, SensitiveCheckStatus: tc.sensitive}
@@ -6182,16 +6537,14 @@ func TestRepoComponent_UpdateRepoPendingPublish(t *testing.T) {
 			}
 			comp.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, "ns").Return(database.Namespace{Path: "ns"}, nil)
 			username := "admin"
-			user := database.User{Username: username, RoleAssignments: superAdminRoleAssignments()}
-			lookups := 1
+			user := database.User{Username: username}
 			if tc.writer {
 				username = "writer"
 				user = database.User{Username: username, UUID: "writer-uuid"}
-				lookups = 2
+				comp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, username).Return(user, nil).Once()
 				repoAuthorizerMock(comp).EXPECT().Check(ctx, mock.Anything).Return(rebac.Decision{Allowed: true}, nil)
 			}
-			comp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, username, types.UserWithAdminPermissions).
-				Return(user, nil).Times(lookups)
+			comp.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, username).Return(user, nil).Once()
 			comp.mocks.gitServer.EXPECT().UpdateRepo(ctx, mock.MatchedBy(func(req gitserver.UpdateRepoReq) bool {
 				return req.Private == tc.wantPrivate
 			})).Return(&gitserver.CreateRepoResp{}, nil)

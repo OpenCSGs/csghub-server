@@ -19,5 +19,11 @@
     },
     "error.LICENSE-ERR-6": {
         "other": "許可證產品 {{.actual}} 與預期產品 {{.expected}} 不符"
+    },
+    "error.LICENSE-ERR-7": {
+        "other": "許可證設備數已達上限（{{.used}}/{{.limit}}）"
+    },
+    "error.LICENSE-ERR-8": {
+        "other": "許可證已匯入，請先刪除現有許可證再重新匯入"
     }
 }

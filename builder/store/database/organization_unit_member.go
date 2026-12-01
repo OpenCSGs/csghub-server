@@ -344,6 +344,9 @@ func (s *organizationUnitMemberStoreImpl) RemoveMembers(ctx context.Context, inp
 			if affected == 0 {
 				response.Skipped = append(response.Skipped, user.UUID)
 			} else {
+				if err := revokeBoundOrganizationAPIKeys(ctx, tx, user.ID, input.OrganizationID); err != nil {
+					return err
+				}
 				response.MembersRemoved = append(response.MembersRemoved, user.UUID)
 			}
 		}
@@ -427,12 +430,13 @@ type organizationMemberRow struct {
 	UserRole types.UserRole `bun:"user_role"`
 }
 
-// ListMembers returns users assigned directly to one organization.
+// ListMembers searches active direct memberships of a single organization in either mode.
+// Accounts frozen by closure are excluded from both results and pagination totals.
 func (s *organizationUnitMemberStoreImpl) ListMembers(ctx context.Context, input ListOrganizationMembersInput) ([]types.OrganizationMember, int, error) {
 	base := s.db.Core.NewSelect().
 		Model((*Member)(nil)).
-		Join("JOIN users AS u ON u.id = member.user_id AND u.deleted_at IS NULL").
-		Join("JOIN organizations AS organization ON organization.id = member.organization_id AND organization.is_hierarchical = TRUE AND organization.deleted_at IS NULL").
+		Join("JOIN users AS u ON u.id = member.user_id AND u.deleted_at IS NULL AND u.login_frozen IS NOT TRUE").
+		Join("JOIN organizations AS organization ON organization.id = member.organization_id AND organization.deleted_at IS NULL").
 		Where("member.organization_id = ? AND member.deleted_at IS NULL", input.OrganizationID)
 	if input.Role != "" {
 		base = base.Where("member.role = ?", input.Role)

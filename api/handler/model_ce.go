@@ -104,11 +104,14 @@ func (h *ModelHandler) SDKModelTree(ctx *gin.Context) {
 			httpbase.ForbiddenError(ctx, err)
 			return
 		}
+		// A missing revision or path is a client error, not a server failure.
+		if isHFTreeNotFound(err) {
+			hfTreeNotFound(ctx, pathInRepo, ref)
+			return
+		}
 		slog.ErrorContext(ctx.Request.Context(), "fail to get model tree", slog.Any("error", err))
 		httpbase.ServerError(ctx, err)
 		return
 	}
 	ctx.PureJSON(http.StatusOK, tree)
 }
-
-

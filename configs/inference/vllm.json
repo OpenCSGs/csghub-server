@@ -635,17 +635,26 @@
     {
       "name": "dtype",
       "value": "auto",
-      "format": "--dtype %s"
+      "format": "--dtype %s",
+      "omit_for_tasks": [
+        "text-to-speech"
+      ]
     },
     {
       "name": "gpu-memory-utilization",
       "value": "0.9",
-      "format": "--gpu-memory-utilization %s"
+      "format": "--gpu-memory-utilization %s",
+      "omit_for_tasks": [
+        "text-to-speech"
+      ]
     },
     {
       "name": "max-model-len",
       "value": "8192",
-      "format": "--max-model-len %s"
+      "format": "--max-model-len %s",
+      "omit_for_tasks": [
+        "text-to-speech"
+      ]
     },
     {
       "name": "tensor-parallel-size",
@@ -655,7 +664,10 @@
     {
       "name": "max-num-seqs",
       "value": "256",
-      "format": "--max-num-seqs %s"
+      "format": "--max-num-seqs %s",
+      "omit_for_tasks": [
+        "text-to-speech"
+      ]
     },
     {
       "name": "scheduling-policy",
@@ -665,7 +677,11 @@
     {
       "name": "cpu-offload-gb",
       "value": "0",
-      "format": "--cpu-offload-gb %s"
+      "format": "--cpu-offload-gb %s",
+      "omit_when_default": true,
+      "omit_for_tasks": [
+        "text-to-speech"
+      ]
     },
     {
       "name": "data-parallel-size",
@@ -680,17 +696,26 @@
     {
       "name": "load-format",
       "value": "auto",
-      "format": "--load-format %s"
+      "format": "--load-format %s",
+      "omit_for_tasks": [
+        "text-to-speech"
+      ]
     },
     {
       "name": "max-num-batched-tokens",
       "value": "4096",
-      "format": "--max-num-batched-tokens %s"
+      "format": "--max-num-batched-tokens %s",
+      "omit_for_tasks": [
+        "text-to-speech"
+      ]
     },
     {
       "name": "enable-prefix-caching",
       "value": "enable",
-      "format": "--enable-prefix-caching"
+      "format": "--enable-prefix-caching",
+      "omit_for_tasks": [
+        "text-to-speech"
+      ]
     },
     {
       "name": "enable-prompt-tokens-details",
@@ -700,7 +725,10 @@
     {
       "name": "enable-chunked-prefill",
       "value": "enable",
-      "format": "--enable-chunked-prefill"
+      "format": "--enable-chunked-prefill",
+      "omit_for_tasks": [
+        "text-to-speech"
+      ]
     },
     {
       "name": "enforce-eager",

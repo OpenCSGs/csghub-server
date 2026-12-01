@@ -73,9 +73,9 @@ type paddleXRequest struct {
 	Visualize                 bool   `json:"visualize"`
 }
 
-func (a *PaddleXAdapter) BuildUpstreamRequest(in *UpstreamInput) ([]byte, error) {
+func (a *PaddleXAdapter) BuildUpstreamRequest(in *UpstreamInput) ([]byte, string, error) {
 	if in == nil || len(in.FileBytes) == 0 {
-		return nil, fmt.Errorf("ocr upstream input file is empty")
+		return nil, "", fmt.Errorf("ocr upstream input file is empty")
 	}
 	body := paddleXRequest{
 		File:                      base64.StdEncoding.EncodeToString(in.FileBytes),
@@ -85,7 +85,14 @@ func (a *PaddleXAdapter) BuildUpstreamRequest(in *UpstreamInput) ([]byte, error)
 		UseTextlineOrientation:    in.UseTextlineOrientation,
 		Visualize:                 in.Visualize,
 	}
-	return json.Marshal(body)
+	bodyBytes, err := json.Marshal(body)
+	if err != nil {
+		return nil, "", err
+	}
+	// Lang is intentionally ignored: PaddleX performs its own multi-language
+	// recognition, and a client-supplied lang must not turn a working request
+	// into an error.
+	return bodyBytes, "application/json", nil
 }
 
 // paddleXResponse mirrors the PaddleX serving response envelope. Unknown

@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect/pgdialect"
+	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/testutil"
 	"opencsg.com/csghub-server/common/types"
@@ -65,22 +67,18 @@ func requireUserRoleRelations(t *testing.T, user User) {
 		require.ElementsMatch(t, []string{"personal_user", "custom_owner"}, user.Roles())
 		require.True(t, user.HasAdminRole())
 		require.True(t, user.HasSuperAdminPermission())
-		require.True(t, user.CanAdmin())
 	case 2:
 		require.ElementsMatch(t, []string{"operator", "super_admin"}, user.Roles())
 		require.True(t, user.HasAdminRole())
 		require.False(t, user.HasSuperAdminPermission())
-		require.False(t, user.CanAdmin())
 	case 3:
 		require.Equal(t, []string{"personal_user"}, user.Roles())
 		require.False(t, user.HasAdminRole())
 		require.False(t, user.HasSuperAdminPermission())
-		require.False(t, user.CanAdmin())
 	case 4:
 		require.Empty(t, user.Roles())
 		require.False(t, user.HasAdminRole())
 		require.False(t, user.HasSuperAdminPermission())
-		require.False(t, user.CanAdmin())
 	default:
 		t.Fatalf("unexpected active user %d", user.ID)
 	}
@@ -120,7 +118,6 @@ func TestUserStoreRoleRelationsDetail(t *testing.T) {
 	require.Equal(t, []string{"custom_owner"}, deleted.Roles())
 	require.False(t, deleted.HasAdminRole())
 	require.False(t, deleted.HasSuperAdminPermission())
-	require.False(t, deleted.CanAdmin())
 }
 
 // userRoleRelationQueryHook records relationship queries to detect per-user loading.
@@ -211,7 +208,7 @@ func TestUserStoreRolesWithoutPermissions(t *testing.T) {
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{"personal_user", "custom_owner"}, user.Roles())
 	require.False(t, user.HasAdminRole())
-	require.False(t, user.CanAdmin())
+	require.False(t, user.HasSuperAdminPermission())
 	for _, assignment := range user.RoleAssignments {
 		require.Nil(t, assignment.Role)
 	}
@@ -244,7 +241,7 @@ func TestLoadUserRoleAssignments(t *testing.T) {
 	require.ElementsMatch(t, []string{"personal_user", "custom_owner"}, users[0].Roles())
 	for _, user := range users {
 		require.False(t, user.HasAdminRole())
-		require.False(t, user.CanAdmin())
+		require.False(t, user.HasSuperAdminPermission())
 	}
 	for _, query := range hook.queries {
 		require.NotContains(t, query, `JOIN "roles"`)
@@ -273,8 +270,8 @@ func newAdminRoleManagementTestDBWithDSN(t *testing.T, dsn string) *DB {
 	require.NoError(t, db.BunDB.DB.Close())
 	db.BunDB.DB = connection
 	for _, statement := range []string{
-		`CREATE TABLE users (id INTEGER PRIMARY KEY, uuid TEXT NOT NULL, username TEXT NOT NULL UNIQUE, name TEXT NOT NULL, avatar TEXT NOT NULL DEFAULT '', role_mask TEXT NOT NULL DEFAULT '', login_frozen BOOLEAN NOT NULL DEFAULT FALSE, deleted_at TIMESTAMP NULL)`,
-		`CREATE TABLE roles (role_code TEXT PRIMARY KEY, display_name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', is_admin BOOLEAN NOT NULL DEFAULT FALSE, is_builtin BOOLEAN NOT NULL DEFAULT FALSE, can_delete BOOLEAN NOT NULL DEFAULT TRUE, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, user_id INTEGER NOT NULL)`,
+		`CREATE TABLE users (id INTEGER PRIMARY KEY, uuid TEXT NOT NULL, username TEXT NOT NULL UNIQUE, name TEXT NOT NULL, avatar TEXT NOT NULL DEFAULT '', role_mask TEXT NOT NULL DEFAULT '', login_frozen BOOLEAN NOT NULL DEFAULT FALSE, account_status TEXT NOT NULL DEFAULT 'active', status_id INTEGER, deleted_at TIMESTAMP NULL)`,
+		`CREATE TABLE roles (uuid TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(16)))), role_code TEXT PRIMARY KEY, display_name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', is_admin BOOLEAN NOT NULL DEFAULT FALSE, is_builtin BOOLEAN NOT NULL DEFAULT FALSE, can_delete BOOLEAN NOT NULL DEFAULT TRUE, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, user_id INTEGER NOT NULL)`,
 		`CREATE TABLE admin_role_permissions (role_code TEXT NOT NULL REFERENCES roles(role_code), permission_code TEXT NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (role_code, permission_code))`,
 		`CREATE TABLE user_roles (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL REFERENCES users(id), role_code TEXT NOT NULL, operator_user_id INTEGER NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, deleted_at TIMESTAMP NULL)`,
 		`CREATE UNIQUE INDEX user_roles_active_user_role_idx ON user_roles(user_id, role_code) WHERE deleted_at IS NULL`,
@@ -461,6 +458,18 @@ func seedAdminRoleMutationUsers(t *testing.T, db *DB) {
 	}
 }
 
+// selectedRoleUUID captures the role identity used by assignment requests in the SQLite fixture.
+func selectedRoleUUID(t *testing.T, db *DB, code string) string {
+	t.Helper()
+	var value string
+	err := db.Core.NewSelect().Table("roles").Column("uuid").Where("role_code = ?", code).Scan(context.Background(), &value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "00000000-0000-4000-8000-000000000001"
+	}
+	require.NoError(t, err)
+	return value
+}
+
 // TestUserRoleStoreAdminRoleLifecycle verifies idempotency, audit operators, and regrant history.
 func TestUserRoleStoreAdminRoleLifecycle(t *testing.T) {
 	ctx := context.Background()
@@ -468,6 +477,7 @@ func TestUserRoleStoreAdminRoleLifecycle(t *testing.T) {
 	seedAdminRoleMutationUsers(t, db)
 	store := NewUserRoleStoreWithDB(db)
 	req := types.AdminUserRoleRequest{UserID: 1, RoleCode: "reader", CurrentUser: "actor"}
+	req.RoleUUID = selectedRoleUUID(t, db, "reader")
 	require.NoError(t, store.AssignAdminRole(ctx, req))
 	req.CurrentUser = "second-actor"
 	require.NoError(t, store.AssignAdminRole(ctx, req))
@@ -534,6 +544,7 @@ func TestUserRoleStoreGlobalAdminRoleLifecycle(t *testing.T) {
 	var unrelated []UserRole
 	require.NoError(t, db.Core.NewSelect().Model(&unrelated).WhereAllWithDeleted().Order("id").Scan(ctx))
 	req := types.AdminUserRoleRequest{UserID: 1, RoleCode: "test", CurrentUser: "actor", GlobalOnly: true}
+	req.RoleUUID = selectedRoleUUID(t, db, "test")
 	require.NoError(t, store.AssignAdminRole(ctx, req))
 	req.CurrentUser = "second-actor"
 	require.NoError(t, store.AssignAdminRole(ctx, req))
@@ -574,16 +585,17 @@ func TestUserRoleStoreGlobalAdminRoleLifecycle(t *testing.T) {
 // TestUserRoleStoreGlobalAdminRoleValidation rejects incompatible grants inside transactions without changing assignments.
 func TestUserRoleStoreGlobalAdminRoleValidation(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		req  types.AdminUserRoleRequest
-		want error
+		name       string
+		req        types.AdminUserRoleRequest
+		want       error
+		grantError error
 	}{
 		{name: "super administrator name without global grant", req: types.AdminUserRoleRequest{UserID: 1, RoleCode: "super_admin", CurrentUser: "actor", GlobalOnly: true}, want: errorx.ErrForbidden},
 		{name: "module wildcard without global grant", req: types.AdminUserRoleRequest{UserID: 1, RoleCode: "reader", CurrentUser: "actor", GlobalOnly: true}, want: errorx.ErrForbidden},
 		{name: "administrator without any grants", req: types.AdminUserRoleRequest{UserID: 1, RoleCode: "writer", CurrentUser: "actor", GlobalOnly: true}, want: errorx.ErrForbidden},
 		{name: "ordinary role with global grant", req: types.AdminUserRoleRequest{UserID: 1, RoleCode: "member", CurrentUser: "actor", GlobalOnly: true}, want: errorx.ErrForbidden},
-		{name: "missing global role", req: types.AdminUserRoleRequest{UserID: 1, RoleCode: "missing", CurrentUser: "actor", GlobalOnly: true}, want: errorx.ErrForbidden},
-		{name: "global role code is bound", req: types.AdminUserRoleRequest{UserID: 1, RoleCode: "test' OR 1=1 --", CurrentUser: "actor", GlobalOnly: true}, want: errorx.ErrForbidden},
+		{name: "missing global role", req: types.AdminUserRoleRequest{UserID: 1, RoleCode: "missing", CurrentUser: "actor", GlobalOnly: true}, grantError: errorx.ErrAdminRoleSelectionExpired, want: errorx.ErrForbidden},
+		{name: "global role code is bound", req: types.AdminUserRoleRequest{UserID: 1, RoleCode: "test' OR 1=1 --", CurrentUser: "actor", GlobalOnly: true}, grantError: errorx.ErrAdminRoleSelectionExpired, want: errorx.ErrForbidden},
 		{name: "deleted target", req: types.AdminUserRoleRequest{UserID: 4, RoleCode: "test", CurrentUser: "actor", GlobalOnly: true}, want: errorx.ErrNotFound},
 		{name: "deleted operator", req: types.AdminUserRoleRequest{UserID: 1, RoleCode: "test", CurrentUser: "deleted-actor", GlobalOnly: true}, want: errorx.ErrUnauthorized},
 	} {
@@ -594,7 +606,11 @@ func TestUserRoleStoreGlobalAdminRoleValidation(t *testing.T) {
 			store := NewUserRoleStoreWithDB(db)
 			var before, after []UserRole
 			require.NoError(t, db.Core.NewSelect().Model(&before).WhereAllWithDeleted().Order("id").Scan(ctx))
-			require.ErrorIs(t, store.AssignAdminRole(ctx, tc.req), tc.want)
+			tc.req.RoleUUID = selectedRoleUUID(t, db, tc.req.RoleCode)
+			if tc.grantError == nil {
+				tc.grantError = tc.want
+			}
+			require.ErrorIs(t, store.AssignAdminRole(ctx, tc.req), tc.grantError)
 			require.ErrorIs(t, store.RemoveAdminRole(ctx, tc.req), tc.want)
 			require.NoError(t, db.Core.NewSelect().Model(&after).WhereAllWithDeleted().Order("id").Scan(ctx))
 			require.Equal(t, before, after)
@@ -609,6 +625,7 @@ func TestUserRoleStoreGlobalAdminGrantRevocation(t *testing.T) {
 	seedGlobalAdminRoleMutationUsers(t, db)
 	store := NewUserRoleStoreWithDB(db)
 	req := types.AdminUserRoleRequest{UserID: 1, RoleCode: "test", CurrentUser: "actor", GlobalOnly: true}
+	req.RoleUUID = selectedRoleUUID(t, db, "test")
 	require.NoError(t, store.AssignAdminRole(ctx, req))
 	_, err := db.Core.NewDelete().Model((*AdminRolePermission)(nil)).
 		Where("role_code = ?", "test").Where("permission_code = ?", types.AdminPermissionAll).Exec(ctx)
@@ -640,6 +657,7 @@ func TestUserRoleStoreGlobalAdminDatabaseFailures(t *testing.T) {
 		require.Error(t, err)
 	}
 	req := types.AdminUserRoleRequest{UserID: 1, RoleCode: "test", CurrentUser: "actor", GlobalOnly: true}
+	req.RoleUUID = selectedRoleUUID(t, db, "test")
 	require.Error(t, store.AssignAdminRole(ctx, req))
 	require.Error(t, store.RemoveAdminRole(ctx, req))
 	require.NoError(t, db.Core.NewSelect().Model(&after).WhereAllWithDeleted().Order("id").Scan(ctx))
@@ -649,14 +667,15 @@ func TestUserRoleStoreGlobalAdminDatabaseFailures(t *testing.T) {
 // TestUserRoleStoreAdminRoleValidation checks invalid references fail before mutating role history.
 func TestUserRoleStoreAdminRoleValidation(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		req  types.AdminUserRoleRequest
-		want error
+		name       string
+		req        types.AdminUserRoleRequest
+		want       error
+		grantError error
 	}{
 		{name: "missing target", req: types.AdminUserRoleRequest{UserID: 99, RoleCode: "reader", CurrentUser: "actor"}, want: errorx.ErrNotFound},
 		{name: "deleted target", req: types.AdminUserRoleRequest{UserID: 4, RoleCode: "reader", CurrentUser: "actor"}, want: errorx.ErrNotFound},
 		{name: "ordinary role", req: types.AdminUserRoleRequest{UserID: 1, RoleCode: "member", CurrentUser: "actor"}, want: errorx.ErrNotFound},
-		{name: "missing role", req: types.AdminUserRoleRequest{UserID: 1, RoleCode: "missing", CurrentUser: "actor"}, want: errorx.ErrNotFound},
+		{name: "missing role", req: types.AdminUserRoleRequest{UserID: 1, RoleCode: "missing", CurrentUser: "actor"}, grantError: errorx.ErrAdminRoleSelectionExpired, want: errorx.ErrNotFound},
 		{name: "missing operator", req: types.AdminUserRoleRequest{UserID: 1, RoleCode: "reader", CurrentUser: "missing"}, want: errorx.ErrUnauthorized},
 		{name: "deleted operator", req: types.AdminUserRoleRequest{UserID: 1, RoleCode: "reader", CurrentUser: "deleted-actor"}, want: errorx.ErrUnauthorized},
 		{name: "empty operator", req: types.AdminUserRoleRequest{UserID: 1, RoleCode: "reader"}, want: errorx.ErrUnauthorized},
@@ -670,7 +689,11 @@ func TestUserRoleStoreAdminRoleValidation(t *testing.T) {
 			store := NewUserRoleStoreWithDB(db)
 			var before, after []UserRole
 			require.NoError(t, db.Core.NewSelect().Model(&before).WhereAllWithDeleted().Order("id").Scan(ctx))
-			require.ErrorIs(t, store.AssignAdminRole(ctx, tc.req), tc.want)
+			tc.req.RoleUUID = selectedRoleUUID(t, db, tc.req.RoleCode)
+			if tc.grantError == nil {
+				tc.grantError = tc.want
+			}
+			require.ErrorIs(t, store.AssignAdminRole(ctx, tc.req), tc.grantError)
 			require.ErrorIs(t, store.RemoveAdminRole(ctx, tc.req), tc.want)
 			require.NoError(t, db.Core.NewSelect().Model(&after).WhereAllWithDeleted().Order("id").Scan(ctx))
 			require.Equal(t, before, after)
@@ -689,6 +712,7 @@ func TestUserRoleStoreDatabaseFailures(t *testing.T) {
 	_, _, err = store.ListAdminUsers(ctx, types.AdminUserListRequest{Page: 1, Per: 10})
 	require.Error(t, err)
 	req := types.AdminUserRoleRequest{UserID: 1, RoleCode: "reader", CurrentUser: "actor"}
+	req.RoleUUID = selectedRoleUUID(t, db, "reader")
 	require.Error(t, store.AssignAdminRole(ctx, req))
 	require.Error(t, store.RemoveAdminRole(ctx, req))
 }
@@ -698,22 +722,22 @@ func TestUserRoleStoreRemoveRoleRetainsAccountAdmin(t *testing.T) {
 	for _, tc := range []struct {
 		name, grant, actor string
 		statements         []string
-		allowed            bool
+		allowed, ceAllowed bool
 		globalOnly         bool
 	}{
-		{name: "last exact grant self revocation", grant: "account/admin", actor: "target"},
-		{name: "last account wildcard self revocation", grant: "account/*", actor: "target"},
+		{name: "last exact grant self revocation", grant: "account/admin", ceAllowed: true, actor: "target"},
+		{name: "last account wildcard self revocation", grant: "account/*", ceAllowed: true, actor: "target"},
 		{name: "last global grant arbitrary role name", grant: "*", actor: "target"},
-		{name: "last grant revoked by another operator", grant: "account/admin", actor: "actor"},
+		{name: "last grant revoked by another operator", grant: "account/admin", ceAllowed: true, actor: "actor"},
 		{name: "another user with exact grant", grant: "*", actor: "target", allowed: true, statements: []string{
 			`INSERT INTO admin_role_permissions (role_code, permission_code) VALUES ('writer', 'account/admin')`,
 			`INSERT INTO user_roles (user_id, role_code) VALUES (2, 'writer')`,
 		}},
-		{name: "another user with account wildcard", grant: "account/admin", actor: "target", allowed: true, statements: []string{
+		{name: "another user with account wildcard", grant: "account/admin", ceAllowed: true, actor: "target", allowed: true, statements: []string{
 			`INSERT INTO admin_role_permissions (role_code, permission_code) VALUES ('writer', 'account/*')`,
 			`INSERT INTO user_roles (user_id, role_code) VALUES (2, 'writer')`,
 		}},
-		{name: "same user retains another global role", grant: "account/admin", actor: "target", allowed: true, statements: []string{
+		{name: "same user retains another global role", grant: "account/admin", ceAllowed: true, actor: "target", allowed: true, statements: []string{
 			`INSERT INTO admin_role_permissions (role_code, permission_code) VALUES ('writer', '*')`,
 			`INSERT INTO user_roles (user_id, role_code) VALUES (1, 'writer')`,
 		}},
@@ -740,33 +764,37 @@ func TestUserRoleStoreRemoveRoleRetainsAccountAdmin(t *testing.T) {
 		{name: "duplicate grants are not another holder", grant: "account/admin", actor: "target", statements: []string{
 			`INSERT INTO admin_role_permissions (role_code, permission_code) VALUES ('reader', 'account/*'), ('reader', '*')`,
 		}},
-		{name: "deleted user does not count", grant: "account/admin", actor: "target", statements: []string{
+		{name: "deleted user does not count", grant: "account/admin", ceAllowed: true, actor: "target", statements: []string{
 			`INSERT INTO user_roles (user_id, role_code) VALUES (4, 'reader')`,
 		}},
-		{name: "revoked relation does not count", grant: "account/admin", actor: "target", statements: []string{
+		{name: "revoked relation does not count", grant: "account/admin", ceAllowed: true, actor: "target", statements: []string{
 			`INSERT INTO user_roles (user_id, role_code, deleted_at) VALUES (2, 'reader', CURRENT_TIMESTAMP)`,
 		}},
-		{name: "ordinary role wildcard does not count", grant: "account/admin", actor: "target", statements: []string{
+		{name: "ordinary role wildcard does not count", grant: "account/admin", ceAllowed: true, actor: "target", statements: []string{
 			`INSERT INTO admin_role_permissions (role_code, permission_code) VALUES ('member', '*')`,
 		}},
-		{name: "administrator role without grant does not count", grant: "account/admin", actor: "target", statements: []string{
+		{name: "administrator role without grant does not count", grant: "account/admin", ceAllowed: true, actor: "target", statements: []string{
 			`INSERT INTO user_roles (user_id, role_code) VALUES (2, 'writer')`,
 		}},
-		{name: "other account submodule does not count", grant: "account/admin", actor: "target", statements: []string{
+		{name: "other account submodule does not count", grant: "account/admin", ceAllowed: true, actor: "target", statements: []string{
 			`INSERT INTO admin_role_permissions (role_code, permission_code) VALUES ('writer', 'account/user')`,
 			`INSERT INTO user_roles (user_id, role_code) VALUES (2, 'writer')`,
 		}},
-		{name: "non administrator definition does not count", grant: "account/admin", actor: "target", statements: []string{
+		{name: "non administrator definition does not count", grant: "account/admin", ceAllowed: true, actor: "target", statements: []string{
 			`INSERT INTO admin_role_permissions (role_code, permission_code) VALUES ('writer', '*')`,
 			`INSERT INTO user_roles (user_id, role_code) VALUES (2, 'writer')`,
 			`UPDATE roles SET is_admin = FALSE WHERE role_code = 'writer'`,
 		}},
-		{name: "already revoked management assignment is idempotent", grant: "account/admin", actor: "target", allowed: true, statements: []string{
+		{name: "already revoked management assignment is idempotent", grant: "account/admin", ceAllowed: true, actor: "target", allowed: true, statements: []string{
 			`UPDATE user_roles SET deleted_at = CURRENT_TIMESTAMP WHERE user_id = 1 AND role_code = 'reader'`,
 		}},
-		{name: "unrelated grant can be removed", grant: "asset/model", actor: "target", allowed: true},
+		{name: "unrelated grant can be removed", grant: "asset/model", ceAllowed: true, actor: "target", allowed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			allowed := tc.allowed
+			if !tc.globalOnly && !config.SupportsMultipleAdminRoles() {
+				allowed = tc.ceAllowed
+			}
 			ctx := context.Background()
 			db := newAdminRoleManagementTestDB(t)
 			seedAdminRoleMutationUsers(t, db)
@@ -781,7 +809,7 @@ func TestUserRoleStoreRemoveRoleRetainsAccountAdmin(t *testing.T) {
 			store := NewUserRoleStoreWithDB(db)
 			req := types.AdminUserRoleRequest{UserID: 1, RoleCode: "reader", CurrentUser: tc.actor, GlobalOnly: tc.globalOnly}
 			err = store.RemoveAdminRole(ctx, req)
-			if tc.allowed {
+			if allowed {
 				require.NoError(t, err)
 				require.NoError(t, store.RemoveAdminRole(ctx, req), "repeated removal stays idempotent")
 			} else {
@@ -789,8 +817,8 @@ func TestUserRoleStoreRemoveRoleRetainsAccountAdmin(t *testing.T) {
 			}
 			var assignment UserRole
 			require.NoError(t, db.Core.NewSelect().Model(&assignment).WhereAllWithDeleted().Where("user_id = 1 AND role_code = 'reader'").Scan(ctx))
-			require.Equal(t, tc.allowed, !assignment.DeletedAt.IsZero())
-			if !tc.allowed {
+			require.Equal(t, allowed, !assignment.DeletedAt.IsZero())
+			if !allowed {
 				require.Equal(t, int64(2), *assignment.OperatorUserID, "a rejected removal preserves audit data")
 			}
 		})
@@ -848,6 +876,111 @@ func (h *adminRoleRevocationLockTestHook) AfterQuery(ctx context.Context, event 
 
 // TestUserRoleStoreConcurrentAccountAdminRevocations forces overlapping transactions to retain exactly one eligible user.
 func TestUserRoleStoreConcurrentAccountAdminRevocations(t *testing.T) {
+	runCompetingManagerChanges(t, "revoke", "revoke")
+}
+
+// TestAccountBanRetainsLastManager checks concurrent restrictions against edits, revocations and other bans.
+func TestAccountBanRetainsLastManager(t *testing.T) {
+	if !config.SupportsMultipleAdminRoles() {
+		t.Skip("account bans are enforced in EE and SaaS")
+	}
+	for _, operations := range [][2]string{{"ban", "revoke"}, {"revoke", "ban"}, {"ban", "edit"}, {"edit", "ban"}, {"ban", "ban"}} {
+		t.Run(operations[0]+"_then_"+operations[1], func(t *testing.T) {
+			runCompetingManagerChanges(t, operations[0], operations[1])
+		})
+	}
+}
+
+// TestAccountManagerAvailabilityByEdition verifies that CE ignores the commercial account ban state.
+func TestAccountManagerAvailabilityByEdition(t *testing.T) {
+	db := newAdminRoleManagementTestDB(t)
+	seedAdminRoleMutationUsers(t, db)
+	ctx := context.Background()
+	for _, statement := range []string{
+		`INSERT INTO admin_role_permissions (role_code, permission_code) VALUES ('reader', '*'), ('writer', '*')`,
+		`INSERT INTO user_roles (user_id, role_code) VALUES (1, 'reader'), (2, 'writer')`,
+		`UPDATE users SET account_status = 'banned' WHERE id = 2`,
+	} {
+		_, err := db.Core.ExecContext(ctx, statement)
+		require.NoError(t, err)
+	}
+	err := NewUserRoleStoreWithDB(db).RemoveAdminRole(ctx, types.AdminUserRoleRequest{
+		CurrentUser: "second-actor", UserID: 1, RoleCode: "reader", GlobalOnly: !config.SupportsMultipleAdminRoles(),
+	})
+	if config.SupportsMultipleAdminRoles() {
+		require.ErrorIs(t, err, errorx.ErrLastAccountAdmin)
+	} else {
+		require.NoError(t, err)
+	}
+}
+
+// TestGranularAccountManagerHandover verifies the remaining holder can actually assign roles.
+func TestGranularAccountManagerHandover(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		grant       types.AdminPermission
+		banned      bool
+		canTakeOver bool
+	}{
+		{"assigns roles", types.AdminAccountAdminSetUser, false, config.SupportsMultipleAdminRoles()},
+		{"edits roles", types.AdminAccountAdminSetRole, false, false},
+		{"reads administrators", types.AdminAccountAdminRead, false, false},
+		{"banned assignment manager", types.AdminAccountAdminSetUser, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			db := newAdminRoleManagementTestDB(t)
+			seedAdminRoleMutationUsers(t, db)
+			_, err := db.Core.ExecContext(ctx, `INSERT INTO admin_role_permissions (role_code, permission_code) VALUES ('reader', '*'), ('writer', ?)`, tc.grant)
+			require.NoError(t, err)
+			if tc.grant != types.AdminAccountAdminRead {
+				_, err = db.Core.ExecContext(ctx, `INSERT INTO admin_role_permissions (role_code, permission_code) VALUES ('writer', 'account/admin:read')`)
+				require.NoError(t, err)
+			}
+			_, err = db.Core.ExecContext(ctx, `INSERT INTO user_roles (user_id, role_code) VALUES (1, 'reader'), (2, 'writer')`)
+			require.NoError(t, err)
+			if tc.banned {
+				_, err = db.Core.ExecContext(ctx, `UPDATE users SET account_status = 'banned' WHERE id = 2`)
+				require.NoError(t, err)
+			}
+			checkDeletion := func(userID int64) error {
+				return db.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+					return protectAdministratorFromUserDeletion(ctx, tx, userID)
+				})
+			}
+			deleteErr := checkDeletion(1)
+			err = NewUserRoleStoreWithDB(db).RemoveAdminRole(ctx, types.AdminUserRoleRequest{
+				CurrentUser: "second-actor", UserID: 1, RoleCode: "reader", GlobalOnly: !config.SupportsMultipleAdminRoles(),
+			})
+			if !tc.canTakeOver {
+				require.ErrorIs(t, deleteErr, errorx.ErrLastAccountAdmin)
+				require.ErrorIs(t, err, errorx.ErrLastAccountAdmin)
+				return
+			}
+			require.ErrorIs(t, deleteErr, errorx.ErrAdminUserCannotBeDeleted)
+			require.NoError(t, err)
+			require.ErrorIs(t, checkDeletion(2), errorx.ErrLastAccountAdmin)
+			_, err = db.Core.NewCreateTable().Model((*UserStatus)(nil)).Exec(ctx)
+			require.NoError(t, err)
+			_, err = NewUserStoreWithDB(db).ChangeAccountStatus(ctx, types.ChangeUserAccountStatusReq{
+				UserUUID: "actor-uuid", OperatorUUID: "second-uuid", AccountStatus: types.AccountStatusBanned,
+			})
+			require.ErrorIs(t, err, errorx.ErrLastAccountAdmin)
+			err = NewAdminRoleStoreWithDB(db).SaveDefinition(ctx, "second-actor", types.AdminRoleDefinition{
+				AdminRoleSummary: types.AdminRoleSummary{RoleCode: "writer", DisplayName: "Editor"},
+				Permissions:      []types.AdminPermission{types.AdminAccountAdminRead, types.AdminAccountAdminSetRole},
+			}, false)
+			require.ErrorIs(t, err, errorx.ErrLastAccountAdmin)
+			allowed, err := NewAdminRoleStoreWithDB(db).HasPermission(ctx, "actor", types.AdminAccountAdminSetUser)
+			require.NoError(t, err)
+			require.True(t, allowed)
+		})
+	}
+}
+
+// runCompetingManagerChanges holds the first transaction while the second attempts the shared lock.
+func runCompetingManagerChanges(t *testing.T, firstAction, secondAction string) {
+	t.Helper()
 	setupCtx := context.Background()
 	dsn := "file:" + filepath.Join(t.TempDir(), "admin_roles.db")
 	first := newAdminRoleManagementTestDBWithDSN(t, dsn)
@@ -863,12 +996,27 @@ func TestUserRoleStoreConcurrentAccountAdminRevocations(t *testing.T) {
 		_, err = db.Core.ExecContext(setupCtx, `PRAGMA busy_timeout = 5000`)
 		require.NoError(t, err)
 	}
+	_, err = first.Core.NewCreateTable().Model((*UserStatus)(nil)).Exec(setupCtx)
+	require.NoError(t, err)
+	// Account bans revoke bound organization keys in the same transaction.
+	_, err = first.Core.NewCreateTable().Model((*AccessToken)(nil)).Exec(setupCtx)
+	require.NoError(t, err)
 	seedAdminRoleMutationUsers(t, first)
-	for _, statement := range []string{
-		`INSERT INTO admin_role_permissions (role_code, permission_code) VALUES ('reader', 'account/admin'), ('writer', 'account/*')`,
-		`INSERT INTO user_roles (user_id, role_code) VALUES (1, 'reader'), (2, 'writer')`,
-	} {
-		_, err = first.Core.ExecContext(setupCtx, statement)
+	firstGrant := types.AdminAccountAdminSetUser
+	if !config.SupportsMultipleAdminRoles() {
+		firstGrant = types.AdminPermissionAll
+	}
+	_, err = first.Core.ExecContext(setupCtx, `INSERT INTO admin_role_permissions (role_code, permission_code) VALUES ('reader', ?), ('writer', 'account/*'), ('writer', '*')`, firstGrant)
+	require.NoError(t, err)
+	_, err = first.Core.ExecContext(setupCtx, `INSERT INTO user_roles (user_id, role_code) VALUES (1, 'reader'), (2, 'writer')`)
+	require.NoError(t, err)
+	// Two management roles on the same target must never qualify as a separate backup account.
+	if secondAction == "ban" {
+		_, err = first.Core.ExecContext(setupCtx, `INSERT INTO roles (role_code, display_name, user_id, is_admin) VALUES ('backup-role', 'Backup', 0, TRUE)`)
+		require.NoError(t, err)
+		_, err = first.Core.ExecContext(setupCtx, `INSERT INTO admin_role_permissions (role_code, permission_code) VALUES ('backup-role', '*')`)
+		require.NoError(t, err)
+		_, err = first.Core.ExecContext(setupCtx, `INSERT INTO user_roles (user_id, role_code) VALUES (2, 'backup-role')`)
 		require.NoError(t, err)
 	}
 	// Start the contention deadline after fixture creation and file-backed writes.
@@ -881,25 +1029,33 @@ func TestUserRoleStoreConcurrentAccountAdminRevocations(t *testing.T) {
 	first.BunDB.AddQueryHook(&adminRoleRevocationLockTestHook{locked: locked, release: release})
 	second.BunDB.AddQueryHook(&adminRoleRevocationLockTestHook{attempted: attempted})
 	results := make(chan error, 2)
-	for _, operation := range []struct {
-		db  *DB
-		req types.AdminUserRoleRequest
-	}{
-		{first, types.AdminUserRoleRequest{UserID: 1, RoleCode: "reader", CurrentUser: "target"}},
-		{second, types.AdminUserRoleRequest{UserID: 2, RoleCode: "writer", CurrentUser: "actor"}},
-	} {
-		go func() {
-			if operation.db == second {
-				select {
-				case <-locked:
-				case <-ctx.Done():
-					results <- ctx.Err()
-					return
-				}
-			}
-			results <- NewUserRoleStoreWithDB(operation.db).RemoveAdminRole(ctx, operation.req)
-		}()
+	change := func(db *DB, action string, userID int64, uuid, code string) error {
+		switch action {
+		case "ban":
+			_, err := NewUserStoreWithDB(db).ChangeAccountStatus(ctx, types.ChangeUserAccountStatusReq{
+				UserUUID: uuid, OperatorUUID: "second-uuid", AccountStatus: types.AccountStatusBanned,
+			})
+			return err
+		case "edit":
+			return NewAdminRoleStoreWithDB(db).SaveDefinition(ctx, "second-actor", types.AdminRoleDefinition{
+				AdminRoleSummary: types.AdminRoleSummary{RoleCode: code, DisplayName: "Read only"},
+				Permissions:      []types.AdminPermission{types.AdminAccountAdminRead},
+			}, false)
+		case "revoke":
+			return NewUserRoleStoreWithDB(db).RemoveAdminRole(ctx, types.AdminUserRoleRequest{UserID: userID, RoleCode: code, CurrentUser: "second-actor"})
+		default:
+			return fmt.Errorf("unexpected test action %q", action)
+		}
 	}
+	go func() { results <- change(first, firstAction, 1, "target-uuid", "reader") }()
+	go func() {
+		select {
+		case <-locked:
+			results <- change(second, secondAction, 2, "actor-uuid", "writer")
+		case <-ctx.Done():
+			results <- ctx.Err()
+		}
+	}()
 	select {
 	case <-attempted:
 		releaseWriter()
@@ -922,14 +1078,21 @@ func TestUserRoleStoreConcurrentAccountAdminRevocations(t *testing.T) {
 	}
 	require.Equal(t, 1, succeeded)
 	require.Equal(t, 1, rejected)
-	candidates, err := adminPermissionCandidates(types.AdminAccountAdmin)
-	require.NoError(t, err)
 	require.NoError(t, first.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		count, err := accountAdminAssignmentsQuery(tx, candidates).Count(ctx)
+		count, err := availableAccountManagerAssignments(tx, false).Column("ur.user_id").Distinct().Count(ctx)
 		require.NoError(t, err)
 		require.Equal(t, 1, count)
 		return nil
 	}))
+	// A blocked ban must leave neither a status change nor an audit record.
+	if secondAction == "ban" {
+		var status types.AccountStatus
+		require.NoError(t, first.Core.NewSelect().Table("users").Column("account_status").Where("id = 2").Scan(ctx, &status))
+		require.Equal(t, types.AccountStatusActive, status)
+		exists, err := first.Core.NewSelect().Model((*UserStatus)(nil)).Where("user_uuid = ?", "actor-uuid").Exists(ctx)
+		require.NoError(t, err)
+		require.False(t, exists)
+	}
 }
 
 // TestOrganizationMemberSearchTrigramEligibility covers Unicode runs, punctuation, and short phone prefixes.
@@ -1099,6 +1262,42 @@ func TestUserStore_IndexWithSearchRejectsInvalidSort(t *testing.T) {
 	}
 }
 
+// TestSearchAdminCandidates limits matches and counts to public names and tests stable pagination.
+func TestSearchAdminCandidates(t *testing.T) {
+	ctx := context.Background()
+	db := newUserRoleRelationTestDB(t)
+	_, err := db.Core.ExecContext(ctx, `UPDATE users SET name = 'Team_Alice', phone = '5550001', labels = '["staff-only"]', verify_status = 'verified', avatar = 'portrait.png' WHERE id = 1`)
+	require.NoError(t, err)
+	store := NewUserStoreWithDB(db)
+	for _, tc := range []struct {
+		keyword string
+		page    int
+		wantID  int64
+		total   int
+	}{
+		{"TEAM_al", 1, 1, 1}, {"Role-Tw", 1, 2, 1},
+		{"role-", 2, 2, 4}, {"", 1, 1, 4}, {"role-deleted", 1, 0, 0},
+		{"one@example.com", 1, 0, 0}, {"5550001", 1, 0, 0},
+		{"staff-only", 1, 0, 0}, {"verified", 1, 0, 0},
+		{"Team%A", 1, 0, 0}, {"_", 1, 1, 1},
+	} {
+		t.Run(tc.keyword, func(t *testing.T) {
+			result, total, err := store.SearchAdminCandidates(ctx, types.AdminCandidateSearch{Search: tc.keyword, Page: tc.page, Per: 1})
+			require.NoError(t, err)
+			require.Equal(t, tc.total, total)
+			if tc.total == 0 {
+				require.Empty(t, result)
+				return
+			}
+			require.Len(t, result, 1)
+			require.Equal(t, tc.wantID, result[0].ID)
+			if tc.wantID == 1 {
+				require.Equal(t, types.UserChoice{ID: 1, Username: "role-one", UUID: "role-uuid-one", Nickname: "Team_Alice", Avatar: "portrait.png"}, result[0])
+			}
+		})
+	}
+}
+
 // TestUserStore_IndexWithSearchSorting verifies real ordering and pagination for both allowed columns.
 func TestUserStore_IndexWithSearchSorting(t *testing.T) {
 	ctx := context.Background()
@@ -1145,6 +1344,7 @@ func TestFrozenAccountCannotReceiveOrReplaceAdmin(t *testing.T) {
 	_, err := db.Core.ExecContext(ctx, "INSERT INTO admin_role_permissions (role_code, permission_code) VALUES ('reader','*')")
 	require.NoError(t, err)
 	admin := types.AdminUserRoleRequest{UserID: 2, RoleCode: "reader", CurrentUser: "actor"}
+	admin.RoleUUID = selectedRoleUUID(t, db, "reader")
 	require.NoError(t, store.AssignAdminRole(ctx, admin))
 	other := admin
 	other.UserID = 1
@@ -1154,4 +1354,79 @@ func TestFrozenAccountCannotReceiveOrReplaceAdmin(t *testing.T) {
 	require.ErrorIs(t, store.AssignAdminRole(ctx, other), errorx.ErrNotFound)
 	require.ErrorIs(t, store.RemoveAdminRole(ctx, admin), errorx.ErrLastAccountAdmin)
 	require.NoError(t, store.RemoveAdminRole(ctx, other))
+}
+
+// TestAtomicAdminRoleChanges verifies successful handover, idempotency and complete rollback on errors.
+func TestAtomicAdminRoleChanges(t *testing.T) {
+	for _, scenario := range []string{"handover", "last manager", "revoke all managers", "replaced selection", "deleted selection", "invalid later removal"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := context.Background()
+			db := newAdminRoleManagementTestDB(t)
+			seedAdminRoleMutationUsers(t, db)
+			for _, stmt := range []string{
+				`INSERT INTO roles (role_code, display_name, user_id, is_admin) VALUES ('extra', 'Extra', 0, TRUE)`,
+				`INSERT INTO admin_role_permissions (role_code, permission_code) VALUES ('reader', '*'), ('extra', '*')`,
+				`INSERT INTO user_roles (user_id, role_code) VALUES (1,'reader'), (1,'extra')`,
+			} {
+				_, err := db.Core.ExecContext(ctx, stmt)
+				require.NoError(t, err)
+			}
+			permission := types.AdminPermissionAll
+			if config.SupportsMultipleAdminRoles() {
+				permission = types.AdminAccountAdminSetUser
+			}
+			if scenario == "last manager" {
+				permission = types.AdminAccountAdminRead
+			}
+			_, err := db.Core.ExecContext(ctx, `INSERT INTO admin_role_permissions (role_code, permission_code) VALUES ('writer', ?)`, permission)
+			require.NoError(t, err)
+			grant := types.AdminRoleGrant{RoleCode: "writer", UUID: selectedRoleUUID(t, db, "writer")}
+			changes := types.AdminUserRoleChanges{UserID: 1, CurrentUser: "actor", GlobalOnly: !config.SupportsMultipleAdminRoles(), Grant: []types.AdminRoleGrant{grant}, Revoke: []string{"extra", "reader"}}
+			var wantErr error
+			switch scenario {
+			case "last manager":
+				wantErr = errorx.ErrLastAccountAdmin
+				if changes.GlobalOnly {
+					wantErr = errorx.ErrForbidden
+				}
+			case "revoke all managers":
+				changes.Grant = nil
+				wantErr = errorx.ErrLastAccountAdmin
+			case "replaced selection":
+				_, err = db.Core.ExecContext(ctx, `UPDATE roles SET uuid = 'replacement' WHERE role_code = 'writer'`)
+				require.NoError(t, err)
+				wantErr = errorx.ErrAdminRoleSelectionExpired
+			case "deleted selection":
+				_, err = db.Core.ExecContext(ctx, `DELETE FROM admin_role_permissions WHERE role_code = 'writer'`)
+				require.NoError(t, err)
+				_, err = db.Core.ExecContext(ctx, `DELETE FROM roles WHERE role_code = 'writer'`)
+				require.NoError(t, err)
+				wantErr = errorx.ErrAdminRoleSelectionExpired
+			case "invalid later removal":
+				changes.Revoke = append(changes.Revoke, "member")
+				wantErr = errorx.ErrNotFound
+				if changes.GlobalOnly {
+					wantErr = errorx.ErrForbidden
+				}
+			}
+			store := NewUserRoleStoreWithDB(db)
+			err = store.UpdateAdminRoles(ctx, changes)
+			wantRoles := []string{"extra", "member", "reader"}
+			wantHistory := 3
+			if wantErr != nil {
+				require.ErrorIs(t, err, wantErr)
+			} else {
+				require.NoError(t, err)
+				require.NoError(t, store.UpdateAdminRoles(ctx, changes))
+				wantRoles = []string{"member", "writer"}
+				wantHistory = 4
+			}
+			var roles []string
+			require.NoError(t, db.Core.NewSelect().Model((*UserRole)(nil)).Column("role_code").Where("user_id = 1").Order("role_code").Scan(ctx, &roles))
+			require.Equal(t, wantRoles, roles)
+			count, err := db.Core.NewSelect().Model((*UserRole)(nil)).WhereAllWithDeleted().Where("user_id = 1").Count(ctx)
+			require.NoError(t, err)
+			require.Equal(t, wantHistory, count)
+		})
+	}
 }

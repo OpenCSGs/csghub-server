@@ -458,6 +458,66 @@ func (_c *MockUserSvcClient_GetOrCreateBuiltinAPIKey_Call) RunAndReturn(run func
 	return _c
 }
 
+// GetPlaygroundBuiltinKey provides a mock function with given fields: ctx, userName, userUUID, namespaceType, namespaceUUID
+func (_m *MockUserSvcClient) GetPlaygroundBuiltinKey(ctx context.Context, userName string, userUUID string, namespaceType string, namespaceUUID string) (string, error) {
+	ret := _m.Called(ctx, userName, userUUID, namespaceType, namespaceUUID)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetPlaygroundBuiltinKey")
+	}
+
+	var r0 string
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, string, string, string, string) (string, error)); ok {
+		return rf(ctx, userName, userUUID, namespaceType, namespaceUUID)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, string, string, string, string) string); ok {
+		r0 = rf(ctx, userName, userUUID, namespaceType, namespaceUUID)
+	} else {
+		r0 = ret.Get(0).(string)
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, string, string, string, string) error); ok {
+		r1 = rf(ctx, userName, userUUID, namespaceType, namespaceUUID)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockUserSvcClient_GetPlaygroundBuiltinKey_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetPlaygroundBuiltinKey'
+type MockUserSvcClient_GetPlaygroundBuiltinKey_Call struct {
+	*mock.Call
+}
+
+// GetPlaygroundBuiltinKey is a helper method to define mock.On call
+//   - ctx context.Context
+//   - userName string
+//   - userUUID string
+//   - namespaceType string
+//   - namespaceUUID string
+func (_e *MockUserSvcClient_Expecter) GetPlaygroundBuiltinKey(ctx interface{}, userName interface{}, userUUID interface{}, namespaceType interface{}, namespaceUUID interface{}) *MockUserSvcClient_GetPlaygroundBuiltinKey_Call {
+	return &MockUserSvcClient_GetPlaygroundBuiltinKey_Call{Call: _e.mock.On("GetPlaygroundBuiltinKey", ctx, userName, userUUID, namespaceType, namespaceUUID)}
+}
+
+func (_c *MockUserSvcClient_GetPlaygroundBuiltinKey_Call) Run(run func(ctx context.Context, userName string, userUUID string, namespaceType string, namespaceUUID string)) *MockUserSvcClient_GetPlaygroundBuiltinKey_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(string), args[2].(string), args[3].(string), args[4].(string))
+	})
+	return _c
+}
+
+func (_c *MockUserSvcClient_GetPlaygroundBuiltinKey_Call) Return(_a0 string, _a1 error) *MockUserSvcClient_GetPlaygroundBuiltinKey_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockUserSvcClient_GetPlaygroundBuiltinKey_Call) RunAndReturn(run func(context.Context, string, string, string, string) (string, error)) *MockUserSvcClient_GetPlaygroundBuiltinKey_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // GetOrCreateFirstAvaiTokens provides a mock function with given fields: ctx, userName, visitorName, app, tokenName
 func (_m *MockUserSvcClient) GetOrCreateFirstAvaiTokens(ctx context.Context, userName string, visitorName string, app string, tokenName string) (string, error) {
 	ret := _m.Called(ctx, userName, visitorName, app, tokenName)

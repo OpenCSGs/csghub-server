@@ -14,6 +14,10 @@ import (
 // AdminComponent manages the administrator role catalog and user assignments.
 // Route middleware authorizes callers; stores validate role and user existence within write transactions.
 type AdminComponent interface {
+	// DeleteDefinition deletes a removable role only when it has no active assignments.
+	DeleteDefinition(ctx context.Context, operator, roleCode string) error
+	// SaveDefinition persists the editable metadata and permissions of a custom administrator role.
+	SaveDefinition(ctx context.Context, operator string, role types.AdminRoleDefinition, create bool) error
 	// CheckPermissions applies the same edition and grant policy as PlatformAdmin.
 	CheckPermissions(ctx context.Context, username string, req types.AdminPermissionCheckRequest) (bool, error)
 	// Roles returns administrator definitions supported by the current edition.
@@ -24,6 +28,8 @@ type AdminComponent interface {
 	Users(ctx context.Context, req types.AdminUserListRequest) ([]types.AdminUser, int, error)
 	// AssignRole adds an administrator role idempotently and records the authenticated operator.
 	AssignRole(ctx context.Context, req types.AdminUserRoleRequest) error
+	// UpdateUserRoles commits one administrator's assignment edits atomically.
+	UpdateUserRoles(ctx context.Context, changes types.AdminUserRoleChanges) error
 	// RemoveRole revokes an administrator role idempotently without changing other user roles.
 	RemoveRole(ctx context.Context, req types.AdminUserRoleRequest) error
 }
@@ -113,8 +119,44 @@ func (c *adminComponentImpl) AssignRole(ctx context.Context, req types.AdminUser
 	return c.userRoles.AssignAdminRole(ctx, req)
 }
 
+// UpdateUserRoles applies the edition's assignment policy to every change in the batch.
+func (c *adminComponentImpl) UpdateUserRoles(ctx context.Context, changes types.AdminUserRoleChanges) error {
+	changes.GlobalOnly = !config.SupportsMultipleAdminRoles()
+	return c.userRoles.UpdateAdminRoles(ctx, changes)
+}
+
 // RemoveRole revokes supported assignments idempotently after transactional grant validation.
 func (c *adminComponentImpl) RemoveRole(ctx context.Context, req types.AdminUserRoleRequest) error {
 	req.GlobalOnly = !config.SupportsMultipleAdminRoles()
 	return c.userRoles.RemoveAdminRole(ctx, req)
+}
+
+// checkRoleDefinitionWrite restricts role definition changes to authenticated EE and SaaS operators.
+func checkRoleDefinitionWrite(operator string) error {
+	if operator == "" {
+		return errorx.ErrUnauthorized
+	}
+	if !config.SupportsMultipleAdminRoles() {
+		return errorx.ErrForbidden
+	}
+	return nil
+}
+
+// SaveDefinition creates or updates a custom role in EE and SaaS.
+func (c *adminComponentImpl) SaveDefinition(ctx context.Context, operator string, role types.AdminRoleDefinition, create bool) error {
+	if err := checkRoleDefinitionWrite(operator); err != nil {
+		return err
+	}
+	if err := role.Validate(); err != nil {
+		return errorx.ReqParamInvalid(err, errorx.Ctx().Set("param", "role"))
+	}
+	return c.adminRoles.SaveDefinition(ctx, operator, role, create)
+}
+
+// DeleteDefinition removes an eligible, unassigned role in EE and SaaS.
+func (c *adminComponentImpl) DeleteDefinition(ctx context.Context, operator, roleCode string) error {
+	if err := checkRoleDefinitionWrite(operator); err != nil {
+		return err
+	}
+	return c.adminRoles.DeleteDefinition(ctx, operator, roleCode)
 }

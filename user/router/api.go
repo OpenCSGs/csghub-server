@@ -27,6 +27,7 @@ func NewRouter(config *config.Config) (*gin.Engine, error) {
 	debugGroup := r.Group("/debug", needAPIKey)
 	pprof.RouteRegister(debugGroup, "pprof")
 
+	registerDeprecatedUserRoutes(r.Group("/api/v1"))
 	r.Use(middleware.Authenticator(config))
 
 	userHandler, err := handler.NewUserHandler(config)
@@ -112,14 +113,17 @@ func NewRouter(config *config.Config) (*gin.Engine, error) {
 		// Public legacy membership mutations remain edition/config gated below.
 		internalOrganizationGroup.GET("/:namespace/members/:username", memberCtrl.GetMemberRole)
 		internalOrganizationGroup.GET("/uuid/:uuid/members/:username", memberCtrl.GetMemberRoleByUUID)
+		// The model playground proxy resolves the builtin AI Gateway key
+		// server-side; the raw key must never be reachable from a browser.
+		internalGroup.GET("/playground/builtin-key", acHandler.GetPlaygroundBuiltinKey)
 	}
 
 	middlewareCollection := middleware.MiddlewareCollection{}
 	middlewareCollection.Auth.NeedAPIKey = needAPIKey
 	middlewareCollection.Auth.NeedLogin = mustLogin()
-	middlewareCollection.Auth.NeedAdmin = needAdmin(userHandler)
 	middlewareCollection.Auth.PlatformAdmin = middleware.NewPlatformAdmin()
-	createAdminUserRoutes(apiV1Group, middlewareCollection, userHandler)
+	verificationEnabled := config.RealNameVerificationEnabled()
+	createAdminUserRoutes(apiV1Group, middlewareCollection, userHandler, verificationEnabled)
 	createAdminCommonUserRoutes(apiV1Group, middlewareCollection, userHandler)
 	createAdminCommonJWTRoutes(apiV1Group, middlewareCollection, jwtHandler)
 	createAdminOrganizationVerificationRoutes(apiV1Group, middlewareCollection, orgHandler)
@@ -132,37 +136,39 @@ func NewRouter(config *config.Config) (*gin.Engine, error) {
 	createAdminNamespaceLookupRoute(adminGroup, middlewareCollection, nsCtrl.GetInfoByUUIDs)
 
 	apiV1Group.Use(mustLogin())
-	userMatch := userMatch()
+	userMatch := userMatch("username")
+	// The ordinary organization UI checks the caller's direct role in either mode.
+	apiV1Group.GET("/organization/uuid/:uuid/members/:username", userMatch, memberCtrl.GetMemberRoleByUUID)
 
 	// routers for users
 	{
 		// userGroup.POST("", userHandler.Create)
-		// user self or admin
-		userGroup.PUT("/:id", mustLogin(), userHandler.Update)
+		addUserUpdateRoutes(userGroup, userHandler.Update, acHandler.EditPersonalAccessToken)
 		//TODO:
 		// userGroup.DELETE("/:username", userMatch, userHandler.Delete)
 		// get user's all tokens
 		userGroup.GET("/:username/tokens", userMatch, acHandler.GetUserTokens)
 		userGroup.GET("/:username/tokens/display", userMatch, acHandler.GetUserTokensDisplay)
 		userGroup.GET("/:username/tokens/first", userMatch, acHandler.GetOrCreateFirstAvaiTokens)
+		// Personal access token management shares the account-owner gate.
+		personalTokens := userGroup.Group("/:username/access-tokens", userMatch)
+		personalTokens.GET("", acHandler.ListPersonalAccessTokens)
+		personalTokens.POST("", acHandler.CreatePersonalAccessToken)
+		personalTokens.PATCH("/:token_id/status", acHandler.SetPersonalAccessTokenStatus)
+		personalTokens.POST("/:token_id/refresh", acHandler.RefreshPersonalAccessToken)
+		personalTokens.DELETE("/:token_id", acHandler.DeletePersonalAccessToken)
 		// get user list
 		apiV1Group.GET("/users", mustLogin(), userHandler.Index)
-		// get user's email addresses
-		userGroup.GET("/emails", mustLogin(), userHandler.GetEmails)
 	}
-	// routers for user verify
-	{
-		userGroup.POST("/verify", mustLogin(), userHandler.CreateVerify)
-		userGroup.GET("/verify/:id", mustLogin(), userHandler.GetVerify)
-	}
+	createUserVerificationRoutes(userGroup, middlewareCollection.Auth.NeedLogin, userHandler, verificationEnabled)
 	// Legacy organization mutations and membership APIs are unavailable in hierarchy mode.
 	if !config.IsHierarchicalOrganization() {
+		addDirectOrganizationMemberRoute(apiV1Group, memberCtrl.ListDirectMembers)
 		apiV1Group.POST("/organizations", orgHandler.Create)
 		createAdminOrganizationCreateRoute(apiV1Group, middlewareCollection, orgHandler.Create)
 		apiV1Group.PUT("/organization/:namespace", orgHandler.Update)
 		apiV1Group.DELETE("/organization/:namespace", orgHandler.Delete)
 		apiV1Group.GET("/organization/:namespace/members/:username", userMatch, memberCtrl.GetMemberRole)
-		apiV1Group.GET("/organization/uuid/:uuid/members/:username", userMatch, memberCtrl.GetMemberRoleByUUID)
 		apiV1Group.POST("/organization/:namespace/members", memberCtrl.Create)
 		apiV1Group.PUT("/organization/:namespace/members/:username", memberCtrl.Update)
 		apiV1Group.DELETE("/organization/:namespace/members/:username", memberCtrl.Delete)
@@ -202,31 +208,33 @@ func NewRouter(config *config.Config) (*gin.Engine, error) {
 	return r, nil
 }
 
-// needAdmin allows only authenticated users with platform administrator privileges.
-func needAdmin(userHandler *handler.UserHandler) gin.HandlerFunc {
-	return func(ctx *gin.Context) {
-		currentUser := httpbase.GetCurrentUser(ctx)
-		if currentUser == "" {
-			httpbase.UnauthorizedError(ctx, errorx.ErrUserNotFound)
-			ctx.Abort()
-			return
-		}
-		isAdmin, err := userHandler.CanAdmin(ctx.Request.Context(), currentUser)
-		if err != nil {
-			httpbase.ServerError(ctx, fmt.Errorf("failed to check administrator privileges: %w", err))
-			ctx.Abort()
-			return
-		}
-		if !isAdmin {
-			httpbase.ForbiddenError(ctx, errorx.ErrUserNotAdmin)
-			ctx.Abort()
-			return
-		}
-		ctx.Next()
+// registerDeprecatedUserRoutes serves retired endpoints before authentication.
+// @Summary    Retired public user email list
+// @Tags       User
+// @Deprecated
+// @Failure    410 "Gone"
+// @Router     /user/emails [get]
+func registerDeprecatedUserRoutes(api *gin.RouterGroup) {
+	api.GET("/user/emails", middleware.DeprecatedRoute)
+}
+
+// createUserVerificationRoutes exposes personal submission and status when verification is enabled.
+func createUserVerificationRoutes(group *gin.RouterGroup, login gin.HandlerFunc, users *handler.UserHandler, enabled bool) {
+	if enabled {
+		group.POST("/verify", login, users.CreateVerify)
+		group.GET("/verify/:id", login, users.GetVerify)
 	}
 }
 
-func userMatch() gin.HandlerFunc {
+// addUserUpdateRoutes shares the PUT wildcard required by Gin. The first segment
+// is a user ID for profile updates and a username for personal token edits.
+func addUserUpdateRoutes(group *gin.RouterGroup, updateUser, editToken gin.HandlerFunc) {
+	group.PUT("/:id", mustLogin(), updateUser)
+	group.PUT("/:id/access-tokens/:token_id", userMatch("id"), editToken)
+}
+
+// userMatch checks that the user identified by the route owns the request.
+func userMatch(parameter string) gin.HandlerFunc {
 	return func(ctx *gin.Context) {
 		currentUser := httpbase.GetCurrentUser(ctx)
 		if currentUser == "" {
@@ -235,7 +243,7 @@ func userMatch() gin.HandlerFunc {
 			return
 		}
 
-		userName := ctx.Param("username")
+		userName := ctx.Param(parameter)
 		if userName != currentUser {
 			httpbase.UnauthorizedError(ctx, errorx.ErrUserNotMatch)
 			slog.ErrorContext(ctx.Request.Context(), "user not match, try to query user account not owned", "currentUser", currentUser, "userName", userName)

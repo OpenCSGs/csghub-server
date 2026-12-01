@@ -106,6 +106,8 @@ var cmdLaunch = &cobra.Command{
 		server.RegisterOnShutdown(upstreamSyncConsumer.Stop)
 		slog.Info("http server is running", slog.Any("port", cfg.AIGateway.Port))
 		server.Run()
+		// HTTP shutdown does not join its callbacks or hijacked WebSockets.
+		// The router cleanup runs once, and this call waits for it to finish.
 		if cleanup != nil {
 			cleanup()
 		}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"opencsg.com/csghub-server/builder/moderationpolicy"
 	"strconv"
 	"strings"
 	"time"
@@ -44,7 +45,7 @@ func NewDiscussionHandler(cfg *config.Config) (*DiscussionHandler, error) {
 	}
 	policy := component.NewCommentMediaPolicyFromConfig(cfg, sc, media)
 	var tClient temporal.Client
-	if cfg.SensitiveCheck.Enable && cfg.SensitiveCheck.MediaModerationEnable {
+	if moderationpolicy.CanEnable(cfg) && cfg.SensitiveCheck.MediaModerationEnable {
 		tClient = getTemporalClient()
 	}
 	return &DiscussionHandler{

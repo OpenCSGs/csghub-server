@@ -267,6 +267,9 @@ func (s *lLMConfigStoreImpl) Index(ctx context.Context, per, page int, search *t
 
 	query := s.db.Operator.Core.NewSelect().Model(&configs).Relation("Upstreams.HealthState").Relation("Upstreams.CircuitState").Limit(per).Offset(offset)
 	buildSearchLLMConfigQuery(search, query)
+	if search != nil && search.RoutableOnly {
+		query.Where(s.routableLLMConfigPredicate())
+	}
 	err := query.Scan(ctx)
 	if err == nil {
 		err = decryptLLMUpstreams(configs)
@@ -288,6 +291,9 @@ func (s *lLMConfigStoreImpl) IndexWithRepo(ctx context.Context, per, page int, s
 
 	query := s.db.Operator.Core.NewSelect().Model(&configs).Relation("Repo").Relation("Upstreams.HealthState").Relation("Upstreams.CircuitState").Limit(per).Offset(offset)
 	buildSearchLLMConfigQuery(search, query)
+	if search != nil && search.RoutableOnly {
+		query.Where(s.routableLLMConfigPredicate())
+	}
 	err := query.Scan(ctx)
 	if err == nil {
 		err = decryptLLMUpstreams(configs)
@@ -446,6 +452,16 @@ func (s *lLMConfigStoreImpl) GetByModelName(ctx context.Context, modelName strin
 	return &config, nil
 }
 
+// routableLLMConfigPredicate excludes the auto-routing control record, while
+// preserving ordinary models named auto. Invalid legacy control names are hidden too.
+// Test key presence rather than its value: JSON null is still a control marker.
+func (s *lLMConfigStoreImpl) routableLLMConfigPredicate() string {
+	if s.dbDriver == "sqlite" {
+		return `json_type(llm_config.metadata, '$.auto_routing') IS NULL`
+	}
+	return `NOT COALESCE(jsonb_exists(llm_config.metadata, 'auto_routing'), false)`
+}
+
 // GetByModelNameForCaller behaves like GetByModelName but hides whitelist
 // models from callers without a matching grant: the whitelist predicate is
 // part of the same statement, so model lookup and access check cost one
@@ -457,7 +473,8 @@ func (s *lLMConfigStoreImpl) GetByModelNameForCaller(ctx context.Context, modelN
 		Relation("Repo").
 		Relation("Upstreams.HealthState").
 		Relation("Upstreams.CircuitState").
-		Where("model_name = ?", modelName)
+		Where("model_name = ?", modelName).
+		Where(s.routableLLMConfigPredicate())
 	if join, joinArgs := gatewayWhitelistJoin(caller); join != "" {
 		query = query.Join(join, joinArgs...)
 	}
@@ -487,6 +504,7 @@ func (s *lLMConfigStoreImpl) IndexWithRepoForCaller(ctx context.Context, per, pa
 
 	query := s.db.Operator.Core.NewSelect().Model(&configs).Relation("Repo").Relation("Upstreams.HealthState").Relation("Upstreams.CircuitState").Limit(per).Offset(offset)
 	buildSearchLLMConfigQuery(search, query)
+	query.Where(s.routableLLMConfigPredicate())
 	if join, joinArgs := gatewayWhitelistJoin(caller); join != "" {
 		query = query.Join(join, joinArgs...)
 	}
@@ -629,7 +647,8 @@ func applyLLMConfigSort(q *bun.SelectQuery, sortBy, sortOrder string, availableF
 	q.OrderExpr("llm_config.id ASC")
 }
 
-// gatewayModelPricesQuery is the latest enabled aigateway price per billing
+// gatewayModelPricesQuery is the latest enabled aigateway base price
+// (time_rule_id 0; time-window prices are listed separately) per billing
 // tier: token kinds (4, 5) take the newest enabled row per resource, the
 // multimodal kind (7) takes one row per (resource, unit type, resolution)
 // tier, because a resource may carry several concurrently-enabled tiers.
@@ -644,6 +663,7 @@ const gatewayModelPricesQuery = `(SELECT DISTINCT ON (resource_id, sku_kind)
 	WHERE sku_type = 1
 		AND sku_kind IN (4, 5)
 		AND sku_status = 1
+		AND time_rule_id = 0
 	ORDER BY resource_id, sku_kind, created_at DESC)
 UNION ALL
 (SELECT DISTINCT ON (resource_id, COALESCE(sku_unit_type, ''), COALESCE(resolution, ''))
@@ -653,6 +673,7 @@ UNION ALL
 	WHERE sku_type = 1
 		AND sku_kind = 7
 		AND sku_status = 1
+		AND time_rule_id = 0
 	ORDER BY resource_id, COALESCE(sku_unit_type, ''), COALESCE(resolution, ''), created_at DESC)`
 
 // gatewayCatalogQuery materializes every caller-independent derivation of
@@ -744,6 +765,7 @@ LEFT JOIN LATERAL (
 	LIMIT 1
 ) cu ON true
 WHERE lc.enabled
+	AND NOT COALESCE(jsonb_exists(lc.metadata, 'auto_routing'), false)
 	AND (cu.id IS NULL OR cu.metadata->'internal_model_info' IS NOT NULL))`
 
 // gatewayPinnedPreferenceJoin exposes, as "pup", the pinned preference row
@@ -770,8 +792,17 @@ const gatewayPinnedPreferenceJoin = `LEFT JOIN LATERAL (
 // arguments. Empty for callers that need no join (platform bypass and
 // anonymous — a nil caller is anonymous — which carry no identity to match). The LATERAL + LIMIT 1 shape
 // mirrors the pinned-preference join and keeps a config with multiple
-// matching grants to a single row. The org expansion is an inline subquery
-// so a listing or a single-model lookup never needs a second round trip.
+// matching grants to a single row.
+//
+// Two identity shapes reach here:
+//   - NamespaceUUID — api-key identities and, after component-side membership
+//     validation, an organization namespace the caller selected. Direct uuid
+//     equality, no subquery.
+//   - UserUUID — personal JWT/token identities without a selection: only the
+//     caller's own user namespace grants match (the former organization-wide
+//     expansion was removed in issue 3929). The inline subquery keeps a
+//     listing or single-model lookup at one round trip; namespace_type='user'
+//     excludes organization namespaces, which carry their creator's user_id.
 func gatewayWhitelistJoin(caller *types.GatewayWhitelistCaller) (string, []any) {
 	switch {
 	case caller == nil || caller.Bypass || (caller.NamespaceUUID == "" && caller.UserUUID == ""):
@@ -789,17 +820,12 @@ func gatewayWhitelistJoin(caller *types.GatewayWhitelistCaller) (string, []any) 
 			WHERE g.llm_config_id = llm_config.id
 				AND g.namespace_uuid IN (
 					SELECT ns.uuid FROM namespaces ns
-					WHERE ns.user_id = (SELECT u.id FROM users u WHERE u.uuid = ?)
+					WHERE ns.namespace_type = 'user'
+						AND ns.user_id = (SELECT u.id FROM users u WHERE u.uuid = ?)
 						AND ns.deleted_at IS NULL
-					UNION
-					SELECT ns.uuid FROM members m
-					JOIN organizations o ON o.id = m.organization_id AND o.deleted_at IS NULL
-					JOIN namespaces ns ON ns.id = o.namespace_id
-					WHERE m.user_id = (SELECT u.id FROM users u WHERE u.uuid = ?)
-						AND m.deleted_at IS NULL
 				)
 			LIMIT 1
-		) gw ON true`, []any{caller.UserUUID, caller.UserUUID}
+		) gw ON true`, []any{caller.UserUUID}
 	}
 }
 

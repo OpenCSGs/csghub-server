@@ -56,6 +56,30 @@ type Relationship struct {
 	Object Object
 }
 
+// RepositoryOwnerForUser builds the direct owner tuple for a repository in a user namespace.
+// Shared by the synchronous and queued projections so both write the same relationship.
+func RepositoryOwnerForUser(repositoryID int64, userUUID string) Relationship {
+	return Relationship{
+		Subject:  UserSubject(userUUID),
+		Relation: RelationOwner,
+		Object:   RepositoryObject(repositoryID),
+	}
+}
+
+// RepositoryOwnerForOrganization builds the organization tuple for a repository.
+// Blocked inheritance uses the direct variant.
+func RepositoryOwnerForOrganization(repositoryID int64, organizationUUID string, inheritanceBlocked bool) Relationship {
+	relation := RelationOrganization
+	if inheritanceBlocked {
+		relation = RelationOrganizationDirect
+	}
+	return Relationship{
+		Subject:  NewSubject(ObjectTypeOrganization, organizationUUID),
+		Relation: relation,
+		Object:   RepositoryObject(repositoryID),
+	}
+}
+
 // String returns the subject string representation compatible with OpenFGA.
 func (s Subject) String() string {
 	value := string(s.Type) + ":" + s.ID

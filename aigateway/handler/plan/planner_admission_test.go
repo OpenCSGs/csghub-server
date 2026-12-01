@@ -110,6 +110,7 @@ func TestPlan_AdmissionCoversAllModalTasks(t *testing.T) {
 	// multimodal content), text tasks reserve from the text estimate.
 	for _, task := range []string{
 		"text-to-image", "audio", "speech", "embedding", "rerank", "ocr", "text-to-video",
+		"zero-shot-object-detection", "mask-generation",
 	} {
 		t.Run(task, func(t *testing.T) {
 			safety := &recordingSafetyChecker{}

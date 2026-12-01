@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	mockdatabase "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/builder/store/database"
+	"opencsg.com/csghub-server/common/agentruntime"
 	"opencsg.com/csghub-server/common/types"
 )
 
@@ -18,22 +19,18 @@ func TestParseRuntimeProfileFile(t *testing.T) {
 	t.Parallel()
 
 	t.Run("loads csgclaw profile", func(t *testing.T) {
-		path, err := agentRuntimeProfilePath("csgclaw.json")
+		profile, err := agentruntime.EmbeddedProfile("csgclaw.json")
 		require.NoError(t, err)
-		profile, name, err := parseRuntimeProfileFile(path)
-		require.NoError(t, err)
-		require.Equal(t, csgclawRuntimeProfileName, name)
+		require.Equal(t, csgclawRuntimeProfileName, sandboxRuntimeProfileName(profile.AgentType))
 		require.Equal(t, "csgclaw", profile.AgentType)
 		require.NotEmpty(t, profile.Image)
 		require.NotEmpty(t, profile.ContentSHA)
 	})
 
 	t.Run("loads csgclaw-workspace profile", func(t *testing.T) {
-		path, err := agentRuntimeProfilePath("csgclaw-workspace.json")
+		profile, err := agentruntime.EmbeddedProfile("csgclaw-workspace.json")
 		require.NoError(t, err)
-		profile, name, err := parseRuntimeProfileFile(path)
-		require.NoError(t, err)
-		require.Equal(t, csgclawWorkspaceRuntimeProfileName, name)
+		require.Equal(t, csgclawWorkspaceRuntimeProfileName, sandboxRuntimeProfileName(profile.AgentType))
 		require.Equal(t, "csgclaw-workspace", profile.AgentType)
 		require.NotContains(t, profile.DefaultEnv, "CSGCLAW_SANDBOX_IMAGE")
 		require.NotEqual(t, "", profile.ContentSHA)
@@ -48,7 +45,7 @@ func TestParseRuntimeProfileFile(t *testing.T) {
   "image": "registry/csgclaw:v1",
   "port": 18080
 }`), 0o644))
-		_, _, err := parseRuntimeProfileFile(path)
+		_, err := agentruntime.ParseFile(path)
 		require.ErrorContains(t, err, "invalid csgclaw-workspace runtime profile")
 	})
 }
@@ -71,7 +68,10 @@ func TestSandboxRuntimeProfileName(t *testing.T) {
 	require.Equal(t, "sandbox_runtime.csgclaw-workspace", sandboxRuntimeProfileName("csgclaw-workspace"))
 }
 
+// The profiles are built into the binary, so the sync does not depend on the
+// API's working directory.
 func TestSyncAgentRuntimeProfilesLoadsAllJSONFiles(t *testing.T) {
+	t.Chdir(t.TempDir())
 	ctx := context.Background()
 	store := mockdatabase.NewMockAgentConfigStore(t)
 	created := map[string]map[string]any{}

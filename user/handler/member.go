@@ -9,8 +9,10 @@ import (
 	"opencsg.com/csghub-server/common/errorx"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"opencsg.com/csghub-server/api/httpbase"
 	"opencsg.com/csghub-server/common/config"
+	"opencsg.com/csghub-server/common/types"
 	"opencsg.com/csghub-server/common/utils/common"
 	"opencsg.com/csghub-server/user/component"
 )
@@ -71,6 +73,87 @@ func (h *MemberHandler) OrgMembers(ctx *gin.Context) {
 		"total": total,
 	}
 	httpbase.OK(ctx, respData)
+}
+
+// ListDirectMembers godoc
+// @Security ApiKey
+// @Summary Search direct organization members
+// @Description Available in EE/SaaS only. Both modes search only the target organization's direct members and exclude deleted accounts and accounts frozen by closure. Email matching is supported.
+// @Description Single-level mode requires the target organization's direct ReBAC admin relation; platform administrator status alone grants no access. Responses omit email.
+// @Description Hierarchy mode permits members of the target's root organization hierarchy or platform administrators, and returns email, including empty values.
+// @Tags Member
+// @Produce json
+// @Param organization_uuid path string true "Organization UUID"
+// @Param search query string false "Case-insensitive username, display name, or email search"
+// @Param role query string false "Direct member role filter: all, admin, write, or read" default(all)
+// @Param page query int false "Page number" default(1)
+// @Param per query int false "Page size" default(20)
+// @Success 200 {object} types.Response{data=types.OrganizationMemberListResp}
+// @Failure 400 {object} types.APIBadRequest
+// @Failure 403 {object} types.APIForbidden
+// @Failure 404 {object} types.APINotFound
+// @Router /organizations/{organization_uuid}/members [get]
+func (h *MemberHandler) ListDirectMembers(ctx *gin.Context) {
+	req, err := directOrganizationMembersRequest(ctx)
+	if err != nil {
+		httpbase.BadRequestWithExt(ctx, err)
+		return
+	}
+	result, err := h.c.ListDirectMembers(ctx.Request.Context(), req)
+	switch {
+	case err == nil:
+		response := types.DirectOrganizationMemberListResp{Total: result.Total}
+		if result.Data != nil {
+			response.Data = make([]types.DirectOrganizationMember, len(result.Data))
+		}
+		for i, member := range result.Data {
+			response.Data[i] = types.DirectOrganizationMember{
+				UserUUID: member.UserUUID, Username: member.Username, Nickname: member.Nickname,
+				Avatar: member.Avatar, UserRole: member.UserRole,
+			}
+		}
+		httpbase.OK(ctx, response)
+	case errors.Is(err, errorx.ErrReqParamInvalid):
+		httpbase.BadRequestWithExt(ctx, err)
+	case errors.Is(err, errorx.ErrOrganizationAccessForbidden):
+		httpbase.ForbiddenError(ctx, err)
+	case errors.Is(err, errorx.ErrDatabaseNoRows):
+		httpbase.NotFoundError(ctx, err)
+	default:
+		httpbase.ServerError(ctx, err)
+	}
+}
+
+// directOrganizationMembersRequest validates the organization UUID and keeps filters consistent across modes.
+func directOrganizationMembersRequest(ctx *gin.Context) (types.ListOrganizationMembersReq, error) {
+	organizationUUID, err := parseMemberOrganizationUUID(ctx.Param("organization_uuid"))
+	if err != nil {
+		return types.ListOrganizationMembersReq{}, err
+	}
+	per, page, err := common.GetPerAndPageFromContext(ctx)
+	if err != nil {
+		return types.ListOrganizationMembersReq{}, err
+	}
+	if ctx.Query("per") == "" {
+		per = 20
+	}
+	return types.ListOrganizationMembersReq{
+		OrganizationUUID: organizationUUID,
+		CurrentUser:      httpbase.GetCurrentUser(ctx),
+		Search:           ctx.Query("search"),
+		Role:             ctx.Query("role"),
+		Per:              per,
+		Page:             page,
+	}, nil
+}
+
+// parseMemberOrganizationUUID rejects malformed IDs before storage and normalizes accepted UUID forms.
+func parseMemberOrganizationUUID(raw string) (string, error) {
+	parsed, err := uuid.Parse(raw)
+	if err != nil {
+		return "", errorx.ReqParamInvalid(errors.New("invalid organization UUID"), nil)
+	}
+	return parsed.String(), nil
 }
 
 // UpdateMember   godoc
@@ -242,6 +325,7 @@ func (h *MemberHandler) GetMemberRole(ctx *gin.Context) {
 // GetMemberRole   godoc
 // @Security     ApiKey
 // @Summary      Get user's role in an org by uuid and username
+// @Description Rejects malformed organization UUIDs with 400 and returns 404 for missing organizations.
 // @Tags         Member
 // @Accept       json
 // @Produce      json
@@ -251,9 +335,14 @@ func (h *MemberHandler) GetMemberRole(ctx *gin.Context) {
 // @Success      200  {object}  string "OK"
 // @Failure      400  {object}  types.APIBadRequest "Bad request"
 // @Failure      500  {object}  types.APIInternalServerError "Internal server error"
+// @Failure      404  {object}  types.APINotFound "Organization not found"
 // @Router       /organization/uuid/{uuid}/members/{username} [get]
 func (h *MemberHandler) GetMemberRoleByUUID(ctx *gin.Context) {
-	orgUUID := ctx.Param("uuid")
+	orgUUID, err := parseMemberOrganizationUUID(ctx.Param("uuid"))
+	if err != nil {
+		httpbase.BadRequestWithExt(ctx, err)
+		return
+	}
 	userName := ctx.Param("username")
 	role, err := h.c.GetMemberRoleByUUID(ctx.Request.Context(), orgUUID, userName)
 	if err != nil {

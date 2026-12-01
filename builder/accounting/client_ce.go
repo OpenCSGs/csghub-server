@@ -86,6 +86,30 @@ func (ac *accountingClientImpl) DeletePrice(currentUser string, id int64) (any, 
 	return nil, nil
 }
 
+func (ac *accountingClientImpl) QueryTimeRulePrices(currentUser string, req types.AcctPriceListByKindsReq) (any, error) {
+	return nil, nil
+}
+
+func (ac *accountingClientImpl) ListPriceTimeRules(currentUser string, per, page int) (any, error) {
+	return nil, nil
+}
+
+func (ac *accountingClientImpl) GetPriceTimeRule(currentUser string, id int64) (any, error) {
+	return nil, nil
+}
+
+func (ac *accountingClientImpl) CreatePriceTimeRule(currentUser string, req types.AcctPriceTimeRuleReq) (any, error) {
+	return nil, nil
+}
+
+func (ac *accountingClientImpl) UpdatePriceTimeRule(currentUser string, id int64, req types.AcctPriceTimeRuleReq) (any, error) {
+	return nil, nil
+}
+
+func (ac *accountingClientImpl) DeletePriceTimeRule(currentUser string, id int64) (any, error) {
+	return nil, nil
+}
+
 func (ac *accountingClientImpl) CreateOrder(currentUser string, req types.AcctOrderCreateReq) (any, error) {
 	return nil, nil
 }
@@ -139,6 +163,10 @@ func (ac *accountingClientImpl) GetVoucherDashboardForNS(req types.VoucherDashbo
 }
 
 func (ac *accountingClientImpl) GetVoucherBillForNS(req types.VoucherBillReq) (any, error) {
+	return nil, nil
+}
+
+func (ac *accountingClientImpl) GetVoucherBillByID(id int64, req types.VoucherBillByIDReq) (any, error) {
 	return nil, nil
 }
 
@@ -227,5 +255,35 @@ func (ac *accountingClientImpl) UpgradePlanForNS(req types.AcctTokenPlanUpgradeR
 }
 
 func (ac *accountingClientImpl) UpdatePlanForNS(req types.AcctTokenPlanUpdateNSReq) (any, error) {
+	return nil, nil
+}
+
+func (ac *accountingClientImpl) CreateDiscount(req types.CreateDiscountReq) (any, error) {
+	return nil, nil
+}
+
+func (ac *accountingClientImpl) ListDiscounts(req types.DiscountFilter) (any, error) {
+	return nil, nil
+}
+
+func (ac *accountingClientImpl) GetDiscount(currentUser string, id int64) (any, error) {
+	return nil, nil
+}
+
+func (ac *accountingClientImpl) UpdateDiscount(req types.UpdateDiscountReq, id int64) (any, error) {
+	return nil, nil
+}
+
+func (ac *accountingClientImpl) RevokeDiscount(currentUser string, id int64) (any, error) {
+	return nil, nil
+}
+
+func (ac *accountingClientImpl) ListDiscountsForNS(req types.DiscountNamespaceFilter) (any, error) {
+	return nil, nil
+}
+
+// GetAutoUsage is a SaaS-only capability; other editions expose no automatic
+// routing statistics.
+func (ac *accountingClientImpl) GetAutoUsage(req types.AutoUsageReq) (any, error) {
 	return nil, nil
 }

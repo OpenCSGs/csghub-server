@@ -18,6 +18,7 @@ import (
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/types"
+	runnerTypes "opencsg.com/csghub-server/runner/types"
 )
 
 type KServiceExecutor interface {
@@ -30,6 +31,7 @@ type kserviceExecutorImpl struct {
 	namespaceStore        database.NamespaceStore
 	orchestratorStore     database.AgentOrchestratorStore
 	notificationSvcClient rpc.NotificationSvcClient
+	sandboxLookup         func(context.Context, string, string) (*runnerTypes.SandboxDetail, error)
 }
 
 var _ KServiceExecutor = (*kserviceExecutorImpl)(nil)
@@ -43,6 +45,9 @@ func NewKServiceExecutor(config *config.Config) (KServiceExecutor, error) {
 		namespaceStore:        database.NewNamespaceStore(),
 		orchestratorStore:     database.NewAgentOrchestratorStore(),
 		notificationSvcClient: notificationSvcClient,
+		sandboxLookup: func(ctx context.Context, clusterID, name string) (*runnerTypes.SandboxDetail, error) {
+			return deploybuilder.NewDeployer().GetSandbox(ctx, clusterID, name)
+		},
 	}
 	// register the kservice executor for webhook callback func ProcessEvent
 	err := RegisterWebHookExecutor(types.RunnerServiceCreate, executor)
@@ -157,6 +162,15 @@ func (k *kserviceExecutorImpl) updateDeployStatus(ctx context.Context, event *ty
 		// allocation and are ignored by the store.
 		if err := k.orchestratorStore.RecordAllocationSuspended(ctx, deploy.ID); err != nil {
 			return fmt.Errorf("failed to record allocation suspension for deploy %d in webhook error: %w", deploy.ID, err)
+		}
+	}
+	if event.Status == common.Stopped && event.Message == "sandbox deleted" && strings.HasPrefix(event.ServiceName, types.AgentOrchestratedRuntimeResourcePrefix) {
+		skip, err := k.reconcileDeletedSandbox(ctx, deploy)
+		if err != nil {
+			return err
+		}
+		if skip {
+			return nil
 		}
 	}
 

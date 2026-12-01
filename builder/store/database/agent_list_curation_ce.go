@@ -11,7 +11,7 @@ func applyAgentSkillCuration(q *bun.SelectQuery, _ string) *bun.SelectQuery { re
 func orderAgentSkillCuration(q *bun.SelectQuery) *bun.SelectQuery {
 	return q.OrderExpr("pin_pref.created_at DESC NULLS LAST, s.updated_at DESC")
 }
-func applyAgentPromptCuration(q *bun.SelectQuery) *bun.SelectQuery { return q }
+func applyAgentPromptCuration(q *bun.SelectQuery, _ string) *bun.SelectQuery { return q }
 func orderAgentPromptCuration(q *bun.SelectQuery) *bun.SelectQuery {
 	return q.OrderExpr("pin_pref.created_at DESC NULLS LAST, p.updated_at DESC")
 }

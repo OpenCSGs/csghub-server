@@ -14,90 +14,185 @@ const (
 	FeatureTypeInt     FeatureType = "int"
 )
 
-// FeatureDefinition is the single source of truth for all feature flags and
-// license-backed limits. Every flag/limit used in the codebase should be
-// declared here so that business code does not rely on raw strings.
+// FeatureStatus describes the lifecycle state of a catalog entry.
+type FeatureStatus string
+
+const (
+	FeatureStatusActive     FeatureStatus = "active"
+	FeatureStatusDeprecated FeatureStatus = "deprecated"
+)
+
+// featureDefaultLanguage is used when a request asks for a language the
+// catalog does not translate.
+const featureDefaultLanguage = "en-US"
+
+// FeatureDefinition identifies one license feature flag or numeric limit.
 //
-// Keys are namespaced ("feature.*" for boolean entitlements, "quota.*" for
-// numeric limits) so they can share one flat flag namespace with future
-// remote providers (e.g. flagd) without collisions.
+// All definitions live in feature_catalog.go; business code references those
+// variables instead of raw keys. CSGHub keys are "<namespace>.<category>.<name>"; a
+// product that owns a key segment (CSGLite, "lite") uses
+// "<namespace>.<segment>.<name>". The namespace is "feature" for boolean
+// flags and "quota" for integer limits.
 type FeatureDefinition struct {
 	Key          string
 	Type         FeatureType
 	DefaultValue any
 }
 
-// Boolean feature flags.
-// These are stored in License.Extra under the "features" key.
-var (
-	featureAuditLog = FeatureDefinition{
-		Key:          "feature.audit_log",
-		Type:         FeatureTypeBoolean,
-		DefaultValue: true,
-	}
-	FeatureAuditLog = featureAuditLog
-)
-
-// CSGLite feature flags and limits.
-// CSGLite (github.com/opencsgs/csglite) verifies licenses signed by this
-// issuer with Product "CSGLite". Its keys carry a "lite." product segment so
-// they cannot collide with CSGHub's own flags in this flat namespace, and they
-// must match internal/license/features.go in the csglite repository verbatim.
-var (
-	FeatureLiteProviderPools = FeatureDefinition{
-		Key:          "feature.lite.provider_pools",
-		Type:         FeatureTypeBoolean,
-		DefaultValue: true,
-	}
-	FeatureLiteObservability = FeatureDefinition{
-		Key:          "feature.lite.observability",
-		Type:         FeatureTypeBoolean,
-		DefaultValue: true,
-	}
-	FeatureLiteRemoteAPIKeys = FeatureDefinition{
-		Key:          "feature.lite.remote_api_keys",
-		Type:         FeatureTypeBoolean,
-		DefaultValue: true,
-	}
-	FeatureLiteAIApps = FeatureDefinition{
-		Key:          "feature.lite.ai_apps",
-		Type:         FeatureTypeBoolean,
-		DefaultValue: true,
-	}
-	FeatureLiteRealtimeVoice = FeatureDefinition{
-		Key:          "feature.lite.realtime_voice",
-		Type:         FeatureTypeBoolean,
-		DefaultValue: true,
-	}
-	FeatureLiteImageGeneration = FeatureDefinition{
-		Key:          "feature.lite.image_generation",
-		Type:         FeatureTypeBoolean,
-		DefaultValue: true,
-	}
-	// QuotaLiteMaxProviderPools caps configured provider pools; 0 means unlimited.
-	QuotaLiteMaxProviderPools = FeatureDefinition{
-		Key:          "quota.lite.max_provider_pools",
-		Type:         FeatureTypeInt,
-		DefaultValue: 0,
-	}
-)
-
-var csgliteFeatureCatalog = []FeatureDefinition{
-	FeatureLiteProviderPools,
-	FeatureLiteObservability,
-	FeatureLiteRemoteAPIKeys,
-	FeatureLiteAIApps,
-	FeatureLiteRealtimeVoice,
-	FeatureLiteImageGeneration,
-	QuotaLiteMaxProviderPools,
+type featureText struct {
+	Name        string
+	Description string
 }
 
-var featureCatalog = append([]FeatureDefinition{featureAuditLog}, csgliteFeatureCatalog...)
+type featureCategory struct {
+	ID   string
+	Text map[string]featureText
+}
 
-// FeatureDefinitions returns all registered feature flags and limits. It is
-// useful for validation, documentation generation, and SaaS license issuer UI.
+type featureEntry struct {
+	Definition FeatureDefinition
+	Category   string
+	Status     FeatureStatus
+	Text       map[string]featureText
+}
+
+type featureProduct struct {
+	Name       string
+	KeyPrefix  string
+	Categories []featureCategory
+	Features   []featureEntry
+}
+
+type featureLookup struct {
+	product *featureProduct
+	entry   *featureEntry
+}
+
+// featureRegistry indexes the compiled catalog once at package load.
+type featureRegistry struct {
+	products    []featureProduct
+	definitions []FeatureDefinition
+	byKey       map[string]featureLookup
+}
+
+var registry = newFeatureRegistry(featureProducts())
+
+func newFeatureRegistry(products []featureProduct) *featureRegistry {
+	r := &featureRegistry{
+		products: products,
+		byKey:    make(map[string]featureLookup),
+	}
+	for p := range r.products {
+		product := &r.products[p]
+		for f := range product.Features {
+			entry := &product.Features[f]
+			r.definitions = append(r.definitions, entry.Definition)
+			r.byKey[entry.Definition.Key] = featureLookup{product: product, entry: entry}
+		}
+	}
+	return r
+}
+
+// FeatureDefinitions returns all registered feature flags and limits of every
+// product in catalog order.
 func FeatureDefinitions() []FeatureDefinition {
-	return append([]FeatureDefinition(nil), featureCatalog...)
+	return append([]FeatureDefinition(nil), registry.definitions...)
+}
+
+// FeatureDefinitionsForProduct returns the definitions of one license
+// product, or nil when the product has no catalog.
+func FeatureDefinitionsForProduct(product string) []FeatureDefinition {
+	p := registry.product(product)
+	if p == nil {
+		return nil
+	}
+	definitions := make([]FeatureDefinition, 0, len(p.Features))
+	for _, entry := range p.Features {
+		definitions = append(definitions, entry.Definition)
+	}
+	return definitions
+}
+
+// featureProductOf returns the product that owns a registered key.
+func featureProductOf(key string) string {
+	lookup, ok := registry.byKey[key]
+	if !ok {
+		return ""
+	}
+	return lookup.product.Name
+}
+
+func (r *featureRegistry) product(name string) *featureProduct {
+	for i := range r.products {
+		if r.products[i].Name == name {
+			return &r.products[i]
+		}
+	}
+	return nil
+}
+
+// LicenseFeatureDefinitionResp is one catalog entry as listed to license
+// issuers.
+type LicenseFeatureDefinitionResp struct {
+	Key          string        `json:"key"`
+	Type         FeatureType   `json:"type"`
+	DefaultValue any           `json:"default_value"`
+	Product      string        `json:"product"`
+	Category     string        `json:"category,omitempty"`
+	CategoryName string        `json:"category_name,omitempty"`
+	Status       FeatureStatus `json:"status"`
+	Name         string        `json:"name"`
+	Description  string        `json:"description"`
+}
+
+// LocalizedFeatureCatalog lists the catalog for license issuers. An empty
+// product lists every product. The language is matched on the first tag of
+// an Accept-Language value and falls back to en-US.
+func LocalizedFeatureCatalog(product, acceptLanguage string) []LicenseFeatureDefinitionResp {
+	lang := featureLanguage(acceptLanguage)
+	var resp []LicenseFeatureDefinitionResp
+	for _, p := range registry.products {
+		if product != "" && p.Name != product {
+			continue
+		}
+		categoryNames := make(map[string]string, len(p.Categories))
+		for _, c := range p.Categories {
+			categoryNames[c.ID] = localizedText(c.Text, lang).Name
+		}
+		for _, entry := range p.Features {
+			text := localizedText(entry.Text, lang)
+			resp = append(resp, LicenseFeatureDefinitionResp{
+				Key:          entry.Definition.Key,
+				Type:         entry.Definition.Type,
+				DefaultValue: entry.Definition.DefaultValue,
+				Product:      p.Name,
+				Category:     entry.Category,
+				CategoryName: categoryNames[entry.Category],
+				Status:       entry.Status,
+				Name:         text.Name,
+				Description:  text.Description,
+			})
+		}
+	}
+	if resp == nil {
+		resp = []LicenseFeatureDefinitionResp{}
+	}
+	return resp
+}
+
+func featureLanguage(acceptLanguage string) string {
+	tag := acceptLanguage
+	if i := strings.IndexAny(tag, ",;"); i >= 0 {
+		tag = tag[:i]
+	}
+	return strings.TrimSpace(tag)
+}
+
+func localizedText(text map[string]featureText, lang string) featureText {
+	if t, ok := text[lang]; ok {
+		return t
+	}
+	return text[featureDefaultLanguage]
 }
 
 func ValidateFeatureCatalog(definitions []FeatureDefinition) error {
@@ -132,23 +227,13 @@ func ValidateFeatureCatalog(definitions []FeatureDefinition) error {
 	return nil
 }
 
-type LicenseFeatureDefinitionResp struct {
-	Key          string      `json:"key"`
-	Type         FeatureType `json:"type"`
-	DefaultValue any         `json:"default_value"`
-	Name         string      `json:"name"`
-	Description  string      `json:"description"`
-}
-
 func ValidateRegisteredDefinition(def FeatureDefinition) error {
-	for _, registered := range featureCatalog {
-		if registered.Key != def.Key {
-			continue
-		}
-		if !reflect.DeepEqual(registered, def) {
-			return fmt.Errorf("feature definition %q does not match registered catalog", def.Key)
-		}
-		return nil
+	lookup, ok := registry.byKey[def.Key]
+	if !ok {
+		return fmt.Errorf("feature definition %q is not registered", def.Key)
 	}
-	return fmt.Errorf("feature definition %q is not registered", def.Key)
+	if !reflect.DeepEqual(lookup.entry.Definition, def) {
+		return fmt.Errorf("feature definition %q does not match registered catalog", def.Key)
+	}
+	return nil
 }

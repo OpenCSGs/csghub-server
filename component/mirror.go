@@ -70,6 +70,8 @@ type authorizedRepoCreateRequest struct {
 type authorizedRepoCreator func(context.Context, authorizedRepoCreateRequest) (*gitserver.CreateRepoResp, *database.Repository, *gitserver.CommitFilesReq, error)
 
 type MirrorComponent interface {
+	GitlabTaskStatus(context.Context, string, []int64) ([]types.MirrorImportTask, error)
+	CreateMirrorRepos(ctx context.Context, actor string, repos []types.CreateMirrorRepoReq) ([]types.MirrorImportTask, error)
 	// CreateMirror creates a mirror configuration for an existing repository.
 	CreateMirror(ctx context.Context, req types.CreateMirrorReq) (*database.Mirror, error)
 	// CreateMirrorRepo often called by the crawler server to create new repo which will then be mirrored from other sources
@@ -698,10 +700,10 @@ func (m *mirrorComponentImpl) GetMirror(ctx context.Context, req types.GetMirror
 			SourceName: mirror.MirrorSource.SourceName,
 		},
 		Username:        mirror.Username,
-		AccessToken:     mirror.AccessToken,
+		AccessToken:     mirrorEditToken(mirror.AccessToken),
 		PushUrl:         mirror.PushUrl,
 		PushUsername:    mirror.PushUsername,
-		PushAccessToken: mirror.PushAccessToken,
+		PushAccessToken: mirrorEditToken(mirror.PushAccessToken),
 		LastUpdatedAt:   mirror.LastUpdatedAt,
 		SourceRepoPath:  mirror.SourceRepoPath,
 		LocalRepoPath:   fmt.Sprintf("%ss/%s", mirror.Repository.RepositoryType, mirror.Repository.Path),
@@ -715,6 +717,15 @@ func (m *mirrorComponentImpl) GetMirror(ctx context.Context, req types.GetMirror
 		return nil, fmt.Errorf("check latest LFS readiness: %w", err)
 	}
 	return resMirror, nil
+}
+
+const maskedMirrorCredential = "********"
+
+func mirrorEditToken(token string) string {
+	if token == "" {
+		return ""
+	}
+	return maskedMirrorCredential
 }
 
 // UpdateMirror updates mirror configuration for an existing repository.
@@ -746,6 +757,12 @@ func (m *mirrorComponentImpl) UpdateMirror(ctx context.Context, req types.Update
 		return nil, fmt.Errorf("failed to find mirror, error: %w", err)
 	}
 
+	if req.AccessToken == maskedMirrorCredential {
+		if req.SourceUrl != mirror.SourceUrl || req.Username != mirror.Username || mirror.AccessToken == "" {
+			return nil, errorx.MirrorSourceRepoAuthInvalid(errors.New("provide credentials for the new source"), nil)
+		}
+		req.AccessToken = mirror.AccessToken
+	}
 	pushAccessToken, err := m.accessTokenStore.GetUserGitToken(ctx, req.CurrentUser)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find access token, error: %w", err)
@@ -769,7 +786,7 @@ func (m *mirrorComponentImpl) UpdateMirror(ctx context.Context, req types.Update
 
 // SyncMirror honors request authorization or existing user permissions before enqueuing a repository sync task.
 func (m *mirrorComponentImpl) SyncMirror(ctx context.Context, req types.SyncMirrorReq) error {
-	user, err := m.userStore.FindByUsername(ctx, req.CurrentUser, types.UserWithAdminPermissions)
+	_, err := m.userStore.FindByUsername(ctx, req.CurrentUser, types.UserWithAdminPermissions)
 	if err != nil {
 		return errors.New("user does not exist")
 	}
@@ -777,7 +794,7 @@ func (m *mirrorComponentImpl) SyncMirror(ctx context.Context, req types.SyncMirr
 	if err != nil {
 		return fmt.Errorf("failed to find repo, error: %w", err)
 	}
-	if !(types.IsAdminAuthorized(ctx) || user.CanAdmin()) {
+	if !types.IsAdminAuthorized(ctx) {
 		canWrite, err := m.repoComp.CheckUserRepoPermission(ctx, req.CurrentUser, repo, rebac.RepositoryCanWrite)
 		if err != nil {
 			return fmt.Errorf("failed to check permission to sync mirror: %w", err)
@@ -903,7 +920,7 @@ func (m *mirrorComponentImpl) Index(ctx context.Context, per, page int, filter t
 			ID:            mirror.ID,
 			SourceUrl:     mirror.SourceUrl,
 			Username:      mirror.Username,
-			AccessToken:   mirror.AccessToken,
+			AccessToken:   mirrorEditToken(mirror.AccessToken),
 			LastUpdatedAt: mirror.LastUpdatedAt,
 			LocalRepoPath: mirror.RepoPath(),
 			LastMessage:   mirror.LastMessage,

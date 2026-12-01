@@ -1554,6 +1554,53 @@ func (_c *MockDeployer_Purge_Call) RunAndReturn(run func(context.Context, common
 	return _c
 }
 
+// ReleaseUserResourceByOrder provides a mock function with given fields: ctx, dr
+func (_m *MockDeployer) ReleaseUserResourceByOrder(ctx context.Context, dr commontypes.DeployRequest) error {
+	ret := _m.Called(ctx, dr)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ReleaseUserResourceByOrder")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(context.Context, commontypes.DeployRequest) error); ok {
+		r0 = rf(ctx, dr)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// MockDeployer_ReleaseUserResourceByOrder_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ReleaseUserResourceByOrder'
+type MockDeployer_ReleaseUserResourceByOrder_Call struct {
+	*mock.Call
+}
+
+// ReleaseUserResourceByOrder is a helper method to define mock.On call
+//   - ctx context.Context
+//   - dr commontypes.DeployRequest
+func (_e *MockDeployer_Expecter) ReleaseUserResourceByOrder(ctx interface{}, dr interface{}) *MockDeployer_ReleaseUserResourceByOrder_Call {
+	return &MockDeployer_ReleaseUserResourceByOrder_Call{Call: _e.mock.On("ReleaseUserResourceByOrder", ctx, dr)}
+}
+
+func (_c *MockDeployer_ReleaseUserResourceByOrder_Call) Run(run func(ctx context.Context, dr commontypes.DeployRequest)) *MockDeployer_ReleaseUserResourceByOrder_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(commontypes.DeployRequest))
+	})
+	return _c
+}
+
+func (_c *MockDeployer_ReleaseUserResourceByOrder_Call) Return(_a0 error) *MockDeployer_ReleaseUserResourceByOrder_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MockDeployer_ReleaseUserResourceByOrder_Call) RunAndReturn(run func(context.Context, commontypes.DeployRequest) error) *MockDeployer_ReleaseUserResourceByOrder_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // StartDeploy provides a mock function with given fields: ctx, _a1
 func (_m *MockDeployer) StartDeploy(ctx context.Context, _a1 *database.Deploy) error {
 	ret := _m.Called(ctx, _a1)

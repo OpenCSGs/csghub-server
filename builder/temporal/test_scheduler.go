@@ -31,3 +31,7 @@ func (ts *TestScheduler) Execute(id string, env *testsuite.TestWorkflowEnvironme
 	act := ops.Action.(*client.ScheduleWorkflowAction)
 	env.ExecuteWorkflow(act.Workflow, act.Args...)
 }
+
+func (ts *TestScheduler) GetHandle(context.Context, string) client.ScheduleHandle {
+	panic("unexpected GetHandle")
+}

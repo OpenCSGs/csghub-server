@@ -18,7 +18,10 @@ import (
 //   - https://docs.byteplus.com/en/docs/ModelArk/1520757
 type SeedanceAdapter struct{}
 
-const seedanceCreatePathSuffix = "/api/v3/contents/generations/tasks"
+const (
+	seedanceCreatePathSuffix = "/api/v3/contents/generations/tasks"
+	seedanceMaxRequestBytes  = 64 << 20
+)
 
 func NewSeedanceAdapter() *SeedanceAdapter {
 	return &SeedanceAdapter{}
@@ -37,24 +40,56 @@ func (a *SeedanceAdapter) Capabilities(model *types.Model) Capabilities {
 		return Capabilities{}
 	}
 	return Capabilities{
-		SupportsCreate:         true,
-		SupportsImageReference: true,
-		SupportsJSONImageURL:   true,
+		SupportsCreate:          true,
+		SupportsSeedanceOptions: seedanceOptionsEnabled,
+		SupportsImageReference:  true,
+		SupportsJSONImageURL:    true,
 	}
 }
 
-func (a *SeedanceAdapter) TransformRequest(ctx context.Context, req types.VideoGenerationRequest) ([]byte, error) {
-	content := []map[string]any{{"type": "text", "text": req.Prompt}}
+func (a *SeedanceAdapter) TransformRequest(_ context.Context, req types.VideoGenerationRequest) ([]byte, error) {
+	request, err := buildSeedanceCreateRequest(CreateRequestInput{Request: req})
+	if err != nil {
+		return nil, err
+	}
+	return request.Body, nil
+}
+
+func buildSeedanceCreateRequest(input CreateRequestInput) (*ProviderRequest, error) {
+	req := input.Request
+	var content []any
+	var containsInlineMedia bool
+	if strings.TrimSpace(req.Prompt) != "" {
+		content = append(content, map[string]string{"type": "text", "text": req.Prompt})
+	}
 	if req.InputReference != nil && req.InputReference.ImageURL != "" {
+		scheme, _, _ := strings.Cut(strings.TrimSpace(req.InputReference.ImageURL), ":")
+		if strings.EqualFold(scheme, "asset") {
+			return nil, &RequestValidationError{Message: "Seedance input_reference.image_url does not support private Ark asset references"}
+		}
+		containsInlineMedia = strings.EqualFold(scheme, "data")
 		content = append(content, map[string]any{
 			"type":      "image_url",
 			"image_url": map[string]any{"url": req.InputReference.ImageURL},
 		})
 	}
-	payload := map[string]any{
-		"model":   req.Model,
-		"content": content,
+	payload := map[string]any{"model": req.Model}
+	var options seedanceOptions
+	if req.Seedance != nil {
+		var err error
+		options, err = seedanceOptionsFor(input)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range options.Content {
+			content = append(content, item)
+		}
+		options.apply(payload)
 	}
+	if strings.TrimSpace(req.Prompt) == "" && len(options.Content) == 0 {
+		return nil, &RequestValidationError{Message: "Seedance requires a prompt or seedance.content media"}
+	}
+	payload["content"] = content
 	if req.Seconds > 0 {
 		payload["duration"] = req.Seconds
 	}
@@ -70,24 +105,32 @@ func (a *SeedanceAdapter) TransformRequest(ctx context.Context, req types.VideoG
 			payload["ratio"] = ratio
 		}
 	}
-	return json.Marshal(payload)
+	if options.adaptiveRatio {
+		payload["ratio"] = "adaptive"
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	if req.Seedance != nil && len(body) > seedanceMaxRequestBytes {
+		return nil, &RequestValidationError{Message: "Seedance request body exceeds 64 MiB"}
+	}
+	return &ProviderRequest{
+		Method: http.MethodPost, Body: body, ContentType: "application/json",
+		ContainsInlineMedia: containsInlineMedia || options.containsInlineMedia,
+	}, nil
 }
 
 func (a *SeedanceAdapter) BuildCreateRequest(ctx context.Context, model *types.Model, input CreateRequestInput) (*ProviderRequest, error) {
-	body, err := a.TransformRequest(ctx, input.Request)
+	request, err := buildSeedanceCreateRequest(input)
 	if err != nil {
 		return nil, err
 	}
-	path, err := buildSeedanceCreatePath(model)
+	request.Path, err = buildSeedanceCreatePath(model)
 	if err != nil {
 		return nil, err
 	}
-	return &ProviderRequest{
-		Method:      http.MethodPost,
-		Path:        path,
-		Body:        body,
-		ContentType: "application/json",
-	}, nil
+	return request, nil
 }
 
 func (a *SeedanceAdapter) ParseCreateResponse(ctx context.Context, body []byte) (*ProviderResponse, error) {

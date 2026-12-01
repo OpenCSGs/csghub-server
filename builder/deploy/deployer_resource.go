@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"time"
 
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/errorx"
@@ -37,18 +38,33 @@ func (d *deployer) GetClusterById(ctx context.Context, clusterId string) (*types
 		NodeNumber:     len(resources),
 		VXPUConfig:     clusterRes.VXPUConfig,
 	}
+	now := time.Now().Unix()
+	offlineCutoff := int64(d.config.Runner.HearBeatIntervalInSec * 2)
 	for _, node := range result.Resources {
-		result.TotalCPU += node.TotalCPU                  // cpu
-		result.AvailableCPU += node.AvailableCPU          // available cpu
-		result.TotalMem += float64(node.TotalMem)         // mem
-		result.AvailableMem += float64(node.AvailableMem) // available mem
-		result.TotalGPU += node.TotalXPU                  // xpu number
-		result.AvailableGPU += node.AvailableXPU          // available xpu number
+		if node.Unschedulable {
+			// admin disabled scheduling to this node: it contributes neither
+			// capacity nor availability to the cluster totals, but it is still
+			// counted so this endpoint reports the same node_disabled as the
+			// usage endpoint (getClusterUsageById)
+			result.NodeDisabled++
+		} else {
+			result.TotalCPU += node.TotalCPU                  // cpu
+			result.AvailableCPU += node.AvailableCPU          // available cpu
+			result.TotalMem += float64(node.TotalMem)         // mem
+			result.AvailableMem += float64(node.AvailableMem) // available mem
+			result.TotalGPU += node.TotalXPU                  // xpu number
+			result.AvailableGPU += node.AvailableXPU          // available xpu number
 
-		result.TotalVXPU += node.TotalVXPU               // total vxpu number
-		result.UsedVXPUNum += node.UsedVXPUNum           // used vxpu number
-		result.TotalVXPUMem += node.TotalVXPUMem         // total vxpu mem in MB
-		result.AvailableVXPUMem += node.AvailableVXPUMem // available vxpu mem in MB
+			result.TotalVXPU += node.TotalVXPU               // total vxpu number
+			result.UsedVXPUNum += node.UsedVXPUNum           // used vxpu number
+			result.TotalVXPUMem += node.TotalVXPUMem         // total vxpu mem in MB
+			result.AvailableVXPUMem += node.AvailableVXPUMem // available vxpu mem in MB
+		}
+		// Same heartbeat-freshness rule as the usage endpoint so both endpoints
+		// report identical node_offlines; disabled nodes count as well.
+		if now-node.UpdateAt > offlineCutoff {
+			result.NodeOfflines++
+		}
 	}
 	if result.TotalCPU > 0 {
 		result.CPUUsage = (result.TotalCPU - result.AvailableCPU) / result.TotalCPU

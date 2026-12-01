@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -49,8 +50,10 @@ func TestMinIO_UploadAndValidate(t *testing.T) {
 			key := checksum[:1] + "/" + checksum[1:2] + "/" + checksum[2:]
 			reader := bytes.NewReader([]byte("foobar"))
 
+			var uploadedKey string
+			tmpKey := mock.MatchedBy(func(key string) bool { return strings.HasPrefix(key, S3_TMP_DIR) })
 			mockClient.EXPECT().PutObject(
-				mock.Anything, "foo", "lfs/tmp/"+key, mock.Anything, int64(6), minio.PutObjectOptions{
+				mock.Anything, "foo", tmpKey, mock.Anything, int64(6), minio.PutObjectOptions{
 					ContentType:           "application/octet-stream",
 					SendContentMd5:        true,
 					ConcurrentStreamParts: true,
@@ -61,6 +64,7 @@ func TestMinIO_UploadAndValidate(t *testing.T) {
 					ctx context.Context, s1, s2 string,
 					r io.Reader, i int64, poo minio.PutObjectOptions,
 				) (minio.UploadInfo, error) {
+					uploadedKey = s2
 					if c.putFailed {
 						return minio.UploadInfo{}, errors.New("put failed")
 					}
@@ -82,10 +86,7 @@ func TestMinIO_UploadAndValidate(t *testing.T) {
 				mockClient.EXPECT().CopyObject(mock.Anything, minio.CopyDestOptions{
 					Bucket: "foo",
 					Object: "lfs/" + key,
-				}, minio.CopySrcOptions{
-					Bucket: "foo",
-					Object: "lfs/tmp/" + key,
-				}).RunAndReturn(
+				}, mock.MatchedBy(func(src minio.CopySrcOptions) bool { return src.Bucket == "foo" && src.Object == uploadedKey })).RunAndReturn(
 					func(
 						ctx context.Context, cdo minio.CopyDestOptions, cso minio.CopySrcOptions,
 					) (minio.UploadInfo, error) {
@@ -98,7 +99,7 @@ func TestMinIO_UploadAndValidate(t *testing.T) {
 
 			if !c.putFailed {
 				mockClient.EXPECT().RemoveObject(
-					mock.Anything, "foo", "lfs/tmp/"+key, minio.RemoveObjectOptions{},
+					mock.Anything, "foo", tmpKey, minio.RemoveObjectOptions{},
 				).RunAndReturn(func(
 					ctx context.Context, s1, s2 string, roo minio.RemoveObjectOptions,
 				) error {

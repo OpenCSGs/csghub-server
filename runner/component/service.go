@@ -78,6 +78,7 @@ type serviceComponentImpl struct {
 	deployLogStore          database.DeployLogStore
 	logReporter             reporter.LogCollector
 	revisionStore           database.KnativeServiceRevisionStore
+	resourceReporter        ClusterResourceReporter
 }
 
 type ServiceComponent interface {
@@ -96,7 +97,7 @@ type ServiceComponent interface {
 	DeleteKsvcVersion(ctx context.Context, clusterId string, svcName string, commitID string) error
 }
 
-func NewServiceComponent(config *config.Config, clusterPool cluster.Pool, logReporter reporter.LogCollector) ServiceComponent {
+func NewServiceComponent(config *config.Config, clusterPool cluster.Pool, logReporter reporter.LogCollector, resourceReporter ClusterResourceReporter) ServiceComponent {
 	sc := &serviceComponentImpl{
 		k8sNameSpace:            config.Cluster.SpaceNamespace,
 		env:                     config,
@@ -110,9 +111,29 @@ func NewServiceComponent(config *config.Config, clusterPool cluster.Pool, logRep
 		deployLogStore:          database.NewDeployLogStore(),
 		logReporter:             logReporter,
 		revisionStore:           database.NewKnativeServiceRevisionStore(),
+		resourceReporter:        resourceReporter,
 	}
 	go sc.runInformer()
 	return sc
+}
+
+// reportFreedResource triggers an immediate cluster resource snapshot push so
+// released capacity becomes visible to deploy pre-checks without waiting for
+// the next periodic heartbeat (up to HearBeatIntervalInSec away). Best effort
+// only: failures are logged and the periodic heartbeat remains the backstop.
+func (s *serviceComponentImpl) reportFreedResource(clusterId, svcName, reason string) {
+	if s.resourceReporter == nil {
+		slog.Warn("resource reporter not configured, skip fast resource report",
+			slog.String("cluster_id", clusterId),
+			slog.String("svc_name", svcName),
+			slog.String("reason", reason))
+		return
+	}
+	slog.Info("k8s resources removed, trigger fast resource report",
+		slog.String("cluster_id", clusterId),
+		slog.String("svc_name", svcName),
+		slog.String("reason", reason))
+	s.resourceReporter.TriggerReport(clusterId, reason)
 }
 
 func (s *serviceComponentImpl) generateService(ctx context.Context, cluster *cluster.Cluster, request types.SVCRequest) (*v1.Service, error) {
@@ -124,14 +145,16 @@ func (s *serviceComponentImpl) generateService(ctx context.Context, cluster *clu
 	}
 	appPort := 0
 	hardware := request.Hardware
-	genRes := rcommon.GenerateResources(rtypes.ResourceGeneratorParams{
+	genRes, err := rcommon.GenerateResources(rtypes.ResourceGeneratorParams{
 		Hardware:  hardware,
 		Nodes:     request.Nodes,
 		DeployExt: request.DeployExtend,
 		Config:    s.env,
 	})
+	if err != nil {
+		return nil, err
+	}
 	resReq, nodeSelector, nodeAffinity := genRes.ResourceRequirements, genRes.NodeSelector, genRes.NodeAffinity
-	var err error
 	var revision string
 	if request.Env != nil {
 		// generate env
@@ -300,6 +323,9 @@ func (s *serviceComponentImpl) generateService(ctx context.Context, cluster *clu
 			},
 		},
 	}
+
+	timeoutSeconds := s.requestTimeoutSeconds(request)
+	service.Spec.Template.Spec.TimeoutSeconds = &timeoutSeconds
 
 	// fill node affinity
 	nodeutils.FillAffinity(&service.Spec.ConfigurationSpec.Template.Spec.PodSpec.Affinity, nodeAffinity)
@@ -513,17 +539,27 @@ func isContainerStatusChanged(oldPod, newPod *corev1.Pod, containerNames ...stri
 	return false
 }
 
+const (
+	// userPVCRoleLabel marks the per-user volumes the runner creates, so
+	// volume auto-expansion only touches volumes the runner owns.
+	userPVCRoleLabel = "csghub.opencsg.com/pvc-role"
+	userPVCRoleUser  = "user"
+)
+
 // NewPersistentVolumeClaim creates a new k8s PVC with some default values set.
 func (s *serviceComponentImpl) newPersistentVolumeClaim(name string, ctx context.Context, cluster *cluster.Cluster, hardware types.HardWare) error {
 	// Check if it already exists
-	_, err := cluster.Client.CoreV1().PersistentVolumeClaims(s.k8sNameSpace).Get(ctx, name, metav1.GetOptions{})
+	existing, err := cluster.Client.CoreV1().PersistentVolumeClaims(s.k8sNameSpace).Get(ctx, name, metav1.GetOptions{})
 	if err == nil {
+		s.adoptUserPVC(ctx, cluster, existing)
 		return nil
 	}
 
+	// A size the hardware option asks for is kept; only the built-in default
+	// may be replaced by the auto-expansion initial size.
 	storageSize := hardware.EphemeralStorage
 	if storageSize == "" {
-		storageSize = "50Gi"
+		storageSize = s.userPVCStorageSize(ctx, cluster, "50Gi")
 	}
 
 	storage, err := resource.ParseQuantity(storageSize)
@@ -534,6 +570,7 @@ func (s *serviceComponentImpl) newPersistentVolumeClaim(name string, ctx context
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
 			Namespace: s.k8sNameSpace,
+			Labels:    map[string]string{userPVCRoleLabel: userPVCRoleUser},
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes: []corev1.PersistentVolumeAccessMode{
@@ -639,6 +676,8 @@ func (s *serviceComponentImpl) runServiceInformer(stopCh <-chan struct{}, cluste
 		runtime.HandleError(fmt.Errorf("failed to add event handler for knative service informer error: %w", err))
 	}
 	go s.runServiceSync(informerFactory, cluster)
+	go s.runModelCacheGC(stopCh, cluster)
+	go s.runPVCExpander(stopCh, cluster)
 	informer.Run(stopCh)
 	if !cache.WaitForCacheSync(stopCh, informer.HasSynced) {
 		runtime.HandleError(fmt.Errorf("timed out waiting for caches to sync for knative service informer"))
@@ -1140,6 +1179,7 @@ func (s *serviceComponentImpl) runServiceSingleHost(ctx context.Context, req typ
 	}
 	service.Spec.Template.Spec.Volumes = volumes
 	service.Spec.Template.Spec.Containers[0].VolumeMounts = volumeMounts
+	s.applyModelCache(ctx, cluster, req, service)
 
 	// create ksvc
 	_, err = cluster.KnativeClient.ServingV1().Services(s.k8sNameSpace).Create(ctx, service, metav1.CreateOptions{})
@@ -1194,7 +1234,7 @@ func (s *serviceComponentImpl) removeServiceForcely(ctx context.Context, cluster
 	return nil
 }
 
-// StopService
+// StopService removes the workset before the Knative service so failed cleanup retains its retry metadata.
 func (s *serviceComponentImpl) StopService(ctx context.Context, req types.StopRequest) (*types.StopResponse, error) {
 	var resp types.StopResponse
 	cluster, err := s.clusterPool.GetClusterByID(ctx, req.ClusterID)
@@ -1237,18 +1277,23 @@ func (s *serviceComponentImpl) StopService(ctx context.Context, req types.StopRe
 		slog.Warn("failed to convert deploy task id in stop service", slog.Any("service", svc.Name),
 			slog.Any("deploy_task_id", taskIDStr), slog.Any("error", err))
 	}
-	err = s.removeServiceForcely(ctx, cluster, req.SvcName)
-	if err != nil {
-		resp.Code = -1
-		resp.Message = "failed to get service status"
-		return &resp, fmt.Errorf("cannot delete service,error: %v", err)
-	}
+	// Preserve the service annotations until dependent resources have been cleaned up successfully.
 	err = s.RemoveWorkset(ctx, *cluster, svc)
 	if err != nil {
 		resp.Code = -1
 		resp.Message = "failed to remove workset pod"
 		return &resp, fmt.Errorf("failed to remove workset pod, error: %v", err)
 	}
+	err = s.removeServiceForcely(ctx, cluster, req.SvcName)
+	if err != nil {
+		resp.Code = -1
+		resp.Message = "failed to delete service"
+		return &resp, fmt.Errorf("cannot delete service,error: %v", err)
+	}
+	// K8s workloads are removed at this point: report freed capacity now so
+	// new deploys can pass the resource pre-check without waiting for the
+	// next periodic heartbeat. DB record deletion below must not block it.
+	s.reportFreedResource(req.ClusterID, req.SvcName, types.HeartbeatReasonStopService)
 
 	err = s.deleteKServiceWithEvent(ctx, req.SvcName, cluster.ID, taskID)
 	if err != nil {
@@ -1306,12 +1351,15 @@ func (s *serviceComponentImpl) UpdateService(ctx context.Context, req types.Mode
 		NodeAffinity: req.NodeAffinity,
 		Tolerations:  req.Tolerations,
 	}
-	genRes := rcommon.GenerateResources(rtypes.ResourceGeneratorParams{
+	genRes, err := rcommon.GenerateResources(rtypes.ResourceGeneratorParams{
 		Hardware:  hardware,
 		Nodes:     req.Nodes,
 		DeployExt: deployExt,
 		Config:    s.env,
 	})
+	if err != nil {
+		return nil, err
+	}
 	resReq, nodeSelector, nodeAffinity := genRes.ResourceRequirements, genRes.NodeSelector, genRes.NodeAffinity
 	resources := corev1.ResourceRequirements{
 		Limits:   resReq,
@@ -1381,6 +1429,9 @@ func (s *serviceComponentImpl) PurgeService(ctx context.Context, req types.Purge
 		resp.Message = "failed to remove workset pod"
 		return &resp, fmt.Errorf("failed to remove workset pod, error: %v", err)
 	}
+	// service, pvc and workset are all removed now: report freed capacity so
+	// it becomes visible without waiting for the next periodic heartbeat
+	s.reportFreedResource(req.ClusterID, req.SvcName, types.HeartbeatReasonPurgeService)
 
 	return &resp, nil
 }
@@ -1609,6 +1660,7 @@ func (s *serviceComponentImpl) CreateRevisions(ctx context.Context, req types.Cr
 		return errorx.ErrRunnerDuplicateRevision
 	}
 
+	s.detachModelCache(ctx, ksvc)
 	ksvc.Spec.Template.Spec.GetContainer().Env = append(ksvc.Spec.Template.Spec.GetContainer().Env, corev1.EnvVar{
 		Name:  "REVISION",
 		Value: req.Commit,
