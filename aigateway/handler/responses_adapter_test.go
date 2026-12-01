@@ -354,6 +354,42 @@ func TestResponsesToChatRequestMapsStringInputAndInstructions(t *testing.T) {
 	require.Len(t, chatReq.Messages, 2)
 }
 
+func TestResponsesToChatRequestMapsTextFormatToResponseFormat(t *testing.T) {
+	cases := map[string]struct {
+		format string
+		want   string
+	}{
+		"flat json_schema": {
+			format: `{"type":"json_schema","name":"person","description":"a person","schema":{"type":"object"},"strict":true}`,
+			want:   `{"type":"json_schema","json_schema":{"name":"person","description":"a person","schema":{"type":"object"},"strict":true}}`,
+		},
+		"nested json_schema": {
+			format: `{"type":"json_schema","json_schema":{"name":"person","schema":{"type":"object"}}}`,
+			want:   `{"type":"json_schema","json_schema":{"name":"person","schema":{"type":"object"}}}`,
+		},
+		"json_object": {
+			format: `{"type":"json_object"}`,
+			want:   `{"type":"json_object"}`,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			req := &types.ResponsesRequest{
+				Model: "public",
+				Input: json.RawMessage(`"hello"`),
+				Text:  json.RawMessage(`{"format":` + tc.format + `}`),
+			}
+			chatReq, err := responsesToChatRequest(context.Background(), req, "upstream-model", nil)
+			require.NoError(t, err)
+			body, err := json.Marshal(chatReq)
+			require.NoError(t, err)
+			var got map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(body, &got))
+			require.JSONEq(t, tc.want, string(got["response_format"]))
+		})
+	}
+}
+
 func TestResponsesToChatRequestIgnoresNonStringInstructions(t *testing.T) {
 	req := &types.ResponsesRequest{
 		Model:        "public",
@@ -2869,4 +2905,30 @@ func TestCaptureChatStreamUsageKeepsUsageDetails(t *testing.T) {
 	require.Equal(t, int64(64), w.usage.InputTokensDetails.CachedTokens)
 	require.NotNil(t, w.usage.OutputTokensDetails)
 	require.Equal(t, int64(25), w.usage.OutputTokensDetails.ReasoningTokens)
+}
+
+func TestResponsesToChatRequestKeepsZeroSamplingParams(t *testing.T) {
+	marshal := func(t *testing.T, body string) map[string]any {
+		var req types.ResponsesRequest
+		require.NoError(t, json.Unmarshal([]byte(body), &req))
+		chatReq, err := responsesToChatRequest(context.Background(), &req, "model", nil)
+		require.NoError(t, err)
+		data, err := json.Marshal(chatReq)
+		require.NoError(t, err)
+		var got map[string]any
+		require.NoError(t, json.Unmarshal(data, &got))
+		return got
+	}
+
+	t.Run("explicit zero is forwarded", func(t *testing.T) {
+		got := marshal(t, `{"model":"model","input":"hi","temperature":0,"top_p":0}`)
+		require.Equal(t, float64(0), got["temperature"])
+		require.Equal(t, float64(0), got["top_p"])
+	})
+
+	t.Run("unset stays absent", func(t *testing.T) {
+		got := marshal(t, `{"model":"model","input":"hi"}`)
+		require.NotContains(t, got, "temperature")
+		require.NotContains(t, got, "top_p")
+	})
 }
