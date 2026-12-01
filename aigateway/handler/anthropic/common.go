@@ -557,6 +557,7 @@ func responsesResponseToMessagesResponse(resp *types.ResponsesResponse, model st
 	}
 
 	var contentBlocks []types.AnthropicContentBlock
+	hasRefusal := false
 
 	for _, item := range resp.Output {
 		switch item.Type {
@@ -569,6 +570,7 @@ func responsesResponseToMessagesResponse(resp *types.ResponsesResponse, model st
 						Text: part.Text,
 					})
 				case "refusal":
+					hasRefusal = true
 					contentBlocks = append(contentBlocks, types.AnthropicContentBlock{
 						Type: "text",
 						Text: part.Refusal,
@@ -615,6 +617,10 @@ func responsesResponseToMessagesResponse(resp *types.ResponsesResponse, model st
 		}
 	}
 	stopReason := responsesStopReason(resp.Status, responsesIncompleteReason(resp.IncompleteDetails), hasToolUse)
+	// A refusal completes with status "completed"; report it as Chat does.
+	if hasRefusal {
+		stopReason = "refusal"
+	}
 	result.StopReason = &stopReason
 
 	return result, nil
@@ -895,17 +901,24 @@ type anthropicOutputConfig struct {
 }
 
 // parseOutputConfig reads output_config from ExtraFields.  A missing or
-// malformed value yields the zero config.
+// malformed value yields the zero config; newOutputSchema rejects the latter.
 func parseOutputConfig(req *types.AnthropicMessagesRequest) anthropicOutputConfig {
-	var cfg anthropicOutputConfig
-	raw, ok := req.ExtraFields["output_config"]
-	if !ok {
-		return cfg
-	}
-	if err := json.Unmarshal(raw, &cfg); err != nil {
+	cfg, err := decodeOutputConfig(req)
+	if err != nil {
 		return anthropicOutputConfig{}
 	}
 	return cfg
+}
+
+// decodeOutputConfig is parseOutputConfig reporting a malformed value.
+func decodeOutputConfig(req *types.AnthropicMessagesRequest) (anthropicOutputConfig, error) {
+	var cfg anthropicOutputConfig
+	raw, ok := req.ExtraFields["output_config"]
+	if !ok {
+		return cfg, nil
+	}
+	err := json.Unmarshal(raw, &cfg)
+	return cfg, err
 }
 
 // reasoningEffort maps the Anthropic effort level to an OpenAI one, capped at

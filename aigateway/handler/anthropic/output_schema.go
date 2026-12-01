@@ -2,6 +2,7 @@ package anthropic
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -26,9 +27,19 @@ type outputSchema struct {
 // newOutputSchema compiles the requested schema.  It returns nil when the
 // request asks for no structured output.
 func newOutputSchema(req *types.AnthropicMessagesRequest) (*outputSchema, error) {
-	raw := parseOutputConfig(req).jsonSchema()
-	if raw == nil {
+	cfg, err := decodeOutputConfig(req)
+	if err != nil {
+		return nil, fmt.Errorf("invalid output_config: %w", err)
+	}
+	if cfg.Format == nil || cfg.Format.Type != "json_schema" {
 		return nil, nil
+	}
+	// OpenAI only takes an object schema; null and boolean schemas would also
+	// make the reply check accept anything.
+	raw := cfg.Format.Schema
+	var object map[string]any
+	if json.Unmarshal(raw, &object) != nil || object == nil {
+		return nil, errors.New("invalid output_config.format schema: must be a JSON object")
 	}
 	var schema jsonschema.Schema
 	if err := json.Unmarshal(raw, &schema); err != nil {
@@ -49,11 +60,17 @@ func strictSchema(raw json.RawMessage) bool {
 
 // strictCompatible reports whether a schema node stays within the subset OpenAI
 // strict mode accepts: every object is closed and requires all its properties.
-// Unlisted keywords count as incompatible.
+// A $ref must be local and stand alone.  Unlisted keywords count as
+// incompatible.
 func strictCompatible(node map[string]any) bool {
+	if value, ok := node["$ref"]; ok {
+		ref, _ := value.(string)
+		return len(node) == 1 &&
+			(strings.HasPrefix(ref, "#/$defs/") || strings.HasPrefix(ref, "#/definitions/"))
+	}
 	for key, value := range node {
 		switch key {
-		case "type", "required", "enum", "const", "description", "title", "$ref":
+		case "type", "required", "enum", "description", "title":
 		case "additionalProperties":
 			if value != false {
 				return false
@@ -100,13 +117,13 @@ func strictCompatible(node map[string]any) bool {
 	properties, hasProperties := node["properties"].(map[string]any)
 	if !hasProperties && !slices.Contains(kinds, any("object")) {
 		// A node that constrains nothing is rejected by strict mode.
-		return node["type"] != nil || node["anyOf"] != nil || node["$ref"] != nil ||
-			node["enum"] != nil || node["const"] != nil
+		return node["type"] != nil || node["anyOf"] != nil || node["enum"] != nil
 	}
-	if node["additionalProperties"] != false {
+	required, hasRequired := node["required"].([]any)
+	if node["additionalProperties"] != false || !hasProperties || !hasRequired ||
+		len(required) != len(properties) {
 		return false
 	}
-	required, _ := node["required"].([]any)
 	for name := range properties {
 		if !slices.Contains(required, any(name)) {
 			return false

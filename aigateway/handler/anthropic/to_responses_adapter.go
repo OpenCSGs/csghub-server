@@ -81,6 +81,8 @@ type toResponsesResponseWriter struct {
 	// Structured output check; replyText accumulates the streamed text.
 	schema    *outputSchema
 	replyText strings.Builder
+	// hasRefusal marks a streamed refusal, which still ends "completed".
+	hasRefusal bool
 
 	// Stream error tracking.
 	streamFailed    bool
@@ -470,7 +472,7 @@ func (w *toResponsesResponseWriter) handleResponsesStreamEvent(eventType string,
 			"delta": map[string]any{"type": "thinking_delta", "thinking": event.Delta},
 		})
 
-	case "response.output_text.delta":
+	case "response.output_text.delta", "response.refusal.delta":
 		var event struct {
 			Delta string `json:"delta"`
 		}
@@ -500,7 +502,10 @@ func (w *toResponsesResponseWriter) handleResponsesStreamEvent(eventType string,
 				"content_block": map[string]any{"type": "text", "text": ""},
 			})
 		}
-		w.replyText.WriteString(event.Delta)
+		w.hasRefusal = w.hasRefusal || eventType == "response.refusal.delta"
+		if w.schema != nil {
+			w.replyText.WriteString(event.Delta)
+		}
 		writeSSEEventRaw(w.ginWriter, "content_block_delta", map[string]any{
 			"type":  "content_block_delta",
 			"index": w.textBlockIdx,
@@ -572,6 +577,9 @@ func (w *toResponsesResponseWriter) handleResponsesStreamEvent(eventType string,
 				}
 			}
 			w.stopReason = responsesStopReason(event.Response.Status, responsesIncompleteReason(event.Response.IncompleteDetails), len(w.toolCallStates) > 0)
+			if w.hasRefusal {
+				w.stopReason = "refusal"
+			}
 		}
 		if w.recorder != nil {
 			finishReason := messagesStopReasonToFinishReason(w.stopReason)

@@ -145,3 +145,102 @@ func TestMessagesAdaptersUseStrictModeForStrictSchemas(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(respReq.Text), `"strict":true`)
 }
+
+func TestStrictSchemaRejectsNodesStrictModeRefuses(t *testing.T) {
+	closed := func(extra string) string {
+		return `{"type":"object","properties":{"a":` + extra + `},"required":["a"],"additionalProperties":false}`
+	}
+	defs := `,"$defs":{"i":{"type":"string"}}}`
+	withDefs := func(node string) string { return strings.TrimSuffix(closed(node), "}") + defs }
+	tests := []struct {
+		name   string
+		schema string
+		want   bool
+	}{
+		{"bare local $ref", withDefs(`{"$ref":"#/$defs/i"}`), true},
+		{"$ref with sibling", withDefs(`{"$ref":"#/$defs/i","description":"d"}`), false},
+		{"non local $ref", closed(`{"$ref":"#"}`), false},
+		{"const", closed(`{"type":"string","const":"x"}`), false},
+		{"object without properties", `{"type":"object","additionalProperties":false}`, false},
+		{"object without required", `{"type":"object","properties":{},"additionalProperties":false}`, false},
+		{"required names unknown field", `{"type":"object","properties":{"a":{"type":"string"}},"required":["a","b"],"additionalProperties":false}`, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, strictSchema(json.RawMessage(tt.schema)))
+		})
+	}
+}
+
+func TestNewOutputSchemaRejectsMalformedOutputConfig(t *testing.T) {
+	for name, config := range map[string]string{
+		"not an object":  `"json_schema"`,
+		"bad format":     `{"format":"json_schema"}`,
+		"missing schema": `{"format":{"type":"json_schema"}}`,
+		"null schema":    `{"format":{"type":"json_schema","schema":null}}`,
+		"boolean schema": `{"format":{"type":"json_schema","schema":true}}`,
+		"array schema":   `{"format":{"type":"json_schema","schema":[]}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := newOutputSchema(decodeMessagesRequest(t, `,"output_config":`+config))
+			assert.Error(t, err)
+		})
+	}
+	for name, config := range map[string]string{
+		"null config": `null`,
+		"null format": `{"format":null}`,
+		"effort only": `{"effort":"low"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			schema, err := newOutputSchema(decodeMessagesRequest(t, `,"output_config":`+config))
+			assert.NoError(t, err)
+			assert.Nil(t, schema)
+		})
+	}
+}
+
+// A refusal completes normally but is not meant to match the requested schema.
+func TestMessagesAdaptersPassRefusalWithOutputSchema(t *testing.T) {
+	req := decodeMessagesRequest(t, `,"output_config":{"format":{"type":"json_schema","schema":{"type":"object","properties":{"a":{"type":"string"}},"required":["a"]}}}`)
+	schema, err := newOutputSchema(req)
+	require.NoError(t, err)
+
+	tests := []struct {
+		name   string
+		chat   bool
+		stream bool
+		body   string
+	}{
+		{"chat", true, false, `{"id":"c","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","refusal":"I cannot help"},"finish_reason":"stop"}]}`},
+		{"chat stream", true, true, `data: {"id":"c","choices":[{"index":0,"delta":{"refusal":"I cannot help"},"finish_reason":"stop"}]}` + "\n\n"},
+		{"responses", false, false, `{"id":"r","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"refusal","refusal":"I cannot help"}]}]}`},
+		{"responses stream", false, true, "event: response.created\ndata: " + `{"type":"response.created","response":{"id":"r"}}` + "\n\n" +
+			"event: response.refusal.delta\ndata: " + `{"type":"response.refusal.delta","delta":"I cannot help"}` + "\n\n" +
+			"event: response.completed\ndata: " + `{"type":"response.completed","response":{"id":"r","status":"completed"}}` + "\n\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			var w interface {
+				Write([]byte) (int, error)
+				Finalize() error
+			}
+			if tt.chat {
+				cw := newToChatResponseWriter(c.Writer, tt.stream, "m", "m", nil)
+				cw.schema, w = schema, cw
+			} else {
+				rw := newToResponsesResponseWriter(c.Writer, tt.stream, "m", "m", nil)
+				rw.schema, w = schema, rw
+			}
+			_, err := w.Write([]byte(tt.body))
+			require.NoError(t, err)
+			require.NoError(t, w.Finalize())
+
+			assert.Equal(t, http.StatusOK, rec.Code)
+			assert.Contains(t, rec.Body.String(), `"stop_reason":"refusal"`)
+			assert.Contains(t, rec.Body.String(), "I cannot help")
+			assert.NotContains(t, rec.Body.String(), outputSchemaMismatch)
+		})
+	}
+}
