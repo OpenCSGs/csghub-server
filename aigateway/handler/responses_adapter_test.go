@@ -2994,6 +2994,36 @@ func TestResponsesToChatRequestKeepsZeroSamplingParams(t *testing.T) {
 	})
 }
 
+func TestResponsesToChatRequestForwardsServiceTierAndCacheParams(t *testing.T) {
+	marshal := func(t *testing.T, body string) map[string]any {
+		var req types.ResponsesRequest
+		require.NoError(t, json.Unmarshal([]byte(body), &req))
+		chatReq, err := responsesToChatRequest(context.Background(), &req, "model", nil)
+		require.NoError(t, err)
+		data, err := json.Marshal(chatReq)
+		require.NoError(t, err)
+		var got map[string]any
+		require.NoError(t, json.Unmarshal(data, &got))
+		return got
+	}
+
+	t.Run("set values are forwarded", func(t *testing.T) {
+		got := marshal(t, `{"model":"model","input":"hi","service_tier":"flex","prompt_cache_key":"sess-1","prompt_cache_retention":"24h","safety_identifier":"user-9"}`)
+		require.Equal(t, "flex", got["service_tier"])
+		require.Equal(t, "sess-1", got["prompt_cache_key"])
+		require.Equal(t, "24h", got["prompt_cache_retention"])
+		require.Equal(t, "user-9", got["safety_identifier"])
+	})
+
+	t.Run("unset stays absent", func(t *testing.T) {
+		got := marshal(t, `{"model":"model","input":"hi"}`)
+		require.NotContains(t, got, "service_tier")
+		require.NotContains(t, got, "prompt_cache_key")
+		require.NotContains(t, got, "prompt_cache_retention")
+		require.NotContains(t, got, "safety_identifier")
+	})
+}
+
 func TestResponsesAdapterUsesAutoReasoningMapping(t *testing.T) {
 	req := &types.ResponsesRequest{Model: "auto", Input: json.RawMessage(`"hello"`), Reasoning: json.RawMessage(`{"effort":"medium"}`)}
 	metadata := &commontypes.UpstreamMetadata{ResponsesChatAdapter: &commontypes.ResponsesChatAdapter{ReasoningRequest: &commontypes.ReasoningRequestConfig{Enabled: false}}}

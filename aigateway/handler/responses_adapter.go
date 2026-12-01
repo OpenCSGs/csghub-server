@@ -90,6 +90,22 @@ func responsesToChatRequestResolved(ctx context.Context, req *types.ResponsesReq
 	if req.TopP != nil && *req.TopP == 0 {
 		mergeChatRawJSON(chatReq, "top_p", 0)
 	}
+	// ChatCompletionRequest has no typed fields for these OpenAI chat
+	// parameters. MarshalJSON emits only the struct and RawJSON, so a value
+	// left off here never reaches the upstream. Direct /v1/chat/completions
+	// already keeps the same keys through RawBody. Unset strings stay absent.
+	if req.ServiceTier != "" {
+		mergeChatRawJSON(chatReq, "service_tier", req.ServiceTier)
+	}
+	if req.PromptCacheKey != "" {
+		mergeChatRawJSON(chatReq, "prompt_cache_key", req.PromptCacheKey)
+	}
+	if req.PromptCacheRetention != "" {
+		mergeChatRawJSON(chatReq, "prompt_cache_retention", req.PromptCacheRetention)
+	}
+	if req.SafetyIdentifier != "" {
+		mergeChatRawJSON(chatReq, "safety_identifier", req.SafetyIdentifier)
+	}
 	// Convert tools before messages so history remapping can consult the aliases.
 	if len(req.Tools) > 0 {
 		chatTools, err := responsesToolsToChatTools(ctx, req.Tools, modelName, toolAliases)
