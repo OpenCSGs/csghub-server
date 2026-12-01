@@ -18,16 +18,17 @@ import (
 // )
 
 func (c *Client) InfoRefsResponse(ctx context.Context, req gitserver.InfoRefsReq) (io.Reader, error) {
-	relativePath, err := c.BuildRelativePath(ctx, req.RepoType, req.Namespace, req.Name)
+	transfer, err := c.PublicGitTransfer(ctx, gitserver.PublicGitTransferReq{RepoID: req.RepoID, RepoType: req.RepoType, Namespace: req.Namespace, Name: req.Name})
 	if err != nil {
 		return nil, err
 	}
 	rpcRequest := &gitalypb.InfoRefsRequest{
 		Repository: &gitalypb.Repository{
 			StorageName:  c.config.GitalyServer.Storage,
-			RelativePath: relativePath,
+			RelativePath: transfer.RelativePath,
 		},
-		GitProtocol: req.GitProtocol,
+		GitProtocol:      req.GitProtocol,
+		GitConfigOptions: transfer.GitConfigOptions,
 	}
 
 	switch req.Rpc {
@@ -71,16 +72,17 @@ func (c *Client) UploadPack(ctx context.Context, req gitserver.UploadPackReq) er
 	})
 	defer waiter.Close()
 
-	relativePath, err := c.BuildRelativePath(ctx, req.RepoType, req.Namespace, req.Name)
+	transfer, err := c.PublicGitTransfer(ctx, gitserver.PublicGitTransferReq{RepoID: req.RepoID, RepoType: req.RepoType, Namespace: req.Namespace, Name: req.Name})
 	if err != nil {
 		return err
 	}
 	rpcRequest := &gitalypb.PostUploadPackWithSidechannelRequest{
 		Repository: &gitalypb.Repository{
 			StorageName:  c.config.GitalyServer.Storage,
-			RelativePath: relativePath,
+			RelativePath: transfer.RelativePath,
 		},
-		GitProtocol: req.GitProtocol,
+		GitProtocol:      req.GitProtocol,
+		GitConfigOptions: transfer.GitConfigOptions,
 	}
 
 	_, err = c.smartHttpClient.PostUploadPackWithSidechannel(ctx, rpcRequest)
@@ -102,7 +104,7 @@ func (c *Client) ReceivePack(ctx context.Context, req gitserver.ReceivePackReq) 
 	}
 	glRepository := fmt.Sprintf("%s/%s/%s", req.RepoType, req.Namespace, req.Name)
 
-	relativePath, err := c.BuildRelativePath(ctx, req.RepoType, req.Namespace, req.Name)
+	transfer, err := c.PublicGitTransfer(ctx, gitserver.PublicGitTransferReq{RepoID: req.RepoID, RepoType: req.RepoType, Namespace: req.Namespace, Name: req.Name})
 	if err != nil {
 		return err
 	}
@@ -110,12 +112,13 @@ func (c *Client) ReceivePack(ctx context.Context, req gitserver.ReceivePackReq) 
 		Repository: &gitalypb.Repository{
 			GlRepository: glRepository,
 			StorageName:  c.config.GitalyServer.Storage,
-			RelativePath: relativePath,
+			RelativePath: transfer.RelativePath,
 		},
-		GlId:         fmt.Sprintf("user-%s", strconv.FormatInt(req.UserId, 10)),
-		GlUsername:   req.Username,
-		GlRepository: glRepository,
-		GitProtocol:  req.GitProtocol,
+		GlId:             fmt.Sprintf("user-%s", strconv.FormatInt(req.UserId, 10)),
+		GlUsername:       req.Username,
+		GlRepository:     glRepository,
+		GitProtocol:      req.GitProtocol,
+		GitConfigOptions: transfer.GitConfigOptions,
 	}
 
 	if err := stream.Send(rpcRequest); err != nil {

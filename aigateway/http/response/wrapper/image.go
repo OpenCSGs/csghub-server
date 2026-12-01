@@ -122,20 +122,24 @@ func (w *ImageGeneration) Finalize() error {
 	}
 	w.response = openaiResp
 
-	result, err := w.moderationComponent.CheckImage(context.Background(), *openaiResp)
-	if err != nil {
-		slog.Error("image moderation check failed", slog.Any("error", err))
-	} else if result != nil && result.IsSensitive {
-		if len(openaiResp.Data) > 0 {
-			openaiResp.Data[0].URL = w.sensitiveDefaultImg
-			openaiResp.Data[0].B64JSON = ""
-		}
-		body, err = common.MarshalJSONWithoutHTMLEscape(openaiResp)
+	// A nil component means the model is not enrolled in sensitive checking;
+	// the response is written unchanged.
+	if w.moderationComponent != nil {
+		result, err := w.moderationComponent.CheckImage(context.Background(), *openaiResp)
 		if err != nil {
-			w.statusCode = http.StatusInternalServerError
-			w.internalWritter.Header().Set("Content-Type", "application/json")
-			w.internalWritter.WriteHeader(http.StatusInternalServerError)
-			return err
+			slog.Error("image moderation check failed", slog.Any("error", err))
+		} else if result != nil && result.IsSensitive {
+			if len(openaiResp.Data) > 0 {
+				openaiResp.Data[0].URL = w.sensitiveDefaultImg
+				openaiResp.Data[0].B64JSON = ""
+			}
+			body, err = common.MarshalJSONWithoutHTMLEscape(openaiResp)
+			if err != nil {
+				w.statusCode = http.StatusInternalServerError
+				w.internalWritter.Header().Set("Content-Type", "application/json")
+				w.internalWritter.WriteHeader(http.StatusInternalServerError)
+				return err
+			}
 		}
 	}
 

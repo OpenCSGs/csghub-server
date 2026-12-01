@@ -8,6 +8,7 @@ import (
 	"hash/fnv"
 	"log/slog"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -42,6 +43,13 @@ const (
 	// timeout for the background goroutine checking a prompt worth more than
 	// one moderation call
 	asyncPromptCheckTimeout = 30 * time.Second
+	// asyncFlushSettleTimeout caps how long session close waits for in-flight
+	// background flush checks; each check carries a 5s RPC timeout of its own.
+	asyncFlushSettleTimeout = 6 * time.Second
+	// asyncTailCheckTimeout is the fresh deadline reserved for the per-field
+	// tail submissions at close, independent of the writer's close context
+	// that a slow flush may have nearly exhausted.
+	asyncTailCheckTimeout = 5 * time.Second
 
 	StreamCheckModeAsync       = "async"
 	StreamCheckModeSync        = "sync"
@@ -49,7 +57,6 @@ const (
 )
 
 type Moderation interface {
-	CheckChatPrompts(ctx context.Context, messages []openai.ChatCompletionMessageParamUnion, uuid string, isStream bool) (*rpc.CheckResult, error)
 	CheckChatStreamResponse(ctx context.Context, chunk types.ChatCompletionChunk, uuid string) (*rpc.CheckResult, error)
 	CheckChatNonStreamResponse(ctx context.Context, completion types.ChatCompletion) (*rpc.CheckResult, error)
 	CheckText(ctx context.Context, req types.TextModerationRequest) (*rpc.CheckResult, error)
@@ -60,13 +67,87 @@ type Moderation interface {
 
 type sessionState struct {
 	sync.Mutex
-	buffer    strings.Builder
+	// buffers keep one continuous text per visible moderation field key, so
+	// a field's fragments are never separated by another field's text inside
+	// the same moderation session.
+	buffers   map[string]*strings.Builder
 	sensitive bool
 	reason    string
+	// flushes counts the in-flight async field checks so closing a session
+	// waits for their verdicts instead of racing their delivery. flushesDone
+	// is closed once the count drops back to zero; it stays nil while no
+	// check is in flight, so a wait with no pending check returns at once.
+	flushes     int
+	flushesDone chan struct{}
+}
+
+func (s *sessionState) trackFlushLocked() {
+	if s.flushes == 0 {
+		s.flushesDone = make(chan struct{})
+	}
+	s.flushes++
+}
+
+func (s *sessionState) flushSettled() {
+	s.Lock()
+	s.flushes--
+	if s.flushes == 0 && s.flushesDone != nil {
+		close(s.flushesDone)
+	}
+	s.Unlock()
+}
+
+// waitFlushes blocks until every in-flight flush check settled, the wait cap
+// expires, or the request context ends — whichever comes first. The cap keeps
+// a wedged background check from stalling close past the check's own RPC
+// timeout; the context keeps close from waiting on a request that is already
+// done. A flush still in flight after the wait logs its verdict on its own,
+// but can no longer record it in this state.
+func (s *sessionState) waitFlushes(ctx context.Context, cap time.Duration) {
+	s.Lock()
+	n, done := s.flushes, s.flushesDone
+	s.Unlock()
+	if n == 0 {
+		return
+	}
+	timer := time.NewTimer(cap)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	case <-ctx.Done():
+	}
+}
+
+// buffer returns the continuous-text buffer of one moderation field key,
+// creating it on first use.
+func (s *sessionState) buffer(key string) *strings.Builder {
+	if s.buffers == nil {
+		s.buffers = make(map[string]*strings.Builder)
+	}
+	buf, ok := s.buffers[key]
+	if !ok {
+		buf = &strings.Builder{}
+		s.buffers[key] = buf
+	}
+	return buf
+}
+
+// ModerationPart is re-exported for the StreamChecker interface: the type
+// itself lives in aigateway/types because mocks of this interface must
+// import it without an import cycle.
+type ModerationPart = types.ModerationPart
+
+// moderationFieldSessionID isolates one field's continuous text in its own
+// moderation session: fragments of different fields must never interleave in
+// the service-side session, or a term spanning two fragments of one field
+// becomes unrecognizable.
+func moderationFieldSessionID(sessionID, key string) string {
+	return sessionID + "/" + key
 }
 
 type StreamChecker interface {
-	CheckStreamResponseText(ctx context.Context, content string, sessionID string) (*rpc.CheckResult, error)
+	CheckStreamResponseText(ctx context.Context, parts []types.ModerationPart, sessionID string) (*rpc.CheckResult, error)
 	CloseStreamCheck(ctx context.Context, sessionID string) (*rpc.CheckResult, error)
 }
 
@@ -86,7 +167,8 @@ type moderationImpl struct {
 	// the strategy changes the version, so verdicts cached as safe under the
 	// old policy are never served against the new one (stale entries expire
 	// with the TTL instead).
-	cacheVersion string
+	cacheVersion   string
+	policyRevision *int64
 	// promptCacheTTL is the expiry for prompt-cache entries: 24h for the
 	// legacy strategy, the instruction-effect window (1m) when the
 	// prompt-injection provider is enabled, because the verdicts then also
@@ -120,25 +202,49 @@ type syncStreamChecker struct {
 	modImpl *moderationImpl
 }
 
-func (s *syncStreamChecker) CheckStreamResponseText(ctx context.Context, content string, sessionID string) (*rpc.CheckResult, error) {
+func (s *syncStreamChecker) CheckStreamResponseText(ctx context.Context, parts []types.ModerationPart, sessionID string) (*rpc.CheckResult, error) {
 	if s.modImpl.modSvcClient == nil {
 		return &rpc.CheckResult{IsSensitive: false}, nil
 	}
-	if strings.TrimSpace(content) == "" {
-		return &rpc.CheckResult{IsSensitive: false}, nil
+	var firstErr error
+	for _, part := range parts {
+		if part.Text == "" {
+			continue
+		}
+		req := commontypes.LLMCheckRequest{
+			Scenario:  commontypes.ScenarioLLMResModeration,
+			Text:      part.Text,
+			SessionId: moderationFieldSessionID(sessionID, part.Key),
+			Resumable: true,
+			Stream:    true,
+		}
+		result, err := s.modImpl.modSvcClient.PassLLMRespCheck(ctx, req)
+		// A partial service failure must not skip the remaining fields:
+		// keep checking, and a clear rejection below wins over the
+		// transport error.
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		// Judge the RPC outcome before reading the verdict: a failed call
+		// returns (nil, err) and postCheck dereferences the result.
+		if result == nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("moderation service returned no result for field %s", part.Key)
+			}
+			continue
+		}
+		s.modImpl.postCheck(ctx, result)
+		if result.IsSensitive {
+			return result, nil
+		}
 	}
-
-	req := commontypes.LLMCheckRequest{
-		Scenario:  commontypes.ScenarioLLMResModeration,
-		Text:      content,
-		SessionId: sessionID,
-		Resumable: true,
-		Stream:    true,
+	if firstErr != nil {
+		return nil, firstErr
 	}
-
-	result, err := s.modImpl.modSvcClient.PassLLMRespCheck(ctx, req)
-	s.modImpl.postCheck(ctx, result)
-	return result, err
+	return &rpc.CheckResult{IsSensitive: false}, nil
 }
 
 func (s *syncStreamChecker) CloseStreamCheck(ctx context.Context, sessionID string) (*rpc.CheckResult, error) {
@@ -151,26 +257,55 @@ type asyncStreamChecker struct {
 	maxChars     int
 }
 
-func (a *asyncStreamChecker) CheckStreamResponseText(ctx context.Context, content string, sessionID string) (*rpc.CheckResult, error) {
+func (a *asyncStreamChecker) CheckStreamResponseText(ctx context.Context, parts []types.ModerationPart, sessionID string) (*rpc.CheckResult, error) {
 	if a.modImpl.modSvcClient == nil {
 		return &rpc.CheckResult{IsSensitive: false}, nil
 	}
-	if strings.TrimSpace(content) == "" {
+	var incoming []ModerationPart
+	for _, part := range parts {
+		if part.Text != "" {
+			incoming = append(incoming, part)
+		}
+	}
+	if len(incoming) == 0 {
 		return &rpc.CheckResult{IsSensitive: false}, nil
 	}
 
-	req := commontypes.LLMCheckRequest{
-		Scenario:  commontypes.ScenarioLLMResModeration,
-		Text:      content,
-		SessionId: sessionID,
-		Resumable: true,
-		Stream:    true,
-	}
 	if a.sessionCache == nil {
 		slog.Warn("moderation session cache is nil, fallback to sync mode")
-		result, err := a.modImpl.modSvcClient.PassLLMRespCheck(ctx, req)
-		a.modImpl.postCheck(ctx, result)
-		return result, err
+		var firstErr error
+		for _, part := range incoming {
+			req := commontypes.LLMCheckRequest{
+				Scenario:  commontypes.ScenarioLLMResModeration,
+				Text:      part.Text,
+				SessionId: moderationFieldSessionID(sessionID, part.Key),
+				Resumable: true,
+				Stream:    true,
+			}
+			result, err := a.modImpl.modSvcClient.PassLLMRespCheck(ctx, req)
+			// Same contract as the sync checker: a partial failure must
+			// not skip the remaining fields, and a rejection wins over it.
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
+			}
+			if result == nil {
+				if firstErr == nil {
+					firstErr = fmt.Errorf("moderation service returned no result for field %s", part.Key)
+				}
+				continue
+			}
+			a.modImpl.postCheck(ctx, result)
+			if result.IsSensitive {
+				return result, nil
+			}
+		}
+		if firstErr != nil {
+			return nil, firstErr
+		}
+		return &rpc.CheckResult{IsSensitive: false}, nil
 	}
 
 	state, ok := a.sessionCache.Get(sessionID)
@@ -185,37 +320,55 @@ func (a *asyncStreamChecker) CheckStreamResponseText(ctx context.Context, conten
 		return &rpc.CheckResult{IsSensitive: true, Reason: state.reason}, nil
 	}
 
-	state.buffer.WriteString(content)
-	currentLen := state.buffer.Len()
-
-	var textToCheck string
-	if currentLen >= a.maxChars {
-		textToCheck = state.buffer.String()
-		state.buffer.Reset()
+	var flushes []ModerationPart
+	for _, part := range incoming {
+		buf := state.buffer(part.Key)
+		buf.WriteString(part.Text)
+		if buf.Len() >= a.maxChars {
+			flushes = append(flushes, ModerationPart{Key: part.Key, Text: buf.String()})
+			buf.Reset()
+		}
+	}
+	// Register every pending flush before releasing the lock, so a concurrent
+	// close either waits for all of these checks or observes them all as not
+	// yet tracked — never a state in between. Registering under the lock also
+	// keeps the zero-state and done-channel swap of trackFlushLocked and
+	// flushSettled atomic with each other: without it, one background check of
+	// a multi-field flush could settle between two registrations, close the
+	// channel at zero, and make waitFlushes observe the stale closed channel
+	// while later checks are still in flight.
+	for range flushes {
+		state.trackFlushLocked()
 	}
 	state.Unlock()
 
-	if textToCheck != "" {
-		go a.executeAsyncCheck(textToCheck, sessionID)
+	for _, flush := range flushes {
+		go func(state *sessionState, text string, key string) {
+			defer state.flushSettled()
+			a.executeAsyncCheck(text, sessionID, key)
+		}(state, flush.Text, flush.Key)
 	}
 
 	return &rpc.CheckResult{IsSensitive: false}, nil
 }
 
-func (a *asyncStreamChecker) executeAsyncCheck(text string, sessionId string) {
+func (a *asyncStreamChecker) executeAsyncCheck(text string, sessionId string, key string) {
 	bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	req := commontypes.LLMCheckRequest{
 		Scenario:  commontypes.ScenarioLLMResModeration,
 		Text:      text,
-		SessionId: sessionId,
+		SessionId: moderationFieldSessionID(sessionId, key),
 		Resumable: true,
 		Stream:    true,
 	}
 	result, err := a.modImpl.modSvcClient.PassLLMRespCheck(bgCtx, req)
 	if err != nil {
 		slog.Warn("async moderation check failed", slog.Any("error", err))
+		return
+	}
+	if result == nil {
 		return
 	}
 
@@ -242,36 +395,116 @@ func (a *asyncStreamChecker) CloseStreamCheck(ctx context.Context, sessionID str
 	}
 
 	state.Lock()
-	defer func() {
+	sensitive := state.sensitive
+	reason := state.reason
+	state.Unlock()
+	if sensitive {
+		a.sessionCache.Remove(sessionID)
+		return &rpc.CheckResult{IsSensitive: true, Reason: reason}, nil
+	}
+
+	// In-flight field flushes must land before their sessions close: the
+	// removal below drops the state, and a slow reject verdict that arrives
+	// after it would be thrown away. The wait is capped at the flush checks'
+	// own RPC timeout plus slack and ends as soon as the request context is
+	// done — a canceled client has nothing left worth blocking on.
+	state.waitFlushes(ctx, asyncFlushSettleTimeout)
+
+	state.Lock()
+	if state.sensitive {
+		reason = state.reason
 		state.Unlock()
 		a.sessionCache.Remove(sessionID)
-	}()
-
-	if state.sensitive {
-		return &rpc.CheckResult{IsSensitive: true, Reason: state.reason}, nil
+		return &rpc.CheckResult{IsSensitive: true, Reason: reason}, nil
 	}
 
-	textToCheck := state.buffer.String()
-	req := commontypes.LLMCheckRequest{
-		Scenario:  commontypes.ScenarioLLMResModeration,
-		Text:      textToCheck,
-		SessionId: sessionID,
-		Resumable: false,
-		Stream:    true,
-	}
-	if textToCheck == "" {
-		// set end text to trigger check of the end of the session stream
-		go func() {
-			req.Text = "[Done]"
-			cancelCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			_, _ = a.modImpl.modSvcClient.PassLLMRespCheck(cancelCtx, req)
-		}()
+	// A request whose context is already done gets no tail submission: the
+	// client is gone and the writer forwards the raw end events regardless.
+	// Background flushes still log their verdicts on their own.
+	if ctx.Err() != nil {
+		state.Unlock()
+		a.sessionCache.Remove(sessionID)
 		return &rpc.CheckResult{IsSensitive: false}, nil
 	}
-	result, err := a.modImpl.modSvcClient.PassLLMRespCheck(ctx, req)
-	a.modImpl.postCheck(ctx, result)
-	return result, err
+
+	// Close every field stream separately so each field's remaining text is
+	// checked as one continuous piece. A partial failure must not skip the
+	// remaining fields, and a rejection wins over it; fields left unchecked
+	// only get their service-side session ended asynchronously. Fields are
+	// closed in sorted order so the budget consumption is deterministic.
+	keys := make([]string, 0, len(state.buffers))
+	for key := range state.buffers {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+
+	// The writer's close context may be nearly spent by the flush wait above,
+	// so the remaining text and the end signals submit on a fresh deadline
+	// detached from it.
+	tailCtx, cancelTail := context.WithTimeout(context.WithoutCancel(ctx), asyncTailCheckTimeout)
+	defer cancelTail()
+
+	var reject *rpc.CheckResult
+	var firstErr error
+	for _, key := range keys {
+		buf := state.buffers[key]
+		text := buf.String()
+		req := commontypes.LLMCheckRequest{
+			Scenario:  commontypes.ScenarioLLMResModeration,
+			Text:      text,
+			SessionId: moderationFieldSessionID(sessionID, key),
+			Resumable: false,
+			Stream:    true,
+		}
+		if strings.TrimSpace(text) == "" || reject != nil {
+			// set end text to trigger check of the end of the session stream
+			a.endFieldSessionAsync(req)
+			continue
+		}
+		result, err := a.modImpl.modSvcClient.PassLLMRespCheck(tailCtx, req)
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if result == nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("moderation service returned no result for field %s", key)
+			}
+			continue
+		}
+		a.modImpl.postCheck(tailCtx, result)
+		if result.IsSensitive {
+			reject = result
+			state.sensitive = true
+			state.reason = result.Reason
+		}
+	}
+	if reject != nil {
+		state.Unlock()
+		a.sessionCache.Remove(sessionID)
+		return reject, nil
+	}
+	if firstErr != nil {
+		state.Unlock()
+		a.sessionCache.Remove(sessionID)
+		return nil, firstErr
+	}
+	state.Unlock()
+	a.sessionCache.Remove(sessionID)
+	return &rpc.CheckResult{IsSensitive: false}, nil
+}
+
+// endFieldSessionAsync ends one field's service-side session without
+// blocking close on its RPC outcome.
+func (a *asyncStreamChecker) endFieldSessionAsync(req commontypes.LLMCheckRequest) {
+	go func(req commontypes.LLMCheckRequest) {
+		req.Text = "[Done]"
+		cancelCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_, _ = a.modImpl.modSvcClient.PassLLMRespCheck(cancelCtx, req)
+	}(req)
 }
 
 func NewModerationImpl(config *config.Config) Moderation {
@@ -299,6 +532,17 @@ func NewModerationImpl(config *config.Config) Moderation {
 }
 
 func NewModerationImplWithClient(config *config.Config, modSvcClient rpc.ModerationSvcClient, cacheClient cache.RedisClient) Moderation {
+	return newModerationWithClient(config, modSvcClient, cacheClient)
+}
+
+func NewModerationForRevision(config *config.Config, modSvcClient rpc.ModerationSvcClient, cacheClient cache.RedisClient, revision int64) Moderation {
+	impl := newModerationWithClient(config, modSvcClient, cacheClient)
+	impl.policyRevision = &revision
+	impl.cacheVersion += fmt.Sprintf("-%d", revision)
+	return impl
+}
+
+func newModerationWithClient(config *config.Config, modSvcClient rpc.ModerationSvcClient, cacheClient cache.RedisClient) *moderationImpl {
 	maxContentLength := config.SensitiveCheck.MaxContentLength
 	if config.SensitiveCheck.MaxContentLength <= 0 {
 		maxContentLength = defaultMaxContentLength
@@ -428,6 +672,10 @@ func splitContentIntoChunksByWindow(content string) []string {
 
 //TODO: use cdc to get chunk
 
+func (modImpl *moderationImpl) matchesPolicyRevision(result *rpc.CheckResult) bool {
+	return modImpl.policyRevision == nil || (result.PolicyRevision != nil && *result.PolicyRevision == *modImpl.policyRevision)
+}
+
 // cachedPromptChunkResult returns the cached moderation verdict for one
 // content chunk, or false when caching is disabled or the chunk is not
 // cached.
@@ -445,7 +693,7 @@ func (modImpl *moderationImpl) cachedPromptChunkResult(ctx context.Context, chun
 	if err := json.Unmarshal([]byte(cached), &result); err != nil {
 		return nil, false
 	}
-	return &result, true
+	return &result, modImpl.matchesPolicyRevision(&result)
 }
 
 // effectivePromptCacheTTL falls back to the legacy TTL for hand-built impls
@@ -484,7 +732,7 @@ func (modImpl *moderationImpl) checkSingleChunk(ctx context.Context, content, ke
 		return nil, err
 	}
 
-	if modImpl.cacheClient != nil {
+	if modImpl.cacheClient != nil && modImpl.matchesPolicyRevision(result) {
 		// Cache the result for the single chunk
 		cacheKey := modImpl.promptCacheKey(content)
 		resultBytes, err := json.Marshal(result)
@@ -521,7 +769,7 @@ func (modImpl *moderationImpl) checkBuffer(
 	// buffer verdict: caching sensitive chunk results is what lets the async
 	// tier's replay scan block a repeated sensitive prompt without another
 	// moderation call.
-	if modImpl.cacheClient != nil {
+	if modImpl.cacheClient != nil && modImpl.matchesPolicyRevision(result) {
 		for _, chunk := range currentBufferChunks {
 			cacheKey := modImpl.promptCacheKey(chunk)
 			resultBytes, err := json.Marshal(result)
@@ -537,72 +785,17 @@ func (modImpl *moderationImpl) checkBuffer(
 	return result, nil
 }
 
-func (modImpl *moderationImpl) CheckChatPrompts(ctx context.Context, messages []openai.ChatCompletionMessageParamUnion, uuid string, isStream bool) (*rpc.CheckResult, error) {
-	if modImpl.modSvcClient == nil {
-		return &rpc.CheckResult{IsSensitive: false}, nil
-	}
-	for _, msg := range messages {
-		role := *msg.GetRole()
-		var content string
-		switch rawContent := msg.GetContent().AsAny().(type) {
-		case string:
-			content = rawContent
-		case *string:
-			content = *rawContent
-		case []interface{}:
-			contentBuilder := strings.Builder{}
-			for _, item := range rawContent {
-				if itemMap, ok := item.(map[string]interface{}); ok {
-					if text, exists := itemMap["text"].(string); exists {
-						contentBuilder.WriteString(text)
-						contentBuilder.WriteString(" ")
-					}
-				}
-			}
-			content = contentBuilder.String()
-		default:
-			contentBytes, _ := json.Marshal(rawContent)
-			content = string(contentBytes)
-		}
-
-		if strings.TrimSpace(content) == "" {
-			continue
-		}
-
-		mode := types.TextModerationModeNonStream
-		if isStream {
-			mode = types.TextModerationModeStream
-		}
-		result, err := modImpl.CheckText(ctx, types.TextModerationRequest{
-			Content: content,
-			Key:     uuid,
-			Phase:   types.TextModerationPhasePrompt,
-			Mode:    mode,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("failed to check message content: %w", err)
-		}
-
-		modImpl.postCheck(ctx, result)
-		// If sensitive content found, return immediately
-		if result.IsSensitive {
-			slog.Debug("sensitive content found in chat message",
-				slog.String("role", role),
-				slog.String("reason", result.Reason))
-			return result, nil
-		}
-	}
-
-	return &rpc.CheckResult{IsSensitive: false}, nil
-}
-
 func (modImpl *moderationImpl) CheckText(ctx context.Context, req types.TextModerationRequest) (*rpc.CheckResult, error) {
 	switch req.Phase {
 	case types.TextModerationPhasePrompt:
 		return modImpl.checkPromptText(ctx, req.Content, req.Key, req.Mode == types.TextModerationModeStream)
 	case types.TextModerationPhaseResponse:
 		if req.Mode == types.TextModerationModeStream {
-			return modImpl.checkStreamResponseText(ctx, req.Content, req.Key)
+			// Callers that hand over one pre-assembled text per event (the
+			// responses writers) keep a single field stream keyed "text";
+			// the chat chunk path passes real parts instead.
+			parts := []ModerationPart{{Key: "text", Text: req.Content}}
+			return modImpl.checkStreamResponseText(ctx, parts, req.Key)
 		}
 		// The writer session id travels in Key and equals the planner's id
 		// when the writer derived it from the request context; the check
@@ -914,10 +1107,10 @@ func (modImpl *moderationImpl) checkLLMPromptSync(ctx context.Context, content, 
 }
 
 func (modImpl *moderationImpl) CheckChatStreamResponse(ctx context.Context, chunk types.ChatCompletionChunk, uuid string) (*rpc.CheckResult, error) {
-	return modImpl.checkStreamResponseText(ctx, chatCompletionChunkModerationText(chunk), uuid)
+	return modImpl.checkStreamResponseText(ctx, chatCompletionChunkModerationParts(chunk), uuid)
 }
 
-func (modImpl *moderationImpl) checkStreamResponseText(ctx context.Context, content string, sessionID string) (*rpc.CheckResult, error) {
+func (modImpl *moderationImpl) checkStreamResponseText(ctx context.Context, parts []types.ModerationPart, sessionID string) (*rpc.CheckResult, error) {
 	if verdict, ok := modImpl.peekPendingPromptVerdict(ctx, sessionID); ok {
 		blocked := *verdict
 		modImpl.postCheck(ctx, &blocked)
@@ -928,7 +1121,7 @@ func (modImpl *moderationImpl) checkStreamResponseText(ctx context.Context, cont
 	if modImpl.streamChecker == nil {
 		return &rpc.CheckResult{IsSensitive: false}, nil
 	}
-	return modImpl.streamChecker.CheckStreamResponseText(ctx, content, sessionID)
+	return modImpl.streamChecker.CheckStreamResponseText(ctx, parts, sessionID)
 }
 
 func (modImpl *moderationImpl) CheckChatNonStreamResponse(ctx context.Context, completion types.ChatCompletion) (*rpc.CheckResult, error) {
@@ -946,20 +1139,26 @@ func (modImpl *moderationImpl) CheckChatNonStreamResponse(ctx context.Context, c
 	if len(completion.Choices) == 0 {
 		return &rpc.CheckResult{IsSensitive: false}, nil
 	}
-	// With n>1 every choice reaches the client, so all of them are audited.
-	var b strings.Builder
+	// The writer forwards every choice to the client, so all of them must
+	// pass moderation, not only the first one.
 	for _, choice := range completion.Choices {
-		writeTextModerationPart(&b, chatCompletionMessageModerationText(choice.Message))
+		text := chatCompletionMessageModerationText(choice.Message)
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		result, err := modImpl.CheckText(ctx, types.TextModerationRequest{
+			Content: text,
+			Phase:   types.TextModerationPhaseResponse,
+			Mode:    types.TextModerationModeNonStream,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if result.IsSensitive {
+			return result, nil
+		}
 	}
-	text := b.String()
-	if strings.TrimSpace(text) == "" {
-		return &rpc.CheckResult{IsSensitive: false}, nil
-	}
-	return modImpl.CheckText(ctx, types.TextModerationRequest{
-		Content: text,
-		Phase:   types.TextModerationPhaseResponse,
-		Mode:    types.TextModerationModeNonStream,
-	})
+	return &rpc.CheckResult{IsSensitive: false}, nil
 }
 
 // chatCompletionMessageModerationText extracts the moderation text of one
@@ -1024,23 +1223,32 @@ func (modImpl *moderationImpl) checkResponseText(ctx context.Context, content st
 	return result, nil
 }
 
-func chatCompletionChunkModerationText(chunk types.ChatCompletionChunk) string {
-	var b strings.Builder
-	for _, choice := range chunk.Choices {
-		writeTextModerationPart(&b, choice.Delta.Content)
-		// The wrapper forwards the raw event, so the client may see both fields:
-		// moderate each distinct value, not only the one chosen for output.
-		writeTextModerationPart(&b, choice.Delta.ReasoningContent)
-		if choice.Delta.Reasoning != choice.Delta.ReasoningContent {
-			writeTextModerationPart(&b, choice.Delta.Reasoning)
+// chatCompletionChunkModerationParts extracts the moderation text of every
+// visible field of a chat chunk, keyed so each field keeps one continuous
+// moderation stream: the raw event is forwarded to the client, so content,
+// both reasoning fields, refusal, and each tool call's fragments are checked
+// separately, mirroring how the client reassembles them.
+func chatCompletionChunkModerationParts(chunk types.ChatCompletionChunk) []ModerationPart {
+	var parts []ModerationPart
+	add := func(key, text string) {
+		if text == "" {
+			return
 		}
-		writeTextModerationPart(&b, choice.Delta.Refusal)
+		parts = append(parts, ModerationPart{Key: key, Text: text})
+	}
+	for _, choice := range chunk.Choices {
+		add("content", choice.Delta.Content)
+		add("reasoning_content", choice.Delta.ReasoningContent)
+		if choice.Delta.Reasoning != choice.Delta.ReasoningContent {
+			add("reasoning", choice.Delta.Reasoning)
+		}
+		add("refusal", choice.Delta.Refusal)
 		for _, call := range choice.Delta.ToolCalls {
-			writeTextModerationPart(&b, call.Function.Name)
-			writeTextModerationPart(&b, call.Function.Arguments)
+			add(fmt.Sprintf("tool_call:%d:%d:name", choice.Index, call.Index), call.Function.Name)
+			add(fmt.Sprintf("tool_call:%d:%d:arguments", choice.Index, call.Index), call.Function.Arguments)
 		}
 	}
-	return b.String()
+	return parts
 }
 
 func writeTextModerationPart(b *strings.Builder, text string) {

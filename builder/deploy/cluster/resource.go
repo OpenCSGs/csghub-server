@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 
@@ -9,10 +10,10 @@ import (
 	"opencsg.com/csghub-server/common/types"
 )
 
-func (cluster *Cluster) GetResourceAvailability(config *config.Config) (types.ResourceStatus, map[string]types.NodeResourceInfo, error) {
+func (cluster *Cluster) GetResourceAvailability(ctx context.Context, config *config.Config) (types.ResourceStatus, map[string]types.NodeResourceInfo, error) {
 
 	// --- Step 1: Attempt to query cluster-wide resources (preferred method) ---
-	nodeResourcesMap, err := cluster.GetResourcesInCluster(config)
+	nodeResourcesMap, err := cluster.GetResourcesInCluster(ctx, config)
 	if err == nil {
 		// Success with cluster-wide permissions.
 		return types.StatusClusterWide, nodeResourcesMap, nil
@@ -29,7 +30,7 @@ func (cluster *Cluster) GetResourceAvailability(config *config.Config) (types.Re
 		slog.String("namespace", namespace),
 		slog.String("quota", quotaName))
 
-	quotaResult, err := cluster.GetResourceInNamespace(namespace, quotaName, config)
+	quotaResult, err := cluster.GetResourceInNamespace(ctx, namespace, quotaName, config)
 	if err == nil {
 		slog.Info("Successfully retrieved resource availability", slog.String("quota", quotaName))
 		return types.StatusNamespaceQuota, quotaResult, nil

@@ -25,6 +25,9 @@ type OCRRequest struct {
 	UseTextlineOrientation    *bool
 	ReturnImage               bool
 	RawResponse               bool
+	// Lang is the comma-separated OCR language list. The value domain belongs
+	// to the adapter; the gateway does not validate it.
+	Lang string
 }
 
 // OCRResponse is the AIGateway-owned normalized OCR result.

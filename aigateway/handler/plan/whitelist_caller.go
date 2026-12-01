@@ -13,8 +13,11 @@ import (
 //   - UserOrgApiKey: the api key resolves to a namespace uuid — whitelist
 //     grants match by direct equality against that uuid.
 //   - JWT / personal access tokens / OAuth: a personal identity — whitelist
-//     grants match the user's own namespace uuid plus the namespace uuids of
-//     the organizations the user belongs to (expanded inline by the SQL).
+//     grants match the user's own namespace uuid. Handlers may additionally
+//     set SelectedNamespace (a username or organization path picked by the
+//     caller, e.g. the portal model-services switcher); the store validates
+//     the membership inline and matches that single namespace's grants
+//     instead.
 //   - SystemApiKey: the trusted platform token sees every model.
 //   - Anything without a user uuid is anonymous and only sees public models.
 //

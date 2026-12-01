@@ -393,6 +393,9 @@ func (s *organizationUnitStoreImpl) DeleteRoot(ctx context.Context, input Delete
 				return fmt.Errorf("soft-delete hierarchy organization namespaces: %w", err)
 			}
 		}
+		if err := revokeDeletedOrganizationAPIKeys(ctx, tx, namespaceIDs); err != nil {
+			return fmt.Errorf("revoke deleted hierarchy organization API keys: %w", err)
+		}
 		if _, err := tx.NewDelete().Model((*OrganizationTag)(nil)).
 			Where("organization_id IN (?)", bun.In(allOrganizationIDs)).Exec(ctx); err != nil {
 			return fmt.Errorf("delete hierarchy organization tags: %w", err)
@@ -983,6 +986,9 @@ func (s *organizationUnitStoreImpl) Delete(ctx context.Context, input DeleteOrga
 				Where("namespace.id IN (?) AND namespace.deleted_at IS NULL", bun.In(namespaceIDs)).Exec(ctx); err != nil {
 				return fmt.Errorf("soft-delete child organization namespaces: %w", err)
 			}
+		}
+		if err := revokeDeletedOrganizationAPIKeys(ctx, tx, namespaceIDs); err != nil {
+			return fmt.Errorf("revoke deleted child organization API keys: %w", err)
 		}
 		if _, err := tx.NewDelete().Model((*OrganizationTag)(nil)).
 			Where("organization_id IN (?)", bun.In(organizationIDs)).Exec(ctx); err != nil {

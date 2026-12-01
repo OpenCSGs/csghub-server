@@ -662,13 +662,9 @@ func (a *DeployActivity) createDeployRequest(ctx context.Context, task *database
 			deployInfo.ClusterID, deployInfo.ID, task.ID, err)
 	}
 
-	requestNodes := []types.Node{}
+	requestNodes := make([]types.Node, 0, len(clusterNodes))
 	for _, node := range clusterNodes {
-		requestNodes = append(requestNodes, types.Node{
-			Name:       node.Name,
-			EnableVXPU: node.EnableVXPU,
-			HasXPU:     node.Hardware.HasXPU() || node.EnableVXPU,
-		})
+		requestNodes = append(requestNodes, node.ToSchedulingNode())
 	}
 
 	return &types.RunRequest{
@@ -701,6 +697,7 @@ func (a *DeployActivity) createDeployRequest(ctx context.Context, task *database
 			Tolerations:   deployInfo.Tolerations,
 			PD:            deployInfo.PD,
 			EngineVersion: engineVersion,
+			ModelCache:    a.modelCacheSpec(ctx, deployInfo, engineName, envMap),
 		},
 	}, nil
 }
@@ -893,10 +890,80 @@ func parallelArgValue(argValues map[string]string, templates []types.EngineArg, 
 	return size
 }
 
+const (
+	omniStageInitTimeoutFlag = "--stage-init-timeout"
+	omniInitTimeoutFlag      = "--init-timeout"
+	// omniStartupTimeoutSeconds is the startup budget appended for
+	// text-to-speech deploys, which vLLM serves through vLLM-Omni (see
+	// docker/inference/vllm/single-node.sh). Omni's own defaults (300s per
+	// stage, 600s for the whole orchestrator) are shorter than a cold start of
+	// a multi-stage pipeline, where weight loading, torch.compile and CUDA
+	// graph capture of the first stage alone can take several minutes and the
+	// stage is killed on timeout. Stages initialize sequentially inside the
+	// orchestrator startup window, so the stage budget alone is capped by the
+	// orchestrator one and both must be raised. The real upper bound is
+	// knative's progress-deadline (Model.DeployTimeoutInMin, 60 minutes by
+	// default), not the deploy activity timeout: the activity returns after
+	// submitting the service without waiting for the pod to become ready.
+	omniStartupTimeoutSeconds = "1800"
+)
+
+// applyOmniInitTimeouts appends the stage and orchestrator startup budgets for
+// text-to-speech deploys. Only single-node GPU vLLM deploys reach the vLLM-Omni
+// branch of docker/inference/vllm/single-node.sh; multi-node and PD
+// disaggregation start a plain vLLM server that rejects the flags. The cpu, dcu
+// and other accelerator images registered under the same vllm framework name
+// also reject them, because only the NVIDIA and ROCm images install vllm-omni
+// (docker/inference/Dockerfile.vllm and Dockerfile.vllm-amd), so the compute
+// type gates the flags too. Explicit values, typically from custom engine
+// options, win over the defaults.
+func applyOmniInitTimeouts(engineArgs string, deployInfo *database.Deploy, rc runtimeConfig) string {
+	if deployInfo.Task != types.TextToSpeech ||
+		engineFamily(rc.EngineName) != "vllm" ||
+		strings.ToLower(strings.TrimSpace(rc.ComputeType)) != string(types.GPU_TYPE) ||
+		!isSingleNodeDeploy(deployInfo) {
+		return engineArgs
+	}
+	// vLLM normalizes underscores to dashes, so accept either spelling. The
+	// check is a literal substring test, matching the container entrypoint: it
+	// only misfires if another argument's value embeds the flag name.
+	if !strings.Contains(engineArgs, omniStageInitTimeoutFlag) &&
+		!strings.Contains(engineArgs, "--stage_init_timeout") {
+		engineArgs += " " + omniStageInitTimeoutFlag + " " + omniStartupTimeoutSeconds
+	}
+	if !strings.Contains(engineArgs, omniInitTimeoutFlag) &&
+		!strings.Contains(engineArgs, "--init_timeout") {
+		engineArgs += " " + omniInitTimeoutFlag + " " + omniStartupTimeoutSeconds
+	}
+	return engineArgs
+}
+
+// isSingleNodeDeploy reports whether the deploy runs on one node without PD
+// disaggregation. It mirrors the runner branch condition, which only takes the
+// PD path when the config is present and enabled (RunService in
+// runner/component/service.go). Malformed hardware is treated as single node
+// as a defensive fallback; createDeployRequest already rejects it before this
+// runs.
+func isSingleNodeDeploy(deployInfo *database.Deploy) bool {
+	if deployInfo.PD != nil && deployInfo.PD.Enabled {
+		return false
+	}
+	var hardware types.HardWare
+	if err := json.Unmarshal([]byte(deployInfo.Hardware), &hardware); err != nil {
+		return true
+	}
+	return hardware.Replicas <= 1
+}
+
 // setEngineArgs composes the ENGINE_ARGS env for a deploy. repoPath
 // ("namespace/name") feeds the eagle3 draft registry lookup.
 func (a *DeployActivity) setEngineArgs(ctx context.Context, logger log.Logger, envMap map[string]string, deployInfo *database.Deploy, rc runtimeConfig, repoPath string) specDecodeState {
 	if len(rc.EngineArgsTemplates) == 0 {
+		// Nothing to render, but the omni startup budgets are not template
+		// driven and a text-to-speech deploy still needs them.
+		if engineArgs := applyOmniInitTimeouts("", deployInfo, rc); engineArgs != "" {
+			envMap["ENGINE_ARGS"] = engineArgs
+		}
 		return specDecodeState{}
 	}
 
@@ -911,11 +978,25 @@ func (a *DeployActivity) setEngineArgs(ctx context.Context, logger log.Logger, e
 			if arg.Virtual {
 				continue
 			}
+			if slices.Contains(arg.OmitForTasks, string(deployInfo.Task)) {
+				// A boolean flag the user disabled would not have been
+				// rendered either, so only value-carrying args change behavior.
+				if value, ok := argValuesMap[arg.Name]; ok &&
+					strings.TrimSpace(value) != strings.TrimSpace(arg.Value) &&
+					strings.Contains(arg.Format, "%") {
+					logger.Warn("engine arg is not rendered for this task; the user value is ignored",
+						"deploy_id", deployInfo.ID, "task", string(deployInfo.Task), "arg", arg.Name)
+				}
+				continue
+			}
 			paramValue := arg.Value
 			value, ok := argValuesMap[arg.Name]
 			if ok {
 				// use user input value if its value has changed by user
 				paramValue = value
+			}
+			if arg.OmitWhenDefault && strings.TrimSpace(paramValue) == strings.TrimSpace(arg.Value) {
+				continue
 			}
 
 			if !strings.Contains(arg.Format, "%") {
@@ -937,6 +1018,7 @@ func (a *DeployActivity) setEngineArgs(ctx context.Context, logger log.Logger, e
 
 	// Process tool-calling arguments
 	engineArgsStr := engineArgs.String()
+	engineArgsStr = applyOmniInitTimeouts(engineArgsStr, deployInfo, rc)
 	if len(rc.ToolCallParsers) > 0 &&
 		(strings.Contains(engineArgsStr, vllmToolChoiceFlag) || strings.Contains(engineArgsStr, sglangToolParserAuto)) {
 		modelArch := a.getModelArchitecture(ctx, deployInfo.RepoID)

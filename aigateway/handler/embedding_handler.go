@@ -183,10 +183,22 @@ func (h *embeddingPipelineHandler) Execute(c *gin.Context, meta *types.RequestMe
 	}
 
 	proxyStartTime := time.Now()
-	rp.ServeHTTP(w, c.Request, proxyToAPI, mt.Host)
+	proxyErr := rp.(proxy.ErrorReportingReverseProxy).ServeHTTPWithError(w, c.Request, proxyToAPI, mt.Host)
 
 	w.CaptureEmbeddingUsage()
 	embeddingUsage := preComputeUsage(ctx, tokenCounter)
+	// Bill and record quota only when the client received a complete embedding
+	// response: a 200 with an empty body, an interrupted body, or no vectors
+	// must not be settled from the tokenizer estimate.
+	embedUsable := proxyErr == nil && w.EmbeddingUsable()
+	if !embedUsable {
+		if proxyErr != nil {
+			slog.WarnContext(ctx, "embedding proxy interrupted, skip usage billing", slog.Any("error", proxyErr))
+		} else {
+			slog.WarnContext(ctx, "embedding response not usable, skip usage billing")
+		}
+		embeddingUsage = nil
+	}
 	RecordMetrics(RecordMetricsParams{
 		C:              c,
 		Ctx:            ctx,
@@ -196,6 +208,11 @@ func (h *embeddingPipelineHandler) Execute(c *gin.Context, meta *types.RequestMe
 		Usage:          embeddingUsage,
 	})
 
+	// The Gin context is pooled and reused once the handler returns, so the
+	// API key ID must be read synchronously here; reading it inside the
+	// goroutine could attribute this request's usage to a later request's
+	// API key.
+	tokenID := httpbase.GetCurrentTokenID(c)
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -206,7 +223,7 @@ func (h *embeddingPipelineHandler) Execute(c *gin.Context, meta *types.RequestMe
 		defer cancel()
 
 		usage := embeddingUsage
-		if usage == nil && tokenCounter != nil {
+		if usage == nil && embedUsable && tokenCounter != nil {
 			var usageErr error
 			usage, usageErr = tokenCounter.Usage(usageCtx)
 			if usageErr != nil {
@@ -219,8 +236,7 @@ func (h *embeddingPipelineHandler) Execute(c *gin.Context, meta *types.RequestMe
 			embeddingRecorder.End()
 		}
 
-		if usage != nil && isSuccessfulStatus(w.StatusCode()) {
-			tokenID := httpbase.GetCurrentTokenID(c)
+		if embedUsable && usage != nil && isSuccessfulStatus(w.StatusCode()) {
 			if err := h.handler.openaiComponent.RecordUsageFromTokenUsage(usageCtx, nsUUID, mt.Model, mt.ModelName, usage, tokenID); err != nil {
 				slog.ErrorContext(usageCtx, "failed to record embedding token usage", "error", err)
 			}

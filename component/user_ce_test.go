@@ -157,3 +157,16 @@ func TestUserComponent_ListNotebooksByNamespace(t *testing.T) {
 	require.Equal(t, "https://ep", data[0].Endpoint)
 	require.Equal(t, "1.0", data[0].RuntimeFrameworkVersion)
 }
+
+// TestAccountStatusCECompatibility keeps CE SSH key authorization independent of restriction state.
+func TestAccountStatusCECompatibility(t *testing.T) {
+	ctx := context.Background()
+	internal := initializeTestInternalComponent(ctx, t)
+	for _, status := range []types.AccountStatus{types.AccountStatusActive, types.AccountStatusBanned} {
+		key := &database.SSHKey{User: &database.User{AccountStatus: status}}
+		internal.mocks.stores.SSHMock().EXPECT().FindByFingerpringSHA256(ctx, "dUQ5GwtKsCPC8Scv1OLnOEvIW0QWULVSWyj5bZwQHwM").Return(key, nil).Once()
+		authorized, err := internal.GetAuthorizedKeys(ctx, "foobar")
+		require.NoError(t, err)
+		require.Same(t, key, authorized)
+	}
+}

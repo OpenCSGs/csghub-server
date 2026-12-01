@@ -94,14 +94,12 @@ func (c *finetuneComponentImpl) CreateFinetuneJob(ctx context.Context, req types
 		return nil, fmt.Errorf("failed to get current user %s, error: %w", req.Username, err)
 	}
 
-	if !user.CanAdmin() {
-		canWrite, err := c.repoComponent.CheckCurrentUserPermission(ctx, operatorUsername, req.Namespace, rebac.NamespaceCanWrite)
-		if err != nil {
-			return nil, fmt.Errorf("failed to check namespace permission, error: %w", err)
-		}
-		if !canWrite {
-			return nil, errorx.ErrForbiddenMsg("users do not have permission to create finetune in this namespace")
-		}
+	canWrite, err := c.repoComponent.CheckCurrentUserPermission(ctx, operatorUsername, req.Namespace, rebac.NamespaceCanWrite)
+	if err != nil {
+		return nil, fmt.Errorf("failed to check namespace permission, error: %w", err)
+	}
+	if !canWrite {
+		return nil, errorx.ErrForbiddenMsg("users do not have permission to create finetune in this namespace")
 	}
 
 	// Query model's default branch as revision
@@ -199,11 +197,7 @@ func (c *finetuneComponentImpl) CreateFinetuneJob(ctx context.Context, req types
 	}
 
 	for _, node := range clusterNodes {
-		req.Nodes = append(req.Nodes, types.Node{
-			Name:       node.Name,
-			EnableVXPU: node.EnableVXPU,
-			HasXPU:     node.Hardware.HasXPU() || node.EnableVXPU,
-		})
+		req.Nodes = append(req.Nodes, node.ToSchedulingNode())
 	}
 
 	req.Hardware = hardware

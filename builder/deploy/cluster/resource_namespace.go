@@ -12,9 +12,9 @@ import (
 )
 
 // GetResourceInNamespace retrieves namespace resource quota.
-func (cluster *Cluster) GetResourceInNamespace(namespace string, quotaName string, config *config.Config) (map[string]types.NodeResourceInfo, error) {
+func (cluster *Cluster) GetResourceInNamespace(ctx context.Context, namespace string, quotaName string, config *config.Config) (map[string]types.NodeResourceInfo, error) {
 	clientset := cluster.Client
-	quota, err := clientset.CoreV1().ResourceQuotas(namespace).Get(context.TODO(), quotaName, metav1.GetOptions{})
+	quota, err := clientset.CoreV1().ResourceQuotas(namespace).Get(ctx, quotaName, metav1.GetOptions{})
 	if err != nil {
 		return nil, err
 	}

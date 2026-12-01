@@ -25,5 +25,8 @@
     },
     "error.MIRROR-ERR-8": {
         "other": "The mirror source URL is invalid or unsupported."
+    },
+    "error.MIRROR-ERR-9": {
+        "other": "The mirror target is incompatible with the requested import."
     }
 }

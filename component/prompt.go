@@ -364,14 +364,12 @@ func (c *promptComponentImpl) checkPromptRepoPermission(ctx context.Context, req
 		return nil, errors.New("user does not exist")
 	}
 
-	if !user.CanAdmin() {
-		canWrite, err := c.repoComponent.CheckCurrentUserPermission(ctx, req.CurrentUser, req.Namespace, rebac.NamespaceCanWrite)
-		if err != nil {
-			return nil, err
-		}
-		if !canWrite {
-			return nil, errors.New("user do not have permission to update repo in this namespace")
-		}
+	canWrite, err := c.repoComponent.CheckCurrentUserPermission(ctx, req.CurrentUser, req.Namespace, rebac.NamespaceCanWrite)
+	if err != nil {
+		return nil, err
+	}
+	if !canWrite {
+		return nil, errors.New("user do not have permission to update repo in this namespace")
 	}
 	return &user, nil
 }
@@ -604,14 +602,12 @@ func (c *promptComponentImpl) CreatePromptRepo(ctx context.Context, req *types.C
 	if err != nil {
 		return nil, errors.New("user does not exist")
 	}
-	if !user.CanAdmin() {
-		canWrite, err := c.repoComponent.CheckCurrentUserPermission(ctx, req.Username, req.Namespace, rebac.NamespaceCanWrite)
-		if err != nil {
-			return nil, err
-		}
-		if !canWrite {
-			return nil, errorx.ErrForbiddenMsg("users do not have permission to create prompt in this namespace")
-		}
+	canWrite, err := c.repoComponent.CheckCurrentUserPermission(ctx, req.Username, req.Namespace, rebac.NamespaceCanWrite)
+	if err != nil {
+		return nil, err
+	}
+	if !canWrite {
+		return nil, errorx.ErrForbiddenMsg("users do not have permission to create prompt in this namespace")
 	}
 
 	if req.Nickname != "" {

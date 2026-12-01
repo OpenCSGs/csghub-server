@@ -80,6 +80,9 @@ type ImageFileChecker struct {
 }
 
 func NewImageFileChecker() FileChecker {
+	if s := livePolicy.Load(); s != nil {
+		return &ImageFileChecker{checker: s.checker, enabled: s.images, scenario: s.scenario}
+	}
 	return &ImageFileChecker{
 		checker:  contentChecker,
 		enabled:  imageCheckEnabled,

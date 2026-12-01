@@ -2,6 +2,7 @@ package httpbase
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -163,4 +164,23 @@ func TestNormalizeEmptySlice_ReturnsEmptySliceNotNil(t *testing.T) {
 	if rv.Kind() != reflect.Slice || rv.IsNil() {
 		t.Errorf("non-nil *[]int pointing to nil slice should become non-nil empty slice, got kind=%v isNil=%v", rv.Kind(), rv.IsNil())
 	}
+}
+
+// TestAccountStatusErrorMapping preserves account denial through existing handler error boundaries.
+func TestAccountStatusErrorMapping(t *testing.T) {
+	for _, respond := range []func(*gin.Context, error){ServerError, UnauthorizedError} {
+		res := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(res)
+		respond(ctx, fmt.Errorf("verification failed: %w", errorx.ErrAccountBanned))
+		require.Equal(t, 403, res.Code)
+		require.Contains(t, res.Body.String(), errorx.ErrAccountBanned.Code())
+	}
+}
+
+func TestServerErrorGitFileNotFound(t *testing.T) {
+	res := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(res)
+	ServerError(ctx, fmt.Errorf("preupload: %w", errorx.ErrGitFileNotFound))
+	require.Equal(t, 404, res.Code)
+	require.Contains(t, res.Body.String(), "GIT-ERR-15")
 }

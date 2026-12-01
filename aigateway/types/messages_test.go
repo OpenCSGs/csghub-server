@@ -168,7 +168,7 @@ func TestAnthropicMessagesRequestHasCacheControl(t *testing.T) {
 		req := &AnthropicMessagesRequest{
 			Messages: []AnthropicMessage{
 				{
-					Role: "user",
+					Role:    "user",
 					Content: json.RawMessage(`[{"type":"text","text":"hello","cache_control":{"type":"ephemeral"}}]`),
 				},
 			},
@@ -203,7 +203,7 @@ func TestAnthropicMessagesRequestHasVision(t *testing.T) {
 		req := &AnthropicMessagesRequest{
 			Messages: []AnthropicMessage{
 				{
-					Role: "user",
+					Role:    "user",
 					Content: json.RawMessage(`[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBOR..."}}]`),
 				},
 			},
@@ -276,34 +276,34 @@ func TestAnthropicMessagesRequestPromptText(t *testing.T) {
 		assert.Contains(t, text, "hello")
 	})
 
-t.Run("no system", func(t *testing.T) {
-			req := &AnthropicMessagesRequest{
-				Messages: []AnthropicMessage{
-					{Role: "user", Content: json.RawMessage(`"hello"`)},
-				},
-			}
-			text := req.PromptText()
-			assert.Equal(t, "hello", text)
-		})
-	}
+	t.Run("no system", func(t *testing.T) {
+		req := &AnthropicMessagesRequest{
+			Messages: []AnthropicMessage{
+				{Role: "user", Content: json.RawMessage(`"hello"`)},
+			},
+		}
+		text := req.PromptText()
+		assert.Equal(t, "hello", text)
+	})
+}
 
-	func TestAnthropicToolUnmarshalJSON(t *testing.T) {
-		t.Run("native Anthropic format", func(t *testing.T) {
-			var tool AnthropicTool
-			err := json.Unmarshal([]byte(`{
+func TestAnthropicToolUnmarshalJSON(t *testing.T) {
+	t.Run("native Anthropic format", func(t *testing.T) {
+		var tool AnthropicTool
+		err := json.Unmarshal([]byte(`{
 				"name": "get_weather",
 				"description": "Get the weather",
 				"input_schema": {"type": "object", "properties": {"city": {"type": "string"}}}
 			}`), &tool)
-			require.NoError(t, err)
-			assert.Equal(t, "get_weather", tool.Name)
-			assert.Equal(t, "Get the weather", tool.Description)
-			assert.JSONEq(t, `{"type":"object","properties":{"city":{"type":"string"}}}`, string(tool.InputSchema))
-		})
+		require.NoError(t, err)
+		assert.Equal(t, "get_weather", tool.Name)
+		assert.Equal(t, "Get the weather", tool.Description)
+		assert.JSONEq(t, `{"type":"object","properties":{"city":{"type":"string"}}}`, string(tool.InputSchema))
+	})
 
-		t.Run("OpenAI Chat format", func(t *testing.T) {
-			var tool AnthropicTool
-			err := json.Unmarshal([]byte(`{
+	t.Run("OpenAI Chat format", func(t *testing.T) {
+		var tool AnthropicTool
+		err := json.Unmarshal([]byte(`{
 				"type": "function",
 				"function": {
 					"name": "write_file",
@@ -311,16 +311,16 @@ t.Run("no system", func(t *testing.T) {
 					"parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}
 				}
 			}`), &tool)
-			require.NoError(t, err)
-			assert.Equal(t, "write_file", tool.Name)
-			assert.Equal(t, "write", tool.Description)
-			assert.JSONEq(t, `{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}`, string(tool.InputSchema))
-		})
+		require.NoError(t, err)
+		assert.Equal(t, "write_file", tool.Name)
+		assert.Equal(t, "write", tool.Description)
+		assert.JSONEq(t, `{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}`, string(tool.InputSchema))
+	})
 
-		t.Run("empty name both formats", func(t *testing.T) {
-			var tool AnthropicTool
-			err := json.Unmarshal([]byte(`{"type": "unknown"}`), &tool)
-			require.NoError(t, err)
-			assert.Empty(t, tool.Name)
-		})
-	}
+	t.Run("empty name both formats", func(t *testing.T) {
+		var tool AnthropicTool
+		err := json.Unmarshal([]byte(`{"type": "unknown"}`), &tool)
+		require.NoError(t, err)
+		assert.Empty(t, tool.Name)
+	})
+}

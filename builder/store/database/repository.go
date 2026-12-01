@@ -61,71 +61,6 @@ func escapeLikePattern(value string) string {
 	return builder.String()
 }
 
-func repoListCountLimit(per, page int) int {
-	if per <= 0 {
-		return 0
-	}
-	return max(types.RepoListVisiblePageLimit+1, page+1) * per
-}
-
-func (s *repoStoreImpl) countRepoList(ctx context.Context, q *bun.SelectQuery, per, page int) (int, error) {
-	if per <= 0 {
-		return q.Count(ctx)
-	}
-	countQuery := q.Clone().Limit(repoListCountLimit(per, page))
-	return s.db.Operator.Core.NewSelect().
-		TableExpr("(?) AS limited_repositories", countQuery).
-		Count(ctx)
-}
-
-func applySpaceStatusFilter(q *bun.SelectQuery, status string) {
-	if status == "" {
-		return
-	}
-
-	const latestDeployStatus = `(SELECT d.status
-		FROM deploys AS d
-		WHERE d.space_id = spaces.id
-		ORDER BY d.created_at DESC
-		LIMIT 1)`
-
-	switch status {
-	case "NoAppFile":
-		q.Where("spaces.has_app_file = ? AND spaces.sdk <> ?", false, types.NGINX.Name)
-	case "NoNGINXConf":
-		q.Where("spaces.has_app_file = ? AND spaces.sdk = ?", false, types.NGINX.Name)
-	case "Pending":
-		q.Where("spaces.has_app_file = ?", true).
-			Where(latestDeployStatus+" = ?", common.Pending)
-	case "Building":
-		q.Where("spaces.has_app_file = ?", true).
-			Where(latestDeployStatus+" IN (?)", bun.In([]int{common.BuildInQueue, common.Building}))
-	case "BuildingFailed":
-		q.Where("spaces.has_app_file = ?", true).
-			Where(latestDeployStatus+" = ?", common.BuildFailed)
-	case "Deploying":
-		q.Where("spaces.has_app_file = ?", true).
-			Where(latestDeployStatus+" IN (?)", bun.In([]int{common.BuildSuccess, common.Deploying, common.Startup}))
-	case "DeployFailed":
-		q.Where("spaces.has_app_file = ?", true).
-			Where(latestDeployStatus+" = ?", common.DeployFailed)
-	case "Running":
-		q.Where("spaces.has_app_file = ?", true).
-			Where(latestDeployStatus+" = ?", common.Running)
-	case "RuntimeError":
-		q.Where("spaces.has_app_file = ?", true).
-			Where(latestDeployStatus+" = ?", common.RunTimeError)
-	case "Sleeping":
-		q.Where("spaces.has_app_file = ?", true).
-			Where(latestDeployStatus+" = ?", common.Sleeping)
-	case "Stopped":
-		q.Where("spaces.has_app_file = ?", true).
-			Where("COALESCE("+latestDeployStatus+", ?) = ?", common.Stopped, common.Stopped)
-	default:
-		q.Where("FALSE")
-	}
-}
-
 type repoStoreImpl struct {
 	// rebacTupleJobClient records permission changes on this Store's business transaction.
 	rebacTupleJobClient         RebacTupleJobClient
@@ -147,6 +82,8 @@ type RepoStore interface {
 	FindById(ctx context.Context, id int64) (*Repository, error)
 	FindByIds(ctx context.Context, ids []int64, opts ...SelectOption) ([]*Repository, error)
 	FindByPath(ctx context.Context, repoType types.RepositoryType, namespace, name string) (*Repository, error)
+	// FindByNamespacePath returns non-deleted repositories directly under namespace, case-insensitively.
+	FindByNamespacePath(ctx context.Context, namespace string) ([]*Repository, error)
 	FindByGitPath(ctx context.Context, path string) (*Repository, error)
 	FindByGitPaths(ctx context.Context, paths []string, opts ...SelectOption) ([]*Repository, error)
 	Exists(ctx context.Context, repoType types.RepositoryType, namespace string, name string) (bool, error)
@@ -163,6 +100,10 @@ type RepoStore interface {
 	PublicToUserWithAccess(ctx context.Context, repoType types.RepositoryType, scope RepositoryAccessScope, filter *types.RepoFilter, per, page int) (repos []*Repository, count int, err error)
 	// PublicToUserV2WithAccess is the tag-light variant of PublicToUserWithAccess.
 	PublicToUserV2WithAccess(ctx context.Context, repoType types.RepositoryType, scope RepositoryAccessScope, filter *types.RepoFilter, per, page int) (repos []*Repository, count int, err error)
+	// ListLocalModelFilterCandidates returns the repositories that the three-state
+	// local-model-filter predicate left in the candidate set, with the reason
+	// carried on each item.
+	ListLocalModelFilterCandidates(ctx context.Context, repoType types.RepositoryType, scope *RepositoryAccessScope, filter *types.RepoFilter, excludePaths []string) (*types.LocalModelFilterCandidateResult, error)
 	IsMirrorRepo(ctx context.Context, repoType types.RepositoryType, namespace, name string) (bool, error)
 	ListRepoByDeployType(ctx context.Context, repoType types.RepositoryType, userID int64, search, sort string, deployType, per, page int) (repos []*Repository, count int, err error)
 	WithMirror(ctx context.Context, per, page int) (repos []Repository, count int, err error)
@@ -263,6 +204,10 @@ func NewRepoStoreWithDBAndDeletionJobClient(db *DB, jobClient RepositoryDeletion
 
 // NewRepoStoreWithDBAndJobClients injects repository deletion and permission job producers.
 func NewRepoStoreWithDBAndJobClients(db *DB, deletionJobs RepositoryDeletionJobClient, tupleJobs RebacTupleJobClient) RepoStore {
+	return newRepoStoreWithJobClients(db, deletionJobs, tupleJobs)
+}
+
+func newRepoStoreWithJobClients(db *DB, deletionJobs RepositoryDeletionJobClient, tupleJobs RebacTupleJobClient) *repoStoreImpl {
 	store := newRepoStoreInstance(db).(*repoStoreImpl)
 	store.repositoryDeletionJobClient = deletionJobs
 	store.rebacTupleJobClient = tupleJobs
@@ -1062,6 +1007,25 @@ func (s *repoStoreImpl) FindByPath(ctx context.Context, repoType types.Repositor
 	return resRepo, err
 }
 
+// FindByNamespacePath returns non-deleted repositories directly under namespace, case-insensitively.
+func (s *repoStoreImpl) FindByNamespacePath(ctx context.Context, namespace string) ([]*Repository, error) {
+	repos := make([]*Repository, 0)
+	namespace = strings.ToLower(strings.Trim(strings.TrimSpace(namespace), "/"))
+	if namespace == "" {
+		return repos, nil
+	}
+	directPattern := escapeLikePattern(namespace) + "/%"
+	nestedPattern := escapeLikePattern(namespace) + "/%/%"
+	err := s.db.Operator.Core.NewSelect().
+		Model(&repos).
+		Where("LOWER(path) LIKE ? ESCAPE '\\'", directPattern).
+		Where("LOWER(path) NOT LIKE ? ESCAPE '\\'", nestedPattern).
+		Order("id ASC").
+		Scan(ctx)
+	err = errorx.HandleDBError(err, errorx.Ctx().Set("namespace", namespace))
+	return repos, err
+}
+
 func (s *repoStoreImpl) FindByGitPath(ctx context.Context, path string) (*Repository, error) {
 	resRepo := new(Repository)
 	err := s.db.Operator.Core.
@@ -1286,6 +1250,9 @@ func (s *repoStoreImpl) PublicToUserWithAccess(ctx context.Context, repoType typ
 }
 
 func (s *repoStoreImpl) publicToUser(ctx context.Context, repoType types.RepositoryType, filter *types.RepoFilter, per, page int, scope *RepositoryAccessScope) (repos []*Repository, count int, err error) {
+	if err = s.ensureLocalModelFilterTagIDs(ctx, filter.LocalModelFilter); err != nil {
+		return
+	}
 	if filter.Sort == "trending" && strings.TrimSpace(filter.Search) == "" {
 		return s.publicToUserTrending(ctx, repoType, filter, per, page, scope)
 	}
@@ -1309,7 +1276,6 @@ func (s *repoStoreImpl) publicToUser(ctx context.Context, repoType types.Reposit
 		q.Join("INNER JOIN codes ON codes.repository_id = repository.id")
 	case types.SpaceRepo:
 		q.Join("INNER JOIN spaces ON spaces.repository_id = repository.id")
-		applySpaceStatusFilter(q, filter.Status)
 	case types.PromptRepo:
 		q.Join("INNER JOIN prompts ON prompts.repository_id = repository.id")
 	case types.MCPServerRepo:
@@ -1393,22 +1359,28 @@ func (s *repoStoreImpl) publicToUser(ctx context.Context, repoType types.Reposit
 	}
 
 	if len(filter.Tags) > 0 {
-		for i, tag := range filter.Tags {
-			var asRepoTag = fmt.Sprintf("%s%d", "rt", i)
-			var asTag = fmt.Sprintf("%s%d", "ts", i)
-			q.Join(fmt.Sprintf("JOIN repository_tags AS %s ON repository.id = %s.repository_id", asRepoTag, asRepoTag)).
-				Join(fmt.Sprintf("JOIN tags AS %s ON %s.tag_id = %s.id", asTag, asRepoTag, asTag))
-			if tag.Category != "" {
-				q.Where(fmt.Sprintf("%s.category = ?", asTag), tag.Category)
+		if filter.LocalModelFilter != nil {
+			// EXISTS keeps the row count stable so boost can add an ORDER BY
+			// expression without PostgreSQL rejecting SELECT DISTINCT.
+			applyLocalModelFilterTags(q, "repository", filter)
+		} else {
+			for i, tag := range filter.Tags {
+				var asRepoTag = fmt.Sprintf("%s%d", "rt", i)
+				var asTag = fmt.Sprintf("%s%d", "ts", i)
+				q.Join(fmt.Sprintf("JOIN repository_tags AS %s ON repository.id = %s.repository_id", asRepoTag, asRepoTag)).
+					Join(fmt.Sprintf("JOIN tags AS %s ON %s.tag_id = %s.id", asTag, asRepoTag, asTag))
+				if tag.Category != "" {
+					q.Where(fmt.Sprintf("%s.category = ?", asTag), tag.Category)
+				}
+				if tag.Name != "" {
+					q.Where(fmt.Sprintf("%s.name = ?", asTag), tag.Name)
+				}
+				if tag.Group != "" {
+					q.Where(fmt.Sprintf("%s.group = ?", asTag), tag.Group)
+				}
 			}
-			if tag.Name != "" {
-				q.Where(fmt.Sprintf("%s.name = ?", asTag), tag.Name)
-			}
-			if tag.Group != "" {
-				q.Where(fmt.Sprintf("%s.group = ?", asTag), tag.Group)
-			}
+			needDistinct = true
 		}
-		needDistinct = true
 	}
 
 	if needDistinct {
@@ -1433,9 +1405,14 @@ func (s *repoStoreImpl) publicToUser(ctx context.Context, repoType types.Reposit
 		return
 	}
 
-	q.Order(sortBy[filter.Sort])
+	// SELECT DISTINCT rejects an ORDER BY expression that is not in the select
+	// list, so a filter that needs DISTINCT keeps the plain sort.
+	if !needDistinct {
+		applyLocalModelFilterBoost(q, "repository", filter)
+	}
+	applyRepositorySort(q, filter.Sort)
 
-	count, err = s.countRepoList(ctx, q, per, page)
+	count, err = q.Count(ctx)
 	err = errorx.HandleDBError(err, errorx.Ctx().
 		Set("repo_type", repoType).
 		Set("filter", filter),
@@ -1463,6 +1440,9 @@ func (s *repoStoreImpl) publicToUserTrending(ctx context.Context, repoType types
 	if !ok {
 		return
 	}
+	if err = s.ensureLocalModelFilterTagIDs(ctx, filter.LocalModelFilter); err != nil {
+		return
+	}
 
 	q := s.db.Operator.Core.
 		NewSelect().
@@ -1476,9 +1456,6 @@ func (s *repoStoreImpl) publicToUserTrending(ctx context.Context, repoType types
 	}
 	// Join with business table
 	q.Join(fmt.Sprintf("INNER JOIN %s ON %s.repository_id = r.id", bizTable, bizTable))
-	if repoType == types.SpaceRepo {
-		applySpaceStatusFilter(q, filter.Status)
-	}
 
 	// Filter by dataset type for dataset repo
 	if repoType == types.DatasetRepo && filter.DatasetType != "" {
@@ -1512,7 +1489,8 @@ func (s *repoStoreImpl) publicToUserTrending(ctx context.Context, repoType types
 		}
 	}
 
-	q.Where("r.deleted_at IS NULL")
+	q.Where("r.deleted_at IS NULL").
+		Where(fmt.Sprintf("EXISTS (SELECT 1 FROM %s m WHERE m.repository_id = r.id)", bizTable))
 
 	if scope != nil {
 		applyRepositoryAccessFilter(q, "r", *scope)
@@ -1558,28 +1536,31 @@ func (s *repoStoreImpl) publicToUserTrending(ctx context.Context, repoType types
 	}
 
 	if len(filter.Tags) > 0 {
-		for i, tag := range filter.Tags {
-			asRepoTag := fmt.Sprintf("rt%d", i)
-			asTag := fmt.Sprintf("ts%d", i)
-			q.Join(fmt.Sprintf("JOIN repository_tags AS %s ON r.id = %s.repository_id", asRepoTag, asRepoTag)).
-				Join(fmt.Sprintf("JOIN tags AS %s ON %s.tag_id = %s.id", asTag, asRepoTag, asTag))
-			if tag.Category != "" {
-				q.Where(fmt.Sprintf("%s.category = ?", asTag), tag.Category)
+		if filter.LocalModelFilter != nil {
+			// EXISTS keeps the row count stable so boost can add an ORDER BY
+			// expression without PostgreSQL rejecting SELECT DISTINCT.
+			applyLocalModelFilterTags(q, "r", filter)
+		} else {
+			for i, tag := range filter.Tags {
+				asRepoTag := fmt.Sprintf("rt%d", i)
+				asTag := fmt.Sprintf("ts%d", i)
+				q.Join(fmt.Sprintf("JOIN repository_tags AS %s ON r.id = %s.repository_id", asRepoTag, asRepoTag)).
+					Join(fmt.Sprintf("JOIN tags AS %s ON %s.tag_id = %s.id", asTag, asRepoTag, asTag))
+				if tag.Category != "" {
+					q.Where(fmt.Sprintf("%s.category = ?", asTag), tag.Category)
+				}
+				if tag.Name != "" {
+					q.Where(fmt.Sprintf("%s.name = ?", asTag), tag.Name)
+				}
+				if tag.Group != "" {
+					q.Where(fmt.Sprintf("%s.group = ?", asTag), tag.Group)
+				}
 			}
-			if tag.Name != "" {
-				q.Where(fmt.Sprintf("%s.name = ?", asTag), tag.Name)
-			}
-			if tag.Group != "" {
-				q.Where(fmt.Sprintf("%s.group = ?", asTag), tag.Group)
-			}
+			q.Distinct()
 		}
-		q.Distinct()
 	}
 
-	// Repository lists only render the first 100 page numbers and use the next-page
-	// control afterwards. Count only far enough to keep that control accurate for
-	// the current page instead of scanning every matching repository.
-	count, err = s.countRepoList(ctx, q, per, page)
+	count, err = q.Count(ctx)
 	err = errorx.HandleDBError(err, errorx.Ctx().
 		Set("repo_type", repoType).
 		Set("filter", filter),
@@ -1588,7 +1569,8 @@ func (s *repoStoreImpl) publicToUserTrending(ctx context.Context, repoType types
 		return
 	}
 
-	err = q.OrderExpr("rrs.score DESC NULLS LAST").
+	applyLocalModelFilterBoost(q, "r", filter)
+	err = q.OrderExpr("rrs.score DESC NULLS LAST, r.id DESC").
 		Limit(per).
 		Offset((page-1)*per).
 		Scan(ctx, &repos)
@@ -1649,6 +1631,9 @@ func (s *repoStoreImpl) PublicToUserV2WithAccess(ctx context.Context, repoType t
 }
 
 func (s *repoStoreImpl) publicToUserV2(ctx context.Context, repoType types.RepositoryType, filter *types.RepoFilter, per, page int, scope *RepositoryAccessScope) (repos []*Repository, count int, err error) {
+	if err = s.ensureLocalModelFilterTagIDs(ctx, filter.LocalModelFilter); err != nil {
+		return
+	}
 	if filter.Sort == "trending" && strings.TrimSpace(filter.Search) == "" {
 		return s.publicToUserTrendingV2(ctx, repoType, filter, per, page, scope)
 	}
@@ -1750,22 +1735,28 @@ func (s *repoStoreImpl) publicToUserV2(ctx context.Context, repoType types.Repos
 	}
 
 	if len(filter.Tags) > 0 {
-		for i, tag := range filter.Tags {
-			var asRepoTag = fmt.Sprintf("%s%d", "rt", i)
-			var asTag = fmt.Sprintf("%s%d", "ts", i)
-			q.Join(fmt.Sprintf("JOIN repository_tags AS %s ON repository.id = %s.repository_id", asRepoTag, asRepoTag)).
-				Join(fmt.Sprintf("JOIN tags AS %s ON %s.tag_id = %s.id", asTag, asRepoTag, asTag))
-			if tag.Category != "" {
-				q.Where(fmt.Sprintf("%s.category = ?", asTag), tag.Category)
+		if filter.LocalModelFilter != nil {
+			// EXISTS keeps the row count stable so boost can add an ORDER BY
+			// expression without PostgreSQL rejecting SELECT DISTINCT.
+			applyLocalModelFilterTags(q, "repository", filter)
+		} else {
+			for i, tag := range filter.Tags {
+				var asRepoTag = fmt.Sprintf("%s%d", "rt", i)
+				var asTag = fmt.Sprintf("%s%d", "ts", i)
+				q.Join(fmt.Sprintf("JOIN repository_tags AS %s ON repository.id = %s.repository_id", asRepoTag, asRepoTag)).
+					Join(fmt.Sprintf("JOIN tags AS %s ON %s.tag_id = %s.id", asTag, asRepoTag, asTag))
+				if tag.Category != "" {
+					q.Where(fmt.Sprintf("%s.category = ?", asTag), tag.Category)
+				}
+				if tag.Name != "" {
+					q.Where(fmt.Sprintf("%s.name = ?", asTag), tag.Name)
+				}
+				if tag.Group != "" {
+					q.Where(fmt.Sprintf("%s.group = ?", asTag), tag.Group)
+				}
 			}
-			if tag.Name != "" {
-				q.Where(fmt.Sprintf("%s.name = ?", asTag), tag.Name)
-			}
-			if tag.Group != "" {
-				q.Where(fmt.Sprintf("%s.group = ?", asTag), tag.Group)
-			}
+			needDistinct = true
 		}
-		needDistinct = true
 	}
 
 	if needDistinct {
@@ -1787,7 +1778,12 @@ func (s *repoStoreImpl) publicToUserV2(ctx context.Context, repoType types.Repos
 		return
 	}
 
-	q.Order(sortBy[filter.Sort])
+	// SELECT DISTINCT rejects an ORDER BY expression that is not in the select
+	// list, so a filter that needs DISTINCT keeps the plain sort.
+	if !needDistinct {
+		applyLocalModelFilterBoost(q, "repository", filter)
+	}
+	applyRepositorySort(q, filter.Sort)
 
 	count, err = q.Count(ctx)
 	err = errorx.HandleDBError(err, errorx.Ctx().
@@ -1803,6 +1799,35 @@ func (s *repoStoreImpl) publicToUserV2(ctx context.Context, repoType types.Repos
 	return
 }
 
+// applyLocalModelFilterBoost sorts repositories from the requested namespaces
+// first. It only changes ordering: filters and COUNT stay untouched.
+func applyLocalModelFilterBoost(q *bun.SelectQuery, alias string, filter *types.RepoFilter) {
+	if filter.LocalModelFilter == nil || len(filter.LocalModelFilter.BoostOrgs) == 0 {
+		return
+	}
+	placeholders := make([]string, len(filter.LocalModelFilter.BoostOrgs))
+	args := make([]any, len(filter.LocalModelFilter.BoostOrgs))
+	for i, org := range filter.LocalModelFilter.BoostOrgs {
+		placeholders[i] = "?"
+		args[i] = org
+	}
+	q.OrderExpr(fmt.Sprintf("CASE WHEN split_part(%s.path, '/', 1) IN (%s) THEN 0 ELSE 1 END", alias, strings.Join(placeholders, ", ")), args...)
+}
+
+// applyRepositorySort applies stable, repository-qualified ordering to list queries.
+func applyRepositorySort(q *bun.SelectQuery, sort string) {
+	switch sort {
+	case "recently_update":
+		q.OrderExpr("repository.updated_at DESC NULLS LAST, repository.id DESC")
+	case "most_download":
+		q.OrderExpr("repository.download_count DESC NULLS LAST, repository.id DESC")
+	case "most_favorite":
+		q.OrderExpr("repository.likes DESC NULLS LAST, repository.id DESC")
+	case "most_star":
+		q.OrderExpr("repository.star_count DESC NULLS LAST, repository.id DESC")
+	}
+}
+
 // publicToUserTrendingV2 is like publicToUserTrending but skips post-hoc tag batch loading.
 func (s *repoStoreImpl) publicToUserTrendingV2(ctx context.Context, repoType types.RepositoryType, filter *types.RepoFilter, per, page int, scope *RepositoryAccessScope) (repos []*Repository, count int, err error) {
 	repoTypeTable := map[types.RepositoryType]string{
@@ -1816,6 +1841,9 @@ func (s *repoStoreImpl) publicToUserTrendingV2(ctx context.Context, repoType typ
 	}
 	bizTable, ok := repoTypeTable[repoType]
 	if !ok {
+		return
+	}
+	if err = s.ensureLocalModelFilterTagIDs(ctx, filter.LocalModelFilter); err != nil {
 		return
 	}
 
@@ -1905,22 +1933,28 @@ func (s *repoStoreImpl) publicToUserTrendingV2(ctx context.Context, repoType typ
 	}
 
 	if len(filter.Tags) > 0 {
-		for i, tag := range filter.Tags {
-			asRepoTag := fmt.Sprintf("rt%d", i)
-			asTag := fmt.Sprintf("ts%d", i)
-			q.Join(fmt.Sprintf("JOIN repository_tags AS %s ON r.id = %s.repository_id", asRepoTag, asRepoTag)).
-				Join(fmt.Sprintf("JOIN tags AS %s ON %s.tag_id = %s.id", asTag, asRepoTag, asTag))
-			if tag.Category != "" {
-				q.Where(fmt.Sprintf("%s.category = ?", asTag), tag.Category)
+		if filter.LocalModelFilter != nil {
+			// EXISTS keeps the row count stable so boost can add an ORDER BY
+			// expression without PostgreSQL rejecting SELECT DISTINCT.
+			applyLocalModelFilterTags(q, "r", filter)
+		} else {
+			for i, tag := range filter.Tags {
+				asRepoTag := fmt.Sprintf("rt%d", i)
+				asTag := fmt.Sprintf("ts%d", i)
+				q.Join(fmt.Sprintf("JOIN repository_tags AS %s ON r.id = %s.repository_id", asRepoTag, asRepoTag)).
+					Join(fmt.Sprintf("JOIN tags AS %s ON %s.tag_id = %s.id", asTag, asRepoTag, asTag))
+				if tag.Category != "" {
+					q.Where(fmt.Sprintf("%s.category = ?", asTag), tag.Category)
+				}
+				if tag.Name != "" {
+					q.Where(fmt.Sprintf("%s.name = ?", asTag), tag.Name)
+				}
+				if tag.Group != "" {
+					q.Where(fmt.Sprintf("%s.group = ?", asTag), tag.Group)
+				}
 			}
-			if tag.Name != "" {
-				q.Where(fmt.Sprintf("%s.name = ?", asTag), tag.Name)
-			}
-			if tag.Group != "" {
-				q.Where(fmt.Sprintf("%s.group = ?", asTag), tag.Group)
-			}
+			q.Distinct()
 		}
-		q.Distinct()
 	}
 
 	count, err = q.Count(ctx)
@@ -1932,7 +1966,8 @@ func (s *repoStoreImpl) publicToUserTrendingV2(ctx context.Context, repoType typ
 		return
 	}
 
-	err = q.OrderExpr("rrs.score DESC NULLS LAST").
+	applyLocalModelFilterBoost(q, "r", filter)
+	err = q.OrderExpr("rrs.score DESC NULLS LAST, r.id DESC").
 		Limit(per).
 		Offset((page-1)*per).
 		Scan(ctx, &repos)
@@ -2199,16 +2234,11 @@ func applyRepoComplianceFilter(q *bun.SelectQuery, repoAlias string, filter *typ
 }
 
 func applyRepoRangeFilters(q *bun.SelectQuery, repoType types.RepositoryType, repoAlias string, filter *types.RepoFilter) {
-	if repoType == types.ModelRepo && (filter.ModelParamsMin != nil || filter.ModelParamsMax != nil) {
-		q.Join(fmt.Sprintf("INNER JOIN metadata AS range_metadata ON range_metadata.repository_id = %s.id", repoAlias))
-		q.Where("range_metadata.model_params_valid = TRUE")
-		if filter.ModelParamsMin != nil {
-			q.Where("range_metadata.model_params >= ?", *filter.ModelParamsMin)
-		}
-		if filter.ModelParamsMax != nil {
-			q.Where("range_metadata.model_params <= ?", *filter.ModelParamsMax)
-		}
+	if repoType == types.ModelRepo && filter.LocalModelFilter != nil {
+		applyLocalModelFilterFilter(q, repoAlias, filter.LocalModelFilter)
 	}
+
+	applyExplicitModelParamsFilter(q, repoType, repoAlias, filter)
 
 	if repoType == types.DatasetRepo && (filter.RepoSizeMin != nil || filter.RepoSizeMax != nil) {
 		q.Join(fmt.Sprintf(
@@ -2225,20 +2255,68 @@ func applyRepoRangeFilters(q *bun.SelectQuery, repoType types.RepositoryType, re
 	}
 }
 
+// applyExplicitModelParamsFilter applies the user-supplied parameter range as a
+// hard filter. Both the list query and the candidate query use it so a row that
+// the explicit range excludes cannot come back through local_check.
+func applyExplicitModelParamsFilter(q *bun.SelectQuery, repoType types.RepositoryType, repoAlias string, filter *types.RepoFilter) {
+	if repoType != types.ModelRepo || (filter.ModelParamsMin == nil && filter.ModelParamsMax == nil) {
+		return
+	}
+	q.Join(fmt.Sprintf("INNER JOIN metadata AS range_metadata ON range_metadata.repository_id = %s.id", repoAlias))
+	q.Where("range_metadata.model_params_valid = TRUE")
+	if filter.ModelParamsMin != nil {
+		q.Where("range_metadata.model_params >= ?", *filter.ModelParamsMin)
+	}
+	if filter.ModelParamsMax != nil {
+		q.Where("range_metadata.model_params <= ?", *filter.ModelParamsMax)
+	}
+}
+
 func buildLikeQuery(q *bun.SelectQuery, filter *types.RepoFilter, limit int) {
+	applyLikeSearchPredicate(q, filter.Search)
+	q.Limit(limit)
+}
+
+// applyLikeSearchPredicate is the non-PostgreSQL search predicate. The
+// candidate query reuses it so data and local_check see the same rows.
+func applyLikeSearchPredicate(q *bun.SelectQuery, search string) {
+	like := "%" + search + "%"
 	q.Where(
 		`LOWER(repository.path) LIKE ? 
 		 OR LOWER(repository.hf_path) LIKE ?
 		 OR LOWER(repository.ms_path) LIKE ?
 		 OR LOWER(repository.description) LIKE ? 
 		 OR LOWER(repository.nickname) LIKE ?`,
-		"%"+filter.Search+"%",
-		"%"+filter.Search+"%",
-		"%"+filter.Search+"%",
-		"%"+filter.Search+"%",
-		"%"+filter.Search+"%",
+		like,
+		like,
+		like,
+		like,
+		like,
 	)
-	q.Limit(limit)
+}
+
+const vectorSearchTsQuery = `
+	(
+		SELECT array_to_string(
+			ARRAY(
+				SELECT (trim(item) || ':*')
+				FROM unnest(
+					string_to_array(
+						plainto_tsquery(?, regexp_replace(?, '[-/]+', ' ', 'g'))::text,
+						'&'
+					)
+				) AS item
+			),
+			'&'
+		)::tsquery
+	)
+`
+
+// applyVectorSearchPredicate is the PostgreSQL full-text search predicate. The
+// candidate query reuses it (without the rank ordering) so a search that the
+// list applies cannot return different rows from local_check.
+func applyVectorSearchPredicate(q *bun.SelectQuery, search, searchConfiguration string) {
+	q.Where(`repository.search_vector @@ `+vectorSearchTsQuery, searchConfiguration, search)
 }
 
 // buildSearchRepoQuery constructs a repository query statement, automatically selecting full-text search or LIKE query based on the database environment.
@@ -2251,23 +2329,7 @@ func buildVectorSearchQuery(
 ) *bun.SelectQuery {
 	input := filter.Search
 
-	tsQuerySub := `
-		(
-			SELECT array_to_string(
-				ARRAY(
-					SELECT (trim(item) || ':*')
-					FROM unnest(
-						string_to_array(
-							plainto_tsquery(?, regexp_replace(?, '[-/]+', ' ', 'g'))::text,
-							'&'
-						)
-					) AS item
-				),
-				'&'
-			)::tsquery
-		)
-	`
-	q.Where(`repository.search_vector @@ `+tsQuerySub, searchConfiguration, input)
+	applyVectorSearchPredicate(q, input, searchConfiguration)
 	q.Limit(limit)
 
 	oq := db.NewSelect().
@@ -2276,7 +2338,7 @@ func buildVectorSearchQuery(
 		ColumnExpr(`
 			ts_rank_cd(
 				r.search_vector,
-				`+tsQuerySub+`,
+				`+vectorSearchTsQuery+`,
 				32
 			) AS rank
 		`, searchConfiguration, input)
@@ -2711,8 +2773,11 @@ func (s *repoStoreImpl) FindMirrorReposByUserAndSource(ctx context.Context, user
 	var res []Repository
 	err := s.db.Operator.Core.NewSelect().
 		Model(&res).
+		Column("repository.*").
 		Relation("Mirror").
 		Relation("Mirror.MirrorSource").
+		Relation("Mirror.CurrentTask", func(q *bun.SelectQuery) *bun.SelectQuery { return q.Column("id", "status", "error_message") }).
+		ColumnExpr("EXISTS (?) AS mirror__current_task__has_live_job", liveMirrorJobsForTask(s.db.Core, "mirror__current_task")).
 		Where("mirror__mirror_source.source_name = ? and repository.user_id = ?", source, userID).
 		Order("id desc").
 		Limit(batchSize).
@@ -2991,25 +3056,18 @@ func repositoryOwnerTx(ctx context.Context, tx bun.Tx, repo Repository) (rebac.R
 		OrderExpr("(namespace.path = ?) DESC", path).OrderExpr("namespace.id ASC").Limit(1).Scan(ctx); err != nil {
 		return rebac.Relationship{}, err
 	}
-	r := rebac.Relationship{Object: rebac.RepositoryObject(repo.ID)}
 	switch namespace.NamespaceType {
 	case UserNamespace:
-		r.Subject = rebac.UserSubject(namespace.User.UUID)
-		r.Relation = rebac.RelationOwner
+		return rebac.RepositoryOwnerForUser(repo.ID, namespace.User.UUID), nil
 	case OrgNamespace:
 		var org Organization
 		if err := tx.NewSelect().Model(&org).Where("namespace_id = ?", namespace.ID).Scan(ctx); err != nil {
-			return r, err
+			return rebac.Relationship{}, err
 		}
-		r.Subject = rebac.NewSubject(rebac.ObjectTypeOrganization, org.UUID.String())
-		r.Relation = rebac.RelationOrganization
-		if repo.OrgInheritBlocked {
-			r.Relation = rebac.RelationOrganizationDirect
-		}
+		return rebac.RepositoryOwnerForOrganization(repo.ID, org.UUID.String(), repo.OrgInheritBlocked), nil
 	default:
-		return r, fmt.Errorf("unsupported repository namespace type %q", namespace.NamespaceType)
+		return rebac.Relationship{}, fmt.Errorf("unsupported repository namespace type %q", namespace.NamespaceType)
 	}
-	return r, nil
 }
 
 // repositoryOwnerDeletes includes both organization inheritance variants.

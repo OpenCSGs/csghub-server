@@ -85,6 +85,30 @@ func (ac *accountingComponentImpl) DeletePrice(currentUser string, id int64) (in
 	return nil, nil
 }
 
+func (ac *accountingComponentImpl) QueryTimeRulePrices(currentUser string, req types.AcctPriceListByKindsReq) (any, error) {
+	return nil, nil
+}
+
+func (ac *accountingComponentImpl) ListPriceTimeRules(currentUser string, per, page int) (interface{}, error) {
+	return nil, nil
+}
+
+func (ac *accountingComponentImpl) GetPriceTimeRule(currentUser string, id int64) (interface{}, error) {
+	return nil, nil
+}
+
+func (ac *accountingComponentImpl) CreatePriceTimeRule(currentUser string, req types.AcctPriceTimeRuleReq) (interface{}, error) {
+	return nil, nil
+}
+
+func (ac *accountingComponentImpl) UpdatePriceTimeRule(currentUser string, id int64, req types.AcctPriceTimeRuleReq) (interface{}, error) {
+	return nil, nil
+}
+
+func (ac *accountingComponentImpl) DeletePriceTimeRule(currentUser string, id int64) (interface{}, error) {
+	return nil, nil
+}
+
 func (ac *accountingComponentImpl) CreateOrder(currentUser string, req types.AcctOrderCreateReq) (*database.AccountOrder, error) {
 	return nil, nil
 }
@@ -134,5 +158,11 @@ func (ac *accountingComponentImpl) QueryStatisticsDetailByUserID(ctx context.Con
 }
 
 func (ac *accountingComponentImpl) GetStatisticsSummary(ctx context.Context, req types.AcctBillsReq) (interface{}, error) {
+	return nil, nil
+}
+
+// GetAutoUsage is a SaaS-only capability; other editions expose no automatic
+// routing statistics.
+func (ac *accountingComponentImpl) GetAutoUsage(ctx context.Context, req types.AutoUsageReq) (interface{}, error) {
 	return nil, nil
 }

@@ -10,7 +10,7 @@
   --check
 ```
 
-`--check` 校验 YAML、CSGHub Access Token、平台管理员身份及数据库状态，不创建数据、不初始化 SSO/OpenFGA。删除 `--check` 后执行导入。使用系统现有的 CSGHub Access Token（数据库 app 为 git）；网关 API key、Mirror Token 和登录 JWT 不适用。
+`--check` 校验 YAML、CSGHub Access Token、平台组织管理权限及数据库状态，不创建数据、不初始化 SSO/OpenFGA。删除 `--check` 后执行导入。预检和正式导入都会检查令牌用户的账号状态，拒绝已封禁账号。用户还须通过有效的平台管理员角色获得 `account/organization`、`account/*` 或 `*` 授权。使用系统现有的 CSGHub Access Token（数据库 app 为 git）；网关 API key、Mirror Token 和登录 JWT 不适用。
 
 输入格式参考 [示例 YAML](example.yaml)：
 

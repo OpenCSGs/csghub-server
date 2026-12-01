@@ -32,7 +32,16 @@ if [ "x${REVISION}" != "x" ]; then
     sed -i "s/model_args.model_revision/\"$REVISION\"/g" /app/src/llamafactory/model/loader.py
 fi
 #fix upload issue
-sed -i "s|and repo_type != constants.REPO_TYPE_MODEL||g" /usr/local/lib/python3.11/dist-packages/huggingface_hub/hf_api.py
+# huggingface_hub lives in different places depending on the base image:
+# /usr/local/lib/python3.11/dist-packages in the GPU image, the venv's
+# /opt/venv/lib/python3.11/site-packages in the AMD image. A hardcoded path makes the sed a
+# no-op on AMD (start.sh has no set -e), so resolve the path from the actual import.
+HUB_API=$(python3 -c 'import os, huggingface_hub; print(os.path.join(os.path.dirname(huggingface_hub.__file__), "hf_api.py"))' 2>/dev/null)
+if [ -n "$HUB_API" ] && [ -f "$HUB_API" ]; then
+    sed -i "s|and repo_type != constants.REPO_TYPE_MODEL||g" "$HUB_API"
+else
+    echo "[csghub][warn] huggingface_hub/hf_api.py not found, skip upload fix" >&2
+fi
 
 export GRADIO_ROOT_PATH="${CONTEXT_PATH}/proxy/7860"
 ascend_env=/usr/local/Ascend/ascend-toolkit/set_env.sh

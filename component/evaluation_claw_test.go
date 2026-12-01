@@ -69,6 +69,7 @@ func TestEvaluationComponent_CreateClawEvaluation(t *testing.T) {
 	}
 
 	c, mockDeployer, mockRepo, mockWorkflow := newTestEvaluationComponentForClaw(t)
+	mockRepo.EXPECT().CheckCurrentUserPermission(ctx, "user1", "user1", rebac.NamespaceCanWrite).Return(true, nil).Once()
 	mockUser := c.userStore.(*mockdb.MockUserStore)
 	mockSpaceRes := c.spaceResourceStore.(*mockdb.MockSpaceResourceStore)
 	mockFrame := c.runtimeFrameworkStore.(*mockdb.MockRuntimeFrameworksStore)
@@ -135,6 +136,7 @@ func TestEvaluationComponent_CreateClawEvaluation_AutoBuiltinJudgeAPIKey(t *test
 	}
 
 	c, mockDeployer, mockRepo, mockWorkflow := newTestEvaluationComponentForClaw(t)
+	mockRepo.EXPECT().CheckCurrentUserPermission(ctx, "user1", "user1", rebac.NamespaceCanWrite).Return(true, nil).Once()
 	mockUser := c.userStore.(*mockdb.MockUserStore)
 	mockSpaceRes := c.spaceResourceStore.(*mockdb.MockSpaceResourceStore)
 	mockFrame := c.runtimeFrameworkStore.(*mockdb.MockRuntimeFrameworksStore)
@@ -193,6 +195,7 @@ func TestEvaluationComponent_CreateClawEvaluation_AutoJudgeAPIKeyFallback(t *tes
 	}
 
 	c, mockDeployer, mockRepo, mockWorkflow := newTestEvaluationComponentForClaw(t)
+	mockRepo.EXPECT().CheckCurrentUserPermission(ctx, "user1", "user1", rebac.NamespaceCanWrite).Return(true, nil).Once()
 	mockUser := c.userStore.(*mockdb.MockUserStore)
 	mockSpaceRes := c.spaceResourceStore.(*mockdb.MockSpaceResourceStore)
 	mockFrame := c.runtimeFrameworkStore.(*mockdb.MockRuntimeFrameworksStore)
@@ -282,7 +285,8 @@ func TestEvaluationComponent_CreateClawEvaluation_InvalidResourceJSON(t *testing
 		ApiKey:             "sk-test",
 	}
 
-	c, _, _, _ := newTestEvaluationComponentForClaw(t)
+	c, _, mockRepo, _ := newTestEvaluationComponentForClaw(t)
+	mockRepo.EXPECT().CheckCurrentUserPermission(ctx, "user1", "user1", rebac.NamespaceCanWrite).Return(true, nil).Once()
 	mockUser := c.userStore.(*mockdb.MockUserStore)
 	mockFrame := c.runtimeFrameworkStore.(*mockdb.MockRuntimeFrameworksStore)
 	mockSpaceRes := c.spaceResourceStore.(*mockdb.MockSpaceResourceStore)
@@ -462,7 +466,8 @@ func TestEvaluationComponent_DeleteClawEvaluation(t *testing.T) {
 // TestEvaluationComponent_CreateClawEvaluation_MissingFields checks the expected user query options.
 func TestEvaluationComponent_CreateClawEvaluation_MissingFields(t *testing.T) {
 	ctx := context.Background()
-	c, _, _, _ := newTestEvaluationComponentForClaw(t)
+	c, _, mockRepo, _ := newTestEvaluationComponentForClaw(t)
+	mockRepo.EXPECT().CheckCurrentUserPermission(ctx, "user1", "user1", rebac.NamespaceCanWrite).Return(true, nil).Times(2)
 	mockUser := c.userStore.(*mockdb.MockUserStore)
 	mockFrame := c.runtimeFrameworkStore.(*mockdb.MockRuntimeFrameworksStore)
 

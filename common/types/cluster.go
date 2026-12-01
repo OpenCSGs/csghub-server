@@ -15,7 +15,19 @@ const (
 	ClusterCFGVGPUMemoryReqKey             = "vgpu_memory_req"
 	ClusterCFGVGPUMemoryScalingFactor      = "vgpu_memory_scaling_factor"
 	ClusterCFGAllowCPUResScheduleToGPUNode = "allow_cpu_res_schedule_to_gpu_node"
+	// ClusterCFGSubstrateEnabledKey reports whether the cluster's runner
+	// serves the Agent Substrate API ("true" or "false"). The runner sends it
+	// on every heartbeat, so the stored value follows the runner config.
+	ClusterCFGSubstrateEnabledKey = "substrate_enabled"
 )
+
+// ClusterSubstrateEnabled reports whether a cluster's heartbeat config map
+// (ClusterRes.VXPUConfig / cluster_infos.vxpu_config) advertises Agent
+// Substrate. A missing key, as from a runner older than the capability
+// report, means not available.
+func ClusterSubstrateEnabled(clusterConfig map[string]string) bool {
+	return clusterConfig[ClusterCFGSubstrateEnabledKey] == "true"
+}
 
 type ClusterRequest struct {
 	ClusterID     string `json:"cluster_id"`
@@ -86,6 +98,7 @@ type ClusterRes struct {
 	VXPUMemUsage     float64            `json:"vxpu_mem_usage"`     // vxpu mem usage
 	NodeNumber       int                `json:"node_number"`
 	NodeOfflines     int                `json:"node_offlines"` // offline node number
+	NodeDisabled     int                `json:"node_disabled"` // nodes disabled for scheduling by admin
 	Region           string             `json:"region"`
 	Zone             string             `json:"zone"`     //cn-beijing
 	Provider         string             `json:"provider"` //ali
@@ -178,6 +191,11 @@ type NodeResourceInfo struct {
 	Labels     map[string]string `json:"labels"`    // labels of the node
 	EnableVXPU bool              `json:"enable_vxpu"`
 	UpdateAt   int64             `json:"update_at"`
+	// Unschedulable reports that an admin disabled scheduling to this node
+	// (cluster_nodes.schedulable = false). It is populated server-side from
+	// the DB; runners never set it, so the zero value in heartbeat payloads
+	// keeps nodes schedulable.
+	Unschedulable bool `json:"unschedulable,omitempty"`
 }
 
 func (n NodeResourceInfo) HasXPU() bool {

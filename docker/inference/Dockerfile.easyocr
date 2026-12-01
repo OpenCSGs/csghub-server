@@ -1,0 +1,51 @@
+FROM docker.m.daocloud.io/pytorch/pytorch:2.9.1-cuda12.8-cudnn9-devel
+SHELL ["/bin/bash", "-c"]
+
+LABEL maintainer="opencsg"
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Rewrite the base image's Ubuntu sources to the Aliyun mirror before installing:
+# archive.ubuntu.com through the build proxy stalls. Same rewrite as
+# Dockerfile.diffusers, which builds from the same pytorch base.
+RUN for sourceFile in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do \
+        if [ -f "$sourceFile" ]; then \
+            sed -i \
+                -e 's|http://archive.ubuntu.com/ubuntu|http://mirrors.aliyun.com/ubuntu|g' \
+                -e 's|http://security.ubuntu.com/ubuntu|http://mirrors.aliyun.com/ubuntu|g' \
+                "$sourceFile"; \
+        fi; \
+    done && \
+    apt-get update && \
+    apt-get install -y \
+    curl \
+    git \
+    git-lfs \
+    libgl1 \
+    libglib2.0-0 \
+    dumb-init && \
+    rm -rf /var/lib/apt/lists/*
+
+WORKDIR /etc/csghub
+# Pin torchvision to the base image's torch 2.9.1+cu128 pairing first, then install
+# easyocr: this lets easyocr's dependency resolution reuse the installed
+# torch/torchvision instead of pulling a CUDA build from PyPI over it.
+RUN pip config set global.index-url https://mirrors.aliyun.com/pypi/simple && \
+    pip install --no-cache-dir torchvision==0.24.1 \
+        --index-url https://download.pytorch.org/whl/cu128 && \
+    pip install --no-cache-dir easyocr==1.7.2 Pillow==11.3.0 fastapi uvicorn python-multipart \
+        csghub-sdk==0.7.10 huggingface-hub==0.36.2
+
+RUN python -c "import torch, torchvision, easyocr, PIL; print(torch.__version__, torchvision.__version__, easyocr.__version__, 'Pillow', PIL.__version__, torch.cuda.is_available())"
+
+COPY ./easyocr/ /etc/csghub/
+RUN chmod +x /etc/csghub/*.sh
+
+WORKDIR /workspace/
+ENV HUGGINGFACE_HUB_CACHE=/workspace/ \
+    HF_HUB_ENABLE_HF_TRANSFER=0 \
+    EASYOCR_DEVICE=cuda
+
+EXPOSE 8000
+ENTRYPOINT ["/usr/bin/dumb-init", "--"]
+CMD ["/etc/csghub/serve.sh"]

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -117,11 +118,27 @@ func strictDecisionsUpstream(t *testing.T) *httptest.Server {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if req.Model == "" || len(req.Input) == 0 || len(req.Questions) == 0 {
+		if req.Model == "" || len(req.Input) == 0 || string(req.Input) == "null" || len(req.Questions) == 0 {
 			http.Error(w, "model, input and questions are required", http.StatusBadRequest)
 			return
 		}
-		for _, question := range req.Questions {
+		var messages []json.RawMessage
+		if err := json.Unmarshal(req.Input, &messages); err != nil {
+			http.Error(w, "input must be an array of messages", http.StatusBadRequest)
+			return
+		}
+		for i, question := range req.Questions {
+			var questionType, questionName string
+			if rawType, ok := question["type"]; ok {
+				_ = json.Unmarshal(rawType, &questionType)
+			}
+			if rawName, ok := question["name"]; ok {
+				_ = json.Unmarshal(rawName, &questionName)
+			}
+			if questionType == "" || questionName == "" {
+				http.Error(w, "questions["+strconv.Itoa(i)+"].type and name are required", http.StatusBadRequest)
+				return
+			}
 			if _, ok := question["description"]; ok {
 				http.Error(w, "description is not supported; use instructions", http.StatusBadRequest)
 				return
@@ -138,7 +155,10 @@ func strictDecisionsUpstream(t *testing.T) *httptest.Server {
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"model":"m","answers":[{"type":"predicate","name":"sample","value":true}],"usage":{"input_tokens":1,"output_tokens":1}}`))
+		// Official predicate answers carry a numerical probability, not a
+		// boolean value; the probe only checks the HTTP result/usage, but the
+		// fixture should still model the real response shape.
+		_, _ = w.Write([]byte(`{"model":"m","answers":[{"type":"predicate","name":"sample","probability":0.93}],"usage":{"input_tokens":1,"output_tokens":1}}`))
 	}))
 }
 

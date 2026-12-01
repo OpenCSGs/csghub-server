@@ -556,6 +556,65 @@ func (_c *MockClusterInfoStore_FindNodeByClusterID_Call) RunAndReturn(run func(c
 	return _c
 }
 
+// FindSchedulableNodesByClusterID provides a mock function with given fields: ctx, clusterID
+func (_m *MockClusterInfoStore) FindSchedulableNodesByClusterID(ctx context.Context, clusterID string) ([]database.ClusterNode, error) {
+	ret := _m.Called(ctx, clusterID)
+
+	if len(ret) == 0 {
+		panic("no return value specified for FindSchedulableNodesByClusterID")
+	}
+
+	var r0 []database.ClusterNode
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, string) ([]database.ClusterNode, error)); ok {
+		return rf(ctx, clusterID)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, string) []database.ClusterNode); ok {
+		r0 = rf(ctx, clusterID)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]database.ClusterNode)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, string) error); ok {
+		r1 = rf(ctx, clusterID)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockClusterInfoStore_FindSchedulableNodesByClusterID_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'FindSchedulableNodesByClusterID'
+type MockClusterInfoStore_FindSchedulableNodesByClusterID_Call struct {
+	*mock.Call
+}
+
+// FindSchedulableNodesByClusterID is a helper method to define mock.On call
+//   - ctx context.Context
+//   - clusterID string
+func (_e *MockClusterInfoStore_Expecter) FindSchedulableNodesByClusterID(ctx interface{}, clusterID interface{}) *MockClusterInfoStore_FindSchedulableNodesByClusterID_Call {
+	return &MockClusterInfoStore_FindSchedulableNodesByClusterID_Call{Call: _e.mock.On("FindSchedulableNodesByClusterID", ctx, clusterID)}
+}
+
+func (_c *MockClusterInfoStore_FindSchedulableNodesByClusterID_Call) Run(run func(ctx context.Context, clusterID string)) *MockClusterInfoStore_FindSchedulableNodesByClusterID_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(string))
+	})
+	return _c
+}
+
+func (_c *MockClusterInfoStore_FindSchedulableNodesByClusterID_Call) Return(_a0 []database.ClusterNode, _a1 error) *MockClusterInfoStore_FindSchedulableNodesByClusterID_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockClusterInfoStore_FindSchedulableNodesByClusterID_Call) RunAndReturn(run func(context.Context, string) ([]database.ClusterNode, error)) *MockClusterInfoStore_FindSchedulableNodesByClusterID_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // GetClusterNodeByID provides a mock function with given fields: ctx, id
 func (_m *MockClusterInfoStore) GetClusterNodeByID(ctx context.Context, id int64) (*database.ClusterNode, error) {
 	ret := _m.Called(ctx, id)
@@ -1120,53 +1179,6 @@ func (_c *MockClusterInfoStore_UpdateByClusterID_Call) RunAndReturn(run func(con
 	return _c
 }
 
-// UpdateClusterNodeByNode provides a mock function with given fields: ctx, node
-func (_m *MockClusterInfoStore) UpdateClusterNodeByNode(ctx context.Context, node database.ClusterNode) error {
-	ret := _m.Called(ctx, node)
-
-	if len(ret) == 0 {
-		panic("no return value specified for UpdateClusterNodeByNode")
-	}
-
-	var r0 error
-	if rf, ok := ret.Get(0).(func(context.Context, database.ClusterNode) error); ok {
-		r0 = rf(ctx, node)
-	} else {
-		r0 = ret.Error(0)
-	}
-
-	return r0
-}
-
-// MockClusterInfoStore_UpdateClusterNodeByNode_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'UpdateClusterNodeByNode'
-type MockClusterInfoStore_UpdateClusterNodeByNode_Call struct {
-	*mock.Call
-}
-
-// UpdateClusterNodeByNode is a helper method to define mock.On call
-//   - ctx context.Context
-//   - node database.ClusterNode
-func (_e *MockClusterInfoStore_Expecter) UpdateClusterNodeByNode(ctx interface{}, node interface{}) *MockClusterInfoStore_UpdateClusterNodeByNode_Call {
-	return &MockClusterInfoStore_UpdateClusterNodeByNode_Call{Call: _e.mock.On("UpdateClusterNodeByNode", ctx, node)}
-}
-
-func (_c *MockClusterInfoStore_UpdateClusterNodeByNode_Call) Run(run func(ctx context.Context, node database.ClusterNode)) *MockClusterInfoStore_UpdateClusterNodeByNode_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(context.Context), args[1].(database.ClusterNode))
-	})
-	return _c
-}
-
-func (_c *MockClusterInfoStore_UpdateClusterNodeByNode_Call) Return(_a0 error) *MockClusterInfoStore_UpdateClusterNodeByNode_Call {
-	_c.Call.Return(_a0)
-	return _c
-}
-
-func (_c *MockClusterInfoStore_UpdateClusterNodeByNode_Call) RunAndReturn(run func(context.Context, database.ClusterNode) error) *MockClusterInfoStore_UpdateClusterNodeByNode_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
 // UpdateNode provides a mock function with given fields: ctx, id, enableVXPU
 func (_m *MockClusterInfoStore) UpdateNode(ctx context.Context, id int64, enableVXPU bool) (*database.ClusterNode, error) {
 	ret := _m.Called(ctx, id, enableVXPU)
@@ -1227,6 +1239,54 @@ func (_c *MockClusterInfoStore_UpdateNode_Call) RunAndReturn(run func(context.Co
 	return _c
 }
 
+// UpdateNodeExclusive provides a mock function with given fields: ctx, id, exclusive
+func (_m *MockClusterInfoStore) UpdateNodeExclusive(ctx context.Context, id int64, exclusive bool) error {
+	ret := _m.Called(ctx, id, exclusive)
+
+	if len(ret) == 0 {
+		panic("no return value specified for UpdateNodeExclusive")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(context.Context, int64, bool) error); ok {
+		r0 = rf(ctx, id, exclusive)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// MockClusterInfoStore_UpdateNodeExclusive_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'UpdateNodeExclusive'
+type MockClusterInfoStore_UpdateNodeExclusive_Call struct {
+	*mock.Call
+}
+
+// UpdateNodeExclusive is a helper method to define mock.On call
+//   - ctx context.Context
+//   - id int64
+//   - exclusive bool
+func (_e *MockClusterInfoStore_Expecter) UpdateNodeExclusive(ctx interface{}, id interface{}, exclusive interface{}) *MockClusterInfoStore_UpdateNodeExclusive_Call {
+	return &MockClusterInfoStore_UpdateNodeExclusive_Call{Call: _e.mock.On("UpdateNodeExclusive", ctx, id, exclusive)}
+}
+
+func (_c *MockClusterInfoStore_UpdateNodeExclusive_Call) Run(run func(ctx context.Context, id int64, exclusive bool)) *MockClusterInfoStore_UpdateNodeExclusive_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(int64), args[2].(bool))
+	})
+	return _c
+}
+
+func (_c *MockClusterInfoStore_UpdateNodeExclusive_Call) Return(_a0 error) *MockClusterInfoStore_UpdateNodeExclusive_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MockClusterInfoStore_UpdateNodeExclusive_Call) RunAndReturn(run func(context.Context, int64, bool) error) *MockClusterInfoStore_UpdateNodeExclusive_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // UpdateNodeOwnership provides a mock function with given fields: ctx, ownership
 func (_m *MockClusterInfoStore) UpdateNodeOwnership(ctx context.Context, ownership database.ClusterNodeOwnership) error {
 	ret := _m.Called(ctx, ownership)
@@ -1270,6 +1330,66 @@ func (_c *MockClusterInfoStore_UpdateNodeOwnership_Call) Return(_a0 error) *Mock
 }
 
 func (_c *MockClusterInfoStore_UpdateNodeOwnership_Call) RunAndReturn(run func(context.Context, database.ClusterNodeOwnership) error) *MockClusterInfoStore_UpdateNodeOwnership_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// UpdateNodeSchedulable provides a mock function with given fields: ctx, id, schedulable
+func (_m *MockClusterInfoStore) UpdateNodeSchedulable(ctx context.Context, id int64, schedulable bool) (*database.ClusterNode, error) {
+	ret := _m.Called(ctx, id, schedulable)
+
+	if len(ret) == 0 {
+		panic("no return value specified for UpdateNodeSchedulable")
+	}
+
+	var r0 *database.ClusterNode
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, int64, bool) (*database.ClusterNode, error)); ok {
+		return rf(ctx, id, schedulable)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, int64, bool) *database.ClusterNode); ok {
+		r0 = rf(ctx, id, schedulable)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*database.ClusterNode)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, int64, bool) error); ok {
+		r1 = rf(ctx, id, schedulable)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockClusterInfoStore_UpdateNodeSchedulable_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'UpdateNodeSchedulable'
+type MockClusterInfoStore_UpdateNodeSchedulable_Call struct {
+	*mock.Call
+}
+
+// UpdateNodeSchedulable is a helper method to define mock.On call
+//   - ctx context.Context
+//   - id int64
+//   - schedulable bool
+func (_e *MockClusterInfoStore_Expecter) UpdateNodeSchedulable(ctx interface{}, id interface{}, schedulable interface{}) *MockClusterInfoStore_UpdateNodeSchedulable_Call {
+	return &MockClusterInfoStore_UpdateNodeSchedulable_Call{Call: _e.mock.On("UpdateNodeSchedulable", ctx, id, schedulable)}
+}
+
+func (_c *MockClusterInfoStore_UpdateNodeSchedulable_Call) Run(run func(ctx context.Context, id int64, schedulable bool)) *MockClusterInfoStore_UpdateNodeSchedulable_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(int64), args[2].(bool))
+	})
+	return _c
+}
+
+func (_c *MockClusterInfoStore_UpdateNodeSchedulable_Call) Return(_a0 *database.ClusterNode, _a1 error) *MockClusterInfoStore_UpdateNodeSchedulable_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockClusterInfoStore_UpdateNodeSchedulable_Call) RunAndReturn(run func(context.Context, int64, bool) (*database.ClusterNode, error)) *MockClusterInfoStore_UpdateNodeSchedulable_Call {
 	_c.Call.Return(run)
 	return _c
 }

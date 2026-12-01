@@ -1,7 +1,6 @@
-FROM cr.metax-tech.com/public-ai-release/maca/ms-swift:4.2.3-maca.ai3.7.1.7-torch2.8-py312-ubuntu22.04-amd64
+FROM cr.metax-tech.com/public-ai-release/maca/ms-swift:4.4.3-maca.ai3.8.0.109-torch2.10-py312-ubuntu22.04-amd64
 
 ENV SHELL=/bin/bash \
-    PATH=/opt/conda/bin:$PATH \
     JUPYTERHUB_SERVICE_PREFIX=/proxy/ \
     GRADIO_ROOT_PATH=/proxy/7860/ \
     TZ=Asia/Shanghai \

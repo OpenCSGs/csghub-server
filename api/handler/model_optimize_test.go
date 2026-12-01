@@ -47,6 +47,38 @@ func TestModelHandler_OptimizeEngineArgs(t *testing.T) {
 		})
 	})
 
+	t.Run("success with no change reason", func(t *testing.T) {
+		tester := NewModelTester(t).WithHandleFunc(func(h *ModelHandler) gin.HandlerFunc {
+			return h.OptimizeEngineArgs
+		})
+		tester.WithUser()
+
+		req := &types.OptimizeEngineArgsReq{
+			RuntimeFrameworkID: 1,
+			ResourceID:         1,
+			EngineArgs:         `{}`,
+			EnablePD:           false,
+		}
+
+		tester.mocks.repo.EXPECT().AllowReadAccess(tester.Ctx(), types.ModelRepo, "u", "r", "u").Return(true, nil)
+		tester.mocks.model.EXPECT().OptimizeEngineArgs(tester.Ctx(), "u", "r", "u", *req).Return(
+			&types.OptimizeEngineArgsResp{
+				EngineArgs: map[string]string{},
+				Reason:     types.OptimizeReasonNoChange,
+			}, nil,
+		)
+
+		tester.WithBody(t, req).Execute()
+
+		tester.ResponseEqSimple(t, 200, gin.H{
+			"data": &types.OptimizeEngineArgsResp{
+				EngineArgs: map[string]string{},
+				Reason:     types.OptimizeReasonNoChange,
+			},
+			"msg": "OK",
+		})
+	})
+
 	t.Run("forbidden", func(t *testing.T) {
 		tester := NewModelTester(t).WithHandleFunc(func(h *ModelHandler) gin.HandlerFunc {
 			return h.OptimizeEngineArgs

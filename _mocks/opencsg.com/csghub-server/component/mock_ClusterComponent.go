@@ -906,6 +906,66 @@ func (_c *MockClusterComponent_SetClusterNodeAccessMode_Call) RunAndReturn(run f
 	return _c
 }
 
+// SetClusterNodeSchedulable provides a mock function with given fields: ctx, nodeID, schedulable
+func (_m *MockClusterComponent) SetClusterNodeSchedulable(ctx context.Context, nodeID int64, schedulable bool) (*database.ClusterNodeWithRegion, error) {
+	ret := _m.Called(ctx, nodeID, schedulable)
+
+	if len(ret) == 0 {
+		panic("no return value specified for SetClusterNodeSchedulable")
+	}
+
+	var r0 *database.ClusterNodeWithRegion
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, int64, bool) (*database.ClusterNodeWithRegion, error)); ok {
+		return rf(ctx, nodeID, schedulable)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, int64, bool) *database.ClusterNodeWithRegion); ok {
+		r0 = rf(ctx, nodeID, schedulable)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*database.ClusterNodeWithRegion)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, int64, bool) error); ok {
+		r1 = rf(ctx, nodeID, schedulable)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockClusterComponent_SetClusterNodeSchedulable_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'SetClusterNodeSchedulable'
+type MockClusterComponent_SetClusterNodeSchedulable_Call struct {
+	*mock.Call
+}
+
+// SetClusterNodeSchedulable is a helper method to define mock.On call
+//   - ctx context.Context
+//   - nodeID int64
+//   - schedulable bool
+func (_e *MockClusterComponent_Expecter) SetClusterNodeSchedulable(ctx interface{}, nodeID interface{}, schedulable interface{}) *MockClusterComponent_SetClusterNodeSchedulable_Call {
+	return &MockClusterComponent_SetClusterNodeSchedulable_Call{Call: _e.mock.On("SetClusterNodeSchedulable", ctx, nodeID, schedulable)}
+}
+
+func (_c *MockClusterComponent_SetClusterNodeSchedulable_Call) Run(run func(ctx context.Context, nodeID int64, schedulable bool)) *MockClusterComponent_SetClusterNodeSchedulable_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(int64), args[2].(bool))
+	})
+	return _c
+}
+
+func (_c *MockClusterComponent_SetClusterNodeSchedulable_Call) Return(_a0 *database.ClusterNodeWithRegion, _a1 error) *MockClusterComponent_SetClusterNodeSchedulable_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockClusterComponent_SetClusterNodeSchedulable_Call) RunAndReturn(run func(context.Context, int64, bool) (*database.ClusterNodeWithRegion, error)) *MockClusterComponent_SetClusterNodeSchedulable_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // StopDeploy provides a mock function with given fields: ctx, stopReq
 func (_m *MockClusterComponent) StopDeploy(ctx context.Context, stopReq types.DeployActReq) error {
 	ret := _m.Called(ctx, stopReq)

@@ -46,7 +46,7 @@ func (h *OpenAIHandlerImpl) setupResponsesCapture(c *gin.Context, req *types.Res
 	if !needsLogCapture && h.llmTracer == nil {
 		return nil
 	}
-	if modelTarget == nil || modelTarget.Model == nil {
+	if modelTarget == nil || modelTarget.Model == nil || modelTarget.Model.ServedByEdgeNode() {
 		return nil
 	}
 	metadata := map[string]any{

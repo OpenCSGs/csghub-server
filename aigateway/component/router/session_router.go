@@ -4,17 +4,18 @@ import (
 	"fmt"
 	"hash/crc32"
 	"sort"
+	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 
 	commontypes "opencsg.com/csghub-server/common/types"
 )
 
 const (
-	RoutingStrategySingle      = "single"
-	RoutingStrategyRoundRobin  = "round_robin"
-	RoutingStrategySessionHash = "session_hash"
+	RoutingStrategySingle             = "single"
+	RoutingStrategyRoundRobin         = "round_robin"
+	RoutingStrategySessionHash        = "session_hash"
+	RoutingStrategyWeightedRendezvous = "weighted_rendezvous"
 
 	defaultHashReplicas = 64
 )
@@ -26,10 +27,6 @@ type SessionRouter interface {
 type ringNode struct {
 	hash     uint32
 	upstream commontypes.UpstreamConfig
-}
-
-type sessionRouterImpl struct {
-	rrCounters sync.Map // map[string]*atomic.Uint64
 }
 
 func NewSessionRouter() SessionRouter {
@@ -48,28 +45,27 @@ func (r *sessionRouterImpl) PickUpstream(modelKey string, sessionKey string, ena
 	// the caller's fallback list for failed attempts. Session affinity is
 	// untouched — it decides within the tier's candidates.
 	candidates := TopPriorityTier(enabledUpstreams)
+	if len(candidates) == 1 {
+		return candidates[0], nil
+	}
 
 	strategy := strings.TrimSpace(policy.Strategy)
 	if strategy == "" {
-		if len(candidates) == 1 {
-			strategy = RoutingStrategySingle
-		} else if sessionKey != "" {
-			strategy = RoutingStrategySessionHash
-		} else {
-			strategy = RoutingStrategySingle
-		}
+		strategy = defaultRoutingStrategy(len(candidates), sessionKey)
 	}
 
 	switch strategy {
 	case RoutingStrategySingle:
 		return candidates[0], nil
 	case RoutingStrategyRoundRobin:
-		return pickByRoundRobin(r.rrCounter(buildUpstreamsKey(candidates)), candidates), nil
+		return pickByRoundRobin(r.rrCounter(buildUpstreamsKey(modelKey, candidates)), candidates), nil
 	case RoutingStrategySessionHash:
 		if sessionKey == "" {
 			return candidates[0], nil
 		}
 		return r.pickByConsistentHash(modelKey, sessionKey, candidates, policy.HashReplicas), nil
+	case RoutingStrategyWeightedRendezvous:
+		return r.pickByWeightedRendezvous(modelKey, sessionKey, candidates)
 	default:
 		return candidates[0], nil
 	}
@@ -168,12 +164,22 @@ func (r *sessionRouterImpl) pickByConsistentHash(modelKey string, sessionKey str
 	return nodes[index].upstream
 }
 
-func buildUpstreamsKey(upstreams []commontypes.UpstreamConfig) string {
-	upstreamURLs := make([]string, 0, len(upstreams))
-	for _, us := range upstreams {
-		upstreamURLs = append(upstreamURLs, us.URL)
+func buildUpstreamsKey(modelKey string, upstreams []commontypes.UpstreamConfig) string {
+	var key strings.Builder
+	appendPart := func(value string) {
+		key.WriteString(strconv.Itoa(len(value)))
+		key.WriteByte(':')
+		key.WriteString(value)
 	}
-	return strings.Join(upstreamURLs, "|")
+	appendPart(modelKey)
+	for _, upstream := range upstreams {
+		if upstream.ID != 0 {
+			appendPart("id:" + strconv.FormatInt(upstream.ID, 10))
+		} else {
+			appendPart("url:" + upstream.URL)
+		}
+	}
+	return key.String()
 }
 
 func (r *sessionRouterImpl) rrCounter(key string) *atomic.Uint64 {

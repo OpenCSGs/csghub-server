@@ -7,13 +7,16 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/openai/openai-go/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 	mockcache "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/store/cache"
 	"opencsg.com/csghub-server/aigateway/types"
 	"opencsg.com/csghub-server/builder/rpc"
@@ -95,8 +98,8 @@ type MockStreamChecker struct {
 	mock.Mock
 }
 
-func (m *MockStreamChecker) CheckStreamResponseText(ctx context.Context, content string, sessionID string) (*rpc.CheckResult, error) {
-	args := m.Called(ctx, content, sessionID)
+func (m *MockStreamChecker) CheckStreamResponseText(ctx context.Context, parts []ModerationPart, sessionID string) (*rpc.CheckResult, error) {
+	args := m.Called(ctx, parts, sessionID)
 	if args.Get(0) != nil {
 		return args.Get(0).(*rpc.CheckResult), args.Error(1)
 	}
@@ -124,7 +127,7 @@ func TestSyncStreamChecker_CheckStreamResponseText(t *testing.T) {
 	}
 
 	t.Run("empty chunk", func(t *testing.T) {
-		res, err := checker.CheckStreamResponseText(ctx, "", "uuid-1")
+		res, err := checker.CheckStreamResponseText(ctx, nil, "uuid-1")
 		assert.NoError(t, err)
 		assert.False(t, res.IsSensitive)
 	})
@@ -133,11 +136,11 @@ func TestSyncStreamChecker_CheckStreamResponseText(t *testing.T) {
 		mockSvcClient.On("PassLLMRespCheck", ctx, commontypes.LLMCheckRequest{
 			Scenario:  commontypes.ScenarioLLMResModeration,
 			Text:      "hello",
-			SessionId: "uuid-2",
+			SessionId: "uuid-2/text",
 			Resumable: true,
 			Stream:    true,
 		}).Return(&rpc.CheckResult{IsSensitive: false}, nil).Once()
-		res, err := checker.CheckStreamResponseText(ctx, "hello", "uuid-2")
+		res, err := checker.CheckStreamResponseText(ctx, []ModerationPart{{Key: "text", Text: "hello"}}, "uuid-2")
 
 		assert.NoError(t, err)
 		assert.False(t, res.IsSensitive)
@@ -148,15 +151,73 @@ func TestSyncStreamChecker_CheckStreamResponseText(t *testing.T) {
 		mockSvcClient.On("PassLLMRespCheck", ctx, commontypes.LLMCheckRequest{
 			Scenario:  commontypes.ScenarioLLMResModeration,
 			Text:      "bad words",
-			SessionId: "uuid-3",
+			SessionId: "uuid-3/text",
 			Resumable: true,
 			Stream:    true,
 		}).Return(&rpc.CheckResult{IsSensitive: true, Reason: "toxic"}, nil).Once()
-		res, err := checker.CheckStreamResponseText(ctx, "bad words", "uuid-3")
+		res, err := checker.CheckStreamResponseText(ctx, []ModerationPart{{Key: "text", Text: "bad words"}}, "uuid-3")
 
 		assert.NoError(t, err)
 		assert.True(t, res.IsSensitive)
 		assert.Equal(t, "toxic", res.Reason)
+		mockSvcClient.AssertExpectations(t)
+	})
+
+	t.Run("empty part is skipped but later part still checked", func(t *testing.T) {
+		mockSvcClient.On("PassLLMRespCheck", ctx, commontypes.LLMCheckRequest{
+			Scenario:  commontypes.ScenarioLLMResModeration,
+			Text:      "bad words",
+			SessionId: "uuid-4/reasoning",
+			Resumable: true,
+			Stream:    true,
+		}).Return(&rpc.CheckResult{IsSensitive: true, Reason: "toxic"}, nil).Once()
+		res, err := checker.CheckStreamResponseText(ctx, []ModerationPart{
+			{Key: "content", Text: ""},
+			{Key: "reasoning", Text: "bad words"},
+		}, "uuid-4")
+
+		assert.NoError(t, err)
+		assert.True(t, res.IsSensitive)
+		assert.Equal(t, "toxic", res.Reason)
+		mockSvcClient.AssertExpectations(t)
+	})
+
+	t.Run("field RPC error does not skip the remaining fields", func(t *testing.T) {
+		mockSvcClient.On("PassLLMRespCheck", ctx, commontypes.LLMCheckRequest{
+			Scenario: commontypes.ScenarioLLMResModeration, Text: "first", SessionId: "uuid-err/reasoning", Resumable: true, Stream: true,
+		}).Return(nil, errors.New("rpc down")).Once()
+		mockSvcClient.On("PassLLMRespCheck", ctx, commontypes.LLMCheckRequest{
+			Scenario: commontypes.ScenarioLLMResModeration, Text: "second", SessionId: "uuid-err/content", Resumable: true, Stream: true,
+		}).Return(&rpc.CheckResult{IsSensitive: true, Reason: "toxic"}, nil).Once()
+
+		res, err := checker.CheckStreamResponseText(ctx, []ModerationPart{
+			{Key: "reasoning", Text: "first"},
+			{Key: "content", Text: "second"},
+		}, "uuid-err")
+
+		// The rejection of the still-checkable field wins over the error.
+		assert.NoError(t, err)
+		assert.True(t, res.IsSensitive)
+		assert.Equal(t, "toxic", res.Reason)
+		mockSvcClient.AssertExpectations(t)
+	})
+
+	t.Run("all fields erroring returns the first error", func(t *testing.T) {
+		rpcErr := errors.New("rpc down")
+		mockSvcClient.On("PassLLMRespCheck", ctx, commontypes.LLMCheckRequest{
+			Scenario: commontypes.ScenarioLLMResModeration, Text: "first", SessionId: "uuid-err2/reasoning", Resumable: true, Stream: true,
+		}).Return(nil, rpcErr).Once()
+		mockSvcClient.On("PassLLMRespCheck", ctx, commontypes.LLMCheckRequest{
+			Scenario: commontypes.ScenarioLLMResModeration, Text: "second", SessionId: "uuid-err2/content", Resumable: true, Stream: true,
+		}).Return(nil, errors.New("rpc down 2")).Once()
+
+		res, err := checker.CheckStreamResponseText(ctx, []ModerationPart{
+			{Key: "reasoning", Text: "first"},
+			{Key: "content", Text: "second"},
+		}, "uuid-err2")
+
+		assert.Nil(t, res)
+		assert.ErrorIs(t, err, rpcErr)
 		mockSvcClient.AssertExpectations(t)
 	})
 }
@@ -168,71 +229,137 @@ func TestSyncStreamChecker_CloseStreamCheck(t *testing.T) {
 	assert.False(t, res.IsSensitive)
 }
 
+// newAsyncStreamCheckerFixture gives each scenario its own client and session cache.
+func newAsyncStreamCheckerFixture(t *testing.T) (*asyncStreamChecker, *MockModerationSvcClient) {
+	t.Helper()
+	client := new(MockModerationSvcClient)
+	cache, err := lru.New[string, *sessionState](100)
+	require.NoError(t, err)
+	return &asyncStreamChecker{modImpl: &moderationImpl{modSvcClient: client}, sessionCache: cache, maxChars: 10}, client
+}
+
+// TestAsyncStreamChecker_CheckStreamResponseText synchronizes asynchronous verdicts with an isolated virtual clock per scenario.
 func TestAsyncStreamChecker_CheckStreamResponseText(t *testing.T) {
-	ctx := context.Background()
-	mockSvcClient := new(MockModerationSvcClient)
-
-	modImpl := &moderationImpl{
-		modSvcClient: mockSvcClient,
-	}
-
-	sessionCache, _ := lru.New[string, *sessionState](100)
-
-	checker := &asyncStreamChecker{
-		modImpl:      modImpl,
-		sessionCache: sessionCache,
-		maxChars:     10,
-	}
-
 	t.Run("empty chunk", func(t *testing.T) {
-		res, err := checker.CheckStreamResponseText(ctx, "", "uuid-1")
-		assert.NoError(t, err)
-		assert.False(t, res.IsSensitive)
+		synctest.Test(t, func(t *testing.T) {
+			ctx := context.Background()
+			checker, _ := newAsyncStreamCheckerFixture(t)
+
+			res, err := checker.CheckStreamResponseText(ctx, nil, "uuid-1")
+			assert.NoError(t, err)
+			assert.False(t, res.IsSensitive)
+		})
 	})
 
 	t.Run("accumulate chunks", func(t *testing.T) {
-		res1, err := checker.CheckStreamResponseText(ctx, "hello", "uuid-2")
-		assert.NoError(t, err)
-		assert.False(t, res1.IsSensitive)
+		synctest.Test(t, func(t *testing.T) {
+			ctx := context.Background()
+			checker, mockSvcClient := newAsyncStreamCheckerFixture(t)
 
-		mockSvcClient.On("PassLLMRespCheck", mock.Anything, commontypes.LLMCheckRequest{
-			Scenario:  commontypes.ScenarioLLMResModeration,
-			Text:      "hello world",
-			SessionId: "uuid-2",
-			Resumable: true,
-			Stream:    true,
-		}).Return(&rpc.CheckResult{IsSensitive: false}, nil).Once()
+			res1, err := checker.CheckStreamResponseText(ctx, []ModerationPart{{Key: "text", Text: "hello"}}, "uuid-2")
+			assert.NoError(t, err)
+			assert.False(t, res1.IsSensitive)
 
-		res2, err := checker.CheckStreamResponseText(ctx, " world", "uuid-2")
-		assert.NoError(t, err)
-		assert.False(t, res2.IsSensitive)
+			mockSvcClient.On("PassLLMRespCheck", mock.Anything, commontypes.LLMCheckRequest{
+				Scenario:  commontypes.ScenarioLLMResModeration,
+				Text:      "hello world",
+				SessionId: "uuid-2/text",
+				Resumable: true,
+				Stream:    true,
+			}).Return(&rpc.CheckResult{IsSensitive: false}, nil).Once()
 
-		// Wait a bit for the async goroutine to complete
-		time.Sleep(100 * time.Millisecond)
-		mockSvcClient.AssertExpectations(t)
+			res2, err := checker.CheckStreamResponseText(ctx, []ModerationPart{{Key: "text", Text: " world"}}, "uuid-2")
+			assert.NoError(t, err)
+			assert.False(t, res2.IsSensitive)
+
+			// Wait until the asynchronous checker has completed, without a wall-clock delay.
+			synctest.Wait()
+			mockSvcClient.AssertExpectations(t)
+		})
 	})
 
 	t.Run("sensitive async result updates cache", func(t *testing.T) {
-		mockSvcClient.On("PassLLMRespCheck", mock.Anything, commontypes.LLMCheckRequest{
-			Scenario:  commontypes.ScenarioLLMResModeration,
-			Text:      "very bad word here",
-			SessionId: "uuid-3",
-			Resumable: true,
-			Stream:    true,
-		}).Return(&rpc.CheckResult{IsSensitive: true, Reason: "toxic"}, nil).Once()
+		synctest.Test(t, func(t *testing.T) {
+			ctx := context.Background()
+			checker, mockSvcClient := newAsyncStreamCheckerFixture(t)
 
-		res1, err := checker.CheckStreamResponseText(ctx, "very bad word here", "uuid-3")
-		assert.NoError(t, err)
-		assert.False(t, res1.IsSensitive) // Initial response is always non-sensitive while async check runs
+			mockSvcClient.On("PassLLMRespCheck", mock.Anything, commontypes.LLMCheckRequest{
+				Scenario:  commontypes.ScenarioLLMResModeration,
+				Text:      "very bad word here",
+				SessionId: "uuid-3/text",
+				Resumable: true,
+				Stream:    true,
+			}).Return(&rpc.CheckResult{IsSensitive: true, Reason: "toxic"}, nil).Once()
 
-		// Wait for async check to complete and update cache
-		time.Sleep(100 * time.Millisecond)
-		mockSvcClient.AssertExpectations(t)
+			res1, err := checker.CheckStreamResponseText(ctx, []ModerationPart{{Key: "text", Text: "very bad word here"}}, "uuid-3")
+			assert.NoError(t, err)
+			assert.False(t, res1.IsSensitive) // Initial response is always non-sensitive while async check runs
 
-		res2, err := checker.CheckStreamResponseText(ctx, "more", "uuid-3")
-		assert.NoError(t, err)
-		assert.True(t, res2.IsSensitive)
-		assert.Equal(t, "toxic", res2.Reason)
+			// Join the asynchronous checker before inspecting its cached verdict.
+			synctest.Wait()
+			mockSvcClient.AssertExpectations(t)
+
+			res2, err := checker.CheckStreamResponseText(ctx, []ModerationPart{{Key: "text", Text: "more"}}, "uuid-3")
+			assert.NoError(t, err)
+			assert.True(t, res2.IsSensitive)
+			assert.Equal(t, "toxic", res2.Reason)
+		})
+	})
+	t.Run("delayed async result waits for completion", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx := context.Background()
+			checker, mockSvcClient := newAsyncStreamCheckerFixture(t)
+
+			release := make(chan struct{})
+			var once sync.Once
+			resume := func() { once.Do(func() { close(release) }) }
+			defer resume()
+			mockSvcClient.On("PassLLMRespCheck", mock.Anything, commontypes.LLMCheckRequest{
+				Scenario: commontypes.ScenarioLLMResModeration, Text: "very bad word here", SessionId: "delayed/text", Resumable: true, Stream: true,
+			}).Run(func(mock.Arguments) { <-release }).Return(&rpc.CheckResult{IsSensitive: true, Reason: "toxic"}, nil).Once()
+			first, err := checker.CheckStreamResponseText(ctx, []ModerationPart{{Key: "text", Text: "very bad word here"}}, "delayed")
+			require.NoError(t, err)
+			require.False(t, first.IsSensitive)
+			synctest.Wait()
+			// An arbitrarily slow provider must not be mistaken for a completed check.
+			time.Sleep(200 * time.Millisecond)
+			pending, err := checker.CheckStreamResponseText(ctx, []ModerationPart{{Key: "text", Text: "a"}}, "delayed")
+			require.NoError(t, err)
+			require.False(t, pending.IsSensitive)
+			resume()
+			synctest.Wait()
+			completed, err := checker.CheckStreamResponseText(ctx, []ModerationPart{{Key: "text", Text: "b"}}, "delayed")
+			require.NoError(t, err)
+			require.True(t, completed.IsSensitive)
+			require.Equal(t, "toxic", completed.Reason)
+			mockSvcClient.AssertExpectations(t)
+		})
+	})
+
+	t.Run("same field accumulates across chunks, other field stays separate", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx := context.Background()
+			checker, mockSvcClient := newAsyncStreamCheckerFixture(t)
+
+			// Fragments of one field must accumulate in one continuous text
+			// ("bad" + " word here"), not be separated by the other field.
+			mockSvcClient.On("PassLLMRespCheck", mock.Anything, commontypes.LLMCheckRequest{
+				Scenario: commontypes.ScenarioLLMResModeration, Text: "very bad word here", SessionId: "uuid-5/reasoning", Resumable: true, Stream: true,
+			}).Return(&rpc.CheckResult{IsSensitive: true, Reason: "toxic"}, nil).Once()
+
+			_, err := checker.CheckStreamResponseText(ctx, []ModerationPart{
+				{Key: "reasoning", Text: "very bad"},
+				{Key: "content", Text: "noise"},
+			}, "uuid-5")
+			assert.NoError(t, err)
+			_, err = checker.CheckStreamResponseText(ctx, []ModerationPart{
+				{Key: "reasoning", Text: " word here"},
+			}, "uuid-5")
+			assert.NoError(t, err)
+
+			synctest.Wait()
+			mockSvcClient.AssertExpectations(t)
+		})
 	})
 }
 
@@ -259,15 +386,17 @@ func TestAsyncStreamChecker_CloseStreamCheck(t *testing.T) {
 	})
 
 	t.Run("check remaining buffer", func(t *testing.T) {
-		res1, err := checker.CheckStreamResponseText(ctx, "short", "uuid-4")
+		res1, err := checker.CheckStreamResponseText(ctx, []ModerationPart{{Key: "text", Text: "short"}}, "uuid-4")
 		assert.NoError(t, err)
 		assert.False(t, res1.IsSensitive)
 
-		// Close should trigger check on remaining "short"
-		mockSvcClient.On("PassLLMRespCheck", ctx, commontypes.LLMCheckRequest{
+		// Close should trigger check on remaining "short". The tail
+		// submission runs on a fresh deadline detached from the close
+		// context, so only the request shape is asserted.
+		mockSvcClient.On("PassLLMRespCheck", mock.Anything, commontypes.LLMCheckRequest{
 			Scenario:  commontypes.ScenarioLLMResModeration,
 			Text:      "short",
-			SessionId: "uuid-4",
+			SessionId: "uuid-4/text",
 			Resumable: false,
 			Stream:    true,
 		}).Return(&rpc.CheckResult{IsSensitive: false}, nil).Once()
@@ -295,6 +424,234 @@ func TestAsyncStreamChecker_CloseStreamCheck(t *testing.T) {
 		assert.True(t, res.IsSensitive)
 		assert.Equal(t, "toxic", res.Reason)
 	})
+
+	t.Run("close waits for in-flight flush verdicts", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx := context.Background()
+			checker, mockSvcClient := newAsyncStreamCheckerFixture(t)
+
+			mockSvcClient.On("PassLLMRespCheck", mock.Anything, commontypes.LLMCheckRequest{
+				Scenario:  commontypes.ScenarioLLMResModeration,
+				Text:      "very bad words",
+				SessionId: "uuid-flush/reasoning",
+				Resumable: true,
+				Stream:    true,
+			}).Return(&rpc.CheckResult{IsSensitive: true, Reason: "toxic"}, nil).Once()
+
+			_, err := checker.CheckStreamResponseText(ctx, []ModerationPart{{Key: "reasoning", Text: "very bad words"}}, "uuid-flush")
+			assert.NoError(t, err)
+
+			// Closing immediately after the async flush started must still
+			// observe its verdict instead of dropping the session state.
+			res, err := checker.CloseStreamCheck(ctx, "uuid-flush")
+			assert.NoError(t, err)
+			assert.True(t, res.IsSensitive)
+			assert.Equal(t, "toxic", res.Reason)
+			mockSvcClient.AssertExpectations(t)
+		})
+	})
+
+	t.Run("close waits for a later field flush after an earlier one settles", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx := context.Background()
+			checker, mockSvcClient := newAsyncStreamCheckerFixture(t)
+
+			// One chunk flushes two fields at once. The earlier field's check
+			// settles immediately; the later one finishes its verdict a fake
+			// instant afterwards, so close arrives with one check settled and
+			// the other still in flight. The flush registration is a single
+			// locked state change, so close must never mistake the batch for
+			// zero in flight and skip the later verdict.
+			mockSvcClient.On("PassLLMRespCheck", mock.Anything, commontypes.LLMCheckRequest{
+				Scenario:  commontypes.ScenarioLLMResModeration,
+				Text:      "content flushed",
+				SessionId: "uuid-multi/content",
+				Resumable: true,
+				Stream:    true,
+			}).Return(&rpc.CheckResult{IsSensitive: false}, nil).Once()
+			mockSvcClient.On("PassLLMRespCheck", mock.Anything, mock.MatchedBy(func(r commontypes.LLMCheckRequest) bool {
+				return r.SessionId == "uuid-multi/reasoning" && r.Resumable
+			})).Run(func(mock.Arguments) { <-time.After(100 * time.Millisecond) }).
+				Return(&rpc.CheckResult{IsSensitive: true, Reason: "toxic"}, nil).Once()
+
+			_, err := checker.CheckStreamResponseText(ctx, []ModerationPart{
+				{Key: "content", Text: "content flushed"},
+				{Key: "reasoning", Text: "reasoning flushed"},
+			}, "uuid-multi")
+			assert.NoError(t, err)
+
+			// Let the earlier field's check settle fully while the later one
+			// is still in flight.
+			synctest.Wait()
+
+			res, err := checker.CloseStreamCheck(ctx, "uuid-multi")
+			assert.NoError(t, err)
+			assert.True(t, res.IsSensitive)
+			assert.Equal(t, "toxic", res.Reason)
+			mockSvcClient.AssertExpectations(t)
+		})
+	})
+
+	t.Run("close checks remaining fields after one field errors", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx := context.Background()
+			checker, mockSvcClient := newAsyncStreamCheckerFixture(t)
+
+			// Fields close in sorted order, so "content" is checked first: its
+			// tail RPC fails, and the close must still check "reasoning" and
+			// return its rejection instead of the error.
+			rpcErr := errors.New("rpc down")
+			mockSvcClient.On("PassLLMRespCheck", mock.Anything, mock.MatchedBy(func(r commontypes.LLMCheckRequest) bool {
+				return r.SessionId == "uuid-err/content"
+			})).Return(nil, rpcErr).Once()
+			mockSvcClient.On("PassLLMRespCheck", mock.Anything, mock.MatchedBy(func(r commontypes.LLMCheckRequest) bool {
+				return r.SessionId == "uuid-err/reasoning"
+			})).Return(&rpc.CheckResult{IsSensitive: true, Reason: "toxic"}, nil).Once()
+
+			_, err := checker.CheckStreamResponseText(ctx, []ModerationPart{
+				{Key: "reasoning", Text: "abc"},
+				{Key: "content", Text: "bad"},
+			}, "uuid-err")
+			assert.NoError(t, err)
+
+			res, err := checker.CloseStreamCheck(ctx, "uuid-err")
+			assert.NoError(t, err)
+			assert.True(t, res.IsSensitive)
+			assert.Equal(t, "toxic", res.Reason)
+			mockSvcClient.AssertExpectations(t)
+		})
+	})
+
+	t.Run("close signals end on remaining fields after a rejection", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx := context.Background()
+			checker, mockSvcClient := newAsyncStreamCheckerFixture(t)
+
+			// Sorted order: "content" is checked first and rejects; the
+			// remaining field only receives its asynchronous end signal. The
+			// synchronous tail-text check and the async end signal are
+			// asserted separately.
+			mockSvcClient.On("PassLLMRespCheck", mock.Anything, mock.MatchedBy(func(r commontypes.LLMCheckRequest) bool {
+				return r.SessionId == "uuid-rej/content" && r.Text == "bad" && !r.Resumable
+			})).Return(&rpc.CheckResult{IsSensitive: true, Reason: "toxic"}, nil).Once()
+			mockSvcClient.On("PassLLMRespCheck", mock.Anything, mock.MatchedBy(func(r commontypes.LLMCheckRequest) bool {
+				return r.SessionId == "uuid-rej/reasoning" && r.Text == "[Done]" && !r.Resumable
+			})).Return(&rpc.CheckResult{IsSensitive: false}, nil).Once()
+
+			_, err := checker.CheckStreamResponseText(ctx, []ModerationPart{
+				{Key: "reasoning", Text: "abc"},
+				{Key: "content", Text: "bad"},
+			}, "uuid-rej")
+			assert.NoError(t, err)
+
+			res, err := checker.CloseStreamCheck(ctx, "uuid-rej")
+			assert.NoError(t, err)
+			assert.True(t, res.IsSensitive)
+			assert.Equal(t, "toxic", res.Reason)
+			// join the asynchronous end signal before asserting expectations
+			synctest.Wait()
+			mockSvcClient.AssertExpectations(t)
+		})
+	})
+
+	t.Run("close reports the first error when no field rejects", func(t *testing.T) {
+		ctx := context.Background()
+		checker, mockSvcClient := newAsyncStreamCheckerFixture(t)
+
+		rpcErr := errors.New("rpc down")
+		mockSvcClient.On("PassLLMRespCheck", mock.Anything, mock.MatchedBy(func(r commontypes.LLMCheckRequest) bool {
+			return r.SessionId == "uuid-err2/reasoning"
+		})).Return(nil, rpcErr).Once()
+		mockSvcClient.On("PassLLMRespCheck", mock.Anything, mock.MatchedBy(func(r commontypes.LLMCheckRequest) bool {
+			return r.SessionId == "uuid-err2/content"
+		})).Return(&rpc.CheckResult{IsSensitive: false}, nil).Once()
+
+		_, err := checker.CheckStreamResponseText(ctx, []ModerationPart{
+			{Key: "reasoning", Text: "abc"},
+			{Key: "content", Text: "fine"},
+		}, "uuid-err2")
+		assert.NoError(t, err)
+
+		res, err := checker.CloseStreamCheck(ctx, "uuid-err2")
+		assert.Nil(t, res)
+		assert.ErrorIs(t, err, rpcErr)
+		mockSvcClient.AssertExpectations(t)
+	})
+
+	t.Run("close proceeds to the tail when a flush wedges past the cap", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx := context.Background()
+			checker, mockSvcClient := newAsyncStreamCheckerFixture(t)
+
+			// The background flush blocks far beyond its own 5s RPC budget and
+			// the flush-wait cap; close must still submit the remaining text
+			// on its fresh tail budget instead of stalling or dropping it.
+			release := make(chan struct{})
+			var once sync.Once
+			resume := func() { once.Do(func() { close(release) }) }
+			defer resume()
+			mockSvcClient.On("PassLLMRespCheck", mock.Anything, mock.MatchedBy(func(r commontypes.LLMCheckRequest) bool {
+				return r.SessionId == "uuid-wedge/reasoning" && r.Resumable
+			})).Run(func(mock.Arguments) { <-release }).Return(&rpc.CheckResult{IsSensitive: false}, nil).Once()
+			mockSvcClient.On("PassLLMRespCheck", mock.Anything, mock.MatchedBy(func(r commontypes.LLMCheckRequest) bool {
+				return r.SessionId == "uuid-wedge/content" && r.Text == "tail" && !r.Resumable
+			})).Return(&rpc.CheckResult{IsSensitive: false}, nil).Once()
+			// the flushed field's buffer is empty at close: it only gets an
+			// asynchronous end signal
+			mockSvcClient.On("PassLLMRespCheck", mock.Anything, mock.MatchedBy(func(r commontypes.LLMCheckRequest) bool {
+				return r.SessionId == "uuid-wedge/reasoning" && r.Text == "[Done]" && !r.Resumable
+			})).Return(&rpc.CheckResult{IsSensitive: false}, nil).Once()
+
+			_, err := checker.CheckStreamResponseText(ctx, []ModerationPart{
+				{Key: "reasoning", Text: "very bad words"},
+				{Key: "content", Text: "tail"},
+			}, "uuid-wedge")
+			assert.NoError(t, err)
+
+			res, err := checker.CloseStreamCheck(ctx, "uuid-wedge")
+			assert.NoError(t, err)
+			assert.False(t, res.IsSensitive)
+			// join the wedged flush and the asynchronous end signal before
+			// asserting expectations
+			resume()
+			synctest.Wait()
+			mockSvcClient.AssertExpectations(t)
+		})
+	})
+
+	t.Run("canceled close skips the flush wait and the tail", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx := context.Background()
+			checker, mockSvcClient := newAsyncStreamCheckerFixture(t)
+
+			release := make(chan struct{})
+			var once sync.Once
+			resume := func() { once.Do(func() { close(release) }) }
+			defer resume()
+			mockSvcClient.On("PassLLMRespCheck", mock.Anything, mock.MatchedBy(func(r commontypes.LLMCheckRequest) bool {
+				return r.SessionId == "uuid-cx/reasoning" && r.Resumable
+			})).Run(func(mock.Arguments) { <-release }).Return(&rpc.CheckResult{IsSensitive: false}, nil).Once()
+
+			_, err := checker.CheckStreamResponseText(ctx, []ModerationPart{
+				{Key: "reasoning", Text: "very bad words"},
+			}, "uuid-cx")
+			assert.NoError(t, err)
+
+			canceledCtx, cancel := context.WithCancel(context.Background())
+			cancel()
+			res, err := checker.CloseStreamCheck(canceledCtx, "uuid-cx")
+			assert.NoError(t, err)
+			assert.False(t, res.IsSensitive)
+			// neither the still-wedged flush nor any tail submission ran
+			mockSvcClient.AssertNotCalled(t, "PassLLMRespCheck", mock.Anything, mock.MatchedBy(func(r commontypes.LLMCheckRequest) bool {
+				return r.Text == "[Done]"
+			}))
+			// let the still-blocked flush goroutine settle before the bubble ends
+			resume()
+			synctest.Wait()
+			mockSvcClient.AssertExpectations(t)
+		})
+	})
 }
 
 func TestModerationImpl_CheckChatStreamResponse(t *testing.T) {
@@ -315,7 +672,7 @@ func TestModerationImpl_CheckChatStreamResponse(t *testing.T) {
 	uuid := "uuid-1"
 	expectedResult := &rpc.CheckResult{IsSensitive: true, Reason: "toxic"}
 
-	mockChecker.On("CheckStreamResponseText", ctx, "hello", uuid).Return(expectedResult, nil).Once()
+	mockChecker.On("CheckStreamResponseText", ctx, []ModerationPart{{Key: "content", Text: "hello"}}, uuid).Return(expectedResult, nil).Once()
 
 	res, err := modImpl.CheckChatStreamResponse(ctx, chunk, uuid)
 
@@ -332,7 +689,7 @@ func TestModerationImpl_CheckChatStreamResponse_DeltaReasoning(t *testing.T) {
 	expectedResult := &rpc.CheckResult{IsSensitive: true, Reason: "toxic"}
 
 	// OpenRouter and vLLM stream reasoning in delta.reasoning, not reasoning_content.
-	mockChecker.On("CheckStreamResponseText", ctx, "secret reasoning", uuid).Return(expectedResult, nil).Once()
+	mockChecker.On("CheckStreamResponseText", ctx, []ModerationPart{{Key: "reasoning", Text: "secret reasoning"}}, uuid).Return(expectedResult, nil).Once()
 
 	chunk := types.ChatCompletionChunk{
 		ID: "test-id",
@@ -347,8 +704,8 @@ func TestModerationImpl_CheckChatStreamResponse_DeltaReasoning(t *testing.T) {
 	mockChecker.AssertExpectations(t)
 }
 
-func TestChatCompletionChunkModerationTextReasoningPrecedence(t *testing.T) {
-	onlyReasoning := chatCompletionChunkModerationText(types.ChatCompletionChunk{
+func TestChatCompletionChunkModerationPartsReasoningPrecedence(t *testing.T) {
+	onlyReasoning := chatCompletionChunkModerationParts(types.ChatCompletionChunk{
 		Choices: []types.ChatCompletionChunkChoice{{
 			Delta: types.ChatCompletionChunkChoiceDelta{
 				Content:   "answer",
@@ -356,10 +713,13 @@ func TestChatCompletionChunkModerationTextReasoningPrecedence(t *testing.T) {
 			},
 		}},
 	})
-	assert.Equal(t, "answer\nsecret reasoning", onlyReasoning)
+	assert.Equal(t, []ModerationPart{
+		{Key: "content", Text: "answer"},
+		{Key: "reasoning", Text: "secret reasoning"},
+	}, onlyReasoning)
 
 	// The raw event is forwarded with both fields, so both distinct values are audited.
-	both := chatCompletionChunkModerationText(types.ChatCompletionChunk{
+	both := chatCompletionChunkModerationParts(types.ChatCompletionChunk{
 		Choices: []types.ChatCompletionChunkChoice{{
 			Delta: types.ChatCompletionChunkChoiceDelta{
 				ReasoningContent: "preferred",
@@ -367,9 +727,12 @@ func TestChatCompletionChunkModerationTextReasoningPrecedence(t *testing.T) {
 			},
 		}},
 	})
-	assert.Equal(t, "preferred\nfallback", both)
+	assert.Equal(t, []ModerationPart{
+		{Key: "reasoning_content", Text: "preferred"},
+		{Key: "reasoning", Text: "fallback"},
+	}, both)
 
-	same := chatCompletionChunkModerationText(types.ChatCompletionChunk{
+	same := chatCompletionChunkModerationParts(types.ChatCompletionChunk{
 		Choices: []types.ChatCompletionChunkChoice{{
 			Delta: types.ChatCompletionChunkChoiceDelta{
 				ReasoningContent: "same",
@@ -377,7 +740,9 @@ func TestChatCompletionChunkModerationTextReasoningPrecedence(t *testing.T) {
 			},
 		}},
 	})
-	assert.Equal(t, "same", same)
+	assert.Equal(t, []ModerationPart{
+		{Key: "reasoning_content", Text: "same"},
+	}, same)
 }
 
 func TestModerationImpl_CloseStreamCheck(t *testing.T) {
@@ -471,50 +836,6 @@ func TestModerationImpl_checkLLMPrompt(t *testing.T) {
 		res, err := modImpl.checkLLMPrompt(ctx, longText, "test-key", false)
 		assert.NoError(t, err)
 		assert.False(t, res.IsSensitive)
-	})
-}
-
-func TestModerationImpl_CheckChatPrompts(t *testing.T) {
-	ctx := context.Background()
-	mockSvcClient := new(MockModerationSvcClient)
-
-	modImpl := &moderationImpl{
-		modSvcClient:     mockSvcClient,
-		maxContentLength: 2000,
-	}
-
-	t.Run("nil modSvcClient", func(t *testing.T) {
-		emptyModImpl := &moderationImpl{modSvcClient: nil}
-		res, err := emptyModImpl.CheckChatPrompts(ctx, nil, "uuid", false)
-		assert.NoError(t, err)
-		assert.False(t, res.IsSensitive)
-	})
-
-	t.Run("normal message", func(t *testing.T) {
-		mockSvcClient.ExpectedCalls = nil
-		mockSvcClient.On("PassLLMPromptCheck", mock.Anything, mock.Anything).Return(&rpc.CheckResult{IsSensitive: false}, nil).Once()
-
-		messages := []openai.ChatCompletionMessageParamUnion{
-			openai.UserMessage("Hello"),
-		}
-
-		res, err := modImpl.CheckChatPrompts(ctx, messages, "uuid", false)
-		assert.NoError(t, err)
-		assert.False(t, res.IsSensitive)
-	})
-
-	t.Run("sensitive message", func(t *testing.T) {
-		mockSvcClient.ExpectedCalls = nil
-		mockSvcClient.On("PassLLMPromptCheck", mock.Anything, mock.Anything).Return(&rpc.CheckResult{IsSensitive: true, Reason: "toxic"}, nil).Once()
-
-		messages := []openai.ChatCompletionMessageParamUnion{
-			openai.UserMessage("Bad words"),
-		}
-
-		res, err := modImpl.CheckChatPrompts(ctx, messages, "uuid", false)
-		assert.NoError(t, err)
-		assert.True(t, res.IsSensitive)
-		assert.Equal(t, "toxic", res.Reason)
 	})
 }
 
@@ -632,7 +953,7 @@ func TestModerationImpl_CheckTextStreamResponse(t *testing.T) {
 		modImpl := &moderationImpl{streamChecker: mockChecker}
 		expected := &rpc.CheckResult{IsSensitive: true, Reason: "toxic"}
 
-		mockChecker.On("CheckStreamResponseText", ctx, "chunk text", "uuid").Return(expected, nil).Once()
+		mockChecker.On("CheckStreamResponseText", ctx, []ModerationPart{{Key: "text", Text: "chunk text"}}, "uuid").Return(expected, nil).Once()
 
 		res, err := modImpl.CheckText(ctx, types.TextModerationRequest{
 			Content: "chunk text",
@@ -1401,19 +1722,93 @@ func TestModerationImpl_AsyncTierReplay(t *testing.T) {
 	})
 }
 
-func TestModeration_CheckChatNonStreamResponse_AllChoices(t *testing.T) {
-	var completion types.ChatCompletion
-	assert.NoError(t, json.Unmarshal([]byte(`{"choices":[{"index":0,"message":{"role":"assistant","content":"first answer"}},{"index":1,"message":{"role":"assistant","content":"second answer"}}]}`), &completion))
+func TestPromptCacheRequiresExecutingRevision(t *testing.T) {
+	ctx := context.Background()
+	for _, revision := range []int64{0, 2} {
+		t.Run(fmt.Sprint(revision), func(t *testing.T) {
+			svc := new(MockModerationSvcClient)
+			redis := mockcache.NewMockRedisClient(t)
+			impl := NewModerationForRevision(&config.Config{}, svc, redis, revision).(*moderationImpl)
+			old := revision - 1
+			for _, executed := range []*int64{nil, &old, &revision} {
+				verdict := &rpc.CheckResult{PolicyRevision: executed}
+				svc.On("PassLLMPromptCheck", mock.Anything, mock.Anything).Return(verdict, nil).Twice()
+				// A cached verdict from an older writer must also be checked before reuse.
+				redis.On("Get", ctx, impl.promptCacheKey("single")).Return(`{"is_sensitive":false}`, nil).Once()
+				if executed == &revision {
+					payload, err := json.Marshal(verdict)
+					assert.NoError(t, err)
+					for _, chunk := range []string{"single", "a", "b"} {
+						redis.On("SetEx", ctx, impl.promptCacheKey(chunk), string(payload), impl.effectivePromptCacheTTL()).Return(nil).Once()
+					}
+				}
+				_, err := impl.checkSingleChunk(ctx, "single", "key", false)
+				assert.NoError(t, err)
+				_, err = impl.checkBuffer(ctx, "ab", []string{"a", "b"}, "key", false)
+				assert.NoError(t, err)
+			}
+			svc.AssertExpectations(t)
+		})
+	}
+}
 
-	mockModClient := &MockModerationSvcClient{}
-	mockModClient.On("PassTextCheck", mock.Anything, mock.Anything, mock.MatchedBy(func(text string) bool {
-		return strings.Contains(text, "first answer") && strings.Contains(text, "second answer")
-	})).Return(&rpc.CheckResult{IsSensitive: true, Reason: "toxic"}, nil).Once()
-	mockModClient.On("PassTextCheck", mock.Anything, mock.Anything, mock.Anything).
-		Return(&rpc.CheckResult{IsSensitive: false}, nil).Maybe()
-	modImpl := &moderationImpl{modSvcClient: mockModClient}
+func TestModerationImpl_CheckChatNonStreamResponse_AllChoices(t *testing.T) {
+	// The writer forwards every choice to the client, so a clean first
+	// choice must not excuse a sensitive later one.
+	mockSvcClient := new(MockModerationSvcClient)
+	modImpl := &moderationImpl{
+		modSvcClient:        mockSvcClient,
+		pendingPromptChecks: newPendingPromptCheckCache(),
+	}
+	completion := types.ChatCompletion{ChatCompletion: openai.ChatCompletion{
+		Choices: []openai.ChatCompletionChoice{
+			{Message: openai.ChatCompletionMessage{Content: "clean answer"}},
+			{Message: openai.ChatCompletionMessage{Content: "toxic answer"}},
+		},
+	}}
+	mockSvcClient.On("PassTextCheck", mock.Anything, commontypes.ScenarioChatDetection, "clean answer").
+		Return(&rpc.CheckResult{IsSensitive: false}, nil).Once()
+	mockSvcClient.On("PassTextCheck", mock.Anything, commontypes.ScenarioChatDetection, "toxic answer").
+		Return(&rpc.CheckResult{IsSensitive: true, Reason: "toxic"}, nil).Once()
 
-	result, err := modImpl.CheckChatNonStreamResponse(context.Background(), completion)
+	res, err := modImpl.CheckChatNonStreamResponse(context.Background(), completion)
 	assert.NoError(t, err)
-	assert.True(t, result.IsSensitive)
+	assert.True(t, res.IsSensitive)
+	assert.Equal(t, "toxic", res.Reason)
+	mockSvcClient.AssertExpectations(t)
+}
+
+func TestSyncStreamChecker_RPCErrorNoPanic(t *testing.T) {
+	ctx := context.Background()
+	mockSvcClient := new(MockModerationSvcClient)
+	checker := &syncStreamChecker{modImpl: &moderationImpl{modSvcClient: mockSvcClient}}
+
+	// A failed RPC returns (nil, err); the checker must surface the error
+	// without dereferencing the nil verdict.
+	mockSvcClient.On("PassLLMRespCheck", ctx, commontypes.LLMCheckRequest{
+		Scenario:  commontypes.ScenarioLLMResModeration,
+		Text:      "hello",
+		SessionId: "uuid-err/text",
+		Resumable: true,
+		Stream:    true,
+	}).Return((*rpc.CheckResult)(nil), errors.New("svc down")).Once()
+
+	res, err := checker.CheckStreamResponseText(ctx, []ModerationPart{{Key: "text", Text: "hello"}}, "uuid-err")
+	assert.Error(t, err)
+	assert.Nil(t, res)
+
+	// A whitespace-only fragment still reaches the RPC so the service-side
+	// session keeps the field's text continuous.
+	mockSvcClient.On("PassLLMRespCheck", ctx, commontypes.LLMCheckRequest{
+		Scenario:  commontypes.ScenarioLLMResModeration,
+		Text:      "  ",
+		SessionId: "uuid-ws/text",
+		Resumable: true,
+		Stream:    true,
+	}).Return(&rpc.CheckResult{IsSensitive: false}, nil).Once()
+	res, err = checker.CheckStreamResponseText(ctx, []ModerationPart{{Key: "text", Text: "  "}}, "uuid-ws")
+	assert.NoError(t, err)
+	assert.NotNil(t, res)
+	assert.False(t, res.IsSensitive)
+	mockSvcClient.AssertExpectations(t)
 }

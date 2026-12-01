@@ -420,6 +420,18 @@ type EmailInvoiceCreatedNotification struct {
 	Amount        string `json:"amount"`
 }
 
+// EmailCSGLiteSubscribedNotification is the payload for the operations email
+// sent when a user subscribes to CSGLite.
+type EmailCSGLiteSubscribedNotification struct {
+	ReceiverEmail string `json:"receiver_email"`
+	UserUUID      string `json:"user_uuid"`
+	ResourceID    string `json:"resource_id"`
+	Amount        string `json:"amount"`
+	PeriodStart   string `json:"period_start"`
+	PeriodEnd     string `json:"period_end"`
+	SubscribedAt  string `json:"subscribed_at"`
+}
+
 type EmailInvoiceIssuedNotification struct {
 	Email        string `json:"email"`
 	UserName     string `json:"user_name"`

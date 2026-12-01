@@ -112,5 +112,14 @@
     },
     "error.AGENT-ERR-40": {
         "other": "無法取得 {{.instance_type}} 的 AI Gateway 模型"
+    },
+    "error.AGENT-ERR-41": {
+        "other": "智能體運行環境 {{.template}} 正在準備中，請稍後重試"
+    },
+    "error.AGENT-ERR-42": {
+        "other": "智能體運行環境 {{.template}} 在當前集群不可用"
+    },
+    "error.AGENT-ERR-43": {
+        "other": "智能體運行環境 {{.template}} 構建失敗"
     }
 }

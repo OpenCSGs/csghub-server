@@ -36,12 +36,23 @@ const (
 	WebHookDataTypeArray  WebHookDataType = "array"
 )
 
+// Reasons carried in heartbeat event headers to tell periodic heartbeats
+// apart from immediately triggered resource reports in logs on both sides.
+const (
+	HeartbeatReasonPeriodic     = "heartbeat"
+	HeartbeatReasonStopService  = "stop_service"
+	HeartbeatReasonPurgeService = "purge_service"
+)
+
 type WebHookHeader struct {
 	EventType  WebHookEventType `json:"event_type" binding:"required"`
 	EventTime  int64            `json:"event_time"`
 	ClusterID  string           `json:"cluster_id"`
 	RunnerName string           `json:"runner_name"`
 	DataType   WebHookDataType  `json:"data_type" binding:"required,oneof=object array"`
+	// Reason describes what produced the event, e.g. "heartbeat" or
+	// "stop_service". It is only used for logging and log-based analysis.
+	Reason string `json:"reason,omitempty"`
 }
 
 type WebHookRecvEvent struct {

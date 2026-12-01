@@ -25,7 +25,7 @@ The layering follows the repository-wide convention (`handler → component → 
 | `handler/streamdecoder/` | SSE stream decoder | `stream_decoder.go` |
 | `component/` | Business logic layer (model management, usage, sensitivity, LLM logging) | `openai.go` (model resolution), `usage_limiter.go`, `safety_policy.go`, `moderation.go`, `llmlog_*.go` |
 | `component/router/` | Upstream session routing, upstream catalog normalization | `session_router.go`, `upstream_catalog.go` |
-| `component/adapter/` | Multimodal provider adapters (text2image / text2video / audio / ocr) | `*_adapter.go` + provider files in each sub-directory |
+| `component/adapter/` | Multimodal provider adapters (text2image / text2video / audio / ocr / vision) | `*_adapter.go` + provider files in each sub-directory |
 | `component/availability/` | Upstream health check, circuit breaking, state caching | `health_checker.go`, `circuit_breaker.go`, `availability_manager.go` |
 | `component/metrics/` | Request metrics collection (Prometheus / DB sink) | `collector_ee.go`, `sink_ee.go` |
 | `component/trace/` | LLM tracing (Sigil tracer) | `llm_tracer.go`, `sigil.go` |
@@ -34,7 +34,7 @@ The layering follows the repository-wide convention (`handler → component → 
 | `task/processor/` | Async task resource processor interface + implementations (video) | `processor.go`, `video/video.go` |
 | `types/` | Service-internal shared data structures (protocol, request/response, model, trace) | see §4 |
 | `middleware/` | Metrics middleware (EE) | `metrics_ee.go` |
-| `http/response/wrapper/` | Response body wrapper/transformer (image, ocr) | `wrapper/image.go`, `wrapper/ocr.go` |
+| `http/response/wrapper/` | Response body wrapper/transformer (image, ocr, vision) | `wrapper/image.go`, `wrapper/ocr.go`, `wrapper/vision.go` |
 
 ### Build Tags (CE / EE / SAAS)
 
@@ -145,6 +145,8 @@ All routes are registered in `router/aigateway.go`'s `NewRouter()`. Middleware c
 | `POST /v1/videos`, `GET /v1/videos/:id...` | `CreateVideo`(Deprecated) etc. | `handler/openai_video.go` |
 | `POST /v1/video/generations` | `CreateVideo` | `handler/openai_video.go` |
 | `POST /v1/ocr` | `OCR` | `handler/openai_ocr.go` |
+| `POST /v1/detections` | `Detect` | `handler/vision_handler.go` |
+| `POST /v1/segmentations` | `Segment` | `handler/vision_handler.go` |
 | `/v1/mcp/*` | MCP proxy | `handler/mcp_proxy_handler.go` (EE) |
 
 ---

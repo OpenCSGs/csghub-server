@@ -29,10 +29,14 @@ func TestAdminAccountAdminRoutesAuthorization(t *testing.T) {
 		permission            types.AdminPermission
 	}{
 		{http.MethodGet, "/roles", "/roles", types.AdminPermissionAny},
+		{http.MethodPost, "/roles", "/roles", types.AdminAccountAdminSetRole},
+		{http.MethodDelete, "/roles/operator", "/roles/:role_code", types.AdminAccountAdminSetRole},
+		{http.MethodPut, "/roles/operator", "/roles/:role_code", types.AdminAccountAdminSetRole},
 		{http.MethodGet, "/me/roles", "/me/roles", types.AdminPermissionAny},
-		{http.MethodGet, "/users", "/users", types.AdminAccountAdmin},
-		{http.MethodPut, "/users/42/roles/finance_admin", "/users/:user_id/roles/:role_code", types.AdminAccountAdmin},
-		{http.MethodDelete, "/users/42/roles/finance_admin", "/users/:user_id/roles/:role_code", types.AdminAccountAdmin},
+		{http.MethodGet, "/users", "/users", types.AdminAccountAdminRead},
+		{http.MethodPatch, "/users/42/roles", "/users/:user_id/roles", types.AdminAccountAdminSetUser},
+		{http.MethodPut, "/users/42/roles/finance_admin", "/users/:user_id/roles/:role_code", types.AdminAccountAdminSetUser},
+		{http.MethodDelete, "/users/42/roles/finance_admin", "/users/:user_id/roles/:role_code", types.AdminAccountAdminSetUser},
 	}
 	for _, principal := range []struct {
 		name, username string
@@ -99,9 +103,6 @@ func TestAdminCommonRoutesRequireMembership(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
 	apiGroup := engine.Group("/api/v1")
-	apiGroup.Group("/admin", func(ctx *gin.Context) {
-		t.Fatal("common routes must not inherit the legacy administrator gate")
-	}).GET("/legacy", func(ctx *gin.Context) { ctx.Status(http.StatusNoContent) })
 	var mc middleware.MiddlewareCollection
 	mc.Auth.PlatformAdmin = func(permissions ...types.AdminPermission) gin.HandlerFunc {
 		require.Equal(t, []types.AdminPermission{types.AdminPermissionAny}, permissions)
@@ -134,7 +135,7 @@ func TestAdminCommonRoutesRequireMembership(t *testing.T) {
 		{http.MethodPut, "/notifications/read"},
 		{http.MethodDelete, "/notifications"},
 	}
-	require.Len(t, engine.Routes(), len(routes)+1)
+	require.Len(t, engine.Routes(), len(routes))
 	for _, route := range routes {
 		t.Run(route.method+route.path, func(t *testing.T) {
 			response := httptest.NewRecorder()
@@ -270,11 +271,6 @@ func TestAdminBroadcastRoutesRequirePlatformAdmin(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
 	apiGroup := engine.Group("/api/v1")
-	legacyAdminGroup := apiGroup.Group("/admin", func(ctx *gin.Context) {
-		ctx.AbortWithStatus(http.StatusUnauthorized)
-	})
-	legacyAdminGroup.GET("/legacy", func(ctx *gin.Context) { ctx.Status(http.StatusOK) })
-
 	middlewareCollection := middleware.MiddlewareCollection{}
 	middlewareCollection.Auth.PlatformAdmin = func(permissions ...types.AdminPermission) gin.HandlerFunc {
 		require.Len(t, permissions, 1)
@@ -377,7 +373,7 @@ func TestAdminAccountSharedRoutesRequirePlatformAdmin(t *testing.T) {
 	middlewareCollection.License.Check = func(ctx *gin.Context) { ctx.Next() }
 	proxy, err := handler.NewInternalServiceProxyHandler("http://example.invalid")
 	require.NoError(t, err)
-	createAdminAccountUserRoutes(apiGroup, middlewareCollection, proxy)
+	createAdminAccountUserRoutes(apiGroup, middlewareCollection, proxy, true)
 	createAdminAccountOrganizationRoutes(apiGroup, middlewareCollection, proxy, &handler.TagsHandler{})
 	createAdminAccountOrganizationHierarchyRoutes(apiGroup, middlewareCollection, proxy)
 
@@ -385,13 +381,13 @@ func TestAdminAccountSharedRoutesRequirePlatformAdmin(t *testing.T) {
 		method, path string
 		permission   string
 	}{
-		{http.MethodGet, "/api/v1/admin/account/user/users", string(types.AdminAccountUser)},
-		{http.MethodGet, "/api/v1/admin/account/admin/users/search", string(types.AdminAccountAdmin)},
-		{http.MethodGet, "/api/v1/admin/account/user/user/alice", string(types.AdminAccountUser)},
+		{http.MethodGet, "/api/v1/admin/account/user/users", string(types.AdminAccountUserRead)},
+		{http.MethodGet, "/api/v1/admin/account/admin/users/search", string(types.AdminAccountAdminSetUser)},
+		{http.MethodGet, "/api/v1/admin/account/user/user/alice", string(types.AdminAccountUserRead)},
 		{http.MethodPut, "/api/v1/admin/account/user/user/uuid-1", string(types.AdminAccountUser)},
 		{http.MethodGet, "/api/v1/admin/account/user/user/verify/uuid-1", string(types.AdminAccountUser)},
-		{http.MethodGet, "/api/v1/admin/account/user/user/alice/tags", string(types.AdminAccountUser)},
-		{http.MethodPut, "/api/v1/admin/account/user/user/alice/tags", string(types.AdminAccountUser)},
+		{http.MethodGet, "/api/v1/admin/account/user/user/alice/tags", string(types.AdminAccountUserRead)},
+		{http.MethodPut, "/api/v1/admin/account/user/user/alice/tags", string(types.AdminAccountUserSetTags)},
 		{http.MethodGet, "/api/v1/admin/account/organization/organizations", string(types.AdminAccountOrganization)},
 		{http.MethodGet, "/api/v1/admin/account/organization/organizations/mine", string(types.AdminAccountOrganization)},
 		{http.MethodGet, "/api/v1/admin/account/organization/organization/acme", string(types.AdminAccountOrganization)},
@@ -429,15 +425,15 @@ func TestAdminAccountExclusiveRoutesRequirePlatformAdmin(t *testing.T) {
 	middlewareCollection.License.Check = func(ctx *gin.Context) { ctx.Next() }
 	proxy, err := handler.NewInternalServiceProxyHandler("http://example.invalid")
 	require.NoError(t, err)
-	createUserRoutes(apiGroup, middlewareCollection, proxy, &handler.UserHandler{})
+	createUserRoutes(apiGroup, middlewareCollection, proxy, &handler.UserHandler{}, true)
 	createOrgRoutes(apiGroup, middlewareCollection, proxy, &handler.OrganizationHandler{}, &config.Config{})
 
 	for _, route := range []struct {
 		method, path string
 		permission   types.AdminPermission
 	}{
-		{http.MethodDelete, "/api/v1/user/alice", types.AdminAccountUser},
-		{http.MethodPut, "/api/v1/user/labels", types.AdminAccountUser},
+		{http.MethodDelete, "/api/v1/user/alice", types.AdminAccountUserDelete},
+		{http.MethodPut, "/api/v1/user/labels", types.AdminAccountUserSetTags},
 		{http.MethodPut, "/api/v1/user/verify/uuid-1", types.AdminAccountUser},
 		{http.MethodPut, "/api/v1/organization/verify/uuid-1", types.AdminAccountOrganization},
 	} {
@@ -477,7 +473,10 @@ func TestAdminAccountProxyPreservesOriginalRequest(t *testing.T) {
 		return func(ctx *gin.Context) { ctx.Next() }
 	}
 	middlewareCollection.License.Check = func(ctx *gin.Context) { ctx.Next() }
-	createAdminAccountUserRoutes(apiGroup, middlewareCollection, proxy)
+	middlewareCollection.License.FeatureGate = func(types.FeatureDefinition) gin.HandlerFunc {
+		return func(ctx *gin.Context) { ctx.Next() }
+	}
+	createAdminAccountUserRoutes(apiGroup, middlewareCollection, proxy, true)
 	createAdminAccountOrganizationRoutes(apiGroup, middlewareCollection, proxy, &handler.TagsHandler{})
 	createAdminSharedUserProxyRoutes(apiGroup, middlewareCollection, proxy)
 	createAdminMarketingEmailNotificationRoute(apiGroup, middlewareCollection, proxy)
@@ -552,7 +551,6 @@ func adminRouteTestMiddleware() middleware.MiddlewareCollection {
 	collection.Auth.NeedAPIKey = next
 	collection.Auth.NeedAccessToken = next
 	collection.Auth.UserMatch = next
-	collection.Auth.NeedAdmin = func(ctx *gin.Context) { ctx.AbortWithStatus(http.StatusUnauthorized) }
 	collection.Auth.PlatformAdmin = func(permissions ...types.AdminPermission) gin.HandlerFunc {
 		return func(ctx *gin.Context) {
 			for _, permission := range permissions {
@@ -593,13 +591,167 @@ func requireAdminRoutePermission(t *testing.T, engine *gin.Engine, method, path 
 	}
 }
 
+// TestDeprecatedRoutes checks the exact gateway contract, including static paths next to active parameter routes.
+func TestDeprecatedRoutes(t *testing.T) {
+	engine := gin.New()
+	registerDeprecatedRoutes(engine.Group("/api/v1"))
+	routes := engine.Routes()
+	require.Len(t, routes, 38)
+
+	// Active routes registered afterwards still enforce their own middleware.
+	engine.Use(func(c *gin.Context) { c.AbortWithStatus(http.StatusUnauthorized) })
+	engine.GET("/api/v1/cluster/:id", func(c *gin.Context) { t.Fatal("expected authentication") })
+	engine.GET("/api/v1/models/:namespace/:name/relations", func(c *gin.Context) { t.Fatal("expected authentication") })
+
+	for _, target := range []string{
+		"GET /admin/activity_logs",
+		"POST /admin/models/org/repo/change_path",
+		"GET /cluster/deploys",
+		"GET /cluster/deploys_report",
+		"GET /cluster/usage",
+		"PUT /codes/org/repo/incr_downloads",
+		"POST /codes/org/repo/update_downloads",
+		"PUT /datasets/org/repo/incr_downloads",
+		"POST /datasets/org/repo/update_downloads",
+		"GET /inference_arch",
+		"PUT /inference_arch",
+		"POST /lfs_sync/stop_worker_by_id",
+		"PUT /mcps/org/repo/incr_downloads",
+		"POST /mcps/org/repo/update_downloads",
+		"PUT /models/org/repo/incr_downloads",
+		"PUT /models/org/repo/relations",
+		"DELETE /models/org/repo/relations/dataset",
+		"GET /models/org/repo/serverless/123/logs",
+		"GET /models/org/repo/serverless/123/status",
+		"GET /models/org/repo/serverless/123/versions/abc",
+		"POST /models/org/repo/update_downloads",
+		"POST /prompts/org/repo/relations/model",
+		"DELETE /prompts/org/repo/relations/model",
+		"POST /prompts/org/repo/update_downloads",
+		"GET /runtime_framework/123/architecture",
+		"PUT /runtime_framework/123/architecture",
+		"DELETE /runtime_framework/123/architecture",
+		"PUT /runtime_framework/123/models",
+		"DELETE /runtime_framework/123/models",
+		"POST /runtime_framework/scan",
+		"PUT /skills/org/repo/incr_downloads",
+		"POST /skills/org/repo/update_downloads",
+		"GET /space_templates",
+		"POST /space_templates",
+		"PUT /space_templates/123",
+		"DELETE /space_templates/123",
+		"PUT /spaces/org/repo/incr_downloads",
+		"POST /spaces/org/repo/update_downloads",
+	} {
+		t.Run(target, func(t *testing.T) {
+			method, path, _ := strings.Cut(target, " ")
+			request := httptest.NewRequest(method, "/api/v1"+path, nil)
+			response := httptest.NewRecorder()
+			engine.ServeHTTP(response, request)
+			require.Equal(t, http.StatusGone, response.Code)
+			require.Empty(t, response.Body.String())
+		})
+	}
+
+	for _, path := range []string{"/cluster/123", "/models/org/repo/relations"} {
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1"+path, nil))
+		require.Equal(t, http.StatusUnauthorized, response.Code)
+	}
+}
+
+// TestEditionDeprecatedRoutes checks the retired methods and paths selected by each edition.
+func TestEditionDeprecatedRoutes(t *testing.T) {
+	engine := gin.New()
+	api := engine.Group("/api/v1")
+	registerEditionDeprecatedRoutes(api)
+	if config.Edition == "ce" {
+		require.Empty(t, engine.Routes())
+		return
+	}
+	editionRoutes := engine.Routes()
+	registerDeprecatedRoutes(api)
+	// As in NewRouter, rejected credentials and repository lookups must never mask a retired endpoint.
+	engine.Use(func(ctx *gin.Context) { ctx.AbortWithStatus(http.StatusUnauthorized) })
+	engine.GET("/api/v1/admin/cluster/nodes/:id", func(*gin.Context) { t.Fatal("authentication should abort") })
+
+	targets := []string{
+		"GET /models/org/repo/migrate_to_xnet_progress",
+		"GET /datasets/org/repo/migrate_to_xnet_progress",
+		"POST /codes/org/repo/migrate_to_xnet",
+		"GET /codes/org/repo/migrate_to_xnet_progress",
+		"POST /codes/org/repo/stop_migrate_to_xnet",
+		"POST /spaces/org/repo/migrate_to_xnet",
+		"GET /spaces/org/repo/migrate_to_xnet_progress",
+		"POST /spaces/org/repo/stop_migrate_to_xnet",
+		"POST /prompts/org/repo/migrate_to_xnet",
+		"GET /prompts/org/repo/migrate_to_xnet_progress",
+		"POST /prompts/org/repo/stop_migrate_to_xnet",
+		"POST /mcps/org/repo/migrate_to_xnet",
+		"GET /mcps/org/repo/migrate_to_xnet_progress",
+		"POST /mcps/org/repo/stop_migrate_to_xnet",
+		"POST /repos/stop_all_migrate_to_xnet",
+		"GET /admin/agent/configs",
+		"GET /admin/agent/configs/1",
+		"POST /admin/agent/configs",
+		"PUT /admin/agent/configs/1",
+		"DELETE /admin/agent/configs/1",
+		"POST /config/upstreams",
+		"PUT /config/upstreams/1",
+		"DELETE /config/upstreams/1",
+		"GET /admin/cluster/nodes",
+		"GET /admin/cluster/deploys",
+		"GET /admin/cluster/workflows",
+		"GET /models/org/repo/serverless/1/benchmarks",
+		"GET /models/org/repo/serverless/1/benchmarks/2",
+		"GET /admin/audit_logs",
+		"POST /admin/dataset/org/repo/industry_tags/scan",
+	}
+	if config.Edition == "saas" {
+		targets = append(targets,
+			"POST /skills/org/repo/migrate_to_xnet",
+			"GET /skills/org/repo/migrate_to_xnet_progress",
+			"POST /skills/org/repo/stop_migrate_to_xnet",
+			"GET /admin/datasets/applications",
+			"POST /admin/datasets/applications/review",
+			"POST /config/upstreams/1/check",
+			"GET /config/api_rate_limits",
+			"POST /config/api_rate_limits",
+			"GET /config/api_rate_limits/1",
+			"PUT /config/api_rate_limits/1",
+			"DELETE /config/api_rate_limits/1",
+			"GET /accounting/credit/balance",
+			"GET /accounting/price",
+			"GET /accounting/present",
+			"GET /accounting/statements",
+			"POST /accounting/weekly_recharges",
+			"GET /rules/gen-sync-version",
+			"PUT /rules/gen-sync-version",
+			"GET /user/emails",
+		)
+	}
+	require.Len(t, editionRoutes, len(targets))
+	for _, target := range targets {
+		t.Run(target, func(t *testing.T) {
+			method, path, _ := strings.Cut(target, " ")
+			response := httptest.NewRecorder()
+			engine.ServeHTTP(response, httptest.NewRequest(method, "/api/v1"+path, nil))
+			require.Equal(t, http.StatusGone, response.Code)
+			require.Empty(t, response.Body.String())
+		})
+	}
+	response := httptest.NewRecorder()
+	engine.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/admin/cluster/nodes/1", nil))
+	require.Equal(t, http.StatusUnauthorized, response.Code)
+}
+
 // TestAdminRemainingSharedRoutesRequirePlatformAdmin checks each registered alias against its owning submodule.
 func TestAdminRemainingSharedRoutesRequirePlatformAdmin(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
 	group := engine.Group("/api/v1")
 	mc := adminRouteTestMiddleware()
-	group.POST("/admin/:repo_type/:namespace/:name/change_path", mc.Auth.NeedAdmin, func(ctx *gin.Context) { t.Fatal("legacy handler must be gated") })
+	group.POST("/admin/:repo_type/:namespace/:name/change_path", middleware.DeprecatedRoute)
 	proxy, err := handler.NewInternalServiceProxyHandler("http://example.invalid")
 	require.NoError(t, err)
 	repo := &handler.RepoHandler{}
@@ -667,7 +819,7 @@ func TestAdminRemainingExclusiveRoutesRequirePlatformAdmin(t *testing.T) {
 	createTagsRoutes(group, mc, &handler.TagsHandler{})
 	createRuntimeFrameworkRoutes(group, mc, model, &handler.RuntimeArchitectureHandler{}, repo)
 	createModelRoutes(cfg, group, mc, model, repo, &handler.MonitorHandler{})
-	createDatasetRoutes(cfg, group, mc, &handler.DatasetHandler{}, repo)
+	createDatasetRoutes(group, mc, &handler.DatasetHandler{}, repo)
 	createCodeRoutes(cfg, group, mc, &handler.CodeHandler{}, repo)
 	createSpaceRoutes(cfg, group, mc, &handler.SpaceHandler{}, repo, &handler.MonitorHandler{})
 	createSkillRoutes(cfg, group, mc, &handler.SkillHandler{}, repo)
@@ -754,7 +906,7 @@ func registerOrdinaryMirrorRouteTestResources(group *gin.RouterGroup, mc middlew
 	cfg := &config.Config{}
 	repo := &handler.RepoHandler{}
 	createModelRoutes(cfg, group, mc, &handler.ModelHandler{}, repo, &handler.MonitorHandler{})
-	createDatasetRoutes(cfg, group, mc, &handler.DatasetHandler{}, repo)
+	createDatasetRoutes(group, mc, &handler.DatasetHandler{}, repo)
 	createCodeRoutes(cfg, group, mc, &handler.CodeHandler{}, repo)
 	createSpaceRoutes(cfg, group, mc, &handler.SpaceHandler{}, repo, &handler.MonitorHandler{})
 	createSkillRoutes(cfg, group, mc, &handler.SkillHandler{}, repo)
@@ -1023,7 +1175,6 @@ func TestAdminRecommendationRoutesRequirePlatformAdmin(t *testing.T) {
 	}
 	engine := gin.New()
 	var mc middleware.MiddlewareCollection
-	mc.Auth.NeedAdmin = func(ctx *gin.Context) { t.Fatal("administrator routes must use PlatformAdmin") }
 	mc.Auth.PlatformAdmin = func(required ...types.AdminPermission) gin.HandlerFunc {
 		require.Len(t, required, 1)
 		require.Contains(t, permissions, required[0])
@@ -1448,9 +1599,12 @@ func TestAdminProxyReauthorizesDownstream(t *testing.T) {
 				}
 			}
 			mc.License.Check = func(ctx *gin.Context) { ctx.Next() }
+			mc.License.FeatureGate = func(types.FeatureDefinition) gin.HandlerFunc {
+				return func(ctx *gin.Context) { ctx.Next() }
+			}
 			engine := gin.New()
 			group := engine.Group("/api/v1")
-			createAdminAccountUserRoutes(group, mc, proxy)
+			createAdminAccountUserRoutes(group, mc, proxy, true)
 			createAdminAccountOrganizationRoutes(group, mc, proxy, &handler.TagsHandler{})
 			createAdminAccountOrganizationHierarchyRoutes(group, mc, proxy)
 			createAdminSharedUserProxyRoutes(group, mc, proxy)
@@ -1557,8 +1711,8 @@ func TestAdminUserSearchUsesSubmodulePermission(t *testing.T) {
 		{"ordinary candidates", "member", "", http.MethodGet, "/admin/users/search", http.StatusForbidden},
 		{"unrelated user list", "manager", "account/organization", http.MethodGet, "/user/users", http.StatusForbidden},
 		{"unrelated candidates", "manager", "account/organization", http.MethodGet, "/admin/users/search", http.StatusForbidden},
-		{"user manager lists users", "manager", "account/user", http.MethodGet, "/user/users", http.StatusNoContent},
-		{"administrator manager searches candidates", "manager", "account/admin", http.MethodGet, "/admin/users/search", http.StatusNoContent},
+		{"user reader lists users", "manager", "account/user:read", http.MethodGet, "/user/users", http.StatusNoContent},
+		{"administrator manager searches candidates", "manager", "account/admin:set_user", http.MethodGet, "/admin/users/search", http.StatusNoContent},
 		{"user manager cannot search administrator candidates", "manager", "account/user", http.MethodGet, "/admin/users/search", http.StatusForbidden},
 		{"administrator manager cannot list managed users", "manager", "account/admin", http.MethodGet, "/user/users", http.StatusForbidden},
 		{"administrator manager cannot read profiles", "manager", "account/admin", http.MethodGet, "/user/user/alice", http.StatusForbidden},
@@ -1572,8 +1726,11 @@ func TestAdminUserSearchUsesSubmodulePermission(t *testing.T) {
 			mc.Auth.PlatformAdmin = func(required ...types.AdminPermission) gin.HandlerFunc {
 				return func(ctx *gin.Context) {
 					want := []types.AdminPermission{types.AdminAccountUser}
+					if ctx.Request.Method == http.MethodGet && !strings.Contains(ctx.FullPath(), "/verify/") {
+						want = []types.AdminPermission{types.AdminAccountUserRead}
+					}
 					if ctx.FullPath() == "/api/v1/admin/account/admin/users/search" {
-						want = []types.AdminPermission{types.AdminAccountAdmin}
+						want = []types.AdminPermission{types.AdminAccountAdminSetUser}
 					}
 					require.Equal(t, want, required)
 					if tc.username == "" {
@@ -1587,7 +1744,7 @@ func TestAdminUserSearchUsesSubmodulePermission(t *testing.T) {
 			}
 			proxy, err := handler.NewInternalServiceProxyHandler("http://example.invalid")
 			require.NoError(t, err)
-			createAdminAccountUserRoutes(engine.Group("/api/v1"), mc, proxy)
+			createAdminAccountUserRoutes(engine.Group("/api/v1"), mc, proxy, true)
 			// Register role-management routes alongside search to catch static/wildcard collisions.
 			mc.Auth.NeedLogin = func(ctx *gin.Context) { ctx.Next() }
 			createAdminAccountAdminRoutes(engine.Group("/api/v1"), mc, &handler.AdminHandler{})
@@ -1598,19 +1755,14 @@ func TestAdminUserSearchUsesSubmodulePermission(t *testing.T) {
 	}
 }
 
-// TestNamespaceLookupUsesTokenPlanGate proves the lookup does not inherit the legacy global administrator requirement.
+// TestNamespaceLookupUsesTokenPlanGate checks the permission required for namespace lookups.
 func TestNamespaceLookupUsesTokenPlanGate(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
 	group := engine.Group("/api/v1")
 	mc := adminRouteTestMiddleware()
-	legacy := group.Group("/admin", mc.Auth.NeedAdmin)
-	legacy.GET("/legacy-only", func(ctx *gin.Context) { t.Fatal("legacy routes retain their global gate") })
-	createUserRoutes(group, mc, &handler.InternalServiceProxyHandler{}, &handler.UserHandler{})
+	createUserRoutes(group, mc, &handler.InternalServiceProxyHandler{}, &handler.UserHandler{}, true)
 	requireAdminRoutePermission(t, engine, http.MethodPost, "/api/v1/admin/namespaces/lookup", types.AdminAPIGatewayTokenPlan)
-	response := httptest.NewRecorder()
-	engine.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v1/admin/legacy-only", nil))
-	require.Equal(t, http.StatusUnauthorized, response.Code)
 }
 
 // TestMirrorMetricsRouteAuthorization checks route wiring; edition-specific role
@@ -1628,15 +1780,13 @@ func TestMirrorMetricsRouteAuthorization(t *testing.T) {
 		{name: "permission lookup failure", authStatus: 500, wantStatus: 500},
 		{name: "mirror module administrator", licensed: true, wantStatus: 200},
 		{name: "global administrator", licensed: true, wantStatus: 200},
-		{name: "license unavailable", wantStatus: 200},
+		{name: "mirror feature not licensed", wantStatus: 403},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			engine := gin.New()
 			apiGroup := engine.Group("/api/v1")
-			apiGroup.Group("/admin", func(c *gin.Context) { t.Fatal("metrics inherited the legacy admin group") }).GET("/legacy", func(c *gin.Context) {})
 			var order []string
 			var mc middleware.MiddlewareCollection
-			mc.Auth.NeedAdmin = func(c *gin.Context) { t.Fatal("metrics must use module authorization") }
 			mc.Auth.PlatformAdmin = func(permissions ...types.AdminPermission) gin.HandlerFunc {
 				require.Equal(t, []types.AdminPermission{types.AdminAssetMirror}, permissions)
 				return func(c *gin.Context) {
@@ -1647,9 +1797,15 @@ func TestMirrorMetricsRouteAuthorization(t *testing.T) {
 				}
 			}
 			mc.License.Check = func(c *gin.Context) {
-				order = append(order, "license")
-				if !tc.licensed {
-					c.AbortWithStatusJSON(200, gin.H{"msg": "OK", "data": nil})
+				t.Fatal("metrics must use the mirror feature gate, not the legacy license check")
+			}
+			mc.License.FeatureGate = func(def types.FeatureDefinition) gin.HandlerFunc {
+				require.Equal(t, types.FeatureAssetMirror, def)
+				return func(c *gin.Context) {
+					order = append(order, "gate")
+					if !tc.licensed {
+						c.AbortWithStatus(http.StatusForbidden)
+					}
 				}
 			}
 			createMirrorMetricsRoute(apiGroup, mc, func(c *gin.Context) {
@@ -1664,10 +1820,9 @@ func TestMirrorMetricsRouteAuthorization(t *testing.T) {
 			case tc.authStatus != 0:
 				require.Equal(t, []string{"auth"}, order)
 			case !tc.licensed:
-				require.Equal(t, []string{"auth", "license"}, order)
-				require.JSONEq(t, `{"msg":"OK","data":null}`, response.Body.String())
+				require.Equal(t, []string{"auth", "gate"}, order)
 			default:
-				require.Equal(t, []string{"auth", "license", "read"}, order)
+				require.Equal(t, []string{"auth", "gate", "read"}, order)
 			}
 		})
 	}

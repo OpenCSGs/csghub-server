@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/riverqueue/river"
@@ -331,28 +332,37 @@ func TestUrgentManagerRetriesNormalQueueRestoreAfterAddFailure(t *testing.T) {
 
 // TestUrgentManagerNewUrgentInvalidatesIdleRestore verifies a new reservation restarts the complete debounce.
 func TestUrgentManagerNewUrgentInvalidatesIdleRestore(t *testing.T) {
-	controller := &fakeQueueController{}
-	manager := newTestUrgentManager(controller, 50*time.Millisecond)
-	defer manager.Close(ErrWorkerShutdown)
+	synctest.Test(t, func(t *testing.T) {
+		const idleDelay = 50 * time.Millisecond
+		controller := &fakeQueueController{}
+		manager := newTestUrgentManager(controller, idleDelay)
+		defer manager.Close(ErrWorkerShutdown)
 
-	firstDone, err := manager.BeginUrgent(context.Background())
-	require.NoError(t, err)
-	firstDone()
+		firstDone, err := manager.BeginUrgent(context.Background())
+		require.NoError(t, err)
+		firstDone()
 
-	time.Sleep(10 * time.Millisecond)
-	secondDone, err := manager.BeginUrgent(context.Background())
-	require.NoError(t, err)
-	time.Sleep(70 * time.Millisecond)
-	_, addCalls := controller.calls()
-	require.Zero(t, addCalls)
-
-	secondFinished := time.Now()
-	secondDone()
-	require.Eventually(t, func() bool {
+		time.Sleep(10 * time.Millisecond)
+		secondDone, err := manager.BeginUrgent(context.Background())
+		require.NoError(t, err)
+		// Let the first reservation's original deadline pass while the second is held.
+		time.Sleep(idleDelay)
+		synctest.Wait()
 		_, addCalls := controller.calls()
-		return addCalls == 1
-	}, time.Second, time.Millisecond)
-	require.GreaterOrEqual(t, time.Since(secondFinished), 50*time.Millisecond)
+		require.Zero(t, addCalls)
+
+		secondFinished := time.Now()
+		secondDone()
+		time.Sleep(idleDelay - time.Nanosecond)
+		synctest.Wait()
+		_, addCalls = controller.calls()
+		require.Zero(t, addCalls, "the second reservation gets the full idle delay")
+		time.Sleep(time.Nanosecond)
+		synctest.Wait()
+		_, addCalls = controller.calls()
+		require.Equal(t, 1, addCalls)
+		require.GreaterOrEqual(t, time.Since(secondFinished), idleDelay)
+	})
 }
 
 func TestUrgentManagerCanceledWaiterKeepsCycleForOtherReservation(t *testing.T) {

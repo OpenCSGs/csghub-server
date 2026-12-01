@@ -45,6 +45,10 @@ type OrgStore interface {
 	Create(ctx context.Context, org *Organization, namepace *Namespace) (err error)
 	// CreateWithRelations atomically creates one legacy organization with its namespace, tags, and creator admin membership.
 	CreateWithRelations(ctx context.Context, org *Organization, namepace *Namespace, tagIDs []int64) error
+	// EnsureOrganizationNamespace returns the active namespace of an active
+	// organization, restoring a missing or soft-deleted row. It returns
+	// sql.ErrNoRows when no active organization exists at path.
+	EnsureOrganizationNamespace(ctx context.Context, path string) (Namespace, error)
 	GetUserOwnOrgs(ctx context.Context, username string) (orgs []Organization, total int, err error)
 	IsLastOrganizationAdmin(ctx context.Context, username string) (bool, error)
 	Update(ctx context.Context, org *Organization) (err error)
@@ -105,13 +109,14 @@ type Organization struct {
 	// IsRoot marks whether the organization is a top-level organization.
 	IsRoot bool `bun:",notnull" json:"is_root"`
 	// IsHierarchical marks whether the organization belongs to the hierarchy model.
-	IsHierarchical bool               `bun:",notnull" json:"is_hierarchical"`
-	User           *User              `bun:"rel:belongs-to,join:user_id=id" json:"user"`
-	NamespaceID    int64              `bun:",notnull" json:"namespace_id"`
-	Namespace      *Namespace         `bun:"rel:has-one,join:path=path" json:"namespace"`
-	VerifyStatus   types.VerifyStatus `bun:",notnull,default:'none'" json:"verify_status"` // none, pending, approved, rejected
-	UUID           uuid.UUID          `bun:"type:uuid,notnull,unique" json:"uuid"`
-	Role           string             `bun:",scanonly" json:"role,omitempty"`
+	IsHierarchical bool  `bun:",notnull" json:"is_hierarchical"`
+	User           *User `bun:"rel:belongs-to,join:user_id=id" json:"user"`
+	// NamespaceID is the authoritative association; names and UUIDs are independent.
+	NamespaceID  int64              `bun:",notnull" json:"namespace_id"`
+	Namespace    *Namespace         `bun:"rel:belongs-to,join:namespace_id=id" json:"namespace"`
+	VerifyStatus types.VerifyStatus `bun:",notnull,default:'none'" json:"verify_status"` // none, pending, approved, rejected
+	UUID         uuid.UUID          `bun:"type:uuid,notnull,unique" json:"uuid"`
+	Role         string             `bun:",scanonly" json:"role,omitempty"`
 	// ParentName is populated by hierarchy queries and is not persisted.
 	ParentName string `bun:",scanonly" json:"-"`
 	// DeletedAt retains deleted identities for cleanup retries and hides them from normal queries.
@@ -182,6 +187,8 @@ func (s *orgStoreImpl) createOrganizationTx(ctx context.Context, tx bun.Tx, org 
 	err := assertAffectedOneRow(tx.NewInsert().Model(namepace).
 		On("CONFLICT (path) WHERE deleted_at IS NULL DO UPDATE").
 		Set("deleted_at = NULL, namespace_type = ?", namepace.NamespaceType).
+		Where("namespace.namespace_type = ?", OrgNamespace).
+		Where("NOT EXISTS (SELECT 1 FROM organizations AS existing WHERE existing.namespace_id = namespace.id)").
 		Exec(ctx))
 	if err != nil {
 		return err
@@ -191,6 +198,103 @@ func (s *orgStoreImpl) createOrganizationTx(ctx context.Context, tx bun.Tx, org 
 		return err
 	}
 	return nil
+}
+
+// EnsureOrganizationNamespace returns the active namespace of an active
+// organization, creating or reviving it when historical data lost the row.
+// It returns sql.ErrNoRows when no active organization exists at path.
+func (s *orgStoreImpl) EnsureOrganizationNamespace(ctx context.Context, path string) (namespace Namespace, err error) {
+	err = s.db.Operator.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		var matches []Organization
+		if err := tx.NewSelect().Model(&matches).
+			Where("LOWER(organization.path) = LOWER(?)", path).
+			OrderExpr("(organization.path = ?) DESC", path).
+			OrderExpr("organization.id ASC").
+			Limit(2).For("UPDATE").Scan(ctx); err != nil {
+			return err
+		}
+		if len(matches) == 0 {
+			return sql.ErrNoRows
+		}
+		org := matches[0]
+		if len(matches) > 1 && org.Name != path {
+			return fmt.Errorf("organization path %q is ambiguous", path)
+		}
+		if org.UUID == uuid.Nil {
+			return fmt.Errorf("organization %s has no UUID", org.Name)
+		}
+
+		namespace, err = repairNamespaceTx(ctx, tx, org)
+		if err != nil {
+			return err
+		}
+
+		if org.NamespaceID != namespace.ID {
+			if err := assertAffectedOneRow(tx.NewUpdate().Model((*Organization)(nil)).
+				Set("namespace_id = ?, updated_at = CURRENT_TIMESTAMP", namespace.ID).
+				Where("id = ?", org.ID).
+				Exec(ctx)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return namespace, errorx.HandleDBError(err, errorx.Ctx().Set("namespace", path))
+}
+
+// repairNamespaceTx locks historical candidates before restoring the verified identity.
+func repairNamespaceTx(ctx context.Context, tx bun.Tx, org Organization) (Namespace, error) {
+	var rows []Namespace
+	err := tx.NewSelect().Model(&rows).WhereAllWithDeleted().
+		Where("LOWER(namespace.path) = LOWER(?) OR namespace.id = ?", org.Name, org.NamespaceID).
+		OrderExpr("namespace.id ASC").For("UPDATE").Scan(ctx)
+	if err != nil {
+		return Namespace{}, err
+	}
+	if len(rows) == 0 {
+		ns := Namespace{Path: org.Name, UUID: org.UUID.String(), UserID: org.UserID, NamespaceType: OrgNamespace}
+		err := assertAffectedOneRow(tx.NewInsert().Model(&ns).Exec(ctx))
+		return ns, err
+	}
+	ns, err := selectOrganizationNamespace(org, rows)
+	if err != nil {
+		return Namespace{}, err
+	}
+	update := tx.NewUpdate().Model((*Namespace)(nil)).Where("id = ?", ns.ID)
+	if !ns.DeletedAt.IsZero() {
+		update.WhereDeleted().Set("deleted_at = NULL").Set("user_id = ?", org.UserID)
+		ns.DeletedAt = time.Time{}
+		ns.UserID = org.UserID
+	} else if ns.UUID != "" {
+		return ns, nil
+	}
+	ns.UUID = org.UUID.String()
+	err = assertAffectedOneRow(update.Set("uuid = ?", ns.UUID).Set("updated_at = CURRENT_TIMESTAMP").Exec(ctx))
+	return ns, err
+}
+
+// selectOrganizationNamespace requires an organization UUID or an explicit legacy link.
+// Unrelated tombstones can coexist at a reused path, but a live or linked conflict blocks repair.
+func selectOrganizationNamespace(org Organization, rows []Namespace) (Namespace, error) {
+	var match Namespace
+	for _, ns := range rows {
+		linked := ns.ID == org.NamespaceID
+		identityMatches := ns.UUID == org.UUID.String() || (linked && ns.UUID == "")
+		if ns.NamespaceType != OrgNamespace || !strings.EqualFold(ns.Path, org.Name) || !identityMatches {
+			if linked || ns.DeletedAt.IsZero() {
+				return Namespace{}, fmt.Errorf("namespace %d conflicts with organization %s", ns.ID, org.Name)
+			}
+			continue
+		}
+		if match.ID != 0 {
+			return Namespace{}, fmt.Errorf("multiple namespaces match organization %s", org.Name)
+		}
+		match = ns
+	}
+	if match.ID == 0 {
+		return Namespace{}, fmt.Errorf("no namespace identity matches organization %s", org.Name)
+	}
+	return match, nil
 }
 
 // setOrganizationTagsTx replaces all organization tags within the caller's transaction.
@@ -280,10 +384,12 @@ func soleAdminOrganizations(db bun.IDB) *bun.SelectQuery {
 		)`, types.UserAdmin, "owner")
 }
 
+// Update changes organization metadata without modifying its namespace binding.
 func (s *orgStoreImpl) Update(ctx context.Context, org *Organization) (err error) {
 	err = assertAffectedOneRow(s.db.Operator.Core.
 		NewUpdate().
 		Model(org).
+		ExcludeColumn("namespace_id").
 		Where("organization.is_hierarchical = ?", s.isHierarchical).
 		WherePK().
 		Exec(ctx))
@@ -343,6 +449,9 @@ func (s *orgStoreImpl) Delete(ctx context.Context, path string) (result Organiza
 			if _, err = tx.NewUpdate().Model((*Namespace)(nil)).
 				Set("deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP").Where("id = ? AND deleted_at IS NULL", namespace.ID).Exec(ctx); err != nil {
 				return err
+			}
+			if err := revokeDeletedOrganizationAPIKeys(ctx, tx, []int64{namespace.ID}); err != nil {
+				return fmt.Errorf("revoke deleted organization API keys: %w", err)
 			}
 		}
 		result.DeletedReBACRelationships, err = loadOrganizationReBACCleanup(ctx, tx, []int64{org.ID})

@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"opencsg.com/csghub-server/api/httpbase"
 	"opencsg.com/csghub-server/common/config"
+	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 	"opencsg.com/csghub-server/component"
 )
@@ -29,6 +30,18 @@ func NewPlatformDataflowHandler(config *config.Config) (*PlatformDataflowHandler
 	}, nil
 }
 
+// CreateJob submits a Dataflow job for a namespace.
+// @Summary Create a platform Dataflow job
+// @Security ApiKey
+// @Tags Dataflow
+// @Accept json
+// @Produce json
+// @Param uuid path string true "Namespace UUID"
+// @Param body body types.DataflowArgoJobReq true "Job configuration"
+// @Success 201 {object} types.Response{data=types.DataflowArgoJobResp}
+// @Failure 400 {object} httpbase.R "Invalid request or personal access token limit reached"
+// @Failure 500 {object} httpbase.R "Job creation failed"
+// @Router /platform/dataflow/{uuid}/jobs [post]
 func (h *PlatformDataflowHandler) CreateJob(ctx *gin.Context) {
 	currentUserName := httpbase.GetCurrentUser(ctx)
 	currentUserUUID := httpbase.GetCurrentUserUUID(ctx)
@@ -53,6 +66,10 @@ func (h *PlatformDataflowHandler) CreateJob(ctx *gin.Context) {
 
 	resp, err := h.component.CreateJob(ctx.Request.Context(), &req)
 	if err != nil {
+		if errors.Is(err, errorx.ErrAccessTokenLimitReached) {
+			httpbase.BadRequestWithExt(ctx, errorx.ErrAccessTokenLimitReached)
+			return
+		}
 		slog.ErrorContext(ctx.Request.Context(), "failed to create dataflow workflow job",
 			slog.Any("error", err), slog.Any("req", req))
 		httpbase.ServerError(ctx, err)

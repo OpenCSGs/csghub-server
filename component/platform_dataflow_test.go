@@ -107,7 +107,8 @@ func TestPlatformDataflowComponent_CreateJob(t *testing.T) {
 
 		clusterNodes := []database.ClusterNode{
 			{
-				Name: "node-1",
+				Name:        "node-1",
+				Schedulable: true,
 			},
 		}
 
@@ -705,7 +706,7 @@ func TestPlatformDataflowComponent_GetJob(t *testing.T) {
 		require.Contains(t, err.Error(), "current user not found")
 	})
 
-	t.Run("admin user has permission", func(t *testing.T) {
+	t.Run("super administrator cannot read another personal job", func(t *testing.T) {
 		c := newTestPlatformDataflowComponent(t)
 
 		req := &types.DataflowArgoJobReq{
@@ -718,7 +719,7 @@ func TestPlatformDataflowComponent_GetJob(t *testing.T) {
 			ID:         1,
 			TaskId:     req.ArgoTaskID,
 			TaskName:   "test-job",
-			UserUUID:   "different-user-uuid",
+			UserUUID:   req.NSUUID,
 			Username:   "differentuser",
 			Status:     v1alpha1.WorkflowSucceeded,
 			SubmitTime: time.Now(),
@@ -732,8 +733,8 @@ func TestPlatformDataflowComponent_GetJob(t *testing.T) {
 			SuperAdmin: true,
 		}
 		ns := &rpc.Namespace{
-			Path:   "admin",
-			UUID:   "admin-uuid",
+			Path:   "differentuser",
+			UUID:   req.NSUUID,
 			NSType: string(database.UserNamespace),
 		}
 
@@ -742,9 +743,8 @@ func TestPlatformDataflowComponent_GetJob(t *testing.T) {
 		c.mocks.userSvcClient.EXPECT().GetNameSpaceInfoByUUID(ctx, req.NSUUID).Return(ns, nil)
 
 		resp, err := c.GetJob(ctx, req)
-		require.NoError(t, err)
-		require.NotNil(t, resp)
-		require.Equal(t, wf.ID, resp.ID)
+		require.ErrorContains(t, err, "do not have permission")
+		require.Nil(t, resp)
 	})
 
 	t.Run("org member has permission", func(t *testing.T) {
@@ -794,7 +794,7 @@ func TestPlatformDataflowComponent_GetJob(t *testing.T) {
 func TestCheckUserOrOrgPermission(t *testing.T) {
 	ctx := context.TODO()
 
-	t.Run("user is admin", func(t *testing.T) {
+	t.Run("super administrator without request authorization", func(t *testing.T) {
 		c := newTestPlatformDataflowComponent(t)
 
 		user := &types.User{
@@ -814,7 +814,7 @@ func TestCheckUserOrOrgPermission(t *testing.T) {
 		c.mocks.userSvcClient.EXPECT().GetNameSpaceInfoByUUID(ctx, "target-uuid").Return(ns, nil)
 
 		result, err := checkOwnerOrOrgMemberPermission(ctx, c.userSvcClient, c.rebac, "admin", "target-uuid")
-		require.NoError(t, err)
+		require.ErrorContains(t, err, "do not have permission")
 		require.NotNil(t, result)
 	})
 

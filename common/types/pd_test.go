@@ -8,10 +8,10 @@ import (
 
 func TestPDAcceleratorFromHardware(t *testing.T) {
 	tests := []struct {
-		name             string
-		hw               HardWare
-		expectedVendor   PDAcceleratorVendor
-		expectedVariant  PDAcceleratorVariant
+		name            string
+		hw              HardWare
+		expectedVendor  PDAcceleratorVendor
+		expectedVariant PDAcceleratorVariant
 	}{
 		{
 			name: "NVIDIA GPU",

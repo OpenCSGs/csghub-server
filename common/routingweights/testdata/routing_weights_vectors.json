@@ -1,0 +1,53 @@
+[
+  {
+    "name": "default",
+    "weights": {
+      "quality": 6,
+      "money": 2,
+      "ttft": 1,
+      "tpot": 1
+    },
+    "shares": [
+      600000,
+      200000,
+      100000,
+      100000
+    ],
+    "canonical": "routing-weights/1:600000,200000,100000,100000",
+    "identity": "5d6f9d06eb8888ea818ed05a3bad26213c039db471c18000597fe76342cecee7"
+  },
+  {
+    "name": "money",
+    "weights": {
+      "quality": 3,
+      "money": 5,
+      "ttft": 1,
+      "tpot": 1
+    },
+    "shares": [
+      300000,
+      500000,
+      100000,
+      100000
+    ],
+    "canonical": "routing-weights/1:300000,500000,100000,100000",
+    "identity": "6566fff29ea3f1aa48e2e59fb9f4a362c2f8acd2f23e330c04b796a91c61b945"
+  },
+  {
+    "name": "remainder",
+    "weights": {
+      "quality": 1,
+      "money": 1,
+      "ttft": 1,
+      "tpot": 0
+    },
+    "shares": [
+      333334,
+      333333,
+      333333,
+      0
+    ],
+    "canonical": "routing-weights/1:333334,333333,333333,0",
+    "identity": "965dbdacfa05b58528a8d4e4389ff515b49e049724f081c5ab348b1887dbcf1b"
+  }
+]

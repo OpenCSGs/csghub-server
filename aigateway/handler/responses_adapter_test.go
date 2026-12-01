@@ -1578,6 +1578,27 @@ func TestResponsesAdapterStreamWriterTruncatedToolCallsNotFinished(t *testing.T)
 			body := w.Body.String()
 			require.NotContains(t, body, "event: response.function_call_arguments.done")
 			require.Contains(t, body, "event: response.incomplete")
+
+			// The terminal payload still lists the call, but a truncated turn
+			// must not report it as completed: clients would treat the partial
+			// arguments as an executable call.
+			var terminal map[string]any
+			for _, event := range parseResponsesAdapterSSEEvents(t, body) {
+				if event["type"] == "response.incomplete" {
+					terminal = event
+				}
+			}
+			require.NotNil(t, terminal, "response.incomplete event must be present")
+			response, ok := terminal["response"].(map[string]any)
+			require.True(t, ok)
+			output, ok := response["output"].([]any)
+			require.True(t, ok)
+			require.Len(t, output, 1)
+			item, ok := output[0].(map[string]any)
+			require.True(t, ok)
+			require.Equal(t, "function_call", item["type"])
+			require.NotEqual(t, "completed", item["status"], "a truncated call must not be reported as completed")
+			require.Equal(t, "incomplete", item["status"])
 		})
 	}
 }
@@ -2870,6 +2891,46 @@ func TestChatResponseToResponsesKeepsUsageDetails(t *testing.T) {
 	require.Equal(t, int64(25), resp.Usage.OutputTokensDetails.ReasoningTokens)
 }
 
+func TestChatResponseToResponsesTruncatedToolCallItemIsIncomplete(t *testing.T) {
+	resp, err := chatResponseToResponsesWithToolAliases([]byte(`{
+		"id":"chatcmpl_1",
+		"created":123,
+		"model":"upstream-model",
+		"choices":[{
+			"message":{"role":"assistant","content":null,"tool_calls":[
+				{"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"To"}}
+			]},
+			"finish_reason":"length"
+		}],
+		"usage":{"prompt_tokens":10,"completion_tokens":7,"total_tokens":17}
+	}`), "public-model", nil)
+	require.NoError(t, err)
+	require.Equal(t, "incomplete", resp.Status)
+	require.Len(t, resp.Output, 1)
+	require.Equal(t, "function_call", resp.Output[0].Type)
+	require.NotEqual(t, "completed", resp.Output[0].Status, "a truncated call must not be reported as completed")
+	require.Equal(t, "incomplete", resp.Output[0].Status)
+}
+
+func TestChatResponseToResponsesCompletedToolCallItemStaysCompleted(t *testing.T) {
+	resp, err := chatResponseToResponsesWithToolAliases([]byte(`{
+		"id":"chatcmpl_1",
+		"created":123,
+		"model":"upstream-model",
+		"choices":[{
+			"message":{"role":"assistant","content":null,"tool_calls":[
+				{"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"Tokyo\"}"}}
+			]},
+			"finish_reason":"tool_calls"
+		}],
+		"usage":{"prompt_tokens":10,"completion_tokens":7,"total_tokens":17}
+	}`), "public-model", nil)
+	require.NoError(t, err)
+	require.Equal(t, "completed", resp.Status)
+	require.Len(t, resp.Output, 1)
+	require.Equal(t, "completed", resp.Output[0].Status)
+}
+
 func TestChatResponseToResponsesOmitsEmptyUsageDetails(t *testing.T) {
 	resp, err := chatResponseToResponsesWithToolAliases([]byte(`{
 		"id":"chatcmpl_1",
@@ -2931,4 +2992,15 @@ func TestResponsesToChatRequestKeepsZeroSamplingParams(t *testing.T) {
 		require.NotContains(t, got, "temperature")
 		require.NotContains(t, got, "top_p")
 	})
+}
+
+func TestResponsesAdapterUsesAutoReasoningMapping(t *testing.T) {
+	req := &types.ResponsesRequest{Model: "auto", Input: json.RawMessage(`"hello"`), Reasoning: json.RawMessage(`{"effort":"medium"}`)}
+	metadata := &commontypes.UpstreamMetadata{ResponsesChatAdapter: &commontypes.ResponsesChatAdapter{ReasoningRequest: &commontypes.ReasoningRequestConfig{Enabled: false}}}
+	_, _, err := responsesToChatRequestResolved(context.Background(), req, "upstream", metadata)
+	require.Error(t, err)
+	decision := &types.AutoRouteDecision{RewriteReasoning: func(_ int64, _ string, b []byte) ([]byte, error) { return b, nil }}
+	ctx := types.WithAutoRouteDecision(context.Background(), decision)
+	_, _, err = responsesToChatRequestResolved(ctx, req, "upstream", metadata)
+	require.NoError(t, err)
 }

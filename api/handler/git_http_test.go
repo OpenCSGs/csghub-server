@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"errors"
 	"io"
+	"net/http"
 	"net/url"
 	"testing"
 
@@ -259,6 +260,16 @@ func TestGitHTTPHandler_LfsUpload(t *testing.T) {
 	require.Equal(t, types.LfsMediaType, headers.Get("Content-Type"))
 }
 
+func TestGitHTTPHandler_LfsDownloadMissingAssociation(t *testing.T) {
+	tester := NewGitHTTPTester(t).WithHandleFunc(func(h *GitHTTPHandler) gin.HandlerFunc { return h.LfsDownload })
+	tester.SetPath("git").WithParam("oid", "oid").WithParam("size", "100")
+	tester.WithKV("namespace", "u").WithKV("name", "r").WithKV("repo_type", "model")
+	tester.mocks.gitHttp.EXPECT().LfsDownload(tester.Ctx(), mock.Anything).Return(nil, errorx.ErrNotFound)
+	tester.Execute()
+	tester.ResponseEqCode(t, http.StatusNotFound)
+	require.Empty(t, tester.Response().Header().Get("Location"))
+}
+
 func TestGitHTTPHandler_LfsDownload(t *testing.T) {
 	tester := NewGitHTTPTester(t).WithHandleFunc(func(h *GitHTTPHandler) gin.HandlerFunc {
 		return h.LfsDownload
@@ -311,6 +322,20 @@ func TestGitHTTPHandler_LfsVerify(t *testing.T) {
 	}).Execute()
 
 	tester.ResponseEqSimple(t, 200, nil)
+}
+
+func TestLFSVerifyAccessErrors(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		status int
+	}{{errorx.ErrUnauthorized, 401}, {errorx.ErrForbidden, 403}, {errorx.ErrNotFound, 404}} {
+		t.Run(tc.err.Error(), func(t *testing.T) {
+			tester := NewGitHTTPTester(t).WithHandleFunc(func(h *GitHTTPHandler) gin.HandlerFunc { return h.LfsVerify })
+			tester.mocks.gitHttp.EXPECT().LfsVerify(tester.Ctx(), mock.Anything, mock.Anything).Return(tc.err)
+			tester.WithBody(t, &types.Pointer{Oid: "o"}).Execute()
+			tester.ResponseEqCode(t, tc.status)
+		})
+	}
 }
 
 func TestGitHTTPHandler_ListLocks(t *testing.T) {

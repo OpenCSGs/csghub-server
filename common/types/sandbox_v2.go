@@ -51,6 +51,16 @@ type SandboxV2CreateRequest struct {
 	StoragePolicy AgentStoragePolicy `json:"storage_policy,omitempty"`
 }
 
+// SandboxV2RestartSuspendedRequest asks to restart a suspended persistent sandbox
+// with EnvOverrides merged into its stored env. A non-zero DeployID fences the
+// restart to that deploy record.
+type SandboxV2RestartSuspendedRequest struct {
+	UserUUID     string
+	SandboxName  string
+	DeployID     int64
+	EnvOverrides map[string]string
+}
+
 // SandboxV2EnsurePersistentRequest identifies an orchestrated sandbox by an
 // immutable allocation identity. DeployName and SvcName are derived from
 // ResourceKey; callers cannot choose an unrelated sandbox to adopt.

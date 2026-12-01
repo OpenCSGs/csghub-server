@@ -7,5 +7,8 @@
     },
     "error.INVITATION-ERR-2": {
         "other": "Invitation code already exists"
+    },
+    "error.INVITATION-ERR-3": {
+        "other": "Real-name verification is not approved, cannot create invitation code"
     }
 }

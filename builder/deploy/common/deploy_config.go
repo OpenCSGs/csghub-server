@@ -39,6 +39,9 @@ type DeployConfig struct {
 	// AutoSpeculativeDecoding turns on automatic MTP speculative decoding
 	// injection for model deployments (see config.Model.AutoSpeculativeDecoding).
 	AutoSpeculativeDecoding bool
+	// ModelCacheFrameworks lists the runtime frameworks whose deployments use
+	// the shared model cache (see config.Model.CacheFrameworks).
+	ModelCacheFrameworks []string
 }
 
 func BuildDeployConfig(cfg *config.Config) DeployConfig {
@@ -72,5 +75,6 @@ func BuildDeployConfig(cfg *config.Config) DeployConfig {
 		RunningReconcileHour:    cfg.DeployReconcile.RunningReconcileHour,
 		UnhealthyReconcileMin:   cfg.DeployReconcile.UnhealthyReconcileMin,
 		AutoSpeculativeDecoding: cfg.Model.AutoSpeculativeDecoding,
+		ModelCacheFrameworks:    cfg.Model.CacheFrameworks,
 	}
 }

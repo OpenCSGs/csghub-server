@@ -28,6 +28,7 @@ type mirrorTaskStoreImpl struct {
 }
 
 type MirrorTaskStore interface {
+	FindGitlabTasks(context.Context, []int64) ([]MirrorTask, error)
 	Create(ctx context.Context, task MirrorTask) (MirrorTask, error)
 	Update(ctx context.Context, task MirrorTask) (MirrorTask, error)
 	UpdateProgress(ctx context.Context, task MirrorTask) (MirrorTask, error)
@@ -158,6 +159,8 @@ func NewMirrorTaskJobStoreWithDB(db *DB) MirrorTaskJobStore {
 }
 
 type MirrorTask struct {
+	// HasLiveJob is populated by the GitLab import status queries.
+	HasLiveJob            bool                   `bun:",scanonly" json:"-"`
 	LatestLFSScanCommitID string                 `bun:",notnull,default:''" json:"-"`
 	ID                    int64                  `bun:",pk,autoincrement" json:"id"`
 	MirrorID              int64                  `bun:",notnull" json:"mirror_id"`
@@ -410,165 +413,176 @@ func (m *mirrorTaskStoreImpl) ListByStatusWithPriority(ctx context.Context, stat
 
 // RequeueMirrorRepoTask cancels the current active work and enqueues a fresh repo sync job atomically.
 func (m *mirrorTaskStoreImpl) RequeueMirrorRepoTask(ctx context.Context, input RequeueMirrorRepoTaskInput) (MirrorTask, error) {
+	var task MirrorTask
+	err := m.db.Operator.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		return requeueMirrorRepoTx(ctx, tx, input, nil, &task)
+	})
+	return task, errorx.HandleDBError(err, nil)
+}
+
+func requeueMirrorRepoTx(ctx context.Context, tx bun.Tx, input RequeueMirrorRepoTaskInput, batch *MirrorBatchItem, task *MirrorTask) error {
 	if input.MirrorID == 0 {
-		return MirrorTask{}, fmt.Errorf("mirror id is required")
+		return fmt.Errorf("mirror id is required")
 	}
 	if input.JobClient == nil {
-		return MirrorTask{}, fmt.Errorf("mirror repo job client is required")
+		return fmt.Errorf("mirror repo job client is required")
 	}
 	if (input.Username == nil) != (input.AccessToken == nil) {
-		return MirrorTask{}, fmt.Errorf("mirror username and access token must be updated together")
+		return fmt.Errorf("mirror username and access token must be updated together")
 	}
 	if input.Priority == 0 {
 		input.Priority = types.MediumMirrorPriority
 	}
 
-	var task MirrorTask
-	err := m.db.Operator.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		var mirror Mirror
+	var mirror Mirror
+	if err := tx.NewSelect().
+		Model(&mirror).
+		Where("id = ?", input.MirrorID).
+		For("UPDATE").
+		Scan(ctx); err != nil {
+		return fmt.Errorf("failed to lock mirror: %w", err)
+	}
+	if input.RepositoryID != 0 && mirror.RepositoryID != input.RepositoryID {
+		return fmt.Errorf("mirror repository mismatch, mirror repository id: %d, input repository id: %d", mirror.RepositoryID, input.RepositoryID)
+	}
+	credentialsChanged := input.Username != nil && (mirror.Username != *input.Username || mirror.AccessToken != *input.AccessToken)
+	if credentialsChanged {
+		mirror.Username = *input.Username
+		mirror.AccessToken = *input.AccessToken
+	}
+
+	var repo Repository
+	if err := tx.NewSelect().
+		Model(&repo).
+		Where("id = ?", mirror.RepositoryID).
+		For("UPDATE").
+		Scan(ctx); err != nil {
+		return fmt.Errorf("failed to lock repository: %w", err)
+	}
+	if batch != nil {
+		if err := batch.validateRetryTarget(&mirror, &repo); err != nil {
+			return err
+		}
+	}
+	mirror.Repository = &repo
+	if input.Metadata != nil {
+		if input.Metadata.Repository.ID != repo.ID {
+			return fmt.Errorf("metadata repository mismatch, metadata repository id: %d, mirror repository id: %d", input.Metadata.Repository.ID, repo.ID)
+		}
+		if input.Metadata.Repository.RepositoryType != repo.RepositoryType {
+			return fmt.Errorf("metadata repository type mismatch, metadata repository type: %s, mirror repository type: %s", input.Metadata.Repository.RepositoryType, repo.RepositoryType)
+		}
+		if err := updateMirrorRepoMetadata(ctx, tx, *input.Metadata); err != nil {
+			return err
+		}
+	}
+
+	var currentTask *MirrorTask
+	if mirror.CurrentTaskID != 0 {
+		var oldTask MirrorTask
 		if err := tx.NewSelect().
-			Model(&mirror).
-			Where("id = ?", input.MirrorID).
-			For("UPDATE").
+			Model(&oldTask).
+			Where("mirror_task.id = ?", mirror.CurrentTaskID).
+			Where("mirror_task.mirror_id = ?", mirror.ID).
+			For("UPDATE OF mirror_task").
 			Scan(ctx); err != nil {
-			return fmt.Errorf("failed to lock mirror: %w", err)
+			return fmt.Errorf("failed to lock current mirror task: %w", err)
 		}
-		if input.RepositoryID != 0 && mirror.RepositoryID != input.RepositoryID {
-			return fmt.Errorf("mirror repository mismatch, mirror repository id: %d, input repository id: %d", mirror.RepositoryID, input.RepositoryID)
-		}
-		if input.Username != nil {
-			mirror.Username = *input.Username
-			mirror.AccessToken = *input.AccessToken
-		}
-
-		var repo Repository
-		if err := tx.NewSelect().
-			Model(&repo).
-			Where("id = ?", mirror.RepositoryID).
-			For("UPDATE").
-			Scan(ctx); err != nil {
-			return fmt.Errorf("failed to lock repository: %w", err)
-		}
-		mirror.Repository = &repo
-		if input.Metadata != nil {
-			if input.Metadata.Repository.ID != repo.ID {
-				return fmt.Errorf("metadata repository mismatch, metadata repository id: %d, mirror repository id: %d", input.Metadata.Repository.ID, repo.ID)
-			}
-			if input.Metadata.Repository.RepositoryType != repo.RepositoryType {
-				return fmt.Errorf("metadata repository type mismatch, metadata repository type: %s, mirror repository type: %s", input.Metadata.Repository.RepositoryType, repo.RepositoryType)
-			}
-			if err := updateMirrorRepoMetadata(ctx, tx, *input.Metadata); err != nil {
-				return err
-			}
-		}
-
-		var currentTask *MirrorTask
-		if mirror.CurrentTaskID != 0 {
-			var oldTask MirrorTask
-			if err := tx.NewSelect().
-				Model(&oldTask).
-				Where("mirror_task.id = ?", mirror.CurrentTaskID).
-				Where("mirror_task.mirror_id = ?", mirror.ID).
-				For("UPDATE OF mirror_task").
-				Scan(ctx); err != nil {
-				return fmt.Errorf("failed to lock current mirror task: %w", err)
-			}
-			currentTask = &oldTask
-		}
-		if input.PreserveActiveTask && currentTask != nil && slices.Contains(activeMirrorTaskStatuses, currentTask.Status) {
-			return ErrMirrorTaskActive
-		}
-		now := time.Now()
-		if currentTask != nil && isRequeueCancelableMirrorTaskStatus(currentTask.Status) {
-			currentTask.Status = types.MirrorCanceled
-			currentTask.UpdatedAt = now
-			currentTask.FinishedAt = now
-			if _, err := tx.NewUpdate().
-				Model(currentTask).
-				Column("status", "updated_at", "finished_at").
-				WherePK().
-				Exec(ctx); err != nil {
-				return fmt.Errorf("failed to cancel current mirror task: %w", err)
-			}
-			if err := cancelMirrorTaskJobsTx(ctx, tx.Tx, *currentTask, input.JobCancelClient); err != nil {
-				return err
-			}
-		}
-
-		task = MirrorTask{
-			MirrorID: mirror.ID,
-			Mirror:   &mirror,
-			Priority: input.Priority,
-			Status:   types.MirrorQueued,
-			IsUrgent: input.Urgent,
-		}
-		if err := tx.NewInsert().Model(&task).Scan(ctx, &task); err != nil {
-			return fmt.Errorf("failed to create mirror task: %w", err)
-		}
-
-		if err := updateRepoSyncStatus(ctx, tx, repo.ID, types.SyncStatusPending); err != nil {
-			return fmt.Errorf("failed to update repository sync status: %w", err)
-		}
-		mirrorUpdate := tx.NewUpdate().
-			Model((*Mirror)(nil)).
-			Set("status = ?", types.MirrorQueued).
-			Set("mirror_priority = ?", input.Priority).
-			Set("current_task_id = ?", task.ID).
-			Set("updated_at = ?", now).
-			Where("id = ?", mirror.ID)
-		if input.Username != nil {
-			mirrorUpdate = mirrorUpdate.
-				Set("username = ?", mirror.Username).
-				Set("access_token = ?", mirror.AccessToken)
-		}
-		if _, err := mirrorUpdate.Exec(ctx); err != nil {
-			return fmt.Errorf("failed to update mirror status: %w", err)
-		}
-
-		repoJobID, err := input.JobClient.InsertMirrorRepoJobTx(ctx, tx.Tx, MirrorJobInput{
-			MirrorID:     mirror.ID,
-			RepositoryID: repo.ID,
-			MirrorTaskID: task.ID,
-			RepoType:     repo.RepositoryType,
-			SourceURL:    mirror.SourceUrl,
-			RepoPath:     repo.Path,
-			Priority:     input.Priority,
-			Urgent:       input.Urgent,
-		})
+		currentTask = &oldTask
+	}
+	if batch != nil {
+		reuse, err := batch.prepareTaskReuse(ctx, tx, &mirror, currentTask, credentialsChanged)
 		if err != nil {
-			return fmt.Errorf("failed to insert mirror repo job: %w", err)
+			return err
 		}
-		task.RepoJobID = repoJobID
+		if reuse {
+			*task = *currentTask
+			task.Mirror = &mirror
+			return nil
+		}
+	}
+	if input.PreserveActiveTask && currentTask != nil && slices.Contains(activeMirrorTaskStatuses, currentTask.Status) {
+		return ErrMirrorTaskActive
+	}
+	now := time.Now()
+	if currentTask != nil && isRequeueCancelableMirrorTaskStatus(currentTask.Status) {
+		currentTask.Status = types.MirrorCanceled
+		currentTask.UpdatedAt = now
+		currentTask.FinishedAt = now
 		if _, err := tx.NewUpdate().
-			Model(&task).
-			Column("repo_job_id").
+			Model(currentTask).
+			Column("status", "updated_at", "finished_at").
 			WherePK().
 			Exec(ctx); err != nil {
-			return fmt.Errorf("failed to update mirror repo job id: %w", err)
+			return fmt.Errorf("failed to cancel current mirror task: %w", err)
 		}
-		task.Mirror = &mirror
-		task.Mirror.Status = types.MirrorQueued
-		task.Mirror.Priority = input.Priority
-		task.Mirror.CurrentTaskID = task.ID
-		task.Mirror.Repository.SyncStatus = types.SyncStatusPending
-		return nil
+		if err := cancelMirrorTaskJobsTx(ctx, tx.Tx, *currentTask, input.JobCancelClient); err != nil {
+			return err
+		}
+	}
+
+	*task = MirrorTask{
+		MirrorID: mirror.ID,
+		Mirror:   &mirror,
+		Priority: input.Priority,
+		Status:   types.MirrorQueued,
+		IsUrgent: input.Urgent,
+	}
+	if err := tx.NewInsert().Model(task).Scan(ctx, task); err != nil {
+		return fmt.Errorf("failed to create mirror task: %w", err)
+	}
+
+	if err := updateRepoSyncStatus(ctx, tx, repo.ID, types.SyncStatusPending); err != nil {
+		return fmt.Errorf("failed to update repository sync status: %w", err)
+	}
+	mirrorUpdate := tx.NewUpdate().
+		Model((*Mirror)(nil)).
+		Set("status = ?", types.MirrorQueued).
+		Set("mirror_priority = ?", input.Priority).
+		Set("current_task_id = ?", task.ID).
+		Set("updated_at = ?", now).
+		Where("id = ?", mirror.ID)
+	if input.Username != nil {
+		mirrorUpdate = mirrorUpdate.
+			Set("username = ?", mirror.Username).
+			Set("access_token = ?", mirror.AccessToken)
+	}
+	if _, err := mirrorUpdate.Exec(ctx); err != nil {
+		return fmt.Errorf("failed to update mirror status: %w", err)
+	}
+
+	repoJobID, err := input.JobClient.InsertMirrorRepoJobTx(ctx, tx.Tx, MirrorJobInput{
+		MirrorID:     mirror.ID,
+		RepositoryID: repo.ID,
+		MirrorTaskID: task.ID,
+		RepoType:     repo.RepositoryType,
+		SourceURL:    mirror.SourceUrl,
+		RepoPath:     repo.Path,
+		Priority:     input.Priority,
+		Urgent:       input.Urgent,
 	})
-	return task, errorx.HandleDBError(err, nil)
+	if err != nil {
+		return fmt.Errorf("failed to insert mirror repo job: %w", err)
+	}
+	task.RepoJobID = repoJobID
+	if _, err := tx.NewUpdate().
+		Model(task).
+		Column("repo_job_id").
+		WherePK().
+		Exec(ctx); err != nil {
+		return fmt.Errorf("failed to update mirror repo job id: %w", err)
+	}
+	task.Mirror = &mirror
+	task.Mirror.Status = types.MirrorQueued
+	task.Mirror.Priority = input.Priority
+	task.Mirror.CurrentTaskID = task.ID
+	task.Mirror.Repository.SyncStatus = types.SyncStatusPending
+	return nil
 }
 
 // isRequeueCancelableMirrorTaskStatus reports whether a current task is replaced by a manual re-sync.
 func isRequeueCancelableMirrorTaskStatus(status types.MirrorTaskStatus) bool {
-	switch status {
-	case types.MirrorQueued,
-		types.MirrorRepoSyncStart,
-		types.MirrorRepoSyncFailed,
-		types.MirrorRepoSyncFinished,
-		types.MirrorLfsSyncStart,
-		types.MirrorLfsSyncFailed:
-		return true
-	default:
-		return false
-	}
+	return slices.Contains(activeMirrorTaskStatuses, status)
 }
 
 // CancelMirrorTaskByIDWithJobCancel cancels task, mirror, repository, and River jobs atomically.
@@ -801,6 +815,11 @@ func updateMirrorTaskStateTx(ctx context.Context, tx bun.Tx, task MirrorTask, st
 		return task, err
 	}
 
+	return applyLockedMirrorTaskStateTx(ctx, tx, current, task, statusAction, updateMirrorAndRepoStateTx)
+}
+
+// applyLockedMirrorTaskStateTx persists the requested transition against the locked aggregate.
+func applyLockedMirrorTaskStateTx(ctx context.Context, tx bun.Tx, current, task MirrorTask, statusAction string, persistState func(context.Context, bun.Tx, Mirror, int64, types.MirrorTaskStatus) error) (MirrorTask, error) {
 	mirror := current.Mirror
 	if mirror.CurrentTaskID != 0 && mirror.CurrentTaskID != current.ID {
 		return task, fmt.Errorf("mirror current task changed, current_task_id: %d, task_id: %d", mirror.CurrentTaskID, current.ID)
@@ -842,7 +861,7 @@ func updateMirrorTaskStateTx(ctx context.Context, tx bun.Tx, task MirrorTask, st
 		return task, err
 	}
 
-	if err := updateMirrorAndRepoStateTx(ctx, tx, *current.Mirror, current.ID, current.Status); err != nil {
+	if err := persistState(ctx, tx, *current.Mirror, current.ID, current.Status); err != nil {
 		return task, err
 	}
 
@@ -868,12 +887,7 @@ func updateMirrorAndRepoStateTx(ctx context.Context, tx bun.Tx, mirror Mirror, t
 		return fmt.Errorf("mirror task status %s has no repository sync status", status)
 	}
 
-	if _, err := tx.NewUpdate().
-		Model(&Mirror{}).
-		Set("status = ?", status).
-		Set("current_task_id = ?", taskID).
-		Where("id = ?", mirror.ID).
-		Exec(ctx); err != nil {
+	if err := updateMirrorStateTx(ctx, tx, mirror, taskID, status); err != nil {
 		return err
 	}
 	if _, err := tx.NewUpdate().
@@ -884,6 +898,16 @@ func updateMirrorAndRepoStateTx(ctx context.Context, tx bun.Tx, mirror Mirror, t
 		return err
 	}
 	return nil
+}
+
+func updateMirrorStateTx(ctx context.Context, tx bun.Tx, mirror Mirror, taskID int64, status types.MirrorTaskStatus) error {
+	_, err := tx.NewUpdate().
+		Model(&Mirror{}).
+		Set("status = ?", status).
+		Set("current_task_id = ?", taskID).
+		Where("id = ?", mirror.ID).
+		Exec(ctx)
+	return err
 }
 
 // isMirrorTaskRunningStatus reports whether a task status represents active execution.
@@ -904,4 +928,34 @@ func isMirrorTaskTerminalStatus(status types.MirrorTaskStatus) bool {
 	default:
 		return false
 	}
+}
+
+// liveMirrorJobs is the common liveness check for reading and reusing an import task.
+func liveMirrorJobs(db bun.IDB, repoJobID, lfsJobID any) *bun.SelectQuery {
+	return db.NewSelect().Table("river_job").Column("id").
+		Where("id IN (?, ?)", repoJobID, lfsJobID).Where("finalized_at IS NULL")
+}
+
+func liveMirrorJobsForTask(db bun.IDB, alias string) *bun.SelectQuery {
+	return liveMirrorJobs(db, bun.Ident(alias+".repo_job_id"), bun.Ident(alias+".lfs_job_id"))
+}
+
+// GitlabImportStatus projects a task read together with its River job availability.
+func (task *MirrorTask) GitlabImportStatus() string {
+	if task == nil || task.ID == 0 || (!task.HasLiveJob && isRequeueCancelableMirrorTaskStatus(task.Status)) {
+		return "unavailable"
+	}
+	return ImportTaskStatus(task.Status)
+}
+
+func (m *mirrorTaskStoreImpl) FindGitlabTasks(ctx context.Context, ids []int64) ([]MirrorTask, error) {
+	var tasks []MirrorTask
+	err := m.db.Operator.Core.NewSelect().Model(&tasks).Column("id", "status", "error_message", "mirror_id").
+		ColumnExpr("EXISTS (?) AS has_live_job", liveMirrorJobsForTask(m.db.Core, "mirror_task")).
+		Relation("Mirror", func(q *bun.SelectQuery) *bun.SelectQuery {
+			return q.Column("id", "source_repo_path", "repository_id", "mirror_source_id")
+		}).
+		Relation("Mirror.Repository").Relation("Mirror.MirrorSource", func(q *bun.SelectQuery) *bun.SelectQuery { return q.Column("id", "source_name") }).
+		Where("mirror_task.id IN (?)", bun.In(ids)).Where("mirror__mirror_source.source_name = ? AND mirror__repository.repository_type = ?", "gitlab", types.CodeRepo).Scan(ctx)
+	return tasks, err
 }

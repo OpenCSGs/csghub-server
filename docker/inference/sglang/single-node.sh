@@ -20,7 +20,14 @@ if [ -z "$GPU_NUM" ]; then
 fi
 MEM_FRACTION_STATIC=0.8
 ENGINE_ARGS="$ENGINE_ARGS --trust-remote-code --enable-mixed-chunk --host 0.0.0.0 --port 8000 --model-path $REPO_ID"
-if $ENGINE_VER_OK && [[ ! $ENGINE_ARGS == *"--enable-torch-compile"* ]]; then
+# torch.compile runs compile/autotune work inside the decode verify CUDA graph
+# capture of speculative decoding and crashes the server (exit 137). Only
+# auto-enable it for deployments without speculative decoding; an explicit
+# --enable-torch-compile from the user is still honored.
+if [[ $ENGINE_ARGS == *"--speculative-algorithm"* ]] && [[ $ENGINE_ARGS == *"--enable-torch-compile"* ]]; then
+    echo "WARN: --enable-torch-compile with speculative decoding can crash during CUDA graph capture"
+fi
+if $ENGINE_VER_OK && [[ ! $ENGINE_ARGS == *"--enable-torch-compile"* ]] && [[ ! $ENGINE_ARGS == *"--speculative-algorithm"* ]]; then
     ENGINE_ARGS="$ENGINE_ARGS --enable-torch-compile --torch-compile-max-bs 16"
 fi
 if [[ ! $ENGINE_ARGS == *"--tensor-parallel-size"* ]]; then

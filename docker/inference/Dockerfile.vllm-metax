@@ -1,10 +1,18 @@
-ARG VLLM_METAX_IMAGE=cr.metax-tech.com/public-ai-release/maca/vllm-metax:0.25.0-maca.ai3.8.2.108-torch2.10-py312-ubuntu22.04-amd64
+ARG VLLM_METAX_IMAGE=cr.metax-tech.com/public-ai-release/maca/vllm-metax:0.29.0-maca.ai3.9.0.9-torch2.10-py312-ubuntu24.04-amd64
 FROM ${VLLM_METAX_IMAGE}
+
+# The 0.29.0 base image no longer puts the conda environment on PATH for
+# non-login shells, so both pip and serve.sh would fall back to /usr/bin/python3.
+ENV PATH=/opt/conda/bin:$PATH
 
 RUN python3 -m pip config set global.index-url https://mirrors.aliyun.com/pypi/simple && \
     python3 -m pip install --no-cache-dir csghub-sdk==0.7.3 && \
-    sed -i 's|http://archive.ubuntu.com/ubuntu|http://mirrors.aliyun.com/ubuntu|g' /etc/apt/sources.list && \
-    sed -i 's|http://security.ubuntu.com/ubuntu|http://mirrors.aliyun.com/ubuntu|g' /etc/apt/sources.list && \
+    for f in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do \
+        if [ -f "$f" ]; then \
+            sed -i -e 's|http://archive.ubuntu.com/ubuntu|http://mirrors.aliyun.com/ubuntu|g' \
+                   -e 's|http://security.ubuntu.com/ubuntu|http://mirrors.aliyun.com/ubuntu|g' "$f"; \
+        fi; \
+    done && \
     apt-get update && apt-get install -y supervisor && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 

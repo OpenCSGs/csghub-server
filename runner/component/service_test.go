@@ -26,6 +26,7 @@ import (
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
+	"opencsg.com/csghub-server/component/reporter"
 	rtypes "opencsg.com/csghub-server/runner/types"
 )
 
@@ -1520,6 +1521,154 @@ func Test_hasFailedStatus(t *testing.T) {
 			if reason != tt.wantReason {
 				t.Errorf("hasFailedStatus() reason = %v, want %v", reason, tt.wantReason)
 			}
+		})
+	}
+}
+
+// fakeClusterResourceReporter records TriggerReport calls for assertions.
+type fakeClusterResourceReporter struct {
+	calls []string
+}
+
+func (f *fakeClusterResourceReporter) TriggerReport(clusterId string, reason string) {
+	f.calls = append(f.calls, clusterId+":"+reason)
+}
+
+func newResourceReportTestComponent(t *testing.T, kss *mockdb.MockKnativeServiceStore, pool *mockCluster.MockPool, logReporter reporter.LogCollector, resourceReporter ClusterResourceReporter) *serviceComponentImpl {
+	t.Helper()
+	cluster := cluster.Cluster{
+		CID:           "config",
+		ID:            "test",
+		Client:        fake.NewClientset(),
+		KnativeClient: knativefake.NewSimpleClientset(),
+	}
+	pool.EXPECT().GetClusterByID(mock.Anything, "test").Return(&cluster, nil)
+	return &serviceComponentImpl{
+		k8sNameSpace:       "test",
+		env:                &config.Config{},
+		spaceDockerRegBase: "http://test.com",
+		modelDockerRegBase: "http://test.com",
+		imagePullSecret:    "test",
+		serviceStore:       kss,
+		clusterPool:        pool,
+		logReporter:        logReporter,
+		resourceReporter:   resourceReporter,
+	}
+}
+
+func resourceReportTestSVCRequest() types.SVCRequest {
+	return types.SVCRequest{
+		ClusterID:  "test",
+		ImageID:    "test",
+		DeployID:   1,
+		DeployType: types.InferenceType,
+		RepoType:   string(types.ModelRepo),
+		MinReplica: 1,
+		MaxReplica: 1,
+		UserID:     "test",
+		Sku:        "1",
+		SvcName:    "test",
+		Hardware: types.HardWare{
+			Gpu: types.Processor{
+				Num:  "1",
+				Type: "A10",
+			},
+			Memory: "16Gi",
+		},
+		Env: map[string]string{
+			"test": "test",
+			"port": "8000",
+		},
+		Annotation: map[string]string{},
+	}
+}
+
+func TestServiceComponent_StopService_TriggersResourceReport(t *testing.T) {
+	kss := mockdb.NewMockKnativeServiceStore(t)
+	ctx := context.TODO()
+	pool := mockCluster.NewMockPool(t)
+	logReporter := mockReporter.NewMockLogCollector(t)
+	resourceReporter := &fakeClusterResourceReporter{}
+	sc := newResourceReportTestComponent(t, kss, pool, logReporter, resourceReporter)
+
+	kss.EXPECT().Add(mock.Anything, mock.Anything).Return(nil)
+	err := sc.RunService(ctx, resourceReportTestSVCRequest())
+	require.Nil(t, err)
+
+	kss.EXPECT().Get(ctx, "test", "test").Return(&database.KnativeService{}, nil)
+	kss.EXPECT().Delete(ctx, "test", "test").Return(nil)
+	logReporter.EXPECT().Report(mock.Anything)
+
+	resp, err := sc.StopService(ctx, types.StopRequest{
+		SvcName:   "test",
+		ClusterID: "test",
+	})
+	require.Nil(t, err)
+	require.NotNil(t, resp)
+	require.Equal(t, resp.Code, 0)
+	// stopping freed k8s capacity, so a fast resource report must be triggered
+	require.Equal(t, []string{"test:" + types.HeartbeatReasonStopService}, resourceReporter.calls)
+}
+
+func TestServiceComponent_PurgeService_TriggersResourceReport(t *testing.T) {
+	kss := mockdb.NewMockKnativeServiceStore(t)
+	ctx := context.TODO()
+	pool := mockCluster.NewMockPool(t)
+	resourceReporter := &fakeClusterResourceReporter{}
+	sc := newResourceReportTestComponent(t, kss, pool, mockReporter.NewMockLogCollector(t), resourceReporter)
+
+	kss.EXPECT().Add(mock.Anything, mock.Anything).Return(nil)
+	err := sc.RunService(ctx, resourceReportTestSVCRequest())
+	require.Nil(t, err)
+
+	resp, err := sc.PurgeService(ctx, types.PurgeRequest{
+		SvcName:   "test",
+		ClusterID: "test",
+	})
+	require.Nil(t, err)
+	require.NotNil(t, resp)
+	require.Equal(t, resp.Code, 0)
+	// purging freed k8s capacity, so a fast resource report must be triggered
+	require.Equal(t, []string{"test:" + types.HeartbeatReasonPurgeService}, resourceReporter.calls)
+}
+
+func TestGenerateServiceRequestTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		repoType     string
+		deployType   int
+		configured   int64
+		spaceTimeout int64
+		want         int64
+	}{
+		{"serverless default", string(types.ModelRepo), types.ServerlessType, 0, 0, 3600},
+		{"dedicated default", string(types.ModelRepo), types.InferenceType, 0, 0, 3600},
+		{"serverless override", string(types.ModelRepo), types.ServerlessType, 1800, 0, 1800},
+		{"dedicated override", string(types.ModelRepo), types.InferenceType, 7200, 0, 7200},
+		{"negative falls back", string(types.ModelRepo), types.ServerlessType, -1, 0, 3600},
+		{"space override", string(types.SpaceRepo), types.SpaceType, 1800, 7200, 7200},
+		{"legacy space override", "", types.SpaceType, 1800, 7200, 7200},
+		{"space negative fallback", string(types.SpaceRepo), types.SpaceType, 1800, -1, 3600},
+		{"model with omitted deploy type", string(types.ModelRepo), 0, 1800, 7200, 1800},
+		{"model ignores space override", string(types.ModelRepo), types.ServerlessType, 1800, 7200, 1800},
+		{"space default", string(types.SpaceRepo), types.SpaceType, 7200, 0, 3600},
+		{"legacy space default", "", types.SpaceType, 7200, 0, 3600},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{}
+			cfg.Model.RequestTimeoutSeconds = tc.configured
+			cfg.Space.RequestTimeoutSeconds = tc.spaceTimeout
+			sc := &serviceComponentImpl{env: cfg, k8sNameSpace: "test"}
+			req := types.SVCRequest{
+				SvcName: "test", RepoType: tc.repoType, DeployType: tc.deployType,
+				Annotation: map[string]string{},
+				ImageID:    "test/model:latest", Env: map[string]string{"port": "8000"},
+				Hardware: types.HardWare{Memory: "16Gi"},
+			}
+			svc, err := sc.generateService(context.Background(), &cluster.Cluster{}, req)
+			require.NoError(t, err)
+			require.NotNil(t, svc.Spec.Template.Spec.TimeoutSeconds)
+			require.Equal(t, tc.want, *svc.Spec.Template.Spec.TimeoutSeconds)
 		})
 	}
 }

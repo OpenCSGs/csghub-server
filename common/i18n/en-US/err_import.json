@@ -6,6 +6,12 @@
         "other": "The GitLab instance is unreachable"
     },
     "error.IMPORT-ERR-2": {
-        "other": "Unauthorized to access the GitLab instance, please check the access token"
+        "other": "The access token is invalid or has expired. Please generate a new token and try again."
+    },
+    "error.IMPORT-ERR-3": {
+        "other": "The access token does not have enough permission. Use a token with the read_api or api scope."
+    },
+    "error.IMPORT-ERR-4": {
+        "other": "GitLab denied access. Check the account status, SSO enforcement, or IP allowlist."
     }
 }

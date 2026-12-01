@@ -78,6 +78,11 @@ type (
 		Name       string
 		EnableVXPU bool
 		HasXPU     bool
+		// Unschedulable marks a node an admin disabled for scheduling. It is
+		// populated by the API server and used by the runner to keep workloads
+		// off that node. The zero value keeps nodes schedulable, so older API
+		// servers that do not send this field preserve their previous behavior.
+		Unschedulable bool
 	}
 
 	RunResponse struct {
@@ -280,6 +285,16 @@ type (
 		// applies given the current values is the frontend's call (e.g.
 		// enforce-eager only conflicts with spec-decode-method when enabled).
 		ConflictsWith []string `json:"conflicts_with,omitempty"`
+		// OmitWhenDefault skips rendering when the effective value equals the
+		// template default. Use it for parameters whose default already matches
+		// the engine default, so passing the flag adds nothing. The comparison
+		// is literal (whitespace-trimmed strings), so "0" and "0.0" differ.
+		OmitWhenDefault bool `json:"omit_when_default,omitempty"`
+		// OmitForTasks lists pipeline tasks for which this parameter must not be
+		// rendered. vLLM-Omni applies a global engine argument to every stage of
+		// a multi-stage pipeline, where per-stage memory, cache and model-shape
+		// settings are owned by the pipeline config instead.
+		OmitForTasks []string `json:"omit_for_tasks,omitempty"`
 	}
 
 	TrafficTarget struct {

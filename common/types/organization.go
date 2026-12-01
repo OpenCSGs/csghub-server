@@ -267,9 +267,10 @@ type OrganizationMemberMutationResp struct {
 
 // OrganizationMember is a user returned from an organization membership query.
 type OrganizationMember struct {
-	UserUUID string   `json:"user_uuid"`
-	Username string   `json:"username"`
-	Nickname string   `json:"nickname"`
+	UserUUID string `json:"user_uuid"`
+	Username string `json:"username"`
+	Nickname string `json:"nickname"`
+	// Email is returned by member search only in hierarchy mode, including empty values; single-level mode omits it.
 	Email    string   `json:"email"`
 	Avatar   string   `json:"avatar"`
 	UserRole UserRole `json:"user_role"`
@@ -279,6 +280,21 @@ type OrganizationMember struct {
 type OrganizationMemberListResp struct {
 	Data  []OrganizationMember `json:"data"`
 	Total int                  `json:"total"`
+}
+
+// DirectOrganizationMember is the single-level member response without an email field.
+type DirectOrganizationMember struct {
+	UserUUID string   `json:"user_uuid"`
+	Username string   `json:"username"`
+	Nickname string   `json:"nickname"`
+	Avatar   string   `json:"avatar"`
+	UserRole UserRole `json:"user_role"`
+}
+
+// DirectOrganizationMemberListResp preserves single-level pagination without exposing emails.
+type DirectOrganizationMemberListResp struct {
+	Data  []DirectOrganizationMember `json:"data"`
+	Total int                        `json:"total"`
 }
 
 // ListOrganizationMembersReq identifies an organization-wide member query.

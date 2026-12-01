@@ -121,6 +121,25 @@ type DeployExtend struct {
 	PD            *PDConfig            `json:"pd,omitempty"`
 	VolumeMounts  []VolumeMount        `json:"volume_mounts,omitempty"`
 	EngineVersion string               `json:"engine_version,omitempty"`
+	// ModelCache asks the runner to serve the model files from the shared,
+	// read-only model cache instead of the user's volume. Nil keeps the legacy
+	// behavior (the image downloads into the user's volume).
+	ModelCache *ModelCacheSpec `json:"model_cache,omitempty"`
+}
+
+// ModelCacheEntry is one model revision served from the shared model cache.
+type ModelCacheEntry struct {
+	RepoID    string `json:"repo_id"`    // namespace/name
+	CommitSHA string `json:"commit_sha"` // full 40-character commit SHA, never a branch
+}
+
+// ModelCacheSpec describes the set of models one deployment downloads. Entries[0]
+// is the served model; further entries are auxiliary models (for example a
+// speculative-decoding draft model). Profile names the download behavior of the
+// runtime framework, because engines select different files from the same repo.
+type ModelCacheSpec struct {
+	Profile string            `json:"profile"`
+	Entries []ModelCacheEntry `json:"entries"`
 }
 
 type DeployTimeRangeReq struct {

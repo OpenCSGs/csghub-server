@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/mcuadros/go-defaults"
 	"github.com/naoina/toml"
 	"github.com/sethvargo/go-envconfig"
+	"opencsg.com/csghub-server/common/types"
 )
 
 var configFile = ""
@@ -100,6 +103,85 @@ func (r *FlowRedirects) UnmarshalJSON(data []byte) error {
 	*r = redirects
 	return nil
 }
+
+// SubstrateConfig configures the runner's agent execution backend backed by
+// Agent Substrate (github.com/agent-substrate/substrate). The substrate API
+// surface is only registered when Enabled is true; the sandbox-v2
+// (agent-sandbox SIG) path is unaffected and remains the default.
+type SubstrateConfig struct {
+	// Enabled gates registration of the substrate routes.
+	Enabled bool `env:"STARHUB_SERVER_SUBSTRATE_ENABLED" default:"false"`
+	// APIEndpoint is the ateapi Control gRPC address (cluster-internal).
+	APIEndpoint string `env:"STARHUB_SERVER_SUBSTRATE_API_ENDPOINT" default:"api.ate-system.svc:443"`
+	// APISNI is the server name used for TLS verification and as the
+	// audience of the minted ServiceAccount token.
+	APISNI string `env:"STARHUB_SERVER_SUBSTRATE_API_SNI" default:"api.ate-system.svc"`
+	// SANamespace is the namespace holding the client ServiceAccount.
+	SANamespace string `env:"STARHUB_SERVER_SUBSTRATE_SA_NAMESPACE" default:"ate-system"`
+	// ClientSA is the ServiceAccount whose audience-scoped token
+	// authenticates runner→ateapi calls.
+	ClientSA string `env:"STARHUB_SERVER_SUBSTRATE_CLIENT_SA" default:"ate-client"`
+	// Atespace is the shared atespace hosting all substrate actors. Per-user
+	// atespaces are deferred until OpenFGA enforcement and quotas land.
+	Atespace string `env:"STARHUB_SERVER_SUBSTRATE_ATESPACE" default:"csghub-sandbox"`
+	// ActorNamePrefix prefixes actor and per-instance template names to
+	// keep the shared atespace namespaced from other consumers.
+	ActorNamePrefix string `env:"STARHUB_SERVER_SUBSTRATE_ACTOR_NAME_PREFIX" default:"s-"`
+	// RouterEndpoint is the atenet router's plain HTTPS ingress address. The
+	// proxy no longer uses it: that listener always reaches actor port 80.
+	// Kept so existing deployments that set it still start.
+	RouterEndpoint string `env:"STARHUB_SERVER_SUBSTRATE_ROUTER_ENDPOINT" default:"https://atenet-router.ate-system.svc:443"`
+	// RouterConnectEndpoint is the atenet router's CONNECT-TLS listener
+	// (host:port, no scheme). The streaming proxy opens a CONNECT tunnel
+	// there per actor port, because the router takes a port other than 80
+	// only from a CONNECT authority. Override with a port-forward address
+	// when running outside the cluster; RouterSNI still verifies the router.
+	RouterConnectEndpoint string `env:"STARHUB_SERVER_SUBSTRATE_ROUTER_CONNECT_ENDPOINT" default:"atenet-router.ate-system.svc:8444"`
+	// ProxyResponseTimeoutMin bounds how long the proxy waits for an actor's
+	// response headers. An agent turn that answers only when it is done (a
+	// non-streaming model completion) holds the request for the whole turn,
+	// so keep it at least the router's --route-timeout; the router then ends
+	// an overlong turn with its own 504. 0 means no runner-side limit.
+	ProxyResponseTimeoutMin int `env:"STARHUB_SERVER_SUBSTRATE_PROXY_RESPONSE_TIMEOUT_MIN" default:"60"`
+	// RouterSNI is the server name used to verify the router's serving
+	// certificate. Set it explicitly when RouterEndpoint is a port-forward
+	// address so the certificate still verifies against the service DNS name.
+	RouterSNI string `env:"STARHUB_SERVER_SUBSTRATE_ROUTER_SNI" default:"atenet-router.ate-system.svc"`
+	// RouterClientSA is the ServiceAccount whose identity the proxy's router
+	// client certificate carries. The router's ingress allowlist gates on its
+	// SPIFFE ID, and the default install allows only atenet-client — the same
+	// identity kubectl-ate's proxy uses. Distinct from ClientSA, which
+	// authenticates to the Control API.
+	RouterClientSA string `env:"STARHUB_SERVER_SUBSTRATE_ROUTER_CLIENT_SA" default:"atenet-client"`
+	// IdleTimeoutMin is how long a Running sandbox with no proxy traffic is
+	// left up before the idle reclaimer suspends it (snapshot frees the
+	// worker slot; the next request auto-wakes, ~seconds). 0 disables the
+	// reclaimer. Aligned with sandbox-v2's idle sweeper contract.
+	IdleTimeoutMin int `env:"STARHUB_SERVER_SUBSTRATE_IDLE_TIMEOUT_MIN" default:"10"`
+	// EgressTrustBundleEnv lists the env vars pointed at the egress MITM
+	// trust bundle when an actor has an HTTPS credential rule. A Substrate
+	// container takes at most 32 env vars, so a deployment whose image only
+	// reads some of them (a Go binary needs only SSL_CERT_FILE) can list
+	// just those. Empty projects the bundle volume without any env var.
+	EgressTrustBundleEnv []string `env:"STARHUB_SERVER_SUBSTRATE_EGRESS_TRUST_BUNDLE_ENV" default:"[SSL_CERT_FILE,REQUESTS_CA_BUNDLE,NODE_EXTRA_CA_CERTS,DENO_CERT,GIT_SSL_CAINFO]"`
+	// IdleSweepIntervalSec is the reclaimer's scan period.
+	IdleSweepIntervalSec int `env:"STARHUB_SERVER_SUBSTRATE_IDLE_SWEEP_INTERVAL_SEC" default:"60"`
+	// IdleStartupGraceMin suppresses suspends for this long after runner
+	// startup: the activity table is memory-local, so restarts reset every
+	// baseline and an immediate sweep would batch-suspend running actors.
+	IdleStartupGraceMin int `env:"STARHUB_SERVER_SUBSTRATE_IDLE_STARTUP_GRACE_MIN" default:"5"`
+	// IdleCPUListenPort starts the CPU busy-guard: an OTLP/HTTP receiver on
+	// its own port that ingests the substrate workers' usage events (the
+	// collector fans them out to this endpoint), so the idle reclaimer can
+	// refuse to suspend a sandbox whose CPU is still advancing — request
+	// counting cannot see background work after the last response. 0 keeps
+	// the guard off with zero behavior change. The judgment window and
+	// busy threshold are package constants.
+	IdleCPUListenPort int `env:"STARHUB_SERVER_SUBSTRATE_IDLE_CPU_LISTEN" default:"0"`
+}
+
+// DefaultServiceRequestTimeoutSeconds bounds model and Space requests, including streaming.
+const DefaultServiceRequestTimeoutSeconds int64 = 3600
 
 type Config struct {
 	Saas          bool   `env:"STARHUB_SERVER_SAAS" default:"false"`
@@ -257,142 +339,8 @@ type Config struct {
 		PublicBucket string `env:"STARHUB_SERVER_S3_PUBLIC_BUCKET" default:"opencsg-public-resource"`
 	}
 
-	SensitiveCheck struct {
-		Enable          bool   `env:"STARHUB_SERVER_SENSITIVE_CHECK_ENABLE" default:"false"`
-		AccessKeyID     string `env:"STARHUB_SERVER_SENSITIVE_CHECK_ACCESS_KEY_ID"`
-		AccessKeySecret string `env:"STARHUB_SERVER_SENSITIVE_CHECK_ACCESS_KEY_SECRET"`
-		Region          string `env:"STARHUB_SERVER_SENSITIVE_CHECK_REGION"`
-		Endpoint        string `env:"STARHUB_SERVER_SENSITIVE_CHECK_ENDPOINT" default:"oss-cn-beijing.aliyuncs.com"`
-		EnableSSL       bool   `env:"STARHUB_SERVER_SENSITIVE_CHECK_ENABLE_SSL" default:"true"`
-		// OSSBucket is the Aliyun OSS bucket used for temporary image uploads
-		// when checking images from private repos (where no public URL is
-		// available). The bucket must be in the same Aliyun account as
-		// AccessKeyID/AccessKeySecret so that Aliyun Green can read it directly.
-		// Required only when ImageCheckEnable is true and private repos need
-		// image moderation.
-		OSSBucket string `env:"STARHUB_SERVER_SENSITIVE_CHECK_OSS_BUCKET" default:"sensitive-check"`
-
-		DictDir string `env:"STARHUB_SERVER_SENSITIVE_CHECK_DICT_DIR" default:"/starhub-bin/vocabulary"`
-		// CheckChain selects and orders the sensitive-check providers. Built-in
-		// providers: ac_automaton, mutable_ac_automaton, aliyun_green. EE/SaaS
-		// additionally registers the LLM providers guard_llm (sensitive-word
-		// guard) and prompt_injection (issue #1581); both need their Enable
-		// flag and model config set. The chain short-circuits on the first
-		// sensitive verdict, so ordering matters: a provider earlier in the
-		// chain that flags sensitive suppresses the later ones.
-		//
-		// Budget: the caller's prompt-check RPC timeout (2s in aigateway)
-		// covers the WHOLE chain, so the sum of the LLM providers' TimeoutMS
-		// must stay below it — guard_llm (3s) and prompt_injection (1.5s)
-		// together exceed the budget and the gateway fails that prompt check
-		// open (one warn log, no block). Enable both LLM providers on the
-		// prompt path only together with a raised caller budget.
-		CheckChain          []string `env:"STARHUB_SERVER_SENSITIVE_CHECK_CHECK_CHAIN" default:"[ac_automaton,mutable_ac_automaton,aliyun_green]"`
-		StreamCheckMode     string   `env:"STARHUB_SERVER_SENSITIVE_CHECK_STREAM_CHECK_MODE" default:"async"` // sync | async
-		AsyncBufferMaxChars int      `env:"STARHUB_SERVER_SENSITIVE_CHECK_ASYNC_BUFFER_MAX_CHARS" default:"50"`
-		// aliyun green max content length: 2000 | qwen guard max content length: 7000
-		MaxContentLength int `env:"STARHUB_SERVER_SENSITIVE_CHECK_MAX_CONTENT_LENGTH" default:"2000"`
-		// PromptMaxChunks caps how many moderation calls a single LLM prompt is
-		// worth, estimated as ceil(prompt length / MaxContentLength). A prompt
-		// within one call is checked synchronously as before; a prompt worth
-		// more than one call but within this limit is checked asynchronously
-		// (the request proceeds without waiting for the verdict); a prompt
-		// exceeding this limit skips prompt moderation entirely and only logs.
-		// Zero or negative keeps the legacy behavior: every prompt is checked
-		// synchronously regardless of size.
-		PromptMaxChunks int `env:"STARHUB_SERVER_SENSITIVE_CHECK_PROMPT_MAX_CHUNKS" default:"3"`
-		// ImageCheckEnable controls whether image files are sent to the remote
-		// moderation service for content safety checking. Disabled by default
-		// because image moderation incurs extra API costs.
-		ImageCheckEnable bool `env:"STARHUB_SERVER_SENSITIVE_CHECK_IMAGE_ENABLE" default:"false"`
-		// ImageCheckScenario is the Aliyun Green scenario used for image moderation.
-		// Defaults to "baselineCheck" (ScenarioImageBaseLineCheck).
-		ImageCheckScenario string `env:"STARHUB_SERVER_SENSITIVE_CHECK_IMAGE_SCENARIO" default:"baselineCheck"`
-		// ImageCheckMaxRefsPerComment caps synchronous image checks per comment.
-		ImageCheckMaxRefsPerComment int `env:"STARHUB_SERVER_SENSITIVE_CHECK_IMAGE_MAX_REFS" default:"5"`
-		// CommentMediaMaxRefsPerComment caps all image/audio/video references before
-		// any external moderation service is called.
-		CommentMediaMaxRefsPerComment int `env:"STARHUB_SERVER_SENSITIVE_CHECK_COMMENT_MEDIA_MAX_REFS" default:"5"`
-
-		// MediaModerationEnable controls asynchronous audio/video moderation for
-		// discussion comments. When enabled, a comment referencing pending
-		// audio/video is created in a pending state (visible only to its author)
-		// and a temporal workflow polls the Aliyun result. It is effective only
-		// when SensitiveCheck.Enable is also true. Disabled by default.
-		MediaModerationEnable bool `env:"STARHUB_SERVER_SENSITIVE_CHECK_MEDIA_MODERATION_ENABLE" default:"false"`
-		// MediaModerationMaxRefsPerComment caps how many audio/video items a
-		// single comment may reference.
-		MediaModerationMaxRefsPerComment int `env:"STARHUB_SERVER_SENSITIVE_CHECK_MEDIA_MODERATION_MAX_REFS" default:"3"`
-		// MediaModerationPollInterval is how often the poll workflow queries the
-		// Aliyun result for each pending media task.
-		MediaModerationPollInterval time.Duration `env:"STARHUB_SERVER_SENSITIVE_CHECK_MEDIA_MODERATION_POLL_INTERVAL" default:"30s"`
-		// MediaModerationWorkflowTimeout bounds how long the poll workflow runs
-		// before it finalizes (and deletes the comment if media is still
-		// non-terminal).
-		MediaModerationWorkflowTimeout time.Duration `env:"STARHUB_SERVER_SENSITIVE_CHECK_MEDIA_MODERATION_WORKFLOW_TIMEOUT" default:"30m"`
-
-		LLM struct {
-			Enable       bool    `env:"STARHUB_SERVER_SENSITIVE_CHECK_LLM_ENABLE" default:"false"`
-			TimeoutMS    int     `env:"STARHUB_SERVER_SENSITIVE_CHECK_LLM_TIMEOUT_MS" default:"3000"`
-			MaxTokens    int     `env:"STARHUB_SERVER_SENSITIVE_CHECK_LLM_MAX_TOKENS" default:"128"`
-			Temperature  float64 `env:"STARHUB_SERVER_SENSITIVE_CHECK_LLM_TEMPERATURE" default:"0"`
-			ResponseMode string  `env:"STARHUB_SERVER_SENSITIVE_CHECK_LLM_RESPONSE_MODE" default:"json_or_text"`
-			SafetyRegex  string  `env:"STARHUB_SERVER_SENSITIVE_CHECK_LLM_SAFETY_REGEX" default:"Safety:\\s*(Safe|Unsafe|Controversial)"`
-			// UnsafeRules defines when a guard LLM verdict marks content as
-			// sensitive. The content is sensitive when ANY rule matches: the
-			// response risk level equals the rule level (case-insensitive) and
-			// either the rule category is empty (any category of that level
-			// matches) or the response categories include the rule category.
-			// Rules are OR-combined. An empty list disables sensitive blocking
-			// for guard LLM responses. Configured as a JSON array, e.g.
-			// [{"level":"Unsafe"},{"level":"Controversial","category":"Politically Sensitive Topics"}]
-			UnsafeRules LLMUnsafeRules `env:"STARHUB_SERVER_SENSITIVE_CHECK_LLM_UNSAFE_RULES,default=[{\"level\":\"Unsafe\"},{\"level\":\"Controversial\",\"category\":\"Politically Sensitive Topics\"}]"`
-			// Guard is the model config for non-stream sensitive checks.
-			// Each must have a Model and Endpoint. Headers (including Authorization) are per-model.
-			Guard ModelConfig `env:",prefix=STARHUB_SERVER_SENSITIVE_CHECK_LLM_GUARD_"`
-			// GuardStream is the model config for stream sensitive checks.
-			GuardStream ModelConfig `env:",prefix=STARHUB_SERVER_SENSITIVE_CHECK_LLM_GUARD_STREAM_"`
-		}
-
-		// PromptInjection configures the LLM-based prompt-injection detection
-		// provider. It is a member of CheckChain (add "prompt_injection" to
-		// the chain to activate it), mirroring the guard_llm provider: its own
-		// dedicated decision-model endpoint speaking the SystemOne protocol —
-		// never the sensitive-word guard model above. In this first version
-		// only prompt checks carry logic; the image and response slots of the
-		// SensitiveChecker interface are no-ops, ready for later phases.
-		PromptInjection struct {
-			// Enable turns the provider on. Effective only when
-			// SensitiveCheck.Enable is also true AND "prompt_injection" is a
-			// member of CheckChain (same double gate as guard_llm).
-			Enable bool `env:"STARHUB_SERVER_SENSITIVE_CHECK_PROMPT_INJECTION_ENABLE" default:"false"`
-			// Mode controls enforcement: "block" marks the prompt sensitive
-			// when the risk score crosses the threshold; "detect" only records
-			// the verdict (shadow mode, never blocks).
-			Mode string `env:"STARHUB_SERVER_SENSITIVE_CHECK_PROMPT_INJECTION_MODE" default:"block"`
-			// RiskThreshold is the injection risk score (0-1) at or above which
-			// the prompt counts as an injection attempt. The default is
-			// calibrated for convaiinnovations/laya by the issue #1581
-			// evaluation (86% attack detection, 0% benign false positives).
-			// For the more conservative jev-1.13 scoring, lower it to 0.4-0.5
-			// (same 0% false positives at 0.3-0.5 in the evaluation).
-			RiskThreshold float64 `env:"STARHUB_SERVER_SENSITIVE_CHECK_PROMPT_INJECTION_RISK_THRESHOLD" default:"0.6"`
-			// TimeoutMS bounds the decision-model call. It must stay below the
-			// 2s RPC timeout aigateway applies to prompt checks, and it counts
-			// against the whole-chain budget (see CheckChain).
-			TimeoutMS int `env:"STARHUB_SERVER_SENSITIVE_CHECK_PROMPT_INJECTION_TIMEOUT_MS" default:"1500"`
-			// Model is the dedicated decision model (SystemOne protocol),
-			// reusing the generic ModelConfig: STARHUB_SERVER_SENSITIVE_CHECK_
-			// PROMPT_INJECTION_MODEL / _ENDPOINT / _HEADERS. When enabling the
-			// provider, override all three (the inherited defaults document
-			// the sensitive-word guard setup); an unconfigured injection
-			// simply fails open — the wrong endpoint/auth 401s or 404s and
-			// every check degrades to skipped_api_error.
-			//	convaiinnovations/laya: ~0.4s mean latency; RiskThreshold 0.6
-			//	jev-1.13: ~1.5s mean latency, conservative scores; 0.4-0.5
-			Model ModelConfig `env:",prefix=STARHUB_SERVER_SENSITIVE_CHECK_PROMPT_INJECTION_"`
-		}
-	}
+	SensitiveCheck               SensitiveCheckConfig
+	SensitiveCheckReloadInterval time.Duration `env:"STARHUB_SERVER_SENSITIVE_CHECK_RELOAD_INTERVAL" default:"1m"`
 
 	JWT struct {
 		SigningKey string `env:"STARHUB_JWT_SIGNING_KEY" default:"signing-key"`
@@ -400,7 +348,9 @@ type Config struct {
 	}
 
 	Space struct {
-		BuilderEndpoint string `env:"STARHUB_SERVER_SPACE_BUILDER_ENDPOINT" default:"http://localhost:8082"`
+		// RequestTimeoutSeconds is the Knative total request limit, including streaming.
+		RequestTimeoutSeconds int64  `env:"STARHUB_SERVER_SPACE_REQUEST_TIMEOUT_SECONDS" default:"3600"`
+		BuilderEndpoint       string `env:"STARHUB_SERVER_SPACE_BUILDER_ENDPOINT" default:"http://localhost:8082"`
 		// base url for space api running in k8s cluster
 		RunnerEndpoint   string `env:"STARHUB_SERVER_SPACE_RUNNER_ENDPOINT" default:"http://localhost:8082"`
 		RunnerServerPort int    `env:"STARHUB_SERVER_SPACE_RUNNER_SERVER_PORT" default:"8082"`
@@ -437,7 +387,11 @@ type Config struct {
 		SandboxIdleStartupGraceMin int `env:"STARHUB_SERVER_SANDBOX_IDLE_STARTUP_GRACE_MINUTES" default:"5"`
 	}
 
+	Substrate SubstrateConfig
+
 	Model struct {
+		// RequestTimeoutSeconds is the Knative total request limit, not the deployment readiness timeout.
+		RequestTimeoutSeconds     int64  `env:"STARHUB_SERVER_MODEL_REQUEST_TIMEOUT_SECONDS" default:"3600"`
 		DeployTimeoutInMin        int    `env:"STARHUB_SERVER_MODEL_DEPLOY_TIMEOUT_IN_MINUTES" default:"60"`
 		DownloadEndpoint          string `env:"STARHUB_SERVER_MODEL_DOWNLOAD_ENDPOINT" default:"https://hub.opencsg.com"`
 		DockerRegBase             string `env:"STARHUB_SERVER_MODEL_DOCKER_REG_BASE" default:"opencsg-registry.cn-beijing.cr.aliyuncs.com"`
@@ -454,6 +408,14 @@ type Config struct {
 		// model deployments whose checkpoint embeds MTP weights, when the user did
 		// not select a spec-decode method. Default is false.
 		AutoSpeculativeDecoding bool `env:"STARHUB_SERVER_MODEL_AUTO_SPECULATIVE_DECODING" default:"false"`
+		// CacheFrameworks lists the runtime framework names (case-insensitive,
+		// e.g. "vllm") whose deployments use the shared model cache. A framework
+		// qualifies only when its image downloads solely through
+		// /etc/csghub/entry.py into /workspace/<repo>. Empty disables the cache.
+		CacheFrameworks []string `env:"STARHUB_SERVER_MODEL_CACHE_FRAMEWORKS"`
+		// LocalModelFilterAPIEnabled gates POST /models/local_filter. When false the
+		// endpoint returns 404 and Lite falls back to its local scan.
+		LocalModelFilterAPIEnabled bool `env:"STARHUB_SERVER_MODEL_LOCAL_MODEL_FILTER_API_ENABLED" default:"true"`
 	}
 
 	Search struct {
@@ -517,7 +479,7 @@ type Config struct {
 		// count disables the auto-expire scan.
 		AutoExpirePresentStartDate string `env:"OPENCSG_ACCOUNTING_AUTO_EXPIRE_PRESENT_START_DATE" default:"2026-10-14"`
 		AutoExpirePresentEndDate   string `env:"OPENCSG_ACCOUNTING_AUTO_EXPIRE_PRESENT_END_DATE" default:"2026-10-30"`
-		AutoExpirePresentValidDays int    `env:"OPENCSG_ACCOUNTING_AUTO_EXPIRE_PRESENT_VALID_DAYS" default:"30"`
+		AutoExpirePresentValidDays int    `env:"OPENCSG_ACCOUNTING_AUTO_EXPIRE_PRESENT_VALID_DAYS" default:"95"`
 		// AutoExpirePresentBatchSize bounds one auto-expire activity page. It
 		// keeps the activity, its memory and its retry blast radius small when
 		// the grant window contains a large number of presents.
@@ -529,17 +491,33 @@ type Config struct {
 		MaxExportPages              int    `env:"OPENCSG_ACCOUNTING_MAX_EXPORT_PAGES" default:"1000"`
 		AllowedSyncDeductScenes     string `env:"OPENCSG_ACCOUNTING_ALLOWED_SYNC_DEDUCT_SCENES" default:"30"`
 		AccessQuotaTTLInHours       int    `env:"OPENCSG_ACCOUNTING_ACCESS_QUOTA_TTL_IN_HOURS" default:"8"`
+		ChargingBenefitPriority     string `env:"OPENCSG_ACCOUNTING_CHARGING_BENEFIT_PRIORITY" default:"discount"`
 	}
 
 	User struct {
+		// PersonalAccessTokenLimit caps retained user Git access tokens across all editions; zero forbids creation.
+		PersonalAccessTokenLimit uint `env:"OPENCSG_USER_SERVER_PERSONAL_ACCESS_TOKEN_LIMIT" default:"10"`
 		// PersonalAPIKeyLimit caps custom gateway keys per personal namespace in EE/SaaS; zero forbids creation.
 		PersonalAPIKeyLimit uint `env:"OPENCSG_USER_SERVER_PERSONAL_API_KEY_LIMIT" default:"3"`
 		// OrganizationAPIKeyLimit caps custom gateway keys per organization namespace in EE/SaaS; zero forbids creation.
 		OrganizationAPIKeyLimit uint `env:"OPENCSG_USER_SERVER_ORGANIZATION_API_KEY_LIMIT" default:"10"`
-		// EnableAlipayIdentity initializes the SaaS identity client; disable only to develop without Alipay credentials.
-		EnableAlipayIdentity           bool   `env:"OPENCSG_USER_SERVER_ENABLE_ALIPAY_IDENTITY" default:"true"`
-		Host                           string `env:"OPENCSG_USER_SERVER_HOST" default:"http://localhost"`
-		Port                           int    `env:"OPENCSG_USER_SERVER_PORT" default:"8088"`
+		// EnableRealNameVerification controls personal real-name verification in SaaS.
+		EnableRealNameVerification bool   `env:"OPENCSG_USER_SERVER_ENABLE_REAL_NAME_VERIFICATION" default:"true"`
+		Host                       string `env:"OPENCSG_USER_SERVER_HOST" default:"http://localhost"`
+		Port                       int    `env:"OPENCSG_USER_SERVER_PORT" default:"8088"`
+		// GrpcPort serves the substrate CredentialProvider gRPC service
+		// alongside the HTTP API. 0 disables it. The egress gateway calls
+		// this to resolve per-user credentials for agent sandboxes.
+		GrpcPort int `env:"OPENCSG_USER_SERVER_GRPC_PORT" default:"0"`
+		// GrpcCertFile/GrpcKeyFile serve the CredentialProvider over TLS, and
+		// GrpcClientCAFile requires callers to present a client certificate
+		// chaining to that CA (the egress gateway's pod identity). All three
+		// set = mTLS per upstream's provider trust model; all empty = plaintext
+		// for development (the gateway runs --credential-provider-insecure).
+		// Partial configuration is rejected at startup.
+		GrpcCertFile                   string `env:"OPENCSG_USER_SERVER_GRPC_CERT" default:""`
+		GrpcKeyFile                    string `env:"OPENCSG_USER_SERVER_GRPC_KEY" default:""`
+		GrpcClientCAFile               string `env:"OPENCSG_USER_SERVER_GRPC_CLIENT_CA" default:""`
 		SigninSuccessRedirectURL       string `env:"OPENCSG_USER_SERVER_SIGNIN_SUCCESS_REDIRECT_URL" default:"http://localhost:3000/server/callback"`
 		CodeSoulerVScodeRedirectURL    string `env:"OPENCSG_USER_SERVER_CODESOULER_VSCODE_REDIRECT_URL" default:"http://127.0.0.1:37678/callback"`
 		CodeSoulerJetBrainsRedirectURL string `env:"OPENCSG_USER_SERVER_CODESOULER_JETBRAINS_REDIRECT_URL" default:"http://127.0.0.1:37679/callback"`
@@ -555,7 +533,7 @@ type Config struct {
 		// InvitationAwardEligibilityWindow is how long after registration the
 		// invitation eligibility checks may complete before the award is
 		// canceled for both inviter and invitee.
-		InvitationAwardEligibilityWindow time.Duration `env:"OPENCSG_USER_SERVER_INVITATION_AWARD_ELIGIBILITY_WINDOW" default:"720h"`
+		InvitationAwardEligibilityWindow time.Duration `env:"OPENCSG_USER_SERVER_INVITATION_AWARD_ELIGIBILITY_WINDOW" default:"2280h"`
 	}
 
 	Credential struct {
@@ -783,55 +761,77 @@ type Config struct {
 
 	Git struct {
 		// Timeout time(seconds) for git operations
-		OperationTimeout       int    `env:"STARHUB_SERVER_GIT_OPERATION_TIMEOUT" default:"10"`
-		CheckFileSizeEnabled   bool   `env:"STARHUB_SERVER_CHECK_FILE_SIZE_ENABLED" default:"true"`
-		MaxUnLfsFileSize       int64  `env:"STARHUB_SERVER_GIT_MAX_UN_LFS_FILE_SIZE" default:"20971520"`
-		MaxHFCommitBodySize    int64  `env:"STARHUB_SERVER_GIT_MAX_HF_COMMIT_BODY_SIZE" default:"268435456"`
-		SkipLfsFileValidation  bool   `env:"STARHUB_SERVER_SKIP_LFS_FILE_VALIDATION" default:"false"`
-		SignatureSecertKey     string `env:"STARHUB_SERVER_GIT_SIGNATURE_SECRET_KEY" default:"git-secret"`
-		MinMultipartSize       int64  `env:"STARHUB_SERVER_GIT_MIN_MULTIPART_SIZE" default:"52428800"`
-		LfsExistsCheck         bool   `env:"STARHUB_SERVER_GIT_LFS_EXISTS_CHECK" default:"true"`
-		RepoDataMigrateEnable  bool   `env:"STARHUB_SERVER_GIT_REPO_DATA_MIGRATE_ENABLE" default:"false"`
-		LimitLfsFileUploadSize bool   `env:"STARHUB_SERVER_GIT_LIMIT_LFS_FILE_UPLOAD_SIZE " default:"true"`
-		TreeOperationTimeout   int    `env:"STARHUB_SERVER_GIT_TREE_OPERATION_TIMEOUT" default:"3"`
-		FetchTimeout           int    `env:"STARHUB_SERVER_GIT_FETCH_TIMEOUT" default:"240"`
-		MaxArchiveSizeMB       int64  `env:"STARHUB_SERVER_GIT_MAX_ARCHIVE_SIZE_MB" default:"50"`
+		OperationTimeout int `env:"STARHUB_SERVER_GIT_OPERATION_TIMEOUT" default:"10"`
+		// Shared by API replicas and the staging-branch cleanup command.
+		CommitSessionSigningKey string `env:"STARHUB_SERVER_GIT_COMMIT_SESSION_SIGNING_KEY"`
+		CommitSessionTTL        int    `env:"STARHUB_SERVER_GIT_COMMIT_SESSION_TTL" default:"86400"`
+		CheckFileSizeEnabled    bool   `env:"STARHUB_SERVER_CHECK_FILE_SIZE_ENABLED" default:"true"`
+		MaxUnLfsFileSize        int64  `env:"STARHUB_SERVER_GIT_MAX_UN_LFS_FILE_SIZE" default:"20971520"`
+		SkipLfsFileValidation   bool   `env:"STARHUB_SERVER_SKIP_LFS_FILE_VALIDATION" default:"false"`
+		SignatureSecertKey      string `env:"STARHUB_SERVER_GIT_SIGNATURE_SECRET_KEY" default:"git-secret"`
+		MinMultipartSize        int64  `env:"STARHUB_SERVER_GIT_MIN_MULTIPART_SIZE" default:"52428800"`
+		LfsExistsCheck          bool   `env:"STARHUB_SERVER_GIT_LFS_EXISTS_CHECK" default:"true"`
+		RepoDataMigrateEnable   bool   `env:"STARHUB_SERVER_GIT_REPO_DATA_MIGRATE_ENABLE" default:"false"`
+		LimitLfsFileUploadSize  bool   `env:"STARHUB_SERVER_GIT_LIMIT_LFS_FILE_UPLOAD_SIZE " default:"true"`
+		TreeOperationTimeout    int    `env:"STARHUB_SERVER_GIT_TREE_OPERATION_TIMEOUT" default:"3"`
+		FetchTimeout            int    `env:"STARHUB_SERVER_GIT_FETCH_TIMEOUT" default:"240"`
+		MaxArchiveSizeMB        int64  `env:"STARHUB_SERVER_GIT_MAX_ARCHIVE_SIZE_MB" default:"50"`
 		// Welcome message displayed after git push
 		WelcomeMessage string `env:"STARHUB_SERVER_GIT_WELCOME_MESSAGE" default:"Welcome to OpenCSG!"`
 	}
 
 	AIGateway struct {
-		Port                                   int    `env:"OPENCSG_AIGATEWAY_PORT" default:"8094"`
-		AdvertiseAddr                          string `env:"OPENCSG_AIGATEWAY_ADVERTISE_ADDR" default:""`
-		PublicAIGatewayURL                     string `env:"OPENCSG_AIGATEWAY_PUBLIC_URL" default:""`
-		SensitiveDefaultImg                    string `env:"STARHUB_SERVER_AIGATEWAY_SENSITIVE_DEFAULT_IMG" default:""`
-		PresignExpirySeconds                   int    `env:"OPENCSG_AIGATEWAY_PRESIGN_EXPIRY" default:"86400"`
-		ResponsesIDSecret                      string `env:"OPENCSG_AIGATEWAY_RESPONSES_ID_SECRET" default:"responses-id-secret"`
-		EnableLLMLog                           bool   `env:"OPENCSG_AIGATEWAY_LLMLOG_ENABLE" default:"true"`
-		EnableLLMLogCompress                   bool   `env:"OPENCSG_AIGATEWAY_LLMLOG_COMPRESS_ENABLE" default:"false"`
-		EnableLLMTrace                         bool   `env:"OPENCSG_AIGATEWAY_LLM_TRACE_ENABLE" default:"true"`
-		LLMTraceContentCapture                 string `env:"OPENCSG_AIGATEWAY_LLM_TRACE_CONTENT_CAPTURE" default:"metadata_only"`
-		LLMTraceMaxContentLength               int    `env:"OPENCSG_AIGATEWAY_LLM_TRACE_MAX_CONTENT_LENGTH" default:"256"`
-		LLMTraceMaxInputUserMessages           int    `env:"OPENCSG_AIGATEWAY_LLM_TRACE_MAX_INPUT_USER_MESSAGES" default:"1"`
-		LLMTraceToolDefinitionsMode            string `env:"OPENCSG_AIGATEWAY_LLM_TRACE_TOOL_DEFINITIONS_MODE" default:"name_only"`
-		ChatMaxFallbackAttempts                int    `env:"OPENCSG_AIGATEWAY_CHAT_MAX_FALLBACK_ATTEMPTS" default:"2"`
-		HealthCheckEnabled                     bool   `env:"OPENCSG_AIGATEWAY_HEALTH_CHECK_ENABLED" default:"true"`
-		HealthCheckL7APIEnabled                bool   `env:"OPENCSG_AIGATEWAY_HEALTH_CHECK_L7_API_ENABLED" default:"true"`
-		HealthCheckL7APIInterval               int    `env:"OPENCSG_AIGATEWAY_HEALTH_CHECK_L7_API_INTERVAL" default:"60"`
-		HealthCheckL7APITimeout                int    `env:"OPENCSG_AIGATEWAY_HEALTH_CHECK_L7_API_TIMEOUT" default:"15"`
-		HealthCheckProbeWorkers                int    `env:"OPENCSG_AIGATEWAY_HEALTH_CHECK_PROBE_WORKERS" default:"32"`
-		HealthCheckPersistenceWorkers          int    `env:"OPENCSG_AIGATEWAY_HEALTH_CHECK_PERSISTENCE_WORKERS" default:"4"`
-		HealthCheckModalInferenceInterval      int    `env:"OPENCSG_AIGATEWAY_HEALTH_CHECK_MULTIMODAL_INFERENCE_INTERVAL" default:"3600"`
-		HealthCheckConsecutiveFailures         int    `env:"OPENCSG_AIGATEWAY_HEALTH_CHECK_CONSECUTIVE_FAILURES" default:"3"`
-		HealthCheckLatencyDegradedMs           int    `env:"OPENCSG_AIGATEWAY_HEALTH_CHECK_LATENCY_DEGRADED_MS" default:"10000"`
-		HealthCheckMultimodalLatencyDegradedMs int    `env:"OPENCSG_AIGATEWAY_HEALTH_CHECK_MULTIMODAL_LATENCY_DEGRADED_MS" default:"120000"`
-		CircuitBreakerEnabled                  bool   `env:"OPENCSG_AIGATEWAY_CIRCUIT_BREAKER_ENABLED" default:"true"`
-		CircuitBreakerFailureThreshold         int    `env:"OPENCSG_AIGATEWAY_CIRCUIT_BREAKER_FAILURE_THRESHOLD" default:"3"`
-		CircuitBreakerOpenDuration             int    `env:"OPENCSG_AIGATEWAY_CIRCUIT_BREAKER_OPEN_DURATION" default:"30"`
-		CircuitBreakerHalfOpenMax              int    `env:"OPENCSG_AIGATEWAY_CIRCUIT_BREAKER_HALF_OPEN_MAX" default:"1"`
-		AsyncGenerationStatusRefreshInterval   int    `env:"OPENCSG_AIGATEWAY_ASYNC_GENERATION_STATUS_REFRESH_INTERVAL" default:"60"`
-		AsyncGenerationMeteringBatchSize       int    `env:"OPENCSG_AIGATEWAY_ASYNC_GENERATION_METERING_BATCH_SIZE" default:"100"`
-		AsyncGenerationMaxAge                  int    `env:"OPENCSG_AIGATEWAY_ASYNC_GENERATION_MAX_AGE_SECONDS" default:"86400"`
+		Port               int    `env:"OPENCSG_AIGATEWAY_PORT" default:"8094"`
+		AdvertiseAddr      string `env:"OPENCSG_AIGATEWAY_ADVERTISE_ADDR" default:""`
+		PublicAIGatewayURL string `env:"OPENCSG_AIGATEWAY_PUBLIC_URL" default:""`
+		// Origin is the public AI Gateway origin (no /v1) that agents use for
+		// non-inference gateway APIs such as MCP and the sandbox proxy. Empty
+		// derives it from PublicAIGatewayURL. A host different from the public
+		// URL's lets Substrate inject the access token there and the API key on
+		// the inference host.
+		Origin string `env:"OPENCSG_AIGATEWAY_ORIGIN" default:""`
+		// InternalURL is the in-cluster AI Gateway origin used by the model
+		// playground proxy. It must never contain user input; the proxy only
+		// appends a validated gateway path to it. The default is the in-cluster
+		// service name and gateway port; any other host/port (including a
+		// non-default OPENCSG_AIGATEWAY_PORT) must set
+		// OPENCSG_AIGATEWAY_INTERNAL_URL.
+		// Zero-value Config literals derive http://aigateway:<port>.
+		InternalURL string `env:"OPENCSG_AIGATEWAY_INTERNAL_URL" default:"http://csghub-aigateway:8094"`
+		// PlaygroundExtraInferenceEndpoints appends inference endpoints to the
+		// playground proxy's built-in allowlist. Entries use "METHOD /path";
+		// only GET/POST under /v1 or /anthropic/v1 are accepted, and
+		// management/internal paths are always rejected. Invalid entries abort
+		// startup instead of silently widening the proxy.
+		PlaygroundExtraInferenceEndpoints      []string `env:"OPENCSG_AIGATEWAY_PLAYGROUND_EXTRA_INFERENCE_ENDPOINTS" default:"[]"`
+		SensitiveDefaultImg                    string   `env:"STARHUB_SERVER_AIGATEWAY_SENSITIVE_DEFAULT_IMG" default:""`
+		PresignExpirySeconds                   int      `env:"OPENCSG_AIGATEWAY_PRESIGN_EXPIRY" default:"86400"`
+		ResponsesIDSecret                      string   `env:"OPENCSG_AIGATEWAY_RESPONSES_ID_SECRET" default:"responses-id-secret"`
+		EnableLLMLog                           bool     `env:"OPENCSG_AIGATEWAY_LLMLOG_ENABLE" default:"true"`
+		EnableLLMLogCompress                   bool     `env:"OPENCSG_AIGATEWAY_LLMLOG_COMPRESS_ENABLE" default:"false"`
+		EnableLLMTrace                         bool     `env:"OPENCSG_AIGATEWAY_LLM_TRACE_ENABLE" default:"true"`
+		LLMTraceContentCapture                 string   `env:"OPENCSG_AIGATEWAY_LLM_TRACE_CONTENT_CAPTURE" default:"metadata_only"`
+		LLMTraceMaxContentLength               int      `env:"OPENCSG_AIGATEWAY_LLM_TRACE_MAX_CONTENT_LENGTH" default:"256"`
+		LLMTraceMaxInputUserMessages           int      `env:"OPENCSG_AIGATEWAY_LLM_TRACE_MAX_INPUT_USER_MESSAGES" default:"1"`
+		LLMTraceToolDefinitionsMode            string   `env:"OPENCSG_AIGATEWAY_LLM_TRACE_TOOL_DEFINITIONS_MODE" default:"name_only"`
+		ChatMaxFallbackAttempts                int      `env:"OPENCSG_AIGATEWAY_CHAT_MAX_FALLBACK_ATTEMPTS" default:"2"`
+		HealthCheckEnabled                     bool     `env:"OPENCSG_AIGATEWAY_HEALTH_CHECK_ENABLED" default:"true"`
+		HealthCheckL7APIEnabled                bool     `env:"OPENCSG_AIGATEWAY_HEALTH_CHECK_L7_API_ENABLED" default:"true"`
+		HealthCheckL7APIInterval               int      `env:"OPENCSG_AIGATEWAY_HEALTH_CHECK_L7_API_INTERVAL" default:"60"`
+		HealthCheckL7APITimeout                int      `env:"OPENCSG_AIGATEWAY_HEALTH_CHECK_L7_API_TIMEOUT" default:"15"`
+		HealthCheckProbeWorkers                int      `env:"OPENCSG_AIGATEWAY_HEALTH_CHECK_PROBE_WORKERS" default:"32"`
+		HealthCheckPersistenceWorkers          int      `env:"OPENCSG_AIGATEWAY_HEALTH_CHECK_PERSISTENCE_WORKERS" default:"4"`
+		HealthCheckModalInferenceInterval      int      `env:"OPENCSG_AIGATEWAY_HEALTH_CHECK_MULTIMODAL_INFERENCE_INTERVAL" default:"3600"`
+		HealthCheckConsecutiveFailures         int      `env:"OPENCSG_AIGATEWAY_HEALTH_CHECK_CONSECUTIVE_FAILURES" default:"3"`
+		HealthCheckLatencyDegradedMs           int      `env:"OPENCSG_AIGATEWAY_HEALTH_CHECK_LATENCY_DEGRADED_MS" default:"10000"`
+		HealthCheckMultimodalLatencyDegradedMs int      `env:"OPENCSG_AIGATEWAY_HEALTH_CHECK_MULTIMODAL_LATENCY_DEGRADED_MS" default:"120000"`
+		CircuitBreakerEnabled                  bool     `env:"OPENCSG_AIGATEWAY_CIRCUIT_BREAKER_ENABLED" default:"true"`
+		CircuitBreakerFailureThreshold         int      `env:"OPENCSG_AIGATEWAY_CIRCUIT_BREAKER_FAILURE_THRESHOLD" default:"3"`
+		CircuitBreakerOpenDuration             int      `env:"OPENCSG_AIGATEWAY_CIRCUIT_BREAKER_OPEN_DURATION" default:"30"`
+		CircuitBreakerHalfOpenMax              int      `env:"OPENCSG_AIGATEWAY_CIRCUIT_BREAKER_HALF_OPEN_MAX" default:"1"`
+		AsyncGenerationStatusRefreshInterval   int      `env:"OPENCSG_AIGATEWAY_ASYNC_GENERATION_STATUS_REFRESH_INTERVAL" default:"60"`
+		AsyncGenerationMeteringBatchSize       int      `env:"OPENCSG_AIGATEWAY_ASYNC_GENERATION_METERING_BATCH_SIZE" default:"100"`
+		AsyncGenerationMaxAge                  int      `env:"OPENCSG_AIGATEWAY_ASYNC_GENERATION_MAX_AGE_SECONDS" default:"86400"`
 		// CapacityPolicyDefaults supplies fallback limits for per-upstream
 		// CapacityPolicy. When an admin enables CapacityPolicy on an upstream
 		// but leaves every limit unset (all zeros), the gateway applies these
@@ -961,6 +961,9 @@ type Config struct {
 			HealthTTLSeconds int `env:"OPENCSG_AIGATEWAY_SEMANTIC_ROUTER_HEALTH_TTL_SECONDS" default:"300"`
 		}
 
+		// UpstreamLoad contains observation and routing thresholds; each model selects its own load mode.
+		UpstreamLoad AIGatewayUpstreamLoadConfig
+
 		Metrics struct {
 			// Enabled controls whether the AIGateway metrics collection
 			// system (DBSink and MetricCollector) is active.  When set to
@@ -984,6 +987,29 @@ type Config struct {
 			// flushes, even when the current batch has fewer events than
 			// DBSinkFlushBatchSize.
 			DBSinkFlushIntervalSeconds int `env:"OPENCSG_AIGATEWAY_METRICS_DBSINK_FLUSH_INTERVAL_SECONDS" default:"5"`
+		}
+
+		// EdgeServing lets CSGLite nodes serve approved local models through
+		// the gateway (EE/SaaS). A node dials an outbound tunnel to
+		// /v1/edge/connect; the gateway reaches it through the relay listener
+		// on RelayPort, which must stay cluster-internal (never routed by the
+		// ingress). RelayInternalURL is the in-cluster base URL of that
+		// listener (e.g. http://csghub-aigateway:8095) written into upstreams;
+		// empty derives http://127.0.0.1:<RelayPort>, which only suits a
+		// single replica.
+		EdgeServing struct {
+			Enabled          bool   `env:"OPENCSG_AIGATEWAY_EDGE_SERVING_ENABLED" default:"true"`
+			RelayPort        int    `env:"OPENCSG_AIGATEWAY_EDGE_RELAY_PORT" default:"8095"`
+			RelayInternalURL string `env:"OPENCSG_AIGATEWAY_EDGE_RELAY_INTERNAL_URL" default:""`
+			// CommissionRate is the platform share of an edge model's revenue
+			// frozen into an application on approval; the owner earns the rest.
+			CommissionRate float64 `env:"OPENCSG_AIGATEWAY_EDGE_COMMISSION_RATE" default:"0.2"`
+			// HeartbeatSeconds is how often a node reports its status; a node
+			// silent for HeartbeatSeconds*MissedHeartbeats is taken offline.
+			HeartbeatSeconds int `env:"OPENCSG_AIGATEWAY_EDGE_HEARTBEAT_SECONDS" default:"5"`
+			MissedHeartbeats int `env:"OPENCSG_AIGATEWAY_EDGE_MISSED_HEARTBEATS" default:"3"`
+			// MaxNodesPerUser bounds how many nodes one user may register.
+			MaxNodesPerUser int `env:"OPENCSG_AIGATEWAY_EDGE_MAX_NODES_PER_USER" default:"200"`
 		}
 	}
 
@@ -1056,34 +1082,35 @@ type Config struct {
 	}
 
 	Notification struct {
-		Port                        int    `env:"STARHUB_SERVER_NOTIFIER_PORT" default:"8095"`
-		Host                        string `env:"STARHUB_SERVER_NOTIFIER_HOST" default:"http://localhost"`
-		MailerHost                  string `env:"STARHUB_SERVER_MAILER_HOST" default:"smtp.qiye.aliyun.com"`
-		MailerPort                  int    `env:"STARHUB_SERVER_MAILER_PORT" default:"465"`
-		MailerUsername              string `env:"STARHUB_SERVER_MAILER_USERNAME" default:""`
-		MailerPassword              string `env:"STARHUB_SERVER_MAILER_PASSWORD" default:""`
-		DirectMailEnabled           bool   `env:"STARHUB_SERVER_DIRECT_MAIL_ENABLED" default:"false"`
-		DirectMailAccessKeyID       string `env:"STARHUB_SERVER_DIRECT_MAIL_ACCESS_KEY_ID" default:""`
-		DirectMailAccessKeySecret   string `env:"STARHUB_SERVER_DIRECT_MAIL_ACCESS_KEY_SECRET" default:""`
-		DirectMailEndpoint          string `env:"STARHUB_SERVER_DIRECT_MAIL_ENDPOINT" default:"dm.aliyuncs.com"`
-		DirectMailRegionId          string `env:"STARHUB_SERVER_DIRECT_MAIL_REGION_ID" default:"cn-hangzhou"`
-		MailerRechargeAdmin         string `env:"STARHUB_SERVER_MAILER_RECHARGE_ADMIN" default:"contact@opencsg.com"`
-		MailerWeeklyRechargesMail   string `env:"STARHUB_SERVER_MAILER_WEEKLY_RECHARGES_MAIL" default:"reconcile@opencsg.com"`
-		EmailInvoiceCreatedReceiver string `env:"STARHUB_SERVER_EMAIL_INVOICE_CREATED_RECEIVER" default:"contact@opencsg.com"`
-		RepoSyncTimezone            string `env:"STARHUB_SERVER_REPO_SYNC_TIMEZONE" default:"Asia/Shanghai"`
-		RepoSyncChatID              string `env:"STARHUB_SERVER_REPO_SYNC_CHAT_ID" default:""`
-		NotificationRetryCount      int    `env:"STARHUB_SERVER_NOTIFIER_NOTIFICATION_RETRY_COUNT" default:"3"`
-		BroadcastUserPageSize       int    `env:"STARHUB_SERVER_NOTIFIER_BROADCAST_USER_PAGE_SIZE" default:"100"`
-		BroadcastEmailPageSize      int    `env:"STARHUB_SERVER_NOTIFIER_BROADCAST_EMAIL_PAGE_SIZE" default:"100"`
-		DirectEmailMaxRecipients    int    `env:"STARHUB_SERVER_NOTIFIER_DIRECT_EMAIL_MAX_RECIPIENTS" default:"5"`
-		MsgDispatcherCount          int    `env:"STARHUB_SERVER_NOTIFIER_MSG_DISPATCHER_COUNT" default:"20"`
-		HighPriorityMsgBufferSize   int    `env:"STARHUB_SERVER_NOTIFIER_HIGH_PRIORITY_MSG_BUFFER_SIZE" default:"100"`
-		NormalPriorityMsgBufferSize int    `env:"STARHUB_SERVER_NOTIFIER_NORMAL_PRIORITY_MSG_BUFFER_SIZE" default:"50"`
-		HighPriorityMsgAckWait      int    `env:"STARHUB_SERVER_NOTIFIER_HIGH_PRIORITY_MSG_ACK_WAIT" default:"60"`
-		NormalPriorityMsgAckWait    int    `env:"STARHUB_SERVER_NOTIFIER_NORMAL_PRIORITY_MSG_ACK_WAIT" default:"60"`
-		HighPriorityMsgMaxDeliver   int    `env:"STARHUB_SERVER_NOTIFIER_HIGH_PRIORITY_MSG_MAX_DELIVER" default:"6"`
-		NormalPriorityMsgMaxDeliver int    `env:"STARHUB_SERVER_NOTIFIER_NORMAL_PRIORITY_MSG_MAX_DELIVER" default:"6"`
-		DeduplicateWindow           int    `env:"STARHUB_SERVER_NOTIFIER_DEDUPLICATE_WINDOW" default:"5"` // 5 seconds
+		Port                           int    `env:"STARHUB_SERVER_NOTIFIER_PORT" default:"8095"`
+		Host                           string `env:"STARHUB_SERVER_NOTIFIER_HOST" default:"http://localhost"`
+		MailerHost                     string `env:"STARHUB_SERVER_MAILER_HOST" default:"smtp.qiye.aliyun.com"`
+		MailerPort                     int    `env:"STARHUB_SERVER_MAILER_PORT" default:"465"`
+		MailerUsername                 string `env:"STARHUB_SERVER_MAILER_USERNAME" default:""`
+		MailerPassword                 string `env:"STARHUB_SERVER_MAILER_PASSWORD" default:""`
+		DirectMailEnabled              bool   `env:"STARHUB_SERVER_DIRECT_MAIL_ENABLED" default:"false"`
+		DirectMailAccessKeyID          string `env:"STARHUB_SERVER_DIRECT_MAIL_ACCESS_KEY_ID" default:""`
+		DirectMailAccessKeySecret      string `env:"STARHUB_SERVER_DIRECT_MAIL_ACCESS_KEY_SECRET" default:""`
+		DirectMailEndpoint             string `env:"STARHUB_SERVER_DIRECT_MAIL_ENDPOINT" default:"dm.aliyuncs.com"`
+		DirectMailRegionId             string `env:"STARHUB_SERVER_DIRECT_MAIL_REGION_ID" default:"cn-hangzhou"`
+		MailerRechargeAdmin            string `env:"STARHUB_SERVER_MAILER_RECHARGE_ADMIN" default:"contact@opencsg.com"`
+		MailerWeeklyRechargesMail      string `env:"STARHUB_SERVER_MAILER_WEEKLY_RECHARGES_MAIL" default:"reconcile@opencsg.com"`
+		EmailInvoiceCreatedReceiver    string `env:"STARHUB_SERVER_EMAIL_INVOICE_CREATED_RECEIVER" default:"contact@opencsg.com"`
+		EmailCSGLiteSubscribedReceiver string `env:"STARHUB_SERVER_EMAIL_CSGLITE_SUBSCRIBED_RECEIVER" default:"contact@opencsg.com"`
+		RepoSyncTimezone               string `env:"STARHUB_SERVER_REPO_SYNC_TIMEZONE" default:"Asia/Shanghai"`
+		RepoSyncChatID                 string `env:"STARHUB_SERVER_REPO_SYNC_CHAT_ID" default:""`
+		NotificationRetryCount         int    `env:"STARHUB_SERVER_NOTIFIER_NOTIFICATION_RETRY_COUNT" default:"3"`
+		BroadcastUserPageSize          int    `env:"STARHUB_SERVER_NOTIFIER_BROADCAST_USER_PAGE_SIZE" default:"100"`
+		BroadcastEmailPageSize         int    `env:"STARHUB_SERVER_NOTIFIER_BROADCAST_EMAIL_PAGE_SIZE" default:"100"`
+		DirectEmailMaxRecipients       int    `env:"STARHUB_SERVER_NOTIFIER_DIRECT_EMAIL_MAX_RECIPIENTS" default:"5"`
+		MsgDispatcherCount             int    `env:"STARHUB_SERVER_NOTIFIER_MSG_DISPATCHER_COUNT" default:"20"`
+		HighPriorityMsgBufferSize      int    `env:"STARHUB_SERVER_NOTIFIER_HIGH_PRIORITY_MSG_BUFFER_SIZE" default:"100"`
+		NormalPriorityMsgBufferSize    int    `env:"STARHUB_SERVER_NOTIFIER_NORMAL_PRIORITY_MSG_BUFFER_SIZE" default:"50"`
+		HighPriorityMsgAckWait         int    `env:"STARHUB_SERVER_NOTIFIER_HIGH_PRIORITY_MSG_ACK_WAIT" default:"60"`
+		NormalPriorityMsgAckWait       int    `env:"STARHUB_SERVER_NOTIFIER_NORMAL_PRIORITY_MSG_ACK_WAIT" default:"60"`
+		HighPriorityMsgMaxDeliver      int    `env:"STARHUB_SERVER_NOTIFIER_HIGH_PRIORITY_MSG_MAX_DELIVER" default:"6"`
+		NormalPriorityMsgMaxDeliver    int    `env:"STARHUB_SERVER_NOTIFIER_NORMAL_PRIORITY_MSG_MAX_DELIVER" default:"6"`
+		DeduplicateWindow              int    `env:"STARHUB_SERVER_NOTIFIER_DEDUPLICATE_WINDOW" default:"5"` // 5 seconds
 
 		// SMS Provider Configuration
 		SMSProvider string `env:"STARHUB_SERVER_NOTIFIER_SMS_PROVIDER" default:"aliyun"` // aliyun, tencent, huawei
@@ -1179,6 +1206,61 @@ type Config struct {
 			// EPPConfigMapName is the global ConfigMap name containing pd-config.yaml for all PD EPP deployments.
 			EPPConfigMapName string `env:"STARHUB_SERVER_RUNNER_PD_EPP_CONFIGMAP_NAME" default:"pd-epp-config"`
 		}
+		// ModelCache configures the shared model cache volume that inference
+		// pods mount read-only. Only the prefetch Job writes to it.
+		ModelCache struct {
+			Enabled bool `env:"STARHUB_SERVER_RUNNER_MODEL_CACHE_ENABLED" default:"false"`
+			// ClaimName is the ReadWriteMany PVC in the workload namespace; it is
+			// provisioned by the installer, never by the runner.
+			ClaimName string `env:"STARHUB_SERVER_RUNNER_MODEL_CACHE_CLAIM_NAME" default:"csghub-model-cache"`
+			// WaitImage runs the init container that waits for the prefetch Job.
+			// Only requirement: a POSIX shell. Empty falls back to ReclaimImage.
+			WaitImage string `env:"STARHUB_SERVER_RUNNER_MODEL_CACHE_WAIT_IMAGE" default:""`
+			// PrefetchTimeoutInMin bounds how long a pod waits for the model download.
+			// The wait is capped 5 minutes below Model.DeployTimeoutInMin (Knative's
+			// progress-deadline); zero or less uses the default.
+			PrefetchTimeoutInMin int `env:"STARHUB_SERVER_RUNNER_MODEL_CACHE_PREFETCH_TIMEOUT_IN_MIN" default:"60"`
+			// PrefetchJobDeadlineInMin bounds how long the download Job may run before
+			// it is failed and replaced by the next deploy. It is longer than the pod
+			// wait so a large download keeps going after the first deploy times out.
+			// Zero means no limit.
+			PrefetchJobDeadlineInMin int `env:"STARHUB_SERVER_RUNNER_MODEL_CACHE_PREFETCH_JOB_DEADLINE_IN_MIN" default:"180"`
+			// PrefetchJobTTL is how long a finished prefetch Job is kept, in seconds.
+			PrefetchJobTTL int `env:"STARHUB_SERVER_RUNNER_MODEL_CACHE_PREFETCH_JOB_TTL" default:"600"`
+			// GCEnabled turns on the periodic cleanup of cache directories that no
+			// service uses any more.
+			GCEnabled bool `env:"STARHUB_SERVER_RUNNER_MODEL_CACHE_GC_ENABLED" default:"true"`
+			// GCIntervalInHour is how often the cleanup runs.
+			GCIntervalInHour int `env:"STARHUB_SERVER_RUNNER_MODEL_CACHE_GC_INTERVAL_IN_HOUR" default:"24"`
+			// GCRetentionInHour is how long an unused model is kept after its last deploy.
+			GCRetentionInHour int `env:"STARHUB_SERVER_RUNNER_MODEL_CACHE_GC_RETENTION_IN_HOUR" default:"168"`
+		}
+		// PVCAutoExpand grows a user's volume when it is nearly full, on storage
+		// that both supports expansion and enforces the volume size.
+		PVCAutoExpand struct {
+			// Mode: off (no expander), auto (expand only where the storage enforces
+			// the size), force (trust the StorageClass and skip the enforcement check).
+			Mode string `env:"STARHUB_SERVER_RUNNER_PVC_AUTO_EXPAND_MODE" default:"off"`
+			// ThresholdPercent is the usage at which a volume is expanded.
+			ThresholdPercent int `env:"STARHUB_SERVER_RUNNER_PVC_AUTO_EXPAND_THRESHOLD_PERCENT" default:"80"`
+			// Step is how much one expansion adds: a quantity ("10Gi") or a percent
+			// of the current size ("25%").
+			Step string `env:"STARHUB_SERVER_RUNNER_PVC_AUTO_EXPAND_STEP" default:"10Gi"`
+			// MaxSize is the size a volume is never expanded beyond.
+			MaxSize string `env:"STARHUB_SERVER_RUNNER_PVC_AUTO_EXPAND_MAX_SIZE" default:"100Gi"`
+			// IntervalInMin is how often volumes are checked.
+			IntervalInMin int `env:"STARHUB_SERVER_RUNNER_PVC_AUTO_EXPAND_INTERVAL_IN_MIN" default:"5"`
+			// MinExpandIntervalInMin is the minimum time between two expansions of
+			// one volume, and the wait before retrying a failed expansion.
+			MinExpandIntervalInMin int `env:"STARHUB_SERVER_RUNNER_PVC_AUTO_EXPAND_MIN_INTERVAL_IN_MIN" default:"360"`
+			// EnforceTolerancePercent is how far the capacity seen inside the pod
+			// may differ from the volume size and still count as enforced.
+			EnforceTolerancePercent int `env:"STARHUB_SERVER_RUNNER_PVC_AUTO_EXPAND_ENFORCE_TOLERANCE_PERCENT" default:"20"`
+		}
+		// UserPVCInitialSize is the size of a newly created user volume when
+		// PVCAutoExpand is on and the StorageClass can expand. Empty keeps the
+		// legacy size (the hardware's ephemeral storage, or 50Gi).
+		UserPVCInitialSize string `env:"STARHUB_SERVER_RUNNER_USER_PVC_INITIAL_SIZE" default:""`
 	}
 
 	LogCollector struct {
@@ -1383,4 +1465,231 @@ func GetGlobalTimeZone() *time.Location {
 // without calling LoadConfig.
 func SetGlobalTimeZone(loc *time.Location) {
 	_globalLocation = loc
+}
+
+// SensitiveCheckConfig contains the deployment and persisted moderation settings.
+type SensitiveCheckConfig struct {
+	Enable          bool   `env:"STARHUB_SERVER_SENSITIVE_CHECK_ENABLE" default:"false"`
+	AccessKeyID     string `env:"STARHUB_SERVER_SENSITIVE_CHECK_ACCESS_KEY_ID"`
+	AccessKeySecret string `env:"STARHUB_SERVER_SENSITIVE_CHECK_ACCESS_KEY_SECRET"`
+	Region          string `env:"STARHUB_SERVER_SENSITIVE_CHECK_REGION"`
+	Endpoint        string `env:"STARHUB_SERVER_SENSITIVE_CHECK_ENDPOINT" default:"oss-cn-beijing.aliyuncs.com"`
+	EnableSSL       bool   `env:"STARHUB_SERVER_SENSITIVE_CHECK_ENABLE_SSL" default:"true"`
+	// OSSBucket is the Aliyun OSS bucket used for temporary image uploads
+	// when checking images from private repos (where no public URL is
+	// available). The bucket must be in the same Aliyun account as
+	// AccessKeyID/AccessKeySecret so that Aliyun Green can read it directly.
+	// Required only when ImageCheckEnable is true and private repos need
+	// image moderation.
+	OSSBucket string `env:"STARHUB_SERVER_SENSITIVE_CHECK_OSS_BUCKET" default:"sensitive-check"`
+
+	DictDir string `env:"STARHUB_SERVER_SENSITIVE_CHECK_DICT_DIR" default:"/starhub-bin/vocabulary"`
+	// CheckChain selects and orders the sensitive-check providers. Built-in
+	// providers: ac_automaton, mutable_ac_automaton, aliyun_green. EE/SaaS
+	// additionally registers the LLM providers guard_llm (sensitive-word
+	// guard) and prompt_injection (issue #1581); both need their Enable
+	// flag and model config set. The chain short-circuits on the first
+	// sensitive verdict, so ordering matters: a provider earlier in the
+	// chain that flags sensitive suppresses the later ones.
+	//
+	// Budget: the caller's prompt-check RPC timeout (2s in aigateway)
+	// covers the WHOLE chain, so the sum of the LLM providers' TimeoutMS
+	// must stay below it — guard_llm (3s) and prompt_injection (1.5s)
+	// together exceed the budget and the gateway fails that prompt check
+	// open (one warn log, no block). Enable both LLM providers on the
+	// prompt path only together with a raised caller budget.
+	CheckChain          []string `env:"STARHUB_SERVER_SENSITIVE_CHECK_CHECK_CHAIN" default:"[ac_automaton,mutable_ac_automaton,aliyun_green]"`
+	StreamCheckMode     string   `env:"STARHUB_SERVER_SENSITIVE_CHECK_STREAM_CHECK_MODE" default:"async"` // sync | async
+	AsyncBufferMaxChars int      `env:"STARHUB_SERVER_SENSITIVE_CHECK_ASYNC_BUFFER_MAX_CHARS" default:"50"`
+	// aliyun green max content length: 2000 | qwen guard max content length: 7000
+	MaxContentLength int `env:"STARHUB_SERVER_SENSITIVE_CHECK_MAX_CONTENT_LENGTH" default:"2000"`
+	// PromptMaxChunks caps how many moderation calls a single LLM prompt is
+	// worth, estimated as ceil(prompt length / MaxContentLength). A prompt
+	// within one call is checked synchronously as before; a prompt worth
+	// more than one call but within this limit is checked asynchronously
+	// (the request proceeds without waiting for the verdict); a prompt
+	// exceeding this limit skips prompt moderation entirely and only logs.
+	// Zero or negative keeps the legacy behavior: every prompt is checked
+	// synchronously regardless of size.
+	PromptMaxChunks int `env:"STARHUB_SERVER_SENSITIVE_CHECK_PROMPT_MAX_CHUNKS" default:"3"`
+	// ImageCheckEnable controls whether image files are sent to the remote
+	// moderation service for content safety checking. Disabled by default
+	// because image moderation incurs extra API costs.
+	ImageCheckEnable bool `env:"STARHUB_SERVER_SENSITIVE_CHECK_IMAGE_ENABLE" default:"false"`
+	// ImageCheckScenario is the Aliyun Green scenario used for image moderation.
+	// Defaults to "baselineCheck" (ScenarioImageBaseLineCheck).
+	ImageCheckScenario string `env:"STARHUB_SERVER_SENSITIVE_CHECK_IMAGE_SCENARIO" default:"baselineCheck"`
+	// ImageCheckMaxRefsPerComment caps synchronous image checks per comment.
+	ImageCheckMaxRefsPerComment int `env:"STARHUB_SERVER_SENSITIVE_CHECK_IMAGE_MAX_REFS" default:"5"`
+	// CommentMediaMaxRefsPerComment caps all image/audio/video references before
+	// any external moderation service is called.
+	CommentMediaMaxRefsPerComment int `env:"STARHUB_SERVER_SENSITIVE_CHECK_COMMENT_MEDIA_MAX_REFS" default:"5"`
+
+	// MediaModerationEnable controls asynchronous audio/video moderation for
+	// discussion comments. When enabled, a comment referencing pending
+	// audio/video is created in a pending state (visible only to its author)
+	// and a temporal workflow polls the Aliyun result. It is effective only
+	// when SensitiveCheck.Enable is also true. Disabled by default.
+	MediaModerationEnable bool `env:"STARHUB_SERVER_SENSITIVE_CHECK_MEDIA_MODERATION_ENABLE" default:"false"`
+	// MediaModerationMaxRefsPerComment caps how many audio/video items a
+	// single comment may reference.
+	MediaModerationMaxRefsPerComment int `env:"STARHUB_SERVER_SENSITIVE_CHECK_MEDIA_MODERATION_MAX_REFS" default:"3"`
+	// MediaModerationPollInterval is how often the poll workflow queries the
+	// Aliyun result for each pending media task.
+	MediaModerationPollInterval time.Duration `env:"STARHUB_SERVER_SENSITIVE_CHECK_MEDIA_MODERATION_POLL_INTERVAL" default:"30s"`
+	// MediaModerationWorkflowTimeout bounds how long the poll workflow runs
+	// before it finalizes (and deletes the comment if media is still
+	// non-terminal).
+	MediaModerationWorkflowTimeout time.Duration `env:"STARHUB_SERVER_SENSITIVE_CHECK_MEDIA_MODERATION_WORKFLOW_TIMEOUT" default:"30m"`
+
+	LLM struct {
+		Enable       bool    `env:"STARHUB_SERVER_SENSITIVE_CHECK_LLM_ENABLE" default:"false"`
+		TimeoutMS    int     `env:"STARHUB_SERVER_SENSITIVE_CHECK_LLM_TIMEOUT_MS" default:"3000"`
+		MaxTokens    int     `env:"STARHUB_SERVER_SENSITIVE_CHECK_LLM_MAX_TOKENS" default:"128"`
+		Temperature  float64 `env:"STARHUB_SERVER_SENSITIVE_CHECK_LLM_TEMPERATURE" default:"0"`
+		ResponseMode string  `env:"STARHUB_SERVER_SENSITIVE_CHECK_LLM_RESPONSE_MODE" default:"json_or_text"`
+		SafetyRegex  string  `env:"STARHUB_SERVER_SENSITIVE_CHECK_LLM_SAFETY_REGEX" default:"Safety:\\s*(Safe|Unsafe|Controversial)"`
+		// UnsafeRules defines when a guard LLM verdict marks content as
+		// sensitive. The content is sensitive when ANY rule matches: the
+		// response risk level equals the rule level (case-insensitive) and
+		// either the rule category is empty (any category of that level
+		// matches) or the response categories include the rule category.
+		// Rules are OR-combined. An empty list disables sensitive blocking
+		// for guard LLM responses. Configured as a JSON array, e.g.
+		// [{"level":"Unsafe"},{"level":"Controversial","category":"Politically Sensitive Topics"}]
+		UnsafeRules LLMUnsafeRules `env:"STARHUB_SERVER_SENSITIVE_CHECK_LLM_UNSAFE_RULES,default=[{\"level\":\"Unsafe\"},{\"level\":\"Controversial\",\"category\":\"Politically Sensitive Topics\"}]"`
+		// Guard is the model config for non-stream sensitive checks.
+		// Each must have a Model and Endpoint. Headers (including Authorization) are per-model.
+		Guard ModelConfig `env:",prefix=STARHUB_SERVER_SENSITIVE_CHECK_LLM_GUARD_"`
+		// GuardStream is the model config for stream sensitive checks.
+		GuardStream ModelConfig `env:",prefix=STARHUB_SERVER_SENSITIVE_CHECK_LLM_GUARD_STREAM_"`
+	}
+
+	// PromptInjection configures the LLM-based prompt-injection detection
+	// provider. It is a member of CheckChain (add "prompt_injection" to
+	// the chain to activate it), mirroring the guard_llm provider: its own
+	// dedicated decision-model endpoint speaking the SystemOne protocol —
+	// never the sensitive-word guard model above. In this first version
+	// only prompt checks carry logic; the image and response slots of the
+	// SensitiveChecker interface are no-ops, ready for later phases.
+	PromptInjection struct {
+		// Enable turns the provider on. Effective only when
+		// SensitiveCheck.Enable is also true AND "prompt_injection" is a
+		// member of CheckChain (same double gate as guard_llm).
+		Enable bool `env:"STARHUB_SERVER_SENSITIVE_CHECK_PROMPT_INJECTION_ENABLE" default:"false"`
+		// Mode controls enforcement: "block" marks the prompt sensitive
+		// when the risk score crosses the threshold; "detect" only records
+		// the verdict (shadow mode, never blocks).
+		Mode string `env:"STARHUB_SERVER_SENSITIVE_CHECK_PROMPT_INJECTION_MODE" default:"block"`
+		// RiskThreshold is the injection risk score (0-1) at or above which
+		// the prompt counts as an injection attempt. The default is
+		// calibrated for convaiinnovations/laya by the issue #1581
+		// evaluation (86% attack detection, 0% benign false positives).
+		// For the more conservative jev-1.13 scoring, lower it to 0.4-0.5
+		// (same 0% false positives at 0.3-0.5 in the evaluation).
+		RiskThreshold float64 `env:"STARHUB_SERVER_SENSITIVE_CHECK_PROMPT_INJECTION_RISK_THRESHOLD" default:"0.6"`
+		// TimeoutMS bounds the decision-model call. It must stay below the
+		// 2s RPC timeout aigateway applies to prompt checks, and it counts
+		// against the whole-chain budget (see CheckChain).
+		TimeoutMS int `env:"STARHUB_SERVER_SENSITIVE_CHECK_PROMPT_INJECTION_TIMEOUT_MS" default:"1500"`
+		// Model is the dedicated decision model (SystemOne protocol),
+		// reusing the generic ModelConfig: STARHUB_SERVER_SENSITIVE_CHECK_
+		// PROMPT_INJECTION_MODEL / _ENDPOINT / _HEADERS. When enabling the
+		// provider, override all three (the inherited defaults document
+		// the sensitive-word guard setup); an unconfigured injection
+		// simply fails open — the wrong endpoint/auth 401s or 404s and
+		// every check degrades to skipped_api_error.
+		//	convaiinnovations/laya: ~0.4s mean latency; RiskThreshold 0.6
+		//	jev-1.13: ~1.5s mean latency, conservative scores; 0.4-0.5
+		Model ModelConfig `env:",prefix=STARHUB_SERVER_SENSITIVE_CHECK_PROMPT_INJECTION_"`
+	}
+}
+
+// AIGatewayUpstreamLoadConfig holds observation and WRH load thresholds, separately from admission.
+type AIGatewayUpstreamLoadConfig struct {
+	LightInputTokens        int64   `env:"OPENCSG_AIGATEWAY_UPSTREAM_LOAD_LIGHT_INPUT_TOKENS" default:"8192"`
+	HeavyInputTokens        int64   `env:"OPENCSG_AIGATEWAY_UPSTREAM_LOAD_HEAVY_INPUT_TOKENS" default:"32768"`
+	ExtremeInputTokens      int64   `env:"OPENCSG_AIGATEWAY_UPSTREAM_LOAD_EXTREME_INPUT_TOKENS" default:"102400"`
+	DwellSeconds            int     `env:"OPENCSG_AIGATEWAY_UPSTREAM_LOAD_DWELL_SECONDS" default:"180"`
+	HeavyDwellSeconds       int     `env:"OPENCSG_AIGATEWAY_UPSTREAM_LOAD_HEAVY_DWELL_SECONDS" default:"300"`
+	BindingIdleSeconds      int     `env:"OPENCSG_AIGATEWAY_UPSTREAM_LOAD_BINDING_IDLE_SECONDS" default:"1800"`
+	RampPercentages         string  `env:"OPENCSG_AIGATEWAY_UPSTREAM_LOAD_RAMP_PERCENTAGES" default:"5,10,20,40,70,100"`
+	RampStageSeconds        int     `env:"OPENCSG_AIGATEWAY_UPSTREAM_LOAD_RAMP_STAGE_SECONDS" default:"120"`
+	RampStageSamples        int     `env:"OPENCSG_AIGATEWAY_UPSTREAM_LOAD_RAMP_STAGE_SAMPLES" default:"20"`
+	ColdConcurrency         int     `env:"OPENCSG_AIGATEWAY_UPSTREAM_LOAD_COLD_CONCURRENCY" default:"2"`
+	MigrationBudgetFraction float64 `env:"OPENCSG_AIGATEWAY_UPSTREAM_LOAD_MIGRATION_BUDGET_FRACTION" default:"0.10"`
+	LeaseSeconds            int     `env:"OPENCSG_AIGATEWAY_UPSTREAM_LOAD_LEASE_SECONDS" default:"300"`
+	SampleSeconds           int     `env:"OPENCSG_AIGATEWAY_UPSTREAM_LOAD_SAMPLE_SECONDS" default:"3"`
+	SnapshotTTLSeconds      int     `env:"OPENCSG_AIGATEWAY_UPSTREAM_LOAD_SNAPSHOT_TTL_SECONDS" default:"9"`
+	ActiveModelSeconds      int     `env:"OPENCSG_AIGATEWAY_UPSTREAM_LOAD_ACTIVE_MODEL_SECONDS" default:"120"`
+	OverloadRatio           float64 `env:"OPENCSG_AIGATEWAY_UPSTREAM_LOAD_OVERLOAD_RATIO" default:"0.85"`
+	CriticalRatio           float64 `env:"OPENCSG_AIGATEWAY_UPSTREAM_LOAD_CRITICAL_RATIO" default:"0.95"`
+	RecoveryRatio           float64 `env:"OPENCSG_AIGATEWAY_UPSTREAM_LOAD_RECOVERY_RATIO" default:"0.65"`
+	TargetRatio             float64 `env:"OPENCSG_AIGATEWAY_UPSTREAM_LOAD_TARGET_RATIO" default:"0.70"`
+	OverloadSeconds         int     `env:"OPENCSG_AIGATEWAY_UPSTREAM_LOAD_OVERLOAD_SECONDS" default:"9"`
+	RecoverySeconds         int     `env:"OPENCSG_AIGATEWAY_UPSTREAM_LOAD_RECOVERY_SECONDS" default:"18"`
+	CacheMode               string  `env:"OPENCSG_AIGATEWAY_UPSTREAM_LOAD_CACHE_MODE" default:"shadow"`
+	CachePenaltyMax         float64 `env:"OPENCSG_AIGATEWAY_UPSTREAM_LOAD_CACHE_PENALTY_MAX" default:"2"`
+	CacheTokenScale         int64   `env:"OPENCSG_AIGATEWAY_UPSTREAM_LOAD_CACHE_TOKEN_SCALE" default:"32768"`
+	CacheMinSamples         int64   `env:"OPENCSG_AIGATEWAY_UPSTREAM_LOAD_CACHE_MIN_SAMPLES" default:"50"`
+	CacheMinInputTokens     int64   `env:"OPENCSG_AIGATEWAY_UPSTREAM_LOAD_CACHE_MIN_INPUT_TOKENS" default:"131072"`
+	CacheMinCoverage        float64 `env:"OPENCSG_AIGATEWAY_UPSTREAM_LOAD_CACHE_MIN_COVERAGE" default:"0.80"`
+	QualityTTLSeconds       int     `env:"OPENCSG_AIGATEWAY_UPSTREAM_LOAD_QUALITY_TTL_SECONDS" default:"240"`
+}
+
+// Defaults also supports constructors used without LoadConfig in tests and tools.
+func (c AIGatewayUpstreamLoadConfig) Defaults() AIGatewayUpstreamLoadConfig {
+	defaults.SetDefaults(&c)
+	return c
+}
+
+func (c AIGatewayUpstreamLoadConfig) Stages() ([]int, error) {
+	var stages []int
+	previous := 0
+	for _, part := range strings.Split(c.RampPercentages, ",") {
+		n, err := strconv.Atoi(strings.TrimSpace(part))
+		if err != nil || n <= previous || n > 100 {
+			return nil, fmt.Errorf("upstream load ramp percentages must strictly increase in 1..100")
+		}
+		stages = append(stages, n)
+		previous = n
+	}
+	if previous != 100 {
+		return nil, fmt.Errorf("upstream load ramp percentages must end at 100")
+	}
+	return stages, nil
+}
+
+func (c AIGatewayUpstreamLoadConfig) Validate() error {
+	for _, ratio := range []float64{c.OverloadRatio, c.CriticalRatio, c.RecoveryRatio, c.TargetRatio, c.MigrationBudgetFraction, c.CachePenaltyMax, c.CacheMinCoverage} {
+		if math.IsNaN(ratio) || math.IsInf(ratio, 0) {
+			return fmt.Errorf("upstream load ratios must be finite")
+		}
+	}
+
+	switch c.CacheMode {
+	case "off", "shadow", "enabled":
+	default:
+		return fmt.Errorf("invalid upstream cache mode %q", c.CacheMode)
+	}
+	if c.LightInputTokens <= 0 || c.HeavyInputTokens <= c.LightInputTokens || c.ExtremeInputTokens < c.HeavyInputTokens {
+		return fmt.Errorf("upstream load token thresholds must be positive and increasing")
+	}
+	if c.DwellSeconds <= 0 || c.HeavyDwellSeconds < c.DwellSeconds || c.BindingIdleSeconds < c.HeavyDwellSeconds || c.RampStageSeconds <= 0 || c.RampStageSamples <= 0 || c.LeaseSeconds <= 0 {
+		return fmt.Errorf("upstream load dwell and ramp settings must be positive and consistent")
+	}
+	if c.ColdConcurrency < 1 || c.ColdConcurrency > types.AIGatewayMaxColdConcurrency {
+		return fmt.Errorf("upstream load cold_concurrency must be between 1 and %d", types.AIGatewayMaxColdConcurrency)
+	}
+	if c.SampleSeconds <= 0 || c.SnapshotTTLSeconds < c.SampleSeconds || c.ActiveModelSeconds < c.SnapshotTTLSeconds || c.OverloadSeconds <= 0 || c.RecoverySeconds <= 0 || c.QualityTTLSeconds < 120 {
+		return fmt.Errorf("upstream load observation durations must be positive and consistent")
+	}
+	if c.RecoveryRatio <= 0 || c.RecoveryRatio >= c.TargetRatio || c.TargetRatio >= c.OverloadRatio || c.OverloadRatio > c.CriticalRatio || c.CriticalRatio > 1 || c.MigrationBudgetFraction <= 0 || c.MigrationBudgetFraction > 1 {
+		return fmt.Errorf("upstream load ratios must satisfy 0 < recovery < target < overload <= critical <= 1")
+	}
+	if c.CachePenaltyMax < 1 || c.CacheTokenScale <= 0 || c.CacheMinSamples <= 0 || c.CacheMinInputTokens <= 0 || c.CacheMinCoverage <= 0 || c.CacheMinCoverage > 1 {
+		return fmt.Errorf("upstream load cache confidence settings are invalid")
+	}
+	_, err := c.Stages()
+	return err
 }

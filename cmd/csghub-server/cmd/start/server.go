@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"opencsg.com/csghub-server/builder/moderationpolicy"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -17,16 +18,18 @@ import (
 	"opencsg.com/csghub-server/builder/store/cache"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/builder/store/database/migrations"
+	"opencsg.com/csghub-server/builder/temporal"
 	"opencsg.com/csghub-server/common/config"
+	"opencsg.com/csghub-server/component"
 	"opencsg.com/csghub-server/docs"
 )
 
 var enableSwagger bool
 
 const (
-	// Allow concurrent index builds on large tables during startup migrations.
-	historicalMigrationTimeout = 10 * time.Minute
-	// historicalMigrationLockExpiration keeps the startup migration lock slightly longer than its context.
+	// historicalMigrationTimeout limits the migration context during server startup.
+	historicalMigrationTimeout = 15 * time.Minute
+	// historicalMigrationLockExpiration lets the lock outlive the startup migration context by 20 seconds.
 	historicalMigrationLockExpiration = historicalMigrationTimeout + 20*time.Second
 )
 
@@ -118,6 +121,11 @@ var serverCmd = &cobra.Command{
 			return fmt.Errorf("failed to run migration: %w", err)
 		}
 
+		policyCtx, stopPolicy := context.WithCancel(cmd.Context())
+		defer stopPolicy()
+		if err := moderationpolicy.StartClient(policyCtx, cfg); err != nil {
+			return fmt.Errorf("initialize moderation policy: %w", err)
+		}
 		slog.Info("init event publisher")
 		err = event.InitEventPublisher(cfg)
 		if err != nil {
@@ -154,6 +162,14 @@ var serverCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+
+		// Stop the resource worker before closing the Temporal client it uses.
+		defer temporal.Stop()
+		stopResourceWorker, err := component.StartResourceStopWorker(cmd.Context(), cfg)
+		if err != nil {
+			return fmt.Errorf("failed to start resource stop worker: %w", err)
+		}
+		defer stopResourceWorker()
 
 		slog.Info("start api server")
 		router.RunServer(cfg, enableSwagger)

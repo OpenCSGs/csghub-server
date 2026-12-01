@@ -28,3 +28,9 @@ func TestCanonicalRelationshipStrings(t *testing.T) {
 	require.Equal(t, "repository:42#organization_direct@organization:org-1", directRelationship.String())
 	require.True(t, PublicUserWildcard().IsWildcard())
 }
+
+func TestRepositoryOwnerRelationships(t *testing.T) {
+	require.Equal(t, "repository:42#owner@user:user-1", RepositoryOwnerForUser(42, "user-1").String())
+	require.Equal(t, "repository:42#organization@organization:org-1", RepositoryOwnerForOrganization(42, "org-1", false).String())
+	require.Equal(t, "repository:42#organization_direct@organization:org-1", RepositoryOwnerForOrganization(42, "org-1", true).String())
+}

@@ -99,6 +99,8 @@ func StartWorkflowDI(
 		worker.RegisterActivity(act)
 
 		worker.RegisterWorkflow(HandlePushWorkflow)
+		worker.RegisterWorkflow(HandlePublishedPushWorkflow)
+		worker.RegisterWorkflow(SyncPublishedPackageWorkflow)
 		worker.RegisterWorkflow(RuntimeFrameworkWorkflow)
 		worker.RegisterWorkflow(CalculateRepoSizeWorkflow)
 		worker.RegisterWorkflow(ScanRepoIndustryTagsWorkflow)

@@ -59,9 +59,26 @@ func TestRepoComponent_DeployUpdate(t *testing.T) {
 
 	repo.mocks.deployer.EXPECT().CheckResourceAvailable(ctx, "cluster", int64(0), mock.Anything).Return(true, []types.ResourceAvailableStatus{}, nil)
 
-	repo.mocks.stores.RuntimeFrameworkMock().EXPECT().FindEnabledByName(ctx, "fm").Return(&database.RuntimeFramework{
-		ID: 999,
-	}, nil)
+	repo.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").
+		Return(&database.Repository{
+			ID:       3,
+			Path:     "ns/n",
+			Name:     "n",
+			Metadata: database.Metadata{Architecture: "Qwen3ForCausalLM"},
+			Tags:     []database.Tag{{Category: "framework", Name: "safetensors"}},
+		}, nil)
+	repo.mocks.stores.RuntimeFrameworkMock().EXPECT().
+		ListByArchsNameAndType(ctx, "n", "safetensors", []string{"Qwen3ForCausalLM"}, types.InferenceType).
+		Return([]database.RuntimeFramework{
+			{
+				ID:          999,
+				FrameName:   "fm",
+				Enabled:     1,
+				ComputeType: "gpu",
+			},
+		}, nil)
+	repo.mocks.stores.RuntimeFrameworkMock().EXPECT().FindEnabledByID(ctx, int64(999)).
+		Return(&database.RuntimeFramework{ID: 999, FrameName: "fm"}, nil).Maybe()
 	repo.mocks.deployer.EXPECT().CheckClusterHealthy(ctx, "cluster").Return(true, nil)
 
 	repo.mocks.deployer.EXPECT().UpdateDeploy(ctx, req, deploy).Return(nil)
@@ -107,9 +124,26 @@ func TestRepoComponent_DeployUpdate_RunningDeploy_StopFirst(t *testing.T) {
 
 	repo.mocks.deployer.EXPECT().CheckResourceAvailable(ctx, "cluster", int64(0), mock.Anything).Return(true, []types.ResourceAvailableStatus{}, nil)
 
-	repo.mocks.stores.RuntimeFrameworkMock().EXPECT().FindEnabledByName(ctx, "fm").Return(&database.RuntimeFramework{
-		ID: 999,
-	}, nil)
+	repo.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").
+		Return(&database.Repository{
+			ID:       3,
+			Path:     "ns/n",
+			Name:     "n",
+			Metadata: database.Metadata{Architecture: "Qwen3ForCausalLM"},
+			Tags:     []database.Tag{{Category: "framework", Name: "safetensors"}},
+		}, nil)
+	repo.mocks.stores.RuntimeFrameworkMock().EXPECT().
+		ListByArchsNameAndType(ctx, "n", "safetensors", []string{"Qwen3ForCausalLM"}, types.InferenceType).
+		Return([]database.RuntimeFramework{
+			{
+				ID:          999,
+				FrameName:   "fm",
+				Enabled:     1,
+				ComputeType: "gpu",
+			},
+		}, nil)
+	repo.mocks.stores.RuntimeFrameworkMock().EXPECT().FindEnabledByID(ctx, int64(999)).
+		Return(&database.RuntimeFramework{ID: 999, FrameName: "fm"}, nil).Maybe()
 	repo.mocks.deployer.EXPECT().CheckClusterHealthy(ctx, "cluster").Return(true, nil)
 
 	err := repo.DeployUpdate(ctx, types.DeployActReq{
@@ -154,9 +188,26 @@ func TestRepoComponent_DeployUpdate_StoppedDeploy(t *testing.T) {
 
 	repo.mocks.deployer.EXPECT().CheckResourceAvailable(ctx, "cluster", int64(0), mock.Anything).Return(true, []types.ResourceAvailableStatus{}, nil)
 
-	repo.mocks.stores.RuntimeFrameworkMock().EXPECT().FindEnabledByName(ctx, "fm").Return(&database.RuntimeFramework{
-		ID: 999,
-	}, nil)
+	repo.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").
+		Return(&database.Repository{
+			ID:       3,
+			Path:     "ns/n",
+			Name:     "n",
+			Metadata: database.Metadata{Architecture: "Qwen3ForCausalLM"},
+			Tags:     []database.Tag{{Category: "framework", Name: "safetensors"}},
+		}, nil)
+	repo.mocks.stores.RuntimeFrameworkMock().EXPECT().
+		ListByArchsNameAndType(ctx, "n", "safetensors", []string{"Qwen3ForCausalLM"}, types.InferenceType).
+		Return([]database.RuntimeFramework{
+			{
+				ID:          999,
+				FrameName:   "fm",
+				Enabled:     1,
+				ComputeType: "gpu",
+			},
+		}, nil)
+	repo.mocks.stores.RuntimeFrameworkMock().EXPECT().FindEnabledByID(ctx, int64(999)).
+		Return(&database.RuntimeFramework{ID: 999, FrameName: "fm"}, nil).Maybe()
 	repo.mocks.deployer.EXPECT().CheckClusterHealthy(ctx, "cluster").Return(true, nil)
 
 	repo.mocks.deployer.EXPECT().UpdateDeploy(ctx, req, deploy).Return(nil)
@@ -202,9 +253,26 @@ func TestRepoComponent_DeployUpdate_DeletedDeploy(t *testing.T) {
 
 	repo.mocks.deployer.EXPECT().CheckResourceAvailable(ctx, "cluster", int64(0), mock.Anything).Return(true, []types.ResourceAvailableStatus{}, nil)
 
-	repo.mocks.stores.RuntimeFrameworkMock().EXPECT().FindEnabledByName(ctx, "fm").Return(&database.RuntimeFramework{
-		ID: 999,
-	}, nil)
+	repo.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").
+		Return(&database.Repository{
+			ID:       3,
+			Path:     "ns/n",
+			Name:     "n",
+			Metadata: database.Metadata{Architecture: "Qwen3ForCausalLM"},
+			Tags:     []database.Tag{{Category: "framework", Name: "safetensors"}},
+		}, nil)
+	repo.mocks.stores.RuntimeFrameworkMock().EXPECT().
+		ListByArchsNameAndType(ctx, "n", "safetensors", []string{"Qwen3ForCausalLM"}, types.InferenceType).
+		Return([]database.RuntimeFramework{
+			{
+				ID:          999,
+				FrameName:   "fm",
+				Enabled:     1,
+				ComputeType: "gpu",
+			},
+		}, nil)
+	repo.mocks.stores.RuntimeFrameworkMock().EXPECT().FindEnabledByID(ctx, int64(999)).
+		Return(&database.RuntimeFramework{ID: 999, FrameName: "fm"}, nil).Maybe()
 	repo.mocks.deployer.EXPECT().CheckClusterHealthy(ctx, "cluster").Return(true, nil)
 
 	// Exist is intentionally NOT mocked here: for deleted deploys the code
@@ -255,9 +323,26 @@ func TestRepoComponent_DeployUpdate_UnhealthyCluster_ReturnsError(t *testing.T) 
 
 	repo.mocks.deployer.EXPECT().CheckResourceAvailable(ctx, "bad-cluster", int64(0), mock.Anything).Return(true, []types.ResourceAvailableStatus{}, nil)
 
-	repo.mocks.stores.RuntimeFrameworkMock().EXPECT().FindEnabledByName(ctx, "fm").Return(&database.RuntimeFramework{
-		ID: 999,
-	}, nil)
+	repo.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").
+		Return(&database.Repository{
+			ID:       3,
+			Path:     "ns/n",
+			Name:     "n",
+			Metadata: database.Metadata{Architecture: "Qwen3ForCausalLM"},
+			Tags:     []database.Tag{{Category: "framework", Name: "safetensors"}},
+		}, nil)
+	repo.mocks.stores.RuntimeFrameworkMock().EXPECT().
+		ListByArchsNameAndType(ctx, "n", "safetensors", []string{"Qwen3ForCausalLM"}, types.InferenceType).
+		Return([]database.RuntimeFramework{
+			{
+				ID:          999,
+				FrameName:   "fm",
+				Enabled:     1,
+				ComputeType: "gpu",
+			},
+		}, nil)
+	repo.mocks.stores.RuntimeFrameworkMock().EXPECT().FindEnabledByID(ctx, int64(999)).
+		Return(&database.RuntimeFramework{ID: 999, FrameName: "fm"}, nil).Maybe()
 	repo.mocks.deployer.EXPECT().CheckClusterHealthy(ctx, "bad-cluster").Return(false, nil)
 
 	err := repo.DeployUpdate(ctx, types.DeployActReq{
@@ -302,9 +387,26 @@ func TestRepoComponent_DeployUpdate_CheckClusterHealthyError_ReturnsError(t *tes
 
 	repo.mocks.deployer.EXPECT().CheckResourceAvailable(ctx, "down-cluster", int64(0), mock.Anything).Return(true, []types.ResourceAvailableStatus{}, nil)
 
-	repo.mocks.stores.RuntimeFrameworkMock().EXPECT().FindEnabledByName(ctx, "fm").Return(&database.RuntimeFramework{
-		ID: 999,
-	}, nil)
+	repo.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").
+		Return(&database.Repository{
+			ID:       3,
+			Path:     "ns/n",
+			Name:     "n",
+			Metadata: database.Metadata{Architecture: "Qwen3ForCausalLM"},
+			Tags:     []database.Tag{{Category: "framework", Name: "safetensors"}},
+		}, nil)
+	repo.mocks.stores.RuntimeFrameworkMock().EXPECT().
+		ListByArchsNameAndType(ctx, "n", "safetensors", []string{"Qwen3ForCausalLM"}, types.InferenceType).
+		Return([]database.RuntimeFramework{
+			{
+				ID:          999,
+				FrameName:   "fm",
+				Enabled:     1,
+				ComputeType: "gpu",
+			},
+		}, nil)
+	repo.mocks.stores.RuntimeFrameworkMock().EXPECT().FindEnabledByID(ctx, int64(999)).
+		Return(&database.RuntimeFramework{ID: 999, FrameName: "fm"}, nil).Maybe()
 	repo.mocks.deployer.EXPECT().CheckClusterHealthy(ctx, "down-cluster").Return(false, errors.New("connection refused"))
 
 	err := repo.DeployUpdate(ctx, types.DeployActReq{
@@ -480,6 +582,7 @@ func TestRepoComponentImpl_Update(t *testing.T) {
 	ctx := context.TODO()
 
 	t.Run("Successfully update repository", func(t *testing.T) {
+		ctx := types.WithAdminAuthorization(ctx)
 		repo := initializeTestRepoComponent(ctx, t)
 		mockRepo := &database.Repository{
 			ID:                   1,
@@ -502,7 +605,7 @@ func TestRepoComponentImpl_Update(t *testing.T) {
 
 		repo.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, "test-namespace").Return(mockNamespace, nil)
 
-		mockUserRepoAdminPermission(ctx, repo.mocks.stores, "test-user", types.UserWithAdminPermissions)
+		repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "test-user").Return(database.User{Username: "test-user"}, nil).Once()
 
 		// Mock Git server update
 		repo.mocks.gitServer.EXPECT().UpdateRepo(ctx, mock.Anything).Return(&gitserver.CreateRepoResp{}, nil)
@@ -588,6 +691,7 @@ func TestRepoComponentImpl_Update(t *testing.T) {
 
 	// Test case 4: Git server update failure
 	t.Run("Git server update failure", func(t *testing.T) {
+		ctx := types.WithAdminAuthorization(ctx)
 		repo := initializeTestRepoComponent(ctx, t)
 		mockRepo := &database.Repository{
 			ID:                   1,
@@ -613,7 +717,7 @@ func TestRepoComponentImpl_Update(t *testing.T) {
 		repo.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, "test-namespace").Return(mockNamespace, nil)
 
 		// Mock user permission check
-		mockUserRepoAdminPermission(ctx, repo.mocks.stores, "test-user", types.UserWithAdminPermissions)
+		repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "test-user").Return(database.User{Username: "test-user"}, nil).Once()
 
 		// Mock Git server update failure
 		repo.mocks.gitServer.EXPECT().UpdateRepo(ctx, mock.Anything).Return(nil, errors.New("git server error"))
@@ -637,6 +741,7 @@ func TestRepoComponentImpl_Update(t *testing.T) {
 
 	// Test case 5: Database update failure
 	t.Run("Database update failure", func(t *testing.T) {
+		ctx := types.WithAdminAuthorization(ctx)
 		repo := initializeTestRepoComponent(ctx, t)
 		mockRepo := &database.Repository{
 			ID:                   1,
@@ -662,7 +767,7 @@ func TestRepoComponentImpl_Update(t *testing.T) {
 		repo.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, "test-namespace").Return(mockNamespace, nil)
 
 		// Mock user permission check
-		mockUserRepoAdminPermission(ctx, repo.mocks.stores, "test-user", types.UserWithAdminPermissions)
+		repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "test-user").Return(database.User{Username: "test-user"}, nil).Once()
 
 		// Mock successful Git server update
 		repo.mocks.gitServer.EXPECT().UpdateRepo(ctx, mock.Anything).Return(&gitserver.CreateRepoResp{}, nil)
@@ -688,6 +793,7 @@ func TestRepoComponentImpl_Update(t *testing.T) {
 	})
 	// Test case 6: allow public for dataset repo with sensitive check pending
 	t.Run("allow public for dataset repo with sensitive check pending", func(t *testing.T) {
+		ctx := types.WithAdminAuthorization(ctx)
 		repo := initializeTestRepoComponent(ctx, t)
 		mockRepo := &database.Repository{
 			ID:                   1,
@@ -713,7 +819,7 @@ func TestRepoComponentImpl_Update(t *testing.T) {
 		repo.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, "test-namespace").Return(mockNamespace, nil)
 
 		// Mock user permission check
-		mockUserRepoAdminPermission(ctx, repo.mocks.stores, "test-user", types.UserWithAdminPermissions)
+		repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "test-user").Return(database.User{Username: "test-user"}, nil).Once()
 
 		// Mock successful Git server update
 		repo.mocks.gitServer.EXPECT().UpdateRepo(ctx, mock.Anything).Return(&gitserver.CreateRepoResp{}, nil)
@@ -743,6 +849,7 @@ func TestRepoComponentImpl_Update(t *testing.T) {
 	})
 	// Test case 7: allow public for dataset repo with sensitive check pass
 	t.Run("allow public for dataset repo with sensitive check pass", func(t *testing.T) {
+		ctx := types.WithAdminAuthorization(ctx)
 		repo := initializeTestRepoComponent(ctx, t)
 		mockRepo := &database.Repository{
 			ID:                   1,
@@ -768,7 +875,7 @@ func TestRepoComponentImpl_Update(t *testing.T) {
 		repo.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, "test-namespace").Return(mockNamespace, nil)
 
 		// Mock user permission check
-		mockUserRepoAdminPermission(ctx, repo.mocks.stores, "test-user", types.UserWithAdminPermissions)
+		repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "test-user").Return(database.User{Username: "test-user"}, nil).Once()
 
 		// Mock successful Git server update
 		repo.mocks.gitServer.EXPECT().UpdateRepo(ctx, mock.Anything).Return(&gitserver.CreateRepoResp{}, nil)

@@ -2,6 +2,10 @@ package component
 
 import (
 	"context"
+	"crypto/sha256"
+	"database/sql"
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/mock"
@@ -101,4 +105,28 @@ func TestDatasetViewerComppnent_TriggerWorkflow(t *testing.T) {
 	workflow, err := cbComp.TriggerDataviewUpdateWorkflow(ctx, req)
 	require.Nil(t, err)
 	require.NotNil(t, workflow)
+}
+
+func TestPublishedViewerRetryRecoversPendingJob(t *testing.T) {
+	ctx := context.Background()
+	req := types.UpdateViewerReq{RepoType: types.DatasetRepo, Namespace: "ns", Name: "repo", Branch: "feature/files", RepoID: 7, PublicationSHA: "published"}
+	repo := mockdb.NewMockRepoStore(t)
+	repo.EXPECT().FindByPath(ctx, req.RepoType, req.Namespace, req.Name).Return(&database.Repository{ID: 7, DefaultBranch: "main"}, nil).Twice()
+	dv := mockdb.NewMockDataviewerStore(t)
+	id := fmt.Sprintf("dv-publication-7-%x", sha256.Sum256([]byte(req.Branch+"\x00"+req.PublicationSHA)))
+	existing := database.DataviewerJob{RepoID: 7, WorkflowID: id, Status: types.WorkflowPending, AutoCard: true, Logs: types.WorkflowMsgPending}
+	dv.EXPECT().GetJob(ctx, id).Return(nil, sql.ErrNoRows).Once()
+	dv.EXPECT().GetRunningJobsByRepoID(ctx, int64(7)).Return(nil, nil).Once()
+	dv.EXPECT().GetViewerByRepoID(ctx, int64(7)).Return(&database.Dataviewer{}, nil).Once()
+	dv.EXPECT().CreateJob(ctx, existing).Return(nil).Once()
+	dv.EXPECT().GetJob(ctx, id).Return(&existing, nil).Once()
+	tc := mock_temporal.NewMockClient(t)
+	opts := mock.MatchedBy(func(opts client.StartWorkflowOptions) bool { return opts.ID == id })
+	tc.EXPECT().ExecuteWorkflow(ctx, opts, mock.Anything, mock.Anything).Return(nil, errors.New("Temporal unavailable")).Once()
+	tc.EXPECT().ExecuteWorkflow(ctx, opts, mock.Anything, mock.Anything).Return(&MockWorkflowRun{}, nil).Once()
+	c := NewTestNewCallbackComponent(&config.Config{}, tc, mockGit.NewMockGitServer(t), repo, dv)
+	_, err := c.TriggerDataviewUpdateWorkflow(ctx, req)
+	require.ErrorContains(t, err, "Temporal unavailable")
+	_, err = c.TriggerDataviewUpdateWorkflow(ctx, req)
+	require.NoError(t, err)
 }

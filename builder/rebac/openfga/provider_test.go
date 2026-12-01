@@ -10,6 +10,8 @@ import (
 	openfgav1 "github.com/openfga/api/proto/openfga/v1"
 	"github.com/openfga/openfga/pkg/storage/memory"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"opencsg.com/csghub-server/builder/rebac"
 	"opencsg.com/csghub-server/builder/store/database"
@@ -24,6 +26,7 @@ type fakeOpenFGAServer struct {
 	listObjectsRequest *openfgav1.ListObjectsRequest
 	listUsersRequest   *openfgav1.ListUsersRequest
 	checkResponse      *openfgav1.CheckResponse
+	checkErr           error
 	batchResponse      *openfgav1.BatchCheckResponse
 	objectsResponse    *openfgav1.ListObjectsResponse
 	usersResponse      *openfgav1.ListUsersResponse
@@ -36,7 +39,7 @@ func (s *fakeOpenFGAServer) Write(_ context.Context, request *openfgav1.WriteReq
 
 func (s *fakeOpenFGAServer) Check(_ context.Context, request *openfgav1.CheckRequest) (*openfgav1.CheckResponse, error) {
 	s.checkRequest = request
-	return s.checkResponse, nil
+	return s.checkResponse, s.checkErr
 }
 
 func (s *fakeOpenFGAServer) BatchCheck(_ context.Context, request *openfgav1.BatchCheckRequest) (*openfgav1.BatchCheckResponse, error) {
@@ -55,6 +58,32 @@ func (s *fakeOpenFGAServer) ListUsers(_ context.Context, request *openfgav1.List
 }
 
 func (*fakeOpenFGAServer) Close() {}
+
+// TestProviderCheckTransientErrors verifies native and gRPC statuses preserve their causes and retry classification.
+func TestProviderCheckTransientErrors(t *testing.T) {
+	for _, tc := range []struct {
+		code  codes.Code
+		class rebac.ErrorClass
+	}{
+		{codes.DeadlineExceeded, rebac.ErrorClassTimeout},
+		{codes.Code(openfgav1.InternalErrorCode_deadline_exceeded), rebac.ErrorClassTimeout},
+		{codes.Code(openfgav1.UnprocessableContentErrorCode_throttled_timeout_error), rebac.ErrorClassTimeout},
+		{codes.Unavailable, rebac.ErrorClassUnavailable},
+		{codes.Code(openfgav1.InternalErrorCode_unavailable), rebac.ErrorClassUnavailable},
+		{codes.InvalidArgument, rebac.ErrorClassUnknown},
+	} {
+		t.Run(tc.code.String(), func(t *testing.T) {
+			cause := status.Error(tc.code, "check failed")
+			provider := &Provider{server: &fakeOpenFGAServer{checkErr: cause}}
+			decision, err := provider.Check(context.Background(), rebac.CheckRequest{
+				Subject: rebac.UserSubject("user-1"), Relation: rebac.NamespaceCanWrite, Object: rebac.NamespaceObject("ns-1"),
+			})
+			require.False(t, decision.Allowed)
+			require.ErrorIs(t, err, cause)
+			require.Equal(t, tc.class, rebac.ClassifyError(err))
+		})
+	}
+}
 
 // TestProviderName verifies the stable provider name without requiring a database.
 func TestProviderName(t *testing.T) {
