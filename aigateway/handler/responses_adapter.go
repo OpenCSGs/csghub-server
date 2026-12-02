@@ -1205,6 +1205,8 @@ func chatResponseToResponsesWithToolAliases(data []byte, publicModel string, too
 		if text := msg.Content; text != "" {
 			resp.OutputText = text
 			resp.Output = append(resp.Output, types.ResponsesOutputItem{
+				// Same "msg_<output index>" shape as the stream writer.
+				ID:     fmt.Sprintf("msg_%d", len(resp.Output)),
 				Type:   "message",
 				Status: "completed",
 				Role:   "assistant",
