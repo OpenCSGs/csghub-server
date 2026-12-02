@@ -276,9 +276,9 @@ func (rw *streamAudioResponseWriter) handleStreamPayload(payload, raw []byte) er
 		Usage    struct {
 			PromptTokens     *int64   `json:"prompt_tokens"`
 			CompletionTokens *int64   `json:"completion_tokens"`
-			InputTokens      int64    `json:"input_tokens"`
-			OutputTokens     int64    `json:"output_tokens"`
-			TotalTokens      int64    `json:"total_tokens"`
+			InputTokens      *int64   `json:"input_tokens"`
+			OutputTokens     *int64   `json:"output_tokens"`
+			TotalTokens      *int64   `json:"total_tokens"`
 			Seconds          *float64 `json:"seconds"`
 		} `json:"usage"`
 	}
@@ -303,18 +303,30 @@ func (rw *streamAudioResponseWriter) handleStreamPayload(payload, raw []byte) er
 	if rw.tokenCounter != nil {
 		// OpenAI transcribe models report usage as input_tokens/output_tokens.
 		// Read them only when the prompt/completion fields are absent.
-		promptTokens := chunk.Usage.InputTokens
+		var promptTokens, completionTokens, totalTokens int64
+		if chunk.Usage.InputTokens != nil {
+			promptTokens = *chunk.Usage.InputTokens
+		}
 		if chunk.Usage.PromptTokens != nil {
 			promptTokens = *chunk.Usage.PromptTokens
 		}
-		completionTokens := chunk.Usage.OutputTokens
+		if chunk.Usage.OutputTokens != nil {
+			completionTokens = *chunk.Usage.OutputTokens
+		}
 		if chunk.Usage.CompletionTokens != nil {
 			completionTokens = *chunk.Usage.CompletionTokens
 		}
-		if chunk.Usage.TotalTokens > 0 || promptTokens > 0 || completionTokens > 0 {
+		if chunk.Usage.TotalTokens != nil {
+			totalTokens = *chunk.Usage.TotalTokens
+		}
+		// A report with any token field present (even all zeros) is authoritative.
+		hasUsage := chunk.Usage.InputTokens != nil || chunk.Usage.OutputTokens != nil ||
+			chunk.Usage.PromptTokens != nil || chunk.Usage.CompletionTokens != nil ||
+			chunk.Usage.TotalTokens != nil
+		if hasUsage {
 			duration, _ := rw.DurationSeconds()
 			rw.tokenCounter.SetUsage(token.Usage{
-				TotalTokens:      chunk.Usage.TotalTokens,
+				TotalTokens:      totalTokens,
 				PromptTokens:     promptTokens,
 				CompletionTokens: completionTokens,
 				DataType:         string(commontypes.DataTypeAudio),

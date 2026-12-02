@@ -593,6 +593,19 @@ func TestStreamAudioResponseWriter_KeepsExplicitZeroUsageOverAliases(t *testing.
 	require.Equal(t, "hello", usage.CompletionDesc)
 }
 
+func TestStreamAudioResponseWriter_KeepsExplicitAllZeroUsage(t *testing.T) {
+	counter, _, w := newTestNDJSONWriter(t)
+
+	_, err := w.Write([]byte(`{"text":"hello world","usage":{"type":"tokens","input_tokens":0,"output_tokens":0,"total_tokens":0}}` + "\n"))
+	require.NoError(t, err)
+
+	usage, err := counter.Usage(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, int64(0), usage.TotalTokens)
+	require.Equal(t, int64(0), usage.PromptTokens)
+	require.Equal(t, int64(0), usage.CompletionTokens)
+}
+
 func TestStreamAudioResponseWriter_UnknownContentTypePassthrough(t *testing.T) {
 	counter := token.NewAudioUsageCounter(nil)
 	recorder := httptest.NewRecorder()
