@@ -3161,3 +3161,26 @@ func TestResponsesAdapterUsesAutoReasoningMapping(t *testing.T) {
 	_, _, err = responsesToChatRequestResolved(ctx, req, "upstream", metadata)
 	require.NoError(t, err)
 }
+
+func TestChatResponseToResponsesMapsMixedToolCallLogprobs(t *testing.T) {
+	resp, err := chatResponseToResponses([]byte(`{
+		"choices":[{
+			"message":{"role":"assistant","content":"Checking","tool_calls":[
+				{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"}}
+			]},
+			"logprobs":{"content":[{"token":"Checking","logprob":-0.1,"top_logprobs":[{"token":"Looking","logprob":-0.5}]}]}
+		}]
+	}`), "public-model")
+	require.NoError(t, err)
+	require.Equal(t, "Checking", resp.OutputText)
+	require.Len(t, resp.Output, 2)
+	require.Equal(t, "msg_0", resp.Output[0].ID)
+	require.Equal(t, "message", resp.Output[0].Type)
+	require.Len(t, resp.Output[0].Content, 1)
+	part := resp.Output[0].Content[0]
+	require.Equal(t, "output_text", part.Type)
+	require.Equal(t, "Checking", part.Text)
+	require.JSONEq(t, `[{"token":"Checking","logprob":-0.1,"top_logprobs":[{"token":"Looking","logprob":-0.5}]}]`, string(part.Logprobs))
+	require.Equal(t, "function_call", resp.Output[1].Type)
+	require.Equal(t, "lookup", resp.Output[1].Name)
+}

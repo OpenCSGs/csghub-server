@@ -163,7 +163,11 @@ func (w *responsesAdapterStreamWriter) Write(data []byte) (int, error) {
 		}
 		w.ensureStarted()
 		w.writeToolCallDeltas(chunk)
-		choiceLogprobs := chatChoiceContentLogprobs(event.Data)
+		// Omit unchecked token metadata before it reaches delta or terminal events.
+		var choiceLogprobs [][]json.RawMessage
+		if w.moderation == nil {
+			choiceLogprobs = chatChoiceContentLogprobs(event.Data)
+		}
 		for i, choice := range chunk.Choices {
 			var lps []json.RawMessage
 			if i < len(choiceLogprobs) {

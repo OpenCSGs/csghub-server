@@ -62,6 +62,14 @@ func (w *responsesAdapterNonStreamWriter) Finalize(statusCode int) error {
 	if err != nil {
 		return err
 	}
+	// The response check covers the selected text, but not token alternatives.
+	if w.moderation != nil {
+		for _, item := range resp.Output {
+			for i := range item.Content {
+				item.Content[i].Logprobs = nil
+			}
+		}
+	}
 	if w.responsesCounter != nil {
 		w.responsesCounter.Response(resp)
 	}

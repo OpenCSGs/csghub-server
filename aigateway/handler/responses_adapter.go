@@ -1266,6 +1266,9 @@ func chatResponseToResponsesWithToolAliases(data []byte, publicModel string, too
 	}
 	msg := chat.Choices[0].Message
 	if len(msg.ToolCalls) > 0 {
+		if msg.Content != "" {
+			appendResponsesOutputText(resp, data, msg.Content, fmt.Sprintf("msg_%d", len(resp.Output)))
+		}
 		// A turn cut off by length/content_filter carries partial arguments;
 		// its terminal item must not be reported as a completed call.
 		toolCallStatus := "completed"
@@ -1303,7 +1306,12 @@ func chatResponseToResponsesWithToolAliases(data []byte, publicModel string, too
 		appendResponsesReasoning(resp, reasoning)
 		return resp, nil
 	}
-	text := msg.Content
+	appendResponsesOutputText(resp, data, msg.Content, "")
+	appendResponsesReasoning(resp, reasoning)
+	return resp, nil
+}
+
+func appendResponsesOutputText(resp *types.ResponsesResponse, data []byte, text, itemID string) {
 	part := types.ResponsesContentPart{
 		Type: "output_text",
 		Text: text,
@@ -1313,13 +1321,12 @@ func chatResponseToResponsesWithToolAliases(data []byte, publicModel string, too
 	}
 	resp.OutputText = text
 	resp.Output = append(resp.Output, types.ResponsesOutputItem{
+		ID:      itemID,
 		Type:    "message",
 		Status:  "completed",
 		Role:    "assistant",
 		Content: []types.ResponsesContentPart{part},
 	})
-	appendResponsesReasoning(resp, reasoning)
-	return resp, nil
 }
 
 func chatResponseReasoning(data []byte) string {
