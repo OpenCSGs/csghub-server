@@ -112,15 +112,12 @@ func runWorkFlow(sessionCtx workflow.Context, updateWorkflow dvCom.WorkflowUpdat
 		return false, fmt.Errorf("run data viewer activity GetCardFromReadme error: %w", err)
 	}
 
-	var repoDataType dvCom.RepoDataType
-
-	if len(repoFileClass.ParquetFiles) > 0 {
-		repoDataType = RepoParquetData
-	} else if len(repoFileClass.JsonlFiles) > 0 {
-		repoDataType = RepoJsonData
-	} else if len(repoFileClass.CsvFiles) > 0 {
-		repoDataType = RepoCsvData
+	// Histories without the version marker must retain the inventory-based selection.
+	var configs []dvCom.ConfigData
+	if workflow.GetVersion(sessionCtx, "dataviewer-declared-format", workflow.DefaultVersion, 1) == 1 {
+		configs = definedCardData.Configs
 	}
+	repoDataType := selectRepoDataType(repoFileClass, configs)
 
 	var computedCardData dvCom.CardData
 	err = workflow.ExecuteActivity(sessionCtx, DataViewerActivity.DetermineCardData, dvCom.DetermineCardReq{
@@ -228,6 +225,43 @@ func runWorkFlow(sessionCtx workflow.Context, updateWorkflow dvCom.WorkflowUpdat
 	}
 
 	return true, nil
+}
+
+// selectRepoDataType prefers formats referenced by the card, breaking ties and
+// falling back to the inventory in Parquet, JSON, CSV order.
+func selectRepoDataType(class dvCom.RepoFilesClass, configs []dvCom.ConfigData) dvCom.RepoDataType {
+	formats := []struct {
+		dataType dvCom.RepoDataType
+		files    map[string]*dvCom.RepoFile
+	}{
+		{RepoParquetData, class.ParquetFiles},
+		{RepoJsonData, class.JsonlFiles},
+		{RepoCsvData, class.CsvFiles},
+	}
+
+	var fallback dvCom.RepoDataType
+	for _, format := range formats {
+		if len(format.files) == 0 {
+			continue
+		}
+		if fallback == "" {
+			fallback = format.dataType
+		}
+		if len(configs) == 0 {
+			return fallback
+		}
+
+		paths := workflow.DeterministicKeys(format.files)
+		for _, config := range configs {
+			for _, split := range config.DataFiles {
+				patterns := GetPatternFileList(split.Path)
+				if len(ConvertRealFiles(patterns, paths, format.files, config.ConfigName, split.Split)) > 0 {
+					return format.dataType
+				}
+			}
+		}
+	}
+	return fallback
 }
 
 func updateWorkflowStatus(sessionCtx workflow.Context,

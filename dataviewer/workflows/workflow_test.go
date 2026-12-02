@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/worker"
+	"go.temporal.io/sdk/workflow"
 	mock_temporal "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/temporal"
 	mock_activity "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/dataviewer/workflows"
 	"opencsg.com/csghub-server/common/config"
@@ -58,9 +59,13 @@ func newWorkflowTester(t *testing.T) (*workflowTester, error) {
 }
 
 func TestWorkflow_DataviewerWorkflow(t *testing.T) {
-	t.Run("json/csv", func(t *testing.T) {
+	testConversion := func(t *testing.T, card dvCom.CardData, files dvCom.RepoFilesClass, format dvCom.RepoDataType, version workflow.Version) {
 		tester, err := newWorkflowTester(t)
 		require.NoError(t, err)
+
+		if version == workflow.DefaultVersion {
+			tester.env.OnGetVersion("dataviewer-declared-format", workflow.DefaultVersion, 1).Return(version).Once()
+		}
 
 		cfg, err := config.LoadConfig()
 		require.Nil(t, err)
@@ -73,37 +78,18 @@ func TestWorkflow_DataviewerWorkflow(t *testing.T) {
 		}
 
 		tester.mocks.mockact.EXPECT().BeginViewerJob(mock.Anything).Return(nil)
-		tester.mocks.mockact.EXPECT().GetCardFromReadme(mock.Anything, req).Return(&dvCom.CardData{}, nil)
+		tester.mocks.mockact.EXPECT().GetCardFromReadme(mock.Anything, req).Return(&card, nil)
 		tester.mocks.mockact.EXPECT().ScanRepoFiles(mock.Anything,
 			dvCom.ScanRepoFileReq{
 				Req:              req,
 				ConvertLimitSize: cfg.DataViewer.ConvertLimitSize,
 				MaxFileNum:       cfg.DataViewer.ScanFileNumLimit,
-			}).Return(&dvCom.RepoFilesClass{
-			JsonlFiles: map[string]*dvCom.RepoFile{
-				"test": {
-					File: &types.File{
-						Path: "test",
-						Size: 1024,
-					},
-				},
-			},
-		}, nil)
-		tester.mocks.mockact.EXPECT().DetermineCardData(mock.Anything,
-			dvCom.DetermineCardReq{
-				Card: dvCom.CardData{},
-				Class: dvCom.RepoFilesClass{
-					JsonlFiles: map[string]*dvCom.RepoFile{
-						"test": {
-							File: &types.File{
-								Path: "test",
-								Size: 1024,
-							},
-						},
-					},
-				},
-				RepoDataType: RepoJsonData,
-			}).Return(&dvCom.CardData{}, nil)
+			}).Return(&files, nil)
+		tester.mocks.mockact.EXPECT().DetermineCardData(mock.Anything, dvCom.DetermineCardReq{
+			Card:         card,
+			Class:        files,
+			RepoDataType: format,
+		}).Return(&dvCom.CardData{}, nil)
 
 		tester.mocks.mockact.EXPECT().CheckIfNeedRebuild(mock.Anything, dvCom.CheckBuildReq{
 			Req:  req,
@@ -122,7 +108,7 @@ func TestWorkflow_DataviewerWorkflow(t *testing.T) {
 		tester.mocks.mockact.EXPECT().ConvertToParquetFiles(mock.Anything, dvCom.ConvertReq{
 			Req:          req,
 			DownloadCard: dvCom.DownloadCard{},
-			RepoDataType: RepoJsonData,
+			RepoDataType: format,
 		}).Return(nil)
 
 		tester.mocks.mockact.EXPECT().UploadParquetFiles(mock.Anything, dvCom.UploadParquetReq{
@@ -133,7 +119,7 @@ func TestWorkflow_DataviewerWorkflow(t *testing.T) {
 
 		tester.mocks.mockact.EXPECT().UpdateCardData(mock.Anything, dvCom.UpdateCardReq{
 			Req:            req,
-			OriginCardData: dvCom.CardData{},
+			OriginCardData: card,
 			FinalCardData:  dvCom.CardData{},
 		}).Return(nil)
 
@@ -152,7 +138,40 @@ func TestWorkflow_DataviewerWorkflow(t *testing.T) {
 
 		require.True(t, tester.env.IsWorkflowCompleted())
 		require.NoError(t, tester.env.GetWorkflowError())
-	})
+	}
+
+	files := dvCom.RepoFilesClass{
+		JsonlFiles: map[string]*dvCom.RepoFile{
+			"metadata.json": {File: &types.File{Path: "metadata.json", Size: 127}},
+		},
+		CsvFiles: map[string]*dvCom.RepoFile{
+			"train.csv": {File: &types.File{Path: "train.csv", Size: 1024}},
+		},
+	}
+	for _, tc := range []struct {
+		name    string
+		path    interface{}
+		format  dvCom.RepoDataType
+		version workflow.Version
+	}{
+		{"undeclared format priority", nil, RepoJsonData, 1},
+		{"declared CSV with JSON metadata", "train.csv", RepoCsvData, 1},
+		{"declared CSV glob", "*.csv", RepoCsvData, 1},
+		{"invalid declared path", true, RepoJsonData, 1},
+		{"missing declared path", "missing.csv", RepoJsonData, 1},
+		{"legacy format priority", "train.csv", RepoJsonData, workflow.DefaultVersion},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var card dvCom.CardData
+			if tc.path != nil {
+				card.Configs = []dvCom.ConfigData{{
+					ConfigName: "default",
+					DataFiles:  []dvCom.DataFiles{{Split: "train", Path: tc.path}},
+				}}
+			}
+			testConversion(t, card, files, tc.format, tc.version)
+		})
+	}
 
 	t.Run("parquet", func(t *testing.T) {
 		tester, err := newWorkflowTester(t)

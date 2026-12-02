@@ -34,22 +34,22 @@ func TransferFileObject(file *dvCom.RepoFile, subsetName, splitName string) dvCo
 }
 
 func GetPatternFileList(path interface{}) []string {
-	if path == nil {
+	switch value := path.(type) {
+	case string:
+		return []string{value}
+	case []string:
+		return value
+	case []interface{}:
+		var files []string
+		for _, entry := range value {
+			if pattern, ok := entry.(string); ok {
+				files = append(files, pattern)
+			}
+		}
+		return files
+	default:
 		return []string{}
 	}
-	var (
-		files []string
-	)
-	if slice, ok := path.([]interface{}); ok {
-		for _, v := range slice {
-			files = append(files, v.(string))
-		}
-	} else if slice, ok := path.([]string); ok {
-		files = slice
-	} else {
-		files = []string{path.(string)}
-	}
-	return files
 }
 
 func ConvertRealFiles(splitFiles []string, filePaths []string, targetFiles map[string]*dvCom.RepoFile, subsetName, splitName string) []dvCom.FileObject {
