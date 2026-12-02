@@ -412,6 +412,54 @@ func TestE2E_ToChat_Stream_200(t *testing.T) {
 	assert.Contains(t, bodyStr, "message_stop")
 }
 
+func TestE2E_ToChat_Refusal(t *testing.T) {
+	t.Run("buffered", func(t *testing.T) {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":null,"refusal":"I cannot help."},"finish_reason":"stop"}]}`)
+		}))
+		defer upstream.Close()
+
+		planner := &fakePlanner{target: makeMessagesTarget(upstream.URL+"/v1/chat/completions", "")}
+		w := dispatchWithTarget(t, makeTestHandlerWithPlanner(planner), validMessagesBody("test-model"), planner)
+
+		require.Equal(t, http.StatusOK, w.Code)
+		var resp types.AnthropicMessagesResponse
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		require.NotNil(t, resp.StopReason)
+		assert.Equal(t, "refusal", *resp.StopReason)
+		require.Len(t, resp.Content, 1)
+		assert.Equal(t, "text", resp.Content[0].Type)
+		assert.Equal(t, "I cannot help.", resp.Content[0].Text)
+	})
+
+	t.Run("stream", func(t *testing.T) {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			chunks := []string{
+				`{"choices":[{"index":0,"delta":{"refusal":"I cannot"},"finish_reason":null}]}`,
+				`{"choices":[{"index":0,"delta":{"refusal":" help."},"finish_reason":null}]}`,
+				`{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+				`[DONE]`,
+			}
+			for _, chunk := range chunks {
+				fmt.Fprintf(w, "data: %s\n\n", chunk)
+				w.(http.Flusher).Flush()
+			}
+		}))
+		defer upstream.Close()
+
+		planner := &fakePlanner{target: makeMessagesTarget(upstream.URL+"/v1/chat/completions", "")}
+		body := strings.Replace(validMessagesBody("test-model"), `"max_tokens": 1024`, `"max_tokens": 1024, "stream": true`, 1)
+		w := dispatchWithTarget(t, makeTestHandlerWithPlanner(planner), body, planner)
+
+		require.Equal(t, http.StatusOK, w.Code)
+		assert.Contains(t, w.Body.String(), `"text":"I cannot","type":"text_delta"`)
+		assert.Contains(t, w.Body.String(), `"text":" help.","type":"text_delta"`)
+		assert.Contains(t, w.Body.String(), `"stop_reason":"refusal"`)
+	})
+}
+
 func TestE2E_ToChat_ToolUse_200(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

@@ -168,6 +168,7 @@ type toChatResponseWriter struct {
 	cacheReadTokens  int64
 	reasoningTokens  int64
 	finishReason     string
+	hasRefusal       bool
 	// lastToolCall is the call that unindexed argument fragments continue.
 	lastToolCall *toChatToolCallState
 	// unindexedToolCalls counts calls opened without a tool_calls[].index; they
@@ -353,7 +354,7 @@ func (w *toChatResponseWriter) Finalize() error {
 			}
 			writeSSEEventRaw(w.ginWriter, "message_delta", map[string]any{
 				"type":  "message_delta",
-				"delta": map[string]any{"stop_reason": chatStopReason(w.finishReason, hasToolUse), "stop_sequence": nil},
+				"delta": map[string]any{"stop_reason": chatStopReason(w.finishReason, hasToolUse, w.hasRefusal), "stop_sequence": nil},
 				"usage": usageMap,
 			})
 			writeSSEEventRaw(w.ginWriter, "message_stop", map[string]any{"type": "message_stop"})
@@ -503,24 +504,10 @@ func (w *toChatResponseWriter) handleChatStreamChunk(data []byte) {
 		w.finishReason = *choice.FinishReason
 	}
 
-	// Handle text content.
-	if content, ok := delta["content"].(string); ok && content != "" {
-		if !w.textStarted {
-			w.textStarted = true
-			w.textBlockIdx = w.nextBlockIdx
-			w.nextBlockIdx++
-			writeSSEEventRaw(w.ginWriter, "content_block_start", map[string]any{
-				"type":          "content_block_start",
-				"index":         w.textBlockIdx,
-				"content_block": map[string]any{"type": "text", "text": ""},
-			})
-		}
-		writeSSEEventRaw(w.ginWriter, "content_block_delta", map[string]any{
-			"type":  "content_block_delta",
-			"index": w.textBlockIdx,
-			"delta": map[string]any{"type": "text_delta", "text": content},
-		})
-	}
+	content, _ := delta["content"].(string)
+	refusal, _ := delta["refusal"].(string)
+	w.hasRefusal = w.hasRefusal || refusal != ""
+	w.writeTextDelta(content + refusal)
 
 	// Handle reasoning content — emit as thinking blocks.
 	if reasoning := chatStreamDeltaReasoning(delta); reasoning != "" {
@@ -621,6 +608,27 @@ type chatStreamUsage struct {
 	CompletionTokensDetails *struct {
 		ReasoningTokens int64 `json:"reasoning_tokens"`
 	} `json:"completion_tokens_details"`
+}
+
+func (w *toChatResponseWriter) writeTextDelta(text string) {
+	if text == "" {
+		return
+	}
+	if !w.textStarted {
+		w.textStarted = true
+		w.textBlockIdx = w.nextBlockIdx
+		w.nextBlockIdx++
+		writeSSEEventRaw(w.ginWriter, "content_block_start", map[string]any{
+			"type":          "content_block_start",
+			"index":         w.textBlockIdx,
+			"content_block": map[string]any{"type": "text", "text": ""},
+		})
+	}
+	writeSSEEventRaw(w.ginWriter, "content_block_delta", map[string]any{
+		"type":  "content_block_delta",
+		"index": w.textBlockIdx,
+		"delta": map[string]any{"type": "text_delta", "text": text},
+	})
 }
 
 // buildChunkFromChatStreamData constructs a types.ChatCompletionChunk from

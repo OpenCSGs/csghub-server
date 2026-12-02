@@ -385,11 +385,11 @@ func chatResponseToMessagesResponse(data []byte, model string) (*types.Anthropic
 		})
 	}
 
-	// Text content.
-	if msg.Content != "" {
+	// Messages represents refusal text as a text block.
+	if text := msg.Content + msg.Refusal; text != "" {
 		contentBlocks = append(contentBlocks, types.AnthropicContentBlock{
 			Type: "text",
-			Text: msg.Content,
+			Text: text,
 		})
 	}
 
@@ -418,7 +418,7 @@ func chatResponseToMessagesResponse(data []byte, model string) (*types.Anthropic
 		}
 	}
 
-	stopReason := chatStopReason(string(choice.FinishReason), hasToolUse)
+	stopReason := chatStopReason(string(choice.FinishReason), hasToolUse, msg.Refusal != "")
 	// Truncated arguments cannot produce a usable tool call. When another call
 	// in the same turn keeps the stop reason at tool_use, the client executes
 	// every tool_use block, so drop these blocks instead of letting them run
@@ -506,7 +506,11 @@ func chatFinishReasonToStopReason(finishReason string) string {
 // (Gemini) end a tool-calling turn with finish_reason "stop", so a message with
 // tool_use blocks reports tool_use; a truncated message ("length") or a
 // filtered one ("content_filter") still wins and reports max_tokens or refusal.
-func chatStopReason(finishReason string, hasToolUse bool) string {
+// An explicit refusal also identifies a blocked turn when Chat reports "stop".
+func chatStopReason(finishReason string, hasToolUse, hasRefusal bool) string {
+	if hasRefusal {
+		return "refusal"
+	}
 	stopReason := chatFinishReasonToStopReason(finishReason)
 	if hasToolUse && stopReason != "max_tokens" && stopReason != "refusal" {
 		return "tool_use"
