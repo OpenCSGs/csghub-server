@@ -763,6 +763,10 @@ func messagesToResponsesRequest(req *types.AnthropicMessagesRequest, modelName s
 			return nil, fmt.Errorf("convert tool_choice: %w", err)
 		}
 		respReq.ToolChoice = converted
+		if toolChoiceDisablesParallelToolUse(req.ToolChoice) {
+			parallel := false
+			respReq.ParallelToolCalls = &parallel
+		}
 	}
 	// metadata is Anthropic-specific client metadata and is intentionally
 	// not translated into the upstream `user` field; see messagesToChatRequest.
@@ -977,4 +981,17 @@ func convertToolChoiceForChat(raw json.RawMessage) (json.RawMessage, error) {
 	default:
 		return json.RawMessage(`"auto"`), nil
 	}
+}
+
+// toolChoiceDisablesParallelToolUse reports whether an Anthropic tool_choice
+// sets disable_parallel_tool_use, which maps to parallel_tool_calls=false on
+// both the OpenAI Chat Completions and Responses APIs.
+func toolChoiceDisablesParallelToolUse(raw json.RawMessage) bool {
+	var tc struct {
+		DisableParallelToolUse bool `json:"disable_parallel_tool_use"`
+	}
+	if err := json.Unmarshal(raw, &tc); err != nil {
+		return false
+	}
+	return tc.DisableParallelToolUse
 }
