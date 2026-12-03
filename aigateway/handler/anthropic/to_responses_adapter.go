@@ -37,11 +37,16 @@ func (h *Handler) adaptToResponses(c *gin.Context, req *types.AnthropicMessagesR
 	}
 
 	// Create the response writer.
+	schema, err := newOutputSchema(req)
+	if err != nil {
+		return nil, err
+	}
 	writer := newToResponsesResponseWriter(c.Writer, req.Stream, req.Model, p.ModelTarget.ModelName, logCapture)
 	// Some Responses upstreams ignore parallel_tool_calls=false, so the
 	// one-call limit requested via disable_parallel_tool_use is enforced
 	// on the converted response as well.
 	writer.singleToolUse = len(req.ToolChoice) > 0 && toolChoiceDisablesParallelToolUse(req.ToolChoice)
+	writer.schema = schema
 	return &types.AdaptResult{Body: body, Writer: writer}, nil
 }
 
@@ -79,6 +84,12 @@ type toResponsesResponseWriter struct {
 	cacheCreationTokens int64
 	reasoningTokens     int64
 	stopReason          string
+
+	// Structured output check; replyText accumulates the streamed text.
+	schema    *outputSchema
+	replyText strings.Builder
+	// hasRefusal marks a streamed refusal, which still ends "completed".
+	hasRefusal bool
 
 	// Stream error tracking.
 	streamFailed    bool
@@ -257,6 +268,12 @@ func (w *toResponsesResponseWriter) Finalize() error {
 					"type": "content_block_stop", "index": tc.blockIdx,
 				})
 			}
+			// A reply that breaks the requested schema ends in an error
+			// event instead of a success completion.
+			if !w.schema.accepts(w.stopReason, w.replyText.String()) {
+				writeAnthropicStreamError(w.ginWriter, http.StatusBadGateway, []byte(outputSchemaMismatchBody))
+				return nil
+			}
 			usageMap := map[string]any{
 				"input_tokens":  int64(uncachedInputTokens(int(w.inputTokens), int(w.cacheReadTokens), int(w.cacheCreationTokens))),
 				"output_tokens": w.outputTokens,
@@ -339,6 +356,11 @@ func (w *toResponsesResponseWriter) Finalize() error {
 		w.recorder.Completion(buildChatCompletionFromResponsesResponse(&resp, w.upstreamModel))
 	}
 	w.ginWriter.Header().Set("Content-Type", "application/json")
+	if !w.schema.accepts(stopReasonOf(result.StopReason), replyText(result.Content)) {
+		w.statusCode = http.StatusBadGateway
+		writeAnthropicErrorJSON(w.ginWriter, http.StatusBadGateway, ErrTypeAPI, outputSchemaMismatch)
+		return nil
+	}
 	if w.statusCode != 0 {
 		w.ginWriter.WriteHeader(w.statusCode)
 	} else {
@@ -465,7 +487,7 @@ func (w *toResponsesResponseWriter) handleResponsesStreamEvent(eventType string,
 			"delta": map[string]any{"type": "thinking_delta", "thinking": event.Delta},
 		})
 
-	case "response.output_text.delta":
+	case "response.output_text.delta", "response.refusal.delta":
 		var event struct {
 			Delta string `json:"delta"`
 		}
@@ -494,6 +516,10 @@ func (w *toResponsesResponseWriter) handleResponsesStreamEvent(eventType string,
 				"index":         w.textBlockIdx,
 				"content_block": map[string]any{"type": "text", "text": ""},
 			})
+		}
+		w.hasRefusal = w.hasRefusal || eventType == "response.refusal.delta"
+		if w.schema != nil {
+			w.replyText.WriteString(event.Delta)
 		}
 		writeSSEEventRaw(w.ginWriter, "content_block_delta", map[string]any{
 			"type":  "content_block_delta",
@@ -566,6 +592,9 @@ func (w *toResponsesResponseWriter) handleResponsesStreamEvent(eventType string,
 				}
 			}
 			w.stopReason = responsesStopReason(event.Response.Status, responsesIncompleteReason(event.Response.IncompleteDetails), len(w.toolCallStates) > 0)
+			if w.hasRefusal {
+				w.stopReason = "refusal"
+			}
 		}
 		if w.recorder != nil {
 			finishReason := messagesStopReasonToFinishReason(w.stopReason)

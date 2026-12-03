@@ -528,6 +528,84 @@ func TestStreamAudioResponseWriter_SSEDoneEvent(t *testing.T) {
 	require.Equal(t, "ok", usage.CompletionDesc)
 }
 
+func TestStreamAudioResponseWriter_UsesInputOutputTokensUsage(t *testing.T) {
+	counter, recorder, w := newTestNDJSONWriter(t)
+
+	body := `{"text":"hello","usage":{"type":"tokens","input_tokens":371,"output_tokens":52,"total_tokens":423,"seconds":9.2}}` + "\n"
+	_, err := w.Write([]byte(body))
+	require.NoError(t, err)
+	require.Equal(t, body, recorder.Body.String())
+
+	usage, err := counter.Usage(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, int64(423), usage.TotalTokens)
+	require.Equal(t, int64(371), usage.PromptTokens)
+	require.Equal(t, int64(52), usage.CompletionTokens)
+	require.Equal(t, "hello", usage.CompletionDesc)
+	require.Equal(t, 9.2, usage.Duration)
+}
+
+func TestStreamAudioResponseWriter_UsesUsageAfterTextChunks(t *testing.T) {
+	counter, _, w := newTestNDJSONWriter(t)
+
+	_, err := w.Write([]byte(`{"text":"hello"}` + "\n" + `{"usage":{"type":"tokens","input_tokens":371,"output_tokens":52,"total_tokens":423}}` + "\n"))
+	require.NoError(t, err)
+
+	usage, err := counter.Usage(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "hello", usage.CompletionDesc)
+	require.Equal(t, int64(371), usage.PromptTokens)
+	require.Equal(t, int64(52), usage.CompletionTokens)
+	require.Equal(t, int64(423), usage.TotalTokens)
+}
+
+func TestStreamAudioResponseWriter_SSEUsesInputOutputTokens(t *testing.T) {
+	counter := token.NewAudioUsageCounter(nil)
+	recorder := httptest.NewRecorder()
+	recorder.Header().Set("Content-Type", "text/event-stream")
+	w := NewResponseWriterWrapperAudio(recorder, counter, true, nil)
+	w.WriteHeader(http.StatusOK)
+
+	raw := "data: {\"type\":\"transcript.text.delta\",\"delta\":\"hel\"}\n\ndata: {\"type\":\"transcript.text.done\",\"text\":\"hello\",\"usage\":{\"type\":\"tokens\",\"input_tokens\":371,\"output_tokens\":52,\"total_tokens\":423}}\n\n"
+	_, err := w.Write([]byte(raw))
+	require.NoError(t, err)
+	require.Equal(t, raw, recorder.Body.String())
+
+	usage, err := counter.Usage(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, "hello", usage.CompletionDesc)
+	require.Equal(t, int64(371), usage.PromptTokens)
+	require.Equal(t, int64(52), usage.CompletionTokens)
+	require.Equal(t, int64(423), usage.TotalTokens)
+}
+
+func TestStreamAudioResponseWriter_KeepsExplicitZeroUsageOverAliases(t *testing.T) {
+	counter, _, w := newTestNDJSONWriter(t)
+
+	_, err := w.Write([]byte(`{"text":"hello","usage":{"prompt_tokens":0,"completion_tokens":0,"input_tokens":371,"output_tokens":52,"total_tokens":423}}` + "\n"))
+	require.NoError(t, err)
+
+	usage, err := counter.Usage(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, int64(423), usage.TotalTokens)
+	require.Equal(t, int64(0), usage.PromptTokens)
+	require.Equal(t, int64(0), usage.CompletionTokens)
+	require.Equal(t, "hello", usage.CompletionDesc)
+}
+
+func TestStreamAudioResponseWriter_KeepsExplicitAllZeroUsage(t *testing.T) {
+	counter, _, w := newTestNDJSONWriter(t)
+
+	_, err := w.Write([]byte(`{"text":"hello world","usage":{"type":"tokens","input_tokens":0,"output_tokens":0,"total_tokens":0}}` + "\n"))
+	require.NoError(t, err)
+
+	usage, err := counter.Usage(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, int64(0), usage.TotalTokens)
+	require.Equal(t, int64(0), usage.PromptTokens)
+	require.Equal(t, int64(0), usage.CompletionTokens)
+}
+
 func TestStreamAudioResponseWriter_UnknownContentTypePassthrough(t *testing.T) {
 	counter := token.NewAudioUsageCounter(nil)
 	recorder := httptest.NewRecorder()

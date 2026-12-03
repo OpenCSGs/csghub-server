@@ -592,6 +592,7 @@ func responsesResponseToMessagesResponse(resp *types.ResponsesResponse, model st
 	}
 
 	var contentBlocks []types.AnthropicContentBlock
+	hasRefusal := false
 	// invalidToolCallIdxs records blocks whose function-call arguments are not
 	// valid JSON, typically because max_output_tokens cut them off. They must
 	// not count towards the tool_use stop reason: a fabricated empty call
@@ -611,6 +612,7 @@ func responsesResponseToMessagesResponse(resp *types.ResponsesResponse, model st
 						Text: part.Text,
 					})
 				case "refusal":
+					hasRefusal = true
 					contentBlocks = append(contentBlocks, types.AnthropicContentBlock{
 						Type: "text",
 						Text: part.Refusal,
@@ -648,6 +650,10 @@ func responsesResponseToMessagesResponse(resp *types.ResponsesResponse, model st
 	}
 
 	stopReason := responsesStopReason(resp.Status, responsesIncompleteReason(resp.IncompleteDetails), hasToolUse)
+	// A refusal completes with status "completed"; report it as Chat does.
+	if hasRefusal {
+		stopReason = "refusal"
+	}
 	// Truncated arguments cannot produce a usable tool call. When another call
 	// in the same turn keeps the stop reason at tool_use, the client executes
 	// every tool_use block, so drop these blocks instead of letting them run
@@ -789,13 +795,34 @@ func messagesToResponsesRequest(req *types.AnthropicMessagesRequest, modelName s
 		respReq.Tools = toolsRaw
 	}
 
-	// Thinking → reasoning.
+	// Thinking → reasoning.  An explicit output_config.effort wins over the
+	// effort derived from the thinking budget.
+	outputCfg := parseOutputConfig(req)
 	if req.HasThinking() {
 		effort := "medium"
 		if req.Thinking.BudgetTokens > 0 {
 			effort = budgetToEffort(req.Thinking.BudgetTokens)
 		}
+		if e := outputCfg.reasoningEffort(); e != "" {
+			effort = e
+		}
 		respReq.Reasoning = json.RawMessage(fmt.Sprintf(`{"effort":%q}`, effort))
+	}
+
+	// Structured output → text.format.  strict is set explicitly because the
+	// Responses API defaults it to true, which rejects optional properties
+	// that Anthropic schemas allow.  Replies are validated either way.
+	if schema := outputCfg.jsonSchema(); schema != nil {
+		text, err := json.Marshal(map[string]any{"format": map[string]any{
+			"type":   "json_schema",
+			"name":   structuredOutputName,
+			"schema": schema,
+			"strict": strictSchema(schema),
+		}})
+		if err != nil {
+			return nil, fmt.Errorf("marshal output format: %w", err)
+		}
+		respReq.Text = text
 	}
 
 	return respReq, nil
@@ -924,6 +951,62 @@ func budgetToEffort(budget int) string {
 	default:
 		return "high"
 	}
+}
+
+// structuredOutputName is the schema name OpenAI requires and Anthropic's
+// output_config.format does not carry.
+const structuredOutputName = "response"
+
+// anthropicOutputConfig is the part of the Messages output_config field that
+// has an OpenAI equivalent.
+type anthropicOutputConfig struct {
+	Effort string `json:"effort"`
+	Format *struct {
+		Type   string          `json:"type"`
+		Schema json.RawMessage `json:"schema"`
+	} `json:"format"`
+}
+
+// parseOutputConfig reads output_config from ExtraFields.  A missing or
+// malformed value yields the zero config; newOutputSchema rejects the latter.
+func parseOutputConfig(req *types.AnthropicMessagesRequest) anthropicOutputConfig {
+	cfg, err := decodeOutputConfig(req)
+	if err != nil {
+		return anthropicOutputConfig{}
+	}
+	return cfg
+}
+
+// decodeOutputConfig is parseOutputConfig reporting a malformed value.
+func decodeOutputConfig(req *types.AnthropicMessagesRequest) (anthropicOutputConfig, error) {
+	var cfg anthropicOutputConfig
+	raw, ok := req.ExtraFields["output_config"]
+	if !ok {
+		return cfg, nil
+	}
+	err := json.Unmarshal(raw, &cfg)
+	return cfg, err
+}
+
+// reasoningEffort maps the Anthropic effort level to an OpenAI one, capped at
+// "high" like budgetToEffort.  Returns "" for absent or unknown levels.
+func (c anthropicOutputConfig) reasoningEffort() string {
+	switch c.Effort {
+	case "low", "medium", "high":
+		return c.Effort
+	case "xhigh", "max":
+		return "high"
+	default:
+		return ""
+	}
+}
+
+// jsonSchema returns the requested structured output schema, or nil.
+func (c anthropicOutputConfig) jsonSchema() json.RawMessage {
+	if c.Format == nil || c.Format.Type != "json_schema" || len(c.Format.Schema) == 0 {
+		return nil
+	}
+	return c.Format.Schema
 }
 
 func jsonString(s string) string {
