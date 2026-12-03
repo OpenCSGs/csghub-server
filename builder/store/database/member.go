@@ -187,7 +187,10 @@ func (s *memberStoreImpl) OrganizationMembers(ctx context.Context, orgID int64, 
 		return nil, 0, fmt.Errorf("failed to count org members,caused by:%w", err)
 	}
 
-	q = q.Limit(pageSize).
+	// The primary key gives the pages a total order; without it LIMIT/OFFSET pages read
+	// separately can overlap, listing one member twice while skipping another.
+	q = q.Order("member.id ASC").
+		Limit(pageSize).
 		Offset((page - 1) * pageSize)
 	err = q.Scan(ctx, &members)
 	if err != nil {

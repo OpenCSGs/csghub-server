@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/require"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/testutil"
@@ -180,7 +181,7 @@ var sqlFixturesMember = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinit
 		"insertMembers_979abcf":       `INSERT INTO "members" ("id", "organization_id", "user_id", "role", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 123, 456, 'read', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
 		"selectMembers_5510464":       `SELECT "member"."id", "member"."organization_id", "member"."user_id", "member"."role", "member"."deleted_at", "member"."created_at", "member"."updated_at" FROM "members" AS "member" WHERE (user_id=456) AND "member"."deleted_at" IS NULL`,
 		"selectMembers_225a3bf":       `SELECT count(*) FROM "members" AS "member" LEFT JOIN "users" AS "user" ON ("user"."id" = "member"."user_id") AND "user"."deleted_at" IS NULL JOIN users AS u ON u.id = member.user_id WHERE (organization_id=123) AND "member"."deleted_at" IS NULL`,
-		"selectMembers_c5b682e":       `SELECT "member"."id", "member"."organization_id", "member"."user_id", "member"."role", "member"."deleted_at", "member"."created_at", "member"."updated_at", "user"."id" AS "user__id", "user"."git_id" AS "user__git_id", "user"."name" AS "user__name", "user"."username" AS "user__username", "user"."email" AS "user__email", "user"."password" AS "user__password", "user"."namespace_id" AS "user__namespace_id", "user"."uuid" AS "user__uuid", "user"."account_status" AS "user__account_status", "user"."status_id" AS "user__status_id", "user"."reg_provider" AS "user__reg_provider", "user"."gender" AS "user__gender", "user"."role_mask" AS "user__role_mask", "user"."phone" AS "user__phone", "user"."phone_area" AS "user__phone_area", "user"."phone_verified" AS "user__phone_verified", "user"."email_verified" AS "user__email_verified", "user"."last_login_at" AS "user__last_login_at", "user"."avatar" AS "user__avatar", "user"."company_verified" AS "user__company_verified", "user"."password_hash" AS "user__password_hash", "user"."homepage" AS "user__homepage", "user"."bio" AS "user__bio", "user"."can_change_user_name" AS "user__can_change_user_name", "user"."verify_status" AS "user__verify_status", "user"."labels" AS "user__labels", "user"."deleted_at" AS "user__deleted_at", "user"."login_frozen" AS "user__login_frozen", "user"."retain_data" AS "user__retain_data", "user"."created_at" AS "user__created_at", "user"."updated_at" AS "user__updated_at" FROM "members" AS "member" LEFT JOIN "users" AS "user" ON ("user"."id" = "member"."user_id") AND "user"."deleted_at" IS NULL JOIN users AS u ON u.id = member.user_id WHERE (organization_id=123) AND "member"."deleted_at" IS NULL LIMIT 10`,
+		"selectMembers_c5b682e":       `SELECT "member"."id", "member"."organization_id", "member"."user_id", "member"."role", "member"."deleted_at", "member"."created_at", "member"."updated_at", "user"."id" AS "user__id", "user"."git_id" AS "user__git_id", "user"."name" AS "user__name", "user"."username" AS "user__username", "user"."email" AS "user__email", "user"."password" AS "user__password", "user"."namespace_id" AS "user__namespace_id", "user"."uuid" AS "user__uuid", "user"."account_status" AS "user__account_status", "user"."status_id" AS "user__status_id", "user"."reg_provider" AS "user__reg_provider", "user"."gender" AS "user__gender", "user"."role_mask" AS "user__role_mask", "user"."phone" AS "user__phone", "user"."phone_area" AS "user__phone_area", "user"."phone_verified" AS "user__phone_verified", "user"."email_verified" AS "user__email_verified", "user"."last_login_at" AS "user__last_login_at", "user"."avatar" AS "user__avatar", "user"."company_verified" AS "user__company_verified", "user"."password_hash" AS "user__password_hash", "user"."homepage" AS "user__homepage", "user"."bio" AS "user__bio", "user"."can_change_user_name" AS "user__can_change_user_name", "user"."verify_status" AS "user__verify_status", "user"."labels" AS "user__labels", "user"."deleted_at" AS "user__deleted_at", "user"."login_frozen" AS "user__login_frozen", "user"."retain_data" AS "user__retain_data", "user"."created_at" AS "user__created_at", "user"."updated_at" AS "user__updated_at" FROM "members" AS "member" LEFT JOIN "users" AS "user" ON ("user"."id" = "member"."user_id") AND "user"."deleted_at" IS NULL JOIN users AS u ON u.id = member.user_id WHERE (organization_id=123) AND "member"."deleted_at" IS NULL ORDER BY "member"."id" ASC LIMIT 10`,
 		"selectStatement_8ba019d":     `SELECT pg_advisory_xact_lock(hashtextextended('rebac:user_repository_grants:456', 0))`,
 		"selectOrganizations_b8c1bfc": `SELECT "organization"."id" FROM "organizations" AS "organization" WHERE (id = 123) AND "organization"."deleted_at" IS NULL FOR UPDATE`,
 		"selectOrganizations_5b61637": `SELECT "organization"."uuid" FROM "organizations" AS "organization" WHERE (id = 123) AND "organization"."deleted_at" IS NULL`,
@@ -335,3 +336,20 @@ var sqlFixturesMember = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinit
 		},
 	},
 })
+
+// TestMemberStore_OrganizationMembersPagesByID checks that member pages are cut from a
+// total order, so separately read LIMIT/OFFSET pages cannot overlap or skip members.
+func TestMemberStore_OrganizationMembersPagesByID(t *testing.T) {
+	db, mock := newMockStoreDB(t)
+	mock.ExpectQuery(mockSQLPattern(`SELECT count(*) FROM "members" AS "member"`, `WHERE (organization_id=123)`, `"member"."deleted_at" IS NULL`)).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(3))
+	mock.ExpectQuery(mockSQLPattern(`SELECT "member"."id"`, `FROM "members" AS "member"`, `WHERE (organization_id=123)`, `ORDER BY "member"."id" ASC LIMIT 1 OFFSET 1`)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "organization_id", "user_id", "role"}).AddRow(2, 123, 457, string(types.UserRead)))
+
+	ms, total, err := database.NewMemberStoreWithDB(db).OrganizationMembers(context.Background(), 123, "", 1, 2)
+	require.NoError(t, err)
+	require.Equal(t, 3, total)
+	require.Len(t, ms, 1)
+	require.Equal(t, int64(2), ms[0].ID)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
