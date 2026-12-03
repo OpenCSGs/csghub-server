@@ -111,6 +111,7 @@ type GetBranchesReq struct {
 }
 
 type CreateBranchReq struct {
+	CreateOnly     bool                 `json:"-"`
 	ExpectedRepoID int64                `json:"-"`
 	Namespace      string               `json:"namespace"`
 	Name           string               `json:"name"`

@@ -149,6 +149,7 @@ type RepoComponent interface {
 	DownloadFile(ctx context.Context, req *types.GetFileReq, userName string) (io.ReadCloser, int64, string, error)
 	InternalDownloadFile(ctx context.Context, req *types.GetFileReq) (io.ReadCloser, int64, string, error)
 	Branches(ctx context.Context, req *types.GetBranchesReq) ([]types.Branch, error)
+	CreateBranch(ctx context.Context, req *types.CreateBranchReq) error
 	Tags(ctx context.Context, req *types.GetTagsReq) ([]database.Tag, error)
 	UpdateTags(ctx context.Context, namespace, name string, repoType types.RepositoryType, category, currentUser string, tags []string) error
 	Tree(ctx context.Context, req *types.GetFileReq) ([]*types.File, error)
@@ -1647,6 +1648,31 @@ func (c *repoComponentImpl) DownloadFile(ctx context.Context, req *types.GetFile
 		return nil, 0, "", fmt.Errorf("failed to download git %s repository file, error: %w", req.RepoType, err)
 	}
 	return reader, size, "", nil
+}
+
+func (c *repoComponentImpl) CreateBranch(ctx context.Context, req *types.CreateBranchReq) error {
+	repo, err := c.findWritableRepo(ctx, req.RepoType, req.Namespace, req.Name, req.CurrentUser)
+	if err != nil {
+		return err
+	}
+	if req.BranchName == "" {
+		return errors.New("branch name is required")
+	}
+	if err := c.checkFileWriteTarget(repo, req.RepoType, req.BranchName); err != nil {
+		return err
+	}
+	source := req.CommitID
+	if source == "" {
+		source = repo.DefaultBranch
+	}
+	last, err := c.git.GetRepoLastCommit(ctx, gitserver.GetRepoLastCommitReq{Namespace: req.Namespace, Name: req.Name, RepoType: req.RepoType, Ref: source})
+	if err != nil {
+		return fmt.Errorf("resolve branch source: %w", err)
+	}
+	if last == nil || last.ID == "" {
+		return errors.New("branch source has no commit")
+	}
+	return c.git.CreateBranch(ctx, gitserver.CreateBranchReq{ExpectedRepoID: repo.ID, Namespace: req.Namespace, Name: req.Name, RepoType: req.RepoType, BranchName: req.BranchName, CommitID: last.ID, CreateOnly: true})
 }
 
 func (c *repoComponentImpl) Branches(ctx context.Context, req *types.GetBranchesReq) ([]types.Branch, error) {
