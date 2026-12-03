@@ -7,9 +7,9 @@ import (
 )
 
 var (
-	invalidChar         = regexp.MustCompile(`[^a-z0-9\-.]+`)
+	invalidChar          = regexp.MustCompile(`[^a-z0-9\-.]+`)
 	invalidContainerChar = regexp.MustCompile(`[^a-z0-9-]+`)
-	trimEdge            = regexp.MustCompile(`^[^a-z0-9]+|[^a-z0-9]+$`)
+	trimEdge             = regexp.MustCompile(`^[^a-z0-9]+|[^a-z0-9]+$`)
 )
 
 func ValidUrl(endpoint string) bool {

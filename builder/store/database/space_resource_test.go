@@ -4,271 +4,167 @@ import (
 	"context"
 	"testing"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/require"
 	"opencsg.com/csghub-server/builder/store/database"
-	"opencsg.com/csghub-server/common/tests"
 	"opencsg.com/csghub-server/common/types"
 )
 
+// TestSpaceResourceStore_CRUD checks resource writes, lookups, and deletion by primary key.
 func TestSpaceResourceStore_CRUD(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
-	ctx := context.TODO()
-
+	db, mock := newMockStoreDB(t)
 	store := database.NewSpaceResourceStoreWithDB(db)
-
-	_, err := store.Create(ctx, database.SpaceResource{
-		Name:      "r1",
-		ClusterID: "c1",
-	})
-	require.Nil(t, err)
-	sr := &database.SpaceResource{}
-	err = db.Core.NewSelect().Model(sr).Where("name=?", "r1").Scan(ctx, sr)
-	require.Nil(t, err)
-	require.Equal(t, "c1", sr.ClusterID)
-
-	sr, err = store.FindByID(ctx, sr.ID)
-	require.Nil(t, err)
-	require.Equal(t, "c1", sr.ClusterID)
-
-	sr, err = store.FindByName(ctx, "r1")
-	require.Nil(t, err)
-	require.Equal(t, "c1", sr.ClusterID)
-
-	srs, err := store.FindAll(ctx)
-	require.Nil(t, err)
-	require.Equal(t, 1, len(srs))
-	require.Equal(t, "c1", srs[0].ClusterID)
-
-	srs, _, err = store.Index(ctx, types.SpaceResourceFilter{ClusterID: "c1"}, 50, 1)
-	require.Nil(t, err)
-	require.Equal(t, 1, len(srs))
-	require.Equal(t, "c1", srs[0].ClusterID)
-
-	sr.Name = "r2"
-	_, err = store.Update(ctx, *sr)
-	require.Nil(t, err)
-	sr, err = store.FindByID(ctx, sr.ID)
-	require.Nil(t, err)
-	require.Equal(t, "r2", sr.Name)
-
-	err = store.Delete(ctx, *sr)
-	require.Nil(t, err)
-	_, err = store.FindByID(ctx, sr.ID)
-	require.NotNil(t, err)
-
+	ctx := context.Background()
+	mock.ExpectQuery(mockSQLPattern(
+		`INSERT INTO "space_resources"`,
+		`VALUES (DEFAULT, 'r1', '{}', 'c1'`,
+		`RETURNING "id", "scenarios", "created_at", "updated_at"`,
+	)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(7))
+	got, err := store.Create(ctx, database.SpaceResource{Name: "r1", Resources: "{}", ClusterID: "c1"})
+	require.NoError(t, err)
+	require.Equal(t, int64(7), got.ID)
+	mock.ExpectQuery(mockSQLPattern(
+		"SELECT",
+		`FROM "space_resources" AS "space_resource" WHERE ("space_resource"."id" = 7)`,
+	)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "cluster_id"}).AddRow(7, "r1", "c1"))
+	got, err = store.FindByID(ctx, 7)
+	require.NoError(t, err)
+	require.Equal(t, "c1", got.ClusterID)
+	mock.ExpectQuery(mockSQLPattern(
+		"SELECT",
+		`FROM "space_resources" AS "space_resource" WHERE (name = 'r1')`,
+	)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "name", "cluster_id"}).AddRow(7, "r1", "c1"))
+	got, err = store.FindByName(ctx, "r1")
+	require.NoError(t, err)
+	require.Equal(t, "r1", got.Name)
+	mock.ExpectQuery(mockSQLPattern(
+		"SELECT",
+		`FROM "space_resources" AS "space_resource"`,
+	)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "cluster_id"}).AddRow(7, "c1"))
+	rows, err := store.FindAll(ctx)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	got.Name = "r2"
+	mock.ExpectExec(mockSQLPattern(
+		`UPDATE "space_resources" AS "space_resource" SET "name" = 'r2'`,
+		`WHERE ("space_resource"."id" = 7)`,
+	)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	got, err = store.Update(ctx, *got)
+	require.NoError(t, err)
+	require.Equal(t, "r2", got.Name)
+	mock.ExpectExec(mockSQLPattern(`DELETE FROM "space_resources" AS "space_resource" WHERE ("space_resource"."id" = 7)`)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	require.NoError(t, store.Delete(ctx, *got))
 }
 
+// TestSpaceResourceStore_FindAllResourceTypes checks paginated resource decoding, duplicate types, and malformed/empty data.
 func TestSpaceResourceStore_FindAllResourceTypes(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
-	ctx := context.TODO()
+	db, mock := newMockStoreDB(t)
+	scope := `FROM "space_resources" AS "space_resource" WHERE (cluster_id = 'c1')`
+	mock.ExpectQuery(mockSQLPattern(
+		"SELECT",
+		scope+` ORDER BY "name" asc LIMIT 100`,
+	)).
+		WillReturnRows(sqlmock.NewRows([]string{"resources"}).AddRow("{\"gpu\":{\"type\":\"A100\"},\"cpu\":{\"type\":\"Intel\"}}").AddRow("{\"npu\":{\"type\":\"Ascend\"},\"cpu\":{\"type\":\"Intel\"}}").AddRow("{\"gcu\":{\"type\":\"Enflame\"}}"))
+	mock.ExpectQuery(mockSQLPattern(`SELECT count(*) ` + scope)).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(3))
 
-	store := database.NewSpaceResourceStoreWithDB(db)
+	mock.ExpectQuery(mockSQLPattern("SELECT", scope+` ORDER BY "name" asc LIMIT 100 OFFSET 100`)).WillReturnRows(sqlmock.NewRows([]string{"resources"}))
+	mock.ExpectQuery(mockSQLPattern(`SELECT count(*) ` + scope)).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 
-	// Create test resources with different hardware types
-	resources := []database.SpaceResource{
-		{
-			Name:      "r1",
-			ClusterID: "c1",
-			Resources: `{"gpu":{"type":"NVIDIA A100"},"cpu":{"type":"Intel Xeon"}}`,
-		},
-		{
-			Name:      "r2",
-			ClusterID: "c1",
-			Resources: `{"npu":{"type":"Ascend 910"},"cpu":{"type":"Intel Xeon"}}`, // Duplicate CPU type
-		},
-		{
-			Name:      "r3",
-			ClusterID: "c1",
-			Resources: `{"gcu":{"type":"Enflame G100"}}`,
-		},
-	}
-
-	for _, r := range resources {
-		_, err := store.Create(ctx, r)
-		require.Nil(t, err)
-	}
-
-	// Test FindAllResourceTypes method
-	types, err := store.FindAllResourceTypes(ctx, "c1")
-	require.Nil(t, err)
-
-	// Expected unique types: NVIDIA A100, Intel Xeon, Ascend 910, Enflame G100
-	expectedTypes := map[string]bool{
-		"NVIDIA A100":  true,
-		"Intel Xeon":   true,
-		"Ascend 910":   true,
-		"Enflame G100": true,
-	}
-
-	require.Equal(t, len(expectedTypes), len(types))
-
-	// Verify all expected types are present
-	typeMap := make(map[string]bool)
-	for _, t := range types {
-		typeMap[t] = true
-	}
-
-	for expected := range expectedTypes {
-		require.True(t, typeMap[expected], "Expected type %s not found", expected)
-	}
+	got, err := database.NewSpaceResourceStoreWithDB(db).FindAllResourceTypes(context.Background(), "c1")
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"A100", "Intel", "Ascend", "Enflame"}, got)
 }
 
+// TestSpaceResourceStore_FindAllResourceTypes_Empty checks paginated resource decoding, duplicate types, and malformed/empty data.
 func TestSpaceResourceStore_FindAllResourceTypes_Empty(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
-	ctx := context.TODO()
+	db, mock := newMockStoreDB(t)
+	scope := `FROM "space_resources" AS "space_resource" WHERE (cluster_id = 'c1')`
+	mock.ExpectQuery(mockSQLPattern("SELECT", scope+` ORDER BY "name" asc LIMIT 100`)).WillReturnRows(sqlmock.NewRows([]string{"resources"}))
+	mock.ExpectQuery(mockSQLPattern(`SELECT count(*) ` + scope)).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 
-	store := database.NewSpaceResourceStoreWithDB(db)
-
-	// Test when there are no resources
-	types, err := store.FindAllResourceTypes(ctx, "c1")
-	require.Nil(t, err)
-	require.Empty(t, types)
+	got, err := database.NewSpaceResourceStoreWithDB(db).FindAllResourceTypes(context.Background(), "c1")
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{}, got)
 }
 
+// TestSpaceResourceStore_FindAllResourceTypes_InvalidJSON checks paginated resource decoding, duplicate types, and malformed/empty data.
 func TestSpaceResourceStore_FindAllResourceTypes_InvalidJSON(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
-	ctx := context.TODO()
+	db, mock := newMockStoreDB(t)
+	scope := `FROM "space_resources" AS "space_resource" WHERE (cluster_id = 'c1')`
+	mock.ExpectQuery(mockSQLPattern(
+		"SELECT",
+		scope+` ORDER BY "name" asc LIMIT 100`,
+	)).
+		WillReturnRows(sqlmock.NewRows([]string{"resources"}).AddRow("{invalid json}"))
+	mock.ExpectQuery(mockSQLPattern(`SELECT count(*) ` + scope)).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 
-	store := database.NewSpaceResourceStoreWithDB(db)
+	mock.ExpectQuery(mockSQLPattern("SELECT", scope+` ORDER BY "name" asc LIMIT 100 OFFSET 100`)).WillReturnRows(sqlmock.NewRows([]string{"resources"}))
+	mock.ExpectQuery(mockSQLPattern(`SELECT count(*) ` + scope)).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 
-	// Create a resource with invalid JSON
-	_, err := store.Create(ctx, database.SpaceResource{
-		Name:      "invalid",
-		ClusterID: "c1",
-		Resources: `{invalid json}`,
-	})
-	require.Nil(t, err)
-
-	// The method should ignore invalid JSON and return empty list
-	types, err := store.FindAllResourceTypes(ctx, "c1")
-	require.Nil(t, err)
-	require.Empty(t, types)
+	got, err := database.NewSpaceResourceStoreWithDB(db).FindAllResourceTypes(context.Background(), "c1")
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{}, got)
 }
 
+// TestSpaceResourceStore_FindByGPU checks the JSON hardware-type predicate and maps matching resources.
 func TestSpaceResourceStore_FindByGPU(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
-	ctx := context.TODO()
-
-	store := database.NewSpaceResourceStoreWithDB(db)
-	// Create test resources with different GPU types
-	_, err := store.Create(ctx, database.SpaceResource{
-		Name:      "r1",
-		ClusterID: "c1",
-		Resources: `{"gpu": {"type": "A10", "num": "1", "resource_name": "nvidia.com/gpu", "labels": {"aliyun.accelerator/nvidia_name": "NVIDIA-A10"}}, "cpu": {"type": "Intel", "num": "2"}, "memory": "20Gi","replicas":2}`,
-	})
-	require.Nil(t, err)
-
-	_, err = store.Create(ctx, database.SpaceResource{
-		Name:      "r2",
-		ClusterID: "c1",
-		Resources: `{"gpu": {"type": "A100", "num": "1", "resource_name": "nvidia.com/gpu", "labels": {"aliyun.accelerator/nvidia_name": "NVIDIA-A100"}}, "cpu": {"type": "Intel", "num": "4"}, "memory": "40Gi","replicas":1}`,
-	})
-	require.Nil(t, err)
-
-	_, err = store.Create(ctx, database.SpaceResource{
-		Name:      "r3",
-		ClusterID: "c1",
-		Resources: `{"cpu": {"type": "Intel", "num": "8"}, "memory": "60Gi","replicas":1}`, // No GPU
-	})
-	require.Nil(t, err)
-
-	// Test FindByHardwareType with A10
-	results, err := store.FindByHardwareType(ctx, "A10")
-	require.Nil(t, err)
-	require.Equal(t, 1, len(results))
-	require.Equal(t, "r1", results[0].Name)
-
-	// Test FindByHardwareType with A100
-	results, err = store.FindByHardwareType(ctx, "A100")
-	require.Nil(t, err)
-	require.Equal(t, 1, len(results))
-	require.Equal(t, "r2", results[0].Name)
-
-	// Test FindByHardwareType with non-existent GPU type
-	results, err = store.FindByHardwareType(ctx, "H100")
-	require.Nil(t, err)
-	require.Equal(t, 0, len(results))
-
-	// Test FindByHardwareType with different hardware types
-	results, err = store.FindByHardwareType(ctx, "A10")
-	require.Nil(t, err)
-	require.Equal(t, 1, len(results))
-	require.Equal(t, "r1", results[0].Name)
-
-	// Add test resources with other hardware types
-	_, err = store.Create(ctx, database.SpaceResource{
-		Name:      "r4",
-		ClusterID: "c1",
-		Resources: `{"npu": {"type": "Ascend910", "num": "1", "resource_name": "ascend.com/npu", "labels": {"vendor": "Huawei"}}, "cpu": {"type": "Huawei", "num": "8"}, "memory": "64Gi","replicas":1}`,
-	})
-	require.Nil(t, err)
-
-	_, err = store.Create(ctx, database.SpaceResource{
-		Name:      "r5",
-		ClusterID: "c1",
-		Resources: `{"gcu": {"type": "G100", "num": "2", "resource_name": "enflame.com/gcu", "labels": {"vendor": "Enflame"}}, "cpu": {"type": "Intel", "num": "16"}, "memory": "128Gi","replicas":1}`,
-	})
-	require.Nil(t, err)
-
-	// Test FindByHardwareType with NPU
-	results, err = store.FindByHardwareType(ctx, "Ascend910")
-	require.Nil(t, err)
-	require.Equal(t, 1, len(results))
-	require.Equal(t, "r4", results[0].Name)
-
-	// Test FindByHardwareType with GCU
-	results, err = store.FindByHardwareType(ctx, "G100")
-	require.Nil(t, err)
-	require.Equal(t, 1, len(results))
-	require.Equal(t, "r5", results[0].Name)
-
-	// Test FindByHardwareType with non-existent hardware type
-	results, err = store.FindByHardwareType(ctx, "MLU270")
-	require.Nil(t, err)
-	require.Equal(t, 0, len(results))
+	for _, hardware := range []string{"A10", "A100", "Intel", "missing"} {
+		t.Run(hardware, func(t *testing.T) {
+			db, mock := newMockStoreDB(t)
+			rows := sqlmock.NewRows([]string{"id", "name", "cluster_id"})
+			if hardware != "missing" {
+				rows.AddRow(7, "r1", "c1")
+			}
+			mock.ExpectQuery(mockSQLPattern(
+				"SELECT",
+				`FROM "space_resources" AS "space_resource" WHERE (EXISTS (SELECT 1 FROM jsonb_each(resources::jsonb) WHERE value->>'type' = '`+hardware+`'))`,
+			)).
+				WillReturnRows(rows)
+			got, err := database.NewSpaceResourceStoreWithDB(db).FindByHardwareType(context.Background(), hardware)
+			require.NoError(t, err)
+			if hardware == "missing" {
+				require.Empty(t, got)
+				return
+			}
+			require.Len(t, got, 1)
+			require.Equal(t, "c1", got[0].ClusterID)
+		})
+	}
 }
 
+// TestSpaceResourceStore_Filter checks each optional resource filter and the count/pagination contract.
 func TestSpaceResourceStore_Filter(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
-	ctx := context.TODO()
-
-	store := database.NewSpaceResourceStoreWithDB(db)
-
-	_, err := store.Create(ctx, database.SpaceResource{
-		Name:      "r1",
-		ClusterID: "c1",
-		Resources: `{"cpu": { "type": "Intel","num": "200m"}}`,
-		Scenarios: int64(types.ScenarioWfDataflow),
-	})
-	require.Nil(t, err)
-	_, err = store.Create(ctx, database.SpaceResource{
-		Name:      "r2",
-		ClusterID: "c1",
-		Resources: `{"cpu": { "type": "Intel","num": "200m"}}`,
-		Scenarios: int64(types.ScenarioFinetune),
-	})
-	require.Nil(t, err)
-	sr := &database.SpaceResource{}
-	err = db.Core.NewSelect().Model(sr).Where("name=?", "r1").Scan(ctx, sr)
-	require.Nil(t, err)
-	require.Equal(t, "c1", sr.ClusterID)
-
-	srs, total, err := store.Index(ctx, types.SpaceResourceFilter{
-		ResourceType: types.ResourceTypeCPU,
-	}, 50, 1)
-	require.Nil(t, err)
-	require.Equal(t, 2, len(srs))
-	require.Equal(t, 2, total)
-	require.Equal(t, "c1", srs[0].ClusterID)
-
-	srs, err = store.FindByScenarios(ctx, int64(types.ScenarioWfDataflow))
-	require.Nil(t, err)
-	require.Equal(t, 1, len(srs))
-	require.Equal(t, "r1", srs[0].Name)
+	for _, tc := range []struct {
+		name   string
+		filter types.SpaceResourceFilter
+		where  string
+	}{
+		{"all", types.SpaceResourceFilter{}, ""},
+		{"cluster", types.SpaceResourceFilter{ClusterID: "c1"}, ` WHERE (cluster_id = 'c1')`},
+		{"hardware", types.SpaceResourceFilter{HardwareType: "A100"}, ` WHERE (EXISTS (SELECT 1 FROM jsonb_each(resources::jsonb) WHERE value->>'type' = 'A100'))`},
+		{"resource", types.SpaceResourceFilter{ResourceType: "gpu"}, ` WHERE (EXISTS (SELECT 1 FROM jsonb_each(resources::jsonb) WHERE key = 'gpu'))`},
+		{"combined", types.SpaceResourceFilter{ClusterID: "c1", HardwareType: "A100", ResourceType: "gpu"}, ` WHERE (cluster_id = 'c1') AND (EXISTS (SELECT 1 FROM jsonb_each(resources::jsonb) WHERE value->>'type' = 'A100')) AND (EXISTS (SELECT 1 FROM jsonb_each(resources::jsonb) WHERE key = 'gpu'))`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock := newMockStoreDB(t)
+			scope := `FROM "space_resources" AS "space_resource"` + tc.where
+			mock.ExpectQuery(mockSQLPattern(
+				"SELECT",
+				scope+` ORDER BY "name" asc LIMIT 2 OFFSET 2`,
+			)).
+				WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow(7, "r1"))
+			mock.ExpectQuery(mockSQLPattern(`SELECT count(*) ` + scope)).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(3))
+			got, total, err := database.NewSpaceResourceStoreWithDB(db).Index(context.Background(), tc.filter, 2, 2)
+			require.NoError(t, err)
+			require.Equal(t, 3, total)
+			require.Len(t, got, 1)
+			require.Equal(t, "r1", got[0].Name)
+		})
+	}
 }

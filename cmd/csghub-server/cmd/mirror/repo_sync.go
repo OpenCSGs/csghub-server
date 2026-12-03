@@ -106,6 +106,9 @@ var repoSyncCmd = &cobra.Command{
 			}
 		}()
 
+		stopReconciler := startOrphanReconciler(database.GetDB())
+		defer stopReconciler()
+
 		server.Run()
 		return nil
 	},

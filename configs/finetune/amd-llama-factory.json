@@ -6,9 +6,9 @@
   "engine_images": [
     {
       "compute_type": "gpu",
-      "image": "opencsghq/llama-factory-amd:0.9.5",
+      "image": "opencsghq/llama-factory-amd:0.9.5-main-f6355ab",
       "driver_version": "12.4",
-      "engine_version": "0.9.5"
+      "engine_version": "0.9.5+f6355ab"
     }
   ],
   "supported_models": [
@@ -477,6 +477,10 @@
     "Qwen3.5-9B-Base",
     "Qwen3.6-27B",
     "Qwen3.6-35B-A3B",
+    "Qwen3.8-27B",
+    "Qwen3.8-27B-FP8",
+    "Qwen3.8-2.4T-A95B",
+    "Qwen3.8-2.4T-A95B-FP8",
     "SOLAR-10.7B-Instruct-v1.0",
     "SOLAR-10.7B-v1.0",
     "Seed-Coder-8B-Base",

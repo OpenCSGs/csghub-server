@@ -19,5 +19,11 @@
     },
     "error.LICENSE-ERR-6": {
         "other": "许可证产品 {{.actual}} 与预期产品 {{.expected}} 不匹配"
+    },
+    "error.LICENSE-ERR-7": {
+        "other": "许可证设备数已达上限（{{.used}}/{{.limit}}）"
+    },
+    "error.LICENSE-ERR-8": {
+        "other": "许可证已导入，请先删除已有许可证再重新导入"
     }
 }

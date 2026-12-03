@@ -412,6 +412,54 @@ func TestE2E_ToChat_Stream_200(t *testing.T) {
 	assert.Contains(t, bodyStr, "message_stop")
 }
 
+func TestE2E_ToChat_Refusal(t *testing.T) {
+	t.Run("buffered", func(t *testing.T) {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":null,"refusal":"I cannot help."},"finish_reason":"stop"}]}`)
+		}))
+		defer upstream.Close()
+
+		planner := &fakePlanner{target: makeMessagesTarget(upstream.URL+"/v1/chat/completions", "")}
+		w := dispatchWithTarget(t, makeTestHandlerWithPlanner(planner), validMessagesBody("test-model"), planner)
+
+		require.Equal(t, http.StatusOK, w.Code)
+		var resp types.AnthropicMessagesResponse
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		require.NotNil(t, resp.StopReason)
+		assert.Equal(t, "refusal", *resp.StopReason)
+		require.Len(t, resp.Content, 1)
+		assert.Equal(t, "text", resp.Content[0].Type)
+		assert.Equal(t, "I cannot help.", resp.Content[0].Text)
+	})
+
+	t.Run("stream", func(t *testing.T) {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			chunks := []string{
+				`{"choices":[{"index":0,"delta":{"refusal":"I cannot"},"finish_reason":null}]}`,
+				`{"choices":[{"index":0,"delta":{"refusal":" help."},"finish_reason":null}]}`,
+				`{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+				`[DONE]`,
+			}
+			for _, chunk := range chunks {
+				fmt.Fprintf(w, "data: %s\n\n", chunk)
+				w.(http.Flusher).Flush()
+			}
+		}))
+		defer upstream.Close()
+
+		planner := &fakePlanner{target: makeMessagesTarget(upstream.URL+"/v1/chat/completions", "")}
+		body := strings.Replace(validMessagesBody("test-model"), `"max_tokens": 1024`, `"max_tokens": 1024, "stream": true`, 1)
+		w := dispatchWithTarget(t, makeTestHandlerWithPlanner(planner), body, planner)
+
+		require.Equal(t, http.StatusOK, w.Code)
+		assert.Contains(t, w.Body.String(), `"text":"I cannot","type":"text_delta"`)
+		assert.Contains(t, w.Body.String(), `"text":" help.","type":"text_delta"`)
+		assert.Contains(t, w.Body.String(), `"stop_reason":"refusal"`)
+	})
+}
+
 func TestE2E_ToChat_ToolUse_200(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -579,6 +627,34 @@ func TestE2E_ToResponses_NonStream_TruncatedToolCall(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp), w.Body.String())
 	require.NotNil(t, resp.StopReason)
 	assert.Equal(t, "max_tokens", *resp.StopReason)
+}
+
+// TestE2E_ToResponses_NonStream_CompletedInvalidToolCall verifies that a
+// completed upstream response carrying unparseable tool arguments is not
+// reported as tool_use, so the client never executes a fabricated empty call.
+func TestE2E_ToResponses_NonStream_CompletedInvalidToolCall(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(200)
+		fmt.Fprint(w, `{"id":"resp_1","status":"completed",
+			"output":[{"type":"function_call","call_id":"call_1","name":"get_weather","arguments":"{\"city\":"}],
+			"usage":{"input_tokens":10,"output_tokens":7}}`)
+	}))
+	defer upstream.Close()
+
+	target := makeMessagesTarget(upstream.URL+"/v1/responses", "")
+	planner := &fakePlanner{target: target}
+	handler := makeTestHandlerWithPlanner(planner)
+	w := dispatchWithTarget(t, handler, validMessagesBody("test-model"), planner)
+
+	require.Equal(t, 200, w.Code)
+	var resp types.AnthropicMessagesResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp), w.Body.String())
+	require.NotNil(t, resp.StopReason)
+	assert.Equal(t, "end_turn", *resp.StopReason)
+	require.Len(t, resp.Content, 1)
+	assert.Equal(t, "tool_use", resp.Content[0].Type)
+	assert.JSONEq(t, `{}`, string(resp.Content[0].Input))
 }
 
 func TestE2E_ToResponses_Stream_200(t *testing.T) {
@@ -1919,4 +1995,119 @@ func TestE2E_ToChat_NonStream_Billing_KeepsUpstreamTotalWhenCacheExceedsPrompt(t
 	require.Equal(t, 200, w.Code)
 	require.Eventually(t, func() bool { return recorder.recorded }, 2*time.Second, 10*time.Millisecond)
 	assert.Equal(t, int64(100), recorder.inputTokens)
+}
+
+// dispatchWithTargetHeaders mirrors dispatchWithTarget with caller headers, so
+// tests can verify which credentials reach the model upstream.
+func dispatchWithTargetHeaders(t *testing.T, handler *Handler, body string, planner *fakePlanner, headers map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest("POST", "/v1/messages", strings.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+	for key, value := range headers {
+		c.Request.Header.Set(key, value)
+	}
+	orch := plan.NewOrchestrator(planner, nil)
+	orch.Dispatch(c, handler, handler)
+	return w
+}
+
+func messagesUpstream(t *testing.T, headersCh chan<- http.Header) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		headersCh <- r.Header.Clone()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprint(w, `{
+			"id": "msg_123",
+			"type": "message",
+			"role": "assistant",
+			"content": [{"type": "text", "text": "ok"}],
+			"model": "test-model",
+			"stop_reason": "end_turn",
+			"usage": {"input_tokens": 1, "output_tokens": 1}
+		}`)
+	}))
+}
+
+func TestE2E_Messages_EmptyUpstreamAuthStripsGatewayCredentials(t *testing.T) {
+	headersCh := make(chan http.Header, 1)
+	upstream := messagesUpstream(t, headersCh)
+	defer upstream.Close()
+
+	target := makeMessagesTarget(upstream.URL+"/v1/messages", "")
+	planner := &fakePlanner{target: target}
+	handler := makeTestHandlerWithPlanner(planner)
+	w := dispatchWithTargetHeaders(t, handler, validMessagesBody("test-model"), planner, map[string]string{
+		"Authorization": "Bearer gk_organization_shared_key",
+		"Cookie":        "user_token=session",
+		"X-Api-Key":     "client-api-key",
+	})
+
+	require.Equal(t, http.StatusOK, w.Code)
+	got := <-headersCh
+	assert.Empty(t, got.Get("Authorization"))
+	assert.Empty(t, got.Get("Cookie"))
+	assert.Empty(t, got.Get("X-Api-Key"))
+}
+
+func TestE2E_Messages_CustomUpstreamAuthReplacesGatewayCredentials(t *testing.T) {
+	headersCh := make(chan http.Header, 1)
+	upstream := messagesUpstream(t, headersCh)
+	defer upstream.Close()
+
+	target := makeMessagesTarget(upstream.URL+"/v1/messages", "")
+	target.Upstream.AuthHeader = `{"X-Custom-Auth":"upstream"}`
+	planner := &fakePlanner{target: target}
+	handler := makeTestHandlerWithPlanner(planner)
+	w := dispatchWithTargetHeaders(t, handler, validMessagesBody("test-model"), planner, map[string]string{
+		"Authorization": "Bearer gk_organization_shared_key",
+		"Cookie":        "user_token=session",
+	})
+
+	require.Equal(t, http.StatusOK, w.Code)
+	got := <-headersCh
+	assert.Equal(t, "upstream", got.Get("X-Custom-Auth"))
+	assert.Empty(t, got.Get("Authorization"))
+	assert.Empty(t, got.Get("Cookie"))
+}
+
+func TestE2E_Messages_ExplicitUpstreamAuthWins(t *testing.T) {
+	headersCh := make(chan http.Header, 1)
+	upstream := messagesUpstream(t, headersCh)
+	defer upstream.Close()
+
+	target := makeMessagesTarget(upstream.URL+"/v1/messages", "")
+	target.Upstream.AuthHeader = "Bearer upstream-key"
+	planner := &fakePlanner{target: target}
+	handler := makeTestHandlerWithPlanner(planner)
+	w := dispatchWithTargetHeaders(t, handler, validMessagesBody("test-model"), planner, map[string]string{
+		"Authorization": "Bearer gk_organization_shared_key",
+	})
+
+	require.Equal(t, http.StatusOK, w.Code)
+	got := <-headersCh
+	assert.Equal(t, "Bearer upstream-key", got.Get("Authorization"))
+}
+
+func TestE2E_Messages_InvalidUpstreamAuthStopsBeforeProxy(t *testing.T) {
+	headersCh := make(chan http.Header, 1)
+	upstream := messagesUpstream(t, headersCh)
+	defer upstream.Close()
+
+	target := makeMessagesTarget(upstream.URL+"/v1/messages", "")
+	target.Upstream.AuthHeader = "not-json"
+	planner := &fakePlanner{target: target}
+	handler := makeTestHandlerWithPlanner(planner)
+	w := dispatchWithTargetHeaders(t, handler, validMessagesBody("test-model"), planner, map[string]string{
+		"Authorization": "Bearer gk_organization_shared_key",
+	})
+
+	require.Equal(t, http.StatusInternalServerError, w.Code)
+	select {
+	case <-headersCh:
+		t.Fatal("upstream must not be called when the upstream auth configuration is invalid")
+	default:
+	}
 }

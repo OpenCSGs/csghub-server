@@ -12,6 +12,8 @@ import (
 // Kinds without an override receive a maintenance worker so a schema-wide River
 // leader can safely evaluate every registered job kind without consuming its queue.
 type WorkerOverrides struct {
+	// ResourceStop owns runtime shutdown when this client consumes that queue.
+	ResourceStop river.Worker[ResourceStopArgs]
 	// RebacTuple applies committed permission changes.
 	RebacTuple river.Worker[RebacTupleArgs]
 	// MirrorRepo is the real repository mirror worker when this client owns that queue.
@@ -29,6 +31,7 @@ type WorkerOverrides struct {
 // of these workers the current client can execute during normal job processing.
 func NewWorkerRegistry(overrides WorkerOverrides) *river.Workers {
 	workers := river.NewWorkers()
+	river.AddWorker(workers, workerForRegistry(overrides.ResourceStop, ResourceStopQueue, ResourceStopTimeout))
 	river.AddWorker(workers, workerForRegistry(overrides.RebacTuple, RebacTupleQueue, RebacTupleJobTimeout))
 	river.AddWorker(workers, workerForRegistry(overrides.MirrorRepo, MirrorRepoQueue, MirrorRepoJobTimeout))
 	river.AddWorker(workers, workerForRegistry(overrides.MirrorLFS, MirrorLFSQueue, MirrorLFSJobTimeout))

@@ -273,6 +273,7 @@ func NewTestModelComponent(
 		clusterComponent:          clusterComponent,
 		inferenceArchStore:        stores.InferenceArch,
 		metadataStore:             stores.Metadata,
+		repositoryStatisticsStore: stores.RepositoryStatistics,
 	}
 }
 
@@ -672,10 +673,9 @@ var LicenseComponentSet = wire.NewSet(NewTestLicenseComponent)
 
 func NewTestImportComponent(config *config.Config, stores *tests.MockStores, importer importer.Importer) *importComponentImpl {
 	return &importComponentImpl{
-		userStore:         stores.User,
-		repoStore:         stores.Repo,
-		importer:          importer,
-		mirrorSourceStore: stores.MirrorSource,
+		userStore: stores.User,
+		repoStore: stores.Repo,
+		importer:  importer,
 	}
 }
 

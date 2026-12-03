@@ -244,12 +244,12 @@ func (ap *accountPresentStoreImpl) SendNewUserPresent(ctx context.Context, gift 
 			return fmt.Errorf("insert new user present, user_uuid:%s, error:%w", gift.Present.UserUUID, err)
 		}
 
-		if err := insertGiftAuditStatement(ctx, tx, gift.Present); err != nil {
-			return err
-		}
-
-		if err := insertNewUserPresentSubscription(ctx, tx, gift); err != nil {
-			return err
+		// Activity 1005 drives the subscription length from its csglite_month
+		// configuration; a value below one grants no subscription at all.
+		if months := resolveNewUserPresentSubscriptionMonths(act); months > 0 {
+			if err := insertNewUserPresentSubscription(ctx, tx, gift, months); err != nil {
+				return err
+			}
 		}
 
 		for i := range gift.Vouchers {
@@ -276,42 +276,76 @@ func (ap *accountPresentStoreImpl) SendNewUserPresent(ctx context.Context, gift 
 	return awarded, nil
 }
 
-// insertGiftAuditStatement writes the zero-amount ledger row recording a gift
-// grant: Value stays zero because no balance moves, while EventValue carries
-// the voucher face value for audit. It keeps the gift visible in the
-// user-facing statement list the same way the legacy credit present was.
-func insertGiftAuditStatement(ctx context.Context, tx bun.Tx, present AccountPresent) error {
-	statement := AccountStatement{
-		EventUUID:  present.EventUUID,
-		UserUUID:   present.UserUUID,
-		Value:      0,
-		EventValue: present.Value,
-		Scene:      types.ScenePortalCharge,
-		OpUID:      present.OpUID,
-		EventDate:  time.Now().In(config.GetGlobalTimeZone()),
-		RecordedAt: time.Now().UTC(),
+// resolveNewUserPresentSubscriptionMonths returns how many months the
+// registration present grants. The activity's csglite_month is authoritative for
+// every activity: a value below one grants no subscription gift, and one or more
+// grants exactly that many months.
+func resolveNewUserPresentSubscriptionMonths(act *AccountActivity) int {
+	if act == nil {
+		return 0
 	}
-	if err := assertAffectedOneRow(tx.NewInsert().Model(&statement).Exec(ctx)); err != nil {
-		return fmt.Errorf("insert gift audit statement, user_uuid:%s, error:%w", present.UserUUID, err)
+	months := int(act.CsgliteMonth)
+	if months < 1 {
+		return 0
 	}
-	return nil
+	return months
 }
 
-// insertNewUserPresentSubscription creates the gifted one-month CSGLite
-// subscription, its zero-amount paid bill and the customer license covering the
-// gifted period. The bill is inserted before the subscription because
-// account_subscriptions.last_bill_id is unique and a placeholder zero would
-// serialize every concurrent gift on one value. The subscription deliberately
-// carries no next price, so the renewal worker cancels it automatically when
-// the gifted month ends. The license row is written after the bill is linked so
-// downloads during the gifted month resolve exactly like a paid month. A user
-// who already has any CSGLite subscription row keeps it: overwriting the row
-// would lose the paid entitlement, and inserting a newer one would shadow it in
-// latest-row reads. SendNewUserPresent takes the subscription advisory lock
-// before this check, so a concurrent purchase cannot slip a row in between the
-// check and the insert. The gift therefore skips the subscription and license
-// part and still grants its present and vouchers.
-func insertNewUserPresentSubscription(ctx context.Context, tx bun.Tx, gift NewUserPresentGift) error {
+// newUserPresentSubscriptionAction is how the registration present combines
+// with an existing CSGLite subscription.
+type newUserPresentSubscriptionAction int
+
+const (
+	newUserPresentCreate newUserPresentSubscriptionAction = iota
+	newUserPresentExtend
+	newUserPresentReactivate
+	newUserPresentSkipPaid
+)
+
+// newUserPresentSubscriptionActionFor returns the stacking policy for the
+// registration present. A paid subscription is protected and the present grants
+// only its vouchers. A free subscription whose period has not ended is extended
+// from its current last_period_end, regardless of status: closing or canceling
+// only changes status/end_at and leaves the period, so treating a closed but
+// unexpired subscription as expired would reset the period from now and shorten
+// the remaining entitlement. A free subscription whose period has ended is
+// reactivated from now. The subscription status is left unchanged when time is
+// appended: a closed subscription keeps its status and the user still owns the
+// extended period and license. The paid check runs first so a paid subscription
+// is protected even when it is closed or expired, and an old paid entitlement is
+// never overwritten by a free month.
+func newUserPresentSubscriptionActionFor(existing *AccountSubscription, now time.Time) newUserPresentSubscriptionAction {
+	switch {
+	case existing == nil:
+		return newUserPresentCreate
+	case existing.AmountPaidTotal > 0:
+		return newUserPresentSkipPaid
+	case existing.LastPeriodEnd.After(now):
+		return newUserPresentExtend
+	default:
+		return newUserPresentReactivate
+	}
+}
+
+// insertNewUserPresentSubscription grants the registration present's CSGLite
+// months configured by activity 1005. With no existing subscription it creates
+// the gifted subscription, its zero-amount paid bill and the customer license.
+// With a free existing subscription it follows the invite-reward stacking
+// policy: an unexpired free subscription is extended from its current end even
+// when it is closed or canceled, and only a truly expired one is reactivated.
+// A paid subscription is protected and left untouched; the present and vouchers
+// are still granted. A non-positive month count grants no subscription at all.
+// The new-user extension writes a bill keyed by the present event UUID so the
+// month is auditable. The subscription deliberately
+// carries no next price, so the renewal worker cancels it when the gifted
+// months end. The license row is written after the bill is linked so downloads
+// during the gifted months resolve exactly like a paid month. SendNewUserPresent
+// takes the subscription advisory lock before this check, so a concurrent
+// purchase cannot slip a row in between the check and the update.
+func insertNewUserPresentSubscription(ctx context.Context, tx bun.Tx, gift NewUserPresentGift, months int) error {
+	if months <= 0 {
+		return nil
+	}
 	var existing AccountSubscription
 	err := tx.NewSelect().Model(&existing).
 		Where("user_uuid = ?", gift.Present.UserUUID).
@@ -319,11 +353,18 @@ func insertNewUserPresentSubscription(ctx context.Context, tx bun.Tx, gift NewUs
 		Limit(1).Scan(ctx, &existing)
 	switch {
 	case err == nil:
-		slog.Warn("skip gifted csglite subscription because the user already has one",
-			slog.String("user_uuid", gift.Present.UserUUID),
-			slog.Int64("subscription_id", existing.ID),
-			slog.String("subscription_status", string(existing.Status)))
-		return nil
+		switch newUserPresentSubscriptionActionFor(&existing, time.Now()) {
+		case newUserPresentSkipPaid:
+			slog.Warn("skip gifted csglite subscription because the user has a paid subscription",
+				slog.String("user_uuid", gift.Present.UserUUID),
+				slog.Int64("subscription_id", existing.ID),
+				slog.String("subscription_status", string(existing.Status)))
+			return nil
+		case newUserPresentExtend:
+			return extendSubscription(ctx, tx, &existing, gift, months, true)
+		default:
+			return reactivateInviterSubscription(ctx, tx, &existing, gift, time.Now(), months)
+		}
 	case !errors.Is(err, sql.ErrNoRows):
 		return fmt.Errorf("find existing csglite subscription for new user present, user_uuid:%s, error:%w", gift.Present.UserUUID, err)
 	}
@@ -340,7 +381,13 @@ func insertNewUserPresentSubscription(ctx context.Context, tx bun.Tx, gift NewUs
 	}
 
 	now := time.Now()
-	periodEnd, err := calculatePeriodEndTime(now, &price, now, 0)
+	// monthsGap moves the period end to months whole months from the grant,
+	// while the price unit still decides the baseline (one month).
+	monthsGap := months - 1
+	if monthsGap < 0 {
+		monthsGap = 0
+	}
+	periodEnd, err := calculatePeriodEndTime(now, &price, now, monthsGap)
 	if err != nil {
 		return fmt.Errorf("calculate gifted subscription period end, resource_id:%s, error:%w", gift.PlanResourceID, err)
 	}

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -416,31 +417,39 @@ func TestCircuitBreaker_LocalCacheTTL(t *testing.T) {
 	})
 
 	t.Run("cache entry expires after local ttl", func(t *testing.T) {
-		store := newFakeCircuitStore()
-		cb := NewCircuitBreaker(types.CircuitBreakerConfig{Enabled: true}, store, nil).(*circuitBreakerImpl)
+		synctest.Test(t, func(t *testing.T) {
+			store := newFakeCircuitStore()
+			cb := NewCircuitBreaker(types.CircuitBreakerConfig{Enabled: true}, store, nil).(*circuitBreakerImpl)
 
-		// Set a cache entry with a custom, short TTL.
-		status := &types.ProviderCircuitStatus{
-			UpstreamID:   int64(1),
-			CircuitState: types.CircuitStateHalfOpen,
-		}
-		cacheKey := cb.localCacheKey(1)
-		cb.mu.Lock()
-		cb.localCache[cacheKey] = localCircuitCacheEntry{
-			status:    status,
-			expiresAt: time.Now().Add(10 * time.Millisecond),
-		}
-		cb.mu.Unlock()
+			// Set a cache entry with a custom, short TTL.
+			status := &types.ProviderCircuitStatus{
+				UpstreamID:   int64(1),
+				CircuitState: types.CircuitStateHalfOpen,
+			}
+			cacheKey := cb.localCacheKey(1)
+			cb.mu.Lock()
+			cb.localCache[cacheKey] = localCircuitCacheEntry{
+				status:    status,
+				expiresAt: time.Now().Add(10 * time.Millisecond),
+			}
+			cb.mu.Unlock()
 
-		// Immediately, cache hit should work.
-		cached := cb.getLocalCircuitCache(cacheKey)
-		require.NotNil(t, cached)
-		require.Equal(t, types.CircuitStateHalfOpen, cached.CircuitState)
+			// Immediately, cache hit should work.
+			cached := cb.getLocalCircuitCache(cacheKey)
+			require.NotNil(t, cached)
+			require.Equal(t, types.CircuitStateHalfOpen, cached.CircuitState)
 
-		// After TTL expires, cache miss.
-		time.Sleep(20 * time.Millisecond)
-		expired := cb.getLocalCircuitCache(cacheKey)
-		require.Nil(t, expired, "cache entry should expire after TTL")
+			// The entry stays live until its deadline; CPU scheduling does not advance this clock.
+			time.Sleep(10*time.Millisecond - time.Nanosecond)
+			require.NotNil(t, cb.getLocalCircuitCache(cacheKey))
+			// The existing cache contract treats the exact deadline as live.
+			time.Sleep(time.Nanosecond)
+			require.NotNil(t, cb.getLocalCircuitCache(cacheKey))
+			// Crossing the deadline by one nanosecond must expire it.
+			time.Sleep(time.Nanosecond)
+			expired := cb.getLocalCircuitCache(cacheKey)
+			require.Nil(t, expired, "cache entry should expire after TTL")
+		})
 	})
 }
 

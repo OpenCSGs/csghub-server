@@ -12,11 +12,11 @@ import (
 // numeric limits that drive the FeatureGate abstraction.
 type LicenseExtra struct {
 	// Features maps feature flag keys to their enabled state.
-	// Example: {"feature.multi_cluster": true, "feature.audit_log": false}
+	// Example: {"feature.audit_log": false}
 	Features map[string]bool `json:"features"`
 
 	// Limits maps limit keys to their maximum allowed value.
-	// Example: {"quota.max_models": 100, "quota.max_repos": 3}
+	// Example: {"quota.lite.max_provider_pools": 3}
 	Limits map[string]int `json:"limits"`
 }
 
@@ -39,35 +39,33 @@ func ParseLicenseExtra(extra string) (LicenseExtra, error) {
 		return le, err
 	}
 
-	known := make(map[string]FeatureType)
-	for _, def := range FeatureDefinitions() {
-		known[def.Key] = def.Type
-	}
-
 	for key, value := range sections.Features {
-		switch known[key] {
-		case FeatureTypeBoolean:
-			var parsed bool
-			if err := json.Unmarshal(value, &parsed); err != nil {
-				return le, fmt.Errorf("feature flag %q in license extra is not a boolean feature flag: %w", key, err)
-			}
-			le.Features[key] = parsed
-		case FeatureTypeInt:
+		def, ok := lookupFeatureKey(key)
+		if !ok {
+			continue
+		}
+		if def.Type != FeatureTypeBoolean {
 			return le, fmt.Errorf("feature flag %q in license extra is not a boolean feature flag", key)
 		}
+		var parsed bool
+		if err := json.Unmarshal(value, &parsed); err != nil {
+			return le, fmt.Errorf("feature flag %q in license extra is not a boolean feature flag: %w", key, err)
+		}
+		le.Features[key] = parsed
 	}
-
 	for key, value := range sections.Limits {
-		switch known[key] {
-		case FeatureTypeInt:
-			var parsed int
-			if err := json.Unmarshal(value, &parsed); err != nil {
-				return le, fmt.Errorf("limit %q in license extra is not an integer limit: %w", key, err)
-			}
-			le.Limits[key] = parsed
-		case FeatureTypeBoolean:
+		def, ok := lookupFeatureKey(key)
+		if !ok {
+			continue
+		}
+		if def.Type != FeatureTypeInt {
 			return le, fmt.Errorf("limit %q in license extra is not an integer limit", key)
 		}
+		var parsed int
+		if err := json.Unmarshal(value, &parsed); err != nil {
+			return le, fmt.Errorf("limit %q in license extra is not an integer limit: %w", key, err)
+		}
+		le.Limits[key] = parsed
 	}
 	return le, nil
 }
@@ -84,6 +82,15 @@ const (
 	csgliteQuotaPrefix   = "quota.lite."
 )
 
+// lookupFeatureKey returns the registered definition of key.
+func lookupFeatureKey(key string) (FeatureDefinition, bool) {
+	lookup, ok := registry.byKey[key]
+	if !ok {
+		return FeatureDefinition{}, false
+	}
+	return lookup.entry.Definition, true
+}
+
 func isCSGLiteFeatureKey(key string) bool {
 	return len(key) > len(csgliteFeaturePrefix) && strings.HasPrefix(key, csgliteFeaturePrefix)
 }
@@ -92,13 +99,14 @@ func isCSGLiteQuotaKey(key string) bool {
 	return len(key) > len(csgliteQuotaPrefix) && strings.HasPrefix(key, csgliteQuotaPrefix)
 }
 
-// ValidateLicenseExtraForIssue validates Extra before a license is signed.
-// Issuers must reject unknown fields and keys so a typo cannot produce a
-// signed license whose effective entitlements differ from the issuer input.
-// Keys in CSGLite's "lite." segment are exempt from the registration check
-// but are still type-checked by prefix.
-func ValidateLicenseExtraForIssue(extra string) error {
-	_, err := validateLicenseExtra(extra, true)
+// ValidateLicenseExtraForIssue validates Extra before a license for product
+// is signed. Issuers must reject unknown fields and keys so a typo cannot
+// produce a signed license whose effective entitlements differ from the
+// issuer input. For a product with a catalog, keys of other products are
+// rejected. Keys in CSGLite's "lite." segment are exempt from the
+// registration check but are still type-checked by prefix.
+func ValidateLicenseExtraForIssue(product, extra string) error {
+	_, err := validateLicenseExtra(extra, newExtraPolicy(product, true))
 	return err
 }
 
@@ -107,7 +115,7 @@ func ValidateLicenseExtraForIssue(extra string) error {
 // unknown fields and keys so older consumers can import licenses from newer
 // issuers and existing legacy Extra payloads remain compatible.
 func ValidateLicenseExtraForImport(extra string) ([]string, error) {
-	return validateLicenseExtra(extra, false)
+	return validateLicenseExtra(extra, newExtraPolicy("", false))
 }
 
 // ValidateLicenseExtra retains the permissive consumer behavior for callers
@@ -116,7 +124,28 @@ func ValidateLicenseExtra(extra string) ([]string, error) {
 	return ValidateLicenseExtraForImport(extra)
 }
 
-func validateLicenseExtra(extra string, strict bool) ([]string, error) {
+// extraPolicy captures how strictly a license Extra payload is validated.
+type extraPolicy struct {
+	product string
+	// strict rejects unknown fields and unknown keys (issuance).
+	strict bool
+	// scoped restricts keys to product; only issuance for a product with a
+	// catalog is scoped, any other product keeps accepting every registered key.
+	scoped bool
+}
+
+func newExtraPolicy(product string, strict bool) extraPolicy {
+	return extraPolicy{product: product, strict: strict, scoped: strict && registry.product(product) != nil}
+}
+
+// rejectsOtherProduct reports whether a CSGLite-segment key is foreign to the
+// product being issued.
+func (p extraPolicy) rejectsOtherProduct(key string) bool {
+	return p.scoped && p.product != string(LicenseProductCSGLite) && (isCSGLiteFeatureKey(key) || isCSGLiteQuotaKey(key))
+}
+
+func validateLicenseExtra(extra string, policy extraPolicy) ([]string, error) {
+	strict := policy.strict
 	if extra == "" {
 		return nil, nil
 	}
@@ -124,11 +153,6 @@ func validateLicenseExtra(extra string, strict bool) ([]string, error) {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(extra), &raw); err != nil {
 		return nil, fmt.Errorf("invalid license extra JSON: %w", err)
-	}
-
-	known := make(map[string]FeatureType)
-	for _, def := range FeatureDefinitions() {
-		known[def.Key] = def.Type
 	}
 
 	var warnings []string
@@ -150,15 +174,22 @@ func validateLicenseExtra(extra string, strict bool) ([]string, error) {
 	}
 
 	for key, value := range sections.Features {
-		switch known[key] {
-		case FeatureTypeBoolean:
+		def, known := lookupFeatureKey(key)
+		if known && policy.rejectsRegisteredKey(def) {
+			return nil, fmt.Errorf("key %q does not belong to product %q", key, policy.product)
+		}
+		switch {
+		case known && def.Type == FeatureTypeBoolean:
 			var parsed bool
 			if err := json.Unmarshal(value, &parsed); err != nil {
 				return nil, fmt.Errorf("feature flag %q in license extra is not a boolean feature flag: %w", key, err)
 			}
-		case FeatureTypeInt:
+		case known:
 			return nil, fmt.Errorf("feature flag %q in license extra is not a boolean feature flag", key)
 		default:
+			if policy.rejectsOtherProduct(key) {
+				return nil, fmt.Errorf("feature flag %q does not belong to product %q", key, policy.product)
+			}
 			if isCSGLiteFeatureKey(key) {
 				var parsed bool
 				if err := json.Unmarshal(value, &parsed); err != nil {
@@ -177,15 +208,22 @@ func validateLicenseExtra(extra string, strict bool) ([]string, error) {
 	}
 
 	for key, value := range sections.Limits {
-		switch known[key] {
-		case FeatureTypeInt:
+		def, known := lookupFeatureKey(key)
+		if known && policy.rejectsRegisteredKey(def) {
+			return nil, fmt.Errorf("key %q does not belong to product %q", key, policy.product)
+		}
+		switch {
+		case known && def.Type == FeatureTypeInt:
 			var parsed int
 			if err := json.Unmarshal(value, &parsed); err != nil {
 				return nil, fmt.Errorf("limit %q in license extra is not an integer limit: %w", key, err)
 			}
-		case FeatureTypeBoolean:
+		case known:
 			return nil, fmt.Errorf("limit %q in license extra is not an integer limit", key)
 		default:
+			if policy.rejectsOtherProduct(key) {
+				return nil, fmt.Errorf("limit %q does not belong to product %q", key, policy.product)
+			}
 			if isCSGLiteQuotaKey(key) {
 				var parsed int
 				if err := json.Unmarshal(value, &parsed); err != nil {
@@ -205,4 +243,10 @@ func validateLicenseExtra(extra string, strict bool) ([]string, error) {
 
 	sort.Strings(warnings)
 	return warnings, nil
+}
+
+// rejectsRegisteredKey reports whether a registered key belongs to another
+// product than the one being issued.
+func (p extraPolicy) rejectsRegisteredKey(def FeatureDefinition) bool {
+	return p.scoped && featureProductOf(def.Key) != p.product
 }

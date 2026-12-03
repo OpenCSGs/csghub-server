@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"opencsg.com/csghub-server/aigateway/component/router"
 	"opencsg.com/csghub-server/aigateway/sample"
 	aigatewaytypes "opencsg.com/csghub-server/aigateway/types"
 	"opencsg.com/csghub-server/builder/store/database"
@@ -291,6 +292,16 @@ func (s *llmServiceComponentImpl) UpdateLLMConfig(ctx context.Context, req *type
 	if err != nil {
 		return nil, err
 	}
+	nextName, nextMetadata := llmConfig.ModelName, llmConfig.Metadata
+	if req.ModelName != nil {
+		nextName = strings.TrimSpace(*req.ModelName)
+	}
+	if req.Metadata != nil {
+		nextMetadata = *req.Metadata
+	}
+	if err := validateAutoRoutingConfigTransition(llmConfig.ModelName, llmConfig.Metadata, nextName, nextMetadata, len(llmConfig.Upstreams)); err != nil {
+		return nil, err
+	}
 	if req.ModelName != nil {
 		modelName, err := normalizeRequiredLLMModelName(*req.ModelName)
 		if err != nil {
@@ -308,7 +319,11 @@ func (s *llmServiceComponentImpl) UpdateLLMConfig(ctx context.Context, req *type
 		llmConfig.Enabled = *req.Enabled
 	}
 	if req.RoutingPolicy != nil {
-		llmConfig.RoutingPolicy = *req.RoutingPolicy
+		policy, err := normalizeLLMRoutingPolicy(*req.RoutingPolicy)
+		if err != nil {
+			return nil, err
+		}
+		llmConfig.RoutingPolicy = policy
 	}
 	if req.Metadata != nil {
 		llmConfig.Metadata = *req.Metadata
@@ -404,8 +419,13 @@ func (s *llmServiceComponentImpl) CreateLLMConfig(ctx context.Context, req *type
 	if err != nil {
 		return nil, err
 	}
-	if err := s.validateLLMEndpointConfig(req.Upstreams); err != nil {
+	if err := validateAutoRoutingConfigTransition("", nil, modelName, req.Metadata, len(req.Upstreams)); err != nil {
 		return nil, err
+	}
+	if !types.IsAutoRoutingConfig(req.Metadata) {
+		if err := s.validateLLMEndpointConfig(req.Upstreams); err != nil {
+			return nil, err
+		}
 	}
 	if err := validateLLMTypes(req.Types); err != nil {
 		return nil, err
@@ -414,11 +434,15 @@ func (s *llmServiceComponentImpl) CreateLLMConfig(ctx context.Context, req *type
 	if err != nil {
 		return nil, err
 	}
+	routingPolicy, err := normalizeLLMRoutingPolicy(req.RoutingPolicy)
+	if err != nil {
+		return nil, err
+	}
 	dbLLMConfig := database.LLMConfig{
 		ModelName:          modelName,
 		Type:               database.CombineLLMTypes(req.Types),
 		Enabled:            req.Enabled,
-		RoutingPolicy:      req.RoutingPolicy,
+		RoutingPolicy:      routingPolicy,
 		Metadata:           req.Metadata,
 		RepoID:             repoID,
 		NeedSensitiveCheck: req.NeedSensitiveCheck,
@@ -441,6 +465,7 @@ func (s *llmServiceComponentImpl) CreateLLMConfig(ctx context.Context, req *type
 		}
 		dbUp := &database.Upstream{
 			LLMConfigID:           dbRes.ID,
+			ReasoningConfig:       u.ReasoningConfig,
 			URL:                   strings.TrimSpace(u.URL),
 			Weight:                u.Weight,
 			Enabled:               u.Enabled,
@@ -488,6 +513,14 @@ func (s *llmServiceComponentImpl) CreateLLMConfig(ctx context.Context, req *type
 	resLLMConfig.IsAvailable = resLLMConfig.Enabled && isAvailable
 	resLLMConfig.AvailabilityReason = reason
 	return resLLMConfig, nil
+}
+
+func normalizeLLMRoutingPolicy(policy types.RoutingPolicy) (types.RoutingPolicy, error) {
+	policy = router.DefaultRoutingPolicy(policy)
+	if err := router.ValidateRoutingPolicy(policy); err != nil {
+		return types.RoutingPolicy{}, fmt.Errorf("%w: %v", ErrInvalidLLMConfig, err)
+	}
+	return policy, nil
 }
 
 func normalizeRequiredLLMModelName(modelName string) (string, error) {
@@ -628,12 +661,12 @@ func normalizeSupportedEndpoints(endpoints map[types.ApiFormat]string) map[types
 func validateAPIFormat(upstreamURL string, fullURL bool, endpoints map[types.ApiFormat]string) error {
 	if !fullURL {
 		// Only actual RESOURCE paths (/chat/completions, /responses,
-		// /messages) are forbidden on a base URL — appending the protocol
-		// path to them would duplicate the path. A terminal /anthropic is a
-		// namespace prefix (e.g. DashScope apps, DeepSeek) and is a valid
-		// base: the gateway appends /v1/messages to it.
+		// /messages, /realtime) are forbidden on a base URL — appending the
+		// protocol path to them would duplicate the path. A terminal
+		// /anthropic is a namespace prefix (e.g. DashScope apps, DeepSeek)
+		// and is a valid base: the gateway appends /v1/messages to it.
 		if _, ok := types.InferResourcePathFromURL(upstreamURL); ok {
-			return fmt.Errorf("%w: base URL must not end with a protocol resource path (/chat/completions, /responses, /messages); fill the URL up to the version path and use is_full_url for a complete endpoint", ErrInvalidLLMConfig)
+			return fmt.Errorf("%w: base URL must not end with a protocol resource path (/chat/completions, /responses, /messages, /realtime); fill the URL up to the version path and use is_full_url for a complete endpoint", ErrInvalidLLMConfig)
 		}
 	}
 	if len(endpoints) == 0 {
@@ -646,7 +679,7 @@ func validateAPIFormat(upstreamURL string, fullURL bool, endpoints map[types.Api
 	for key, value := range endpoints {
 		format := key.Normalized()
 		if !format.Routable() {
-			return fmt.Errorf("%w: supported_endpoints keys must be one of chat, responses, messages", ErrInvalidLLMConfig)
+			return fmt.Errorf("%w: supported_endpoints keys must be one of chat, responses, messages, realtime", ErrInvalidLLMConfig)
 		}
 		v := strings.TrimSpace(value)
 		if v == "" {
@@ -664,9 +697,21 @@ func validateAPIFormat(upstreamURL string, fullURL bool, endpoints map[types.Api
 			continue
 		}
 		parsed, err := url.Parse(v)
-		if err != nil || parsed.Scheme == "" || parsed.Host == "" ||
-			(parsed.Scheme != "http" && parsed.Scheme != "https") {
-			return fmt.Errorf("%w: supported_endpoints[%s] must be a valid http(s) URL or empty", ErrInvalidLLMConfig, format)
+		if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+			return fmt.Errorf("%w: supported_endpoints[%s] must be a valid URL or empty", ErrInvalidLLMConfig, format)
+		}
+		// Realtime endpoints are dialed as WebSockets: ws/wss overrides are
+		// first-class (the gateway normalizes http/https to them), while
+		// every other protocol override stays http(s).
+		switch format {
+		case types.ApiFormatRealtime:
+			if parsed.Scheme != "ws" && parsed.Scheme != "wss" && parsed.Scheme != "http" && parsed.Scheme != "https" {
+				return fmt.Errorf("%w: supported_endpoints[%s] must be a ws(s) or http(s) URL", ErrInvalidLLMConfig, format)
+			}
+		default:
+			if parsed.Scheme != "http" && parsed.Scheme != "https" {
+				return fmt.Errorf("%w: supported_endpoints[%s] must be a valid http(s) URL or empty", ErrInvalidLLMConfig, format)
+			}
 		}
 	}
 	if fullURL && emptyCount > 1 {
@@ -765,6 +810,9 @@ func (s *llmServiceComponentImpl) validateLLMEndpointConfig(upstreams []types.Up
 		if strings.TrimSpace(upstream.URL) == "" {
 			return fmt.Errorf("%w: upstream url cannot be empty", ErrInvalidLLMConfig)
 		}
+		if err := upstream.ReasoningConfig.ValidateForGatewayWrite(); err != nil {
+			return fmt.Errorf("%w: reasoning_config: %v", ErrInvalidLLMConfig, err)
+		}
 		if err := validateUpstreamMetadata(upstream.Metadata); err != nil {
 			return err
 		}
@@ -787,8 +835,9 @@ func (s *llmServiceComponentImpl) validateLLMEndpointConfig(upstreams []types.Up
 func (s *llmServiceComponentImpl) ListExternalLLMs(ctx context.Context) ([]*types.LLMConfig, error) {
 	enabled := true
 	search := &types.SearchLLMConfig{
-		Types:   []int{database.LLMTypeAigatewayExternal},
-		Enabled: &enabled,
+		RoutableOnly: true,
+		Types:        []int{database.LLMTypeAigatewayExternal},
+		Enabled:      &enabled,
 	}
 	configs, _, err := s.llmConfigStore.IndexWithRepo(ctx, math.MaxInt, 1, search)
 	if err != nil {
@@ -834,6 +883,9 @@ func (s *llmServiceComponentImpl) ListExternalLLMs(ctx context.Context) ([]*type
 }
 
 func (s *llmServiceComponentImpl) CreateUpstream(ctx context.Context, req *types.CreateUpstreamReq) (*types.UpstreamConfig, error) {
+	if err := req.ReasoningConfig.ValidateForGatewayWrite(); err != nil {
+		return nil, fmt.Errorf("%w: reasoning_config: %v", ErrInvalidLLMConfig, err)
+	}
 	if strings.TrimSpace(req.URL) == "" {
 		return nil, fmt.Errorf("%w: upstream url cannot be empty", ErrInvalidLLMConfig)
 	}
@@ -849,9 +901,12 @@ func (s *llmServiceComponentImpl) CreateUpstream(ctx context.Context, req *types
 		}
 	}
 	// Verify the LLM config exists
-	_, err := s.llmConfigStore.GetByID(ctx, req.LLMConfigID)
+	parentConfig, err := s.llmConfigStore.GetByID(ctx, req.LLMConfigID)
 	if err != nil {
 		return nil, fmt.Errorf("llm config not found: %w", err)
+	}
+	if types.IsAutoRoutingConfig(parentConfig.Metadata) {
+		return nil, fmt.Errorf("%w: auto routing config cannot have upstreams", ErrInvalidLLMConfig)
 	}
 	if err := validateUpstreamMetadata(req.Metadata); err != nil {
 		return nil, err
@@ -864,6 +919,7 @@ func (s *llmServiceComponentImpl) CreateUpstream(ctx context.Context, req *types
 	}
 	dbUp := &database.Upstream{
 		LLMConfigID:           req.LLMConfigID,
+		ReasoningConfig:       req.ReasoningConfig,
 		URL:                   strings.TrimSpace(req.URL),
 		Weight:                req.Weight,
 		Enabled:               req.Enabled,
@@ -891,6 +947,9 @@ func (s *llmServiceComponentImpl) CreateUpstream(ctx context.Context, req *types
 }
 
 func (s *llmServiceComponentImpl) UpdateUpstream(ctx context.Context, req *types.UpdateUpstreamReq) (*types.UpstreamConfig, error) {
+	if err := req.ReasoningConfig.ValidateForGatewayWrite(); err != nil {
+		return nil, fmt.Errorf("%w: reasoning_config: %v", ErrInvalidLLMConfig, err)
+	}
 	dbUp, err := s.upstreamStore.GetByID(ctx, req.ID)
 	if err != nil {
 		return nil, fmt.Errorf("upstream not found: %w", err)
@@ -1007,6 +1066,9 @@ func (s *llmServiceComponentImpl) UpdateUpstream(ctx context.Context, req *types
 			}
 			dbUp.CapacityPolicy = &newPolicy
 		}
+	}
+	if req.ReasoningConfig != nil {
+		dbUp.ReasoningConfig = req.ReasoningConfig
 	}
 	if req.Tags != nil {
 		dbUp.Tags = *req.Tags
@@ -1146,6 +1208,7 @@ func buildUpstreamConfigs(dbUpstreams []database.Upstream) []types.UpstreamConfi
 	for _, u := range dbUpstreams {
 		uc := types.UpstreamConfig{
 			ID:                    u.ID,
+			ReasoningConfig:       u.ReasoningConfig,
 			Source:                u.Source,
 			SourceID:              u.SourceID,
 			URL:                   u.URL,

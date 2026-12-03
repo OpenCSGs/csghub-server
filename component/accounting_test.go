@@ -18,15 +18,17 @@ import (
 	"opencsg.com/csghub-server/common/types"
 )
 
-// TestCheckOwnerOrOrgMemberPermissionAdminAuthorization verifies request grants and legacy administrator access.
+// TestCheckOwnerOrOrgMemberPermissionAdminAuthorization checks request grants and organization access independently of the user's global role.
 func TestCheckOwnerOrOrgMemberPermissionAdminAuthorization(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		authorized bool
 		superAdmin bool
+		canReadOrg bool
 	}{
 		{name: "authorized module administrator", authorized: true},
 		{name: "legacy super administrator", superAdmin: true},
+		{name: "super administrator with organization access", superAdmin: true, canReadOrg: true},
 		{name: "ordinary user"},
 	} {
 		for _, namespaceType := range []database.NamespaceType{database.UserNamespace, database.OrgNamespace} {
@@ -40,16 +42,16 @@ func TestCheckOwnerOrOrgMemberPermissionAdminAuthorization(t *testing.T) {
 				namespace := &rpc.Namespace{UUID: "target-uuid", NSType: string(namespaceType)}
 				ac.mocks.userSvcClient.EXPECT().GetUserByName(ctx, "user").Return(&types.User{UUID: "user-uuid", SuperAdmin: tc.superAdmin}, nil).Once()
 				ac.mocks.userSvcClient.EXPECT().GetNameSpaceInfoByUUID(ctx, namespace.UUID).Return(namespace, nil).Once()
-				if !tc.authorized && !tc.superAdmin && namespaceType == database.OrgNamespace {
+				if !tc.authorized && namespaceType == database.OrgNamespace {
 					ac.rebac.(*mockrebac.MockAuthorizer).EXPECT().Check(ctx, rebac.CheckRequest{
 						Subject: rebac.UserSubject("user-uuid"), Relation: rebac.NamespaceCanRead,
 						Object: rebac.NamespaceObject(namespace.UUID), Consistency: rebac.ConsistencyHigher,
-					}).Return(rebac.Decision{Allowed: false}, nil).Once()
+					}).Return(rebac.Decision{Allowed: tc.canReadOrg}, nil).Once()
 				}
 
 				result, err := checkOwnerOrOrgMemberPermission(ctx, ac.userSvcClient, ac.rebac, "user", namespace.UUID)
 				require.Equal(t, namespace, result)
-				if tc.authorized || tc.superAdmin {
+				if tc.authorized || (namespaceType == database.OrgNamespace && tc.canReadOrg) {
 					require.NoError(t, err)
 				} else {
 					require.Error(t, err)

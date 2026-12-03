@@ -27,22 +27,32 @@ the task, and do not overwrite changes that were already present.
 
 ## Edition and Publication Scope
 
-Before writing production code for a GitLab issue, read its labels. An `ee` or
-`saas` label means the feature is not open source. Keep edition-specific
-behavior, its tests, and examples in files with the matching filename suffix
-and Go build constraints. Shared foundational structures needed across editions
-or for CE-to-EE upgrades may remain shared: common types, database models and
-table/schema migrations, configuration declarations, interfaces, and neutral
-wiring or no-op stubs. A shared definition or migration alone is not evidence
-that CE implements the private feature. Trace callers and build constraints to
-verify that CE does not execute edition-specific behavior, and do not publish
-private implementation to the public GitHub repository.
+Before writing production code for a GitLab issue, read its labels. SaaS is the
+most inclusive edition. It includes CE and EE features as well as SaaS-specific
+features. An `ee` or `saas` label identifies a private feature.
 
-If the issue has no clear edition label, implement conservatively as EE and
-ask the user to confirm EE/SaaS scope once the production change is concrete
-and reviewable, before publishing or merging it. Continue independent work
-while awaiting an answer. If there is no reply after a reasonable opportunity,
-retain the EE default and state that assumption. An explicit user instruction
+- For EE features, use the `_ee.go` or `_ee_test.go` suffix and
+  `//go:build ee || saas` so both editions ship and test the feature.
+- For SaaS-specific features, use the `_saas.go` or `_saas_test.go` suffix and
+  `//go:build saas`.
+- For a CE fallback to an EE feature, use `//go:build !ee && !saas`.
+
+Use the matching suffixes and build constraints for edition-specific behavior,
+tests, and examples. Trace routes, worker activities, notification scenarios, and
+other edition-specific wiring to verify that EE features are reachable in both
+EE and SaaS and that CE excludes private behavior. Keep database models and
+persistence operations shared across CE, EE, and SaaS, including their tests.
+Keep neutral definitions shared when they describe a resource or a cross-layer
+contract, such as common resource identifiers, configuration declarations, and
+interfaces. Apply edition constraints at feature entry points and orchestration.
+Follow the shared schema migration rules below. Publish private implementation
+only to internal repositories.
+
+If the issue has no clear edition label, implement conservatively for EE and SaaS.
+Ask the user to confirm scope once the production change is concrete and
+reviewable, before publishing or merging it. Continue independent work while
+awaiting an answer. If there is no reply after a reasonable opportunity, retain
+the EE and SaaS default and state that assumption. An explicit user instruction
 about edition scope takes precedence over labels.
 
 ## Architecture
@@ -137,12 +147,14 @@ Validation expectations by change type:
   edition.
 - Shared interfaces, build-tagged behavior, or cross-service changes: run
   `make test_all` and, when practical, `make lint_all`.
-- Migration changes: run relevant store tests and validate forward and rollback
-  behavior against a disposable local database when practical.
+- Migration changes: run relevant store tests and use SQL mocks to verify
+  forward and rollback statements where applicable.
 
-Mock external dependencies such as database stores and RPC clients. Keep tests
-deterministic and cover relevant success, failure, authorization, and boundary
-conditions.
+Tests MUST NOT start or depend on containers or external services, including
+PostgreSQL started with `docker run`, Docker Compose, or Testcontainers. Replace
+external dependencies such as database stores and RPC clients with in-process
+mocks, fakes, or test servers such as `httptest`. Keep tests deterministic and
+cover relevant success, failure, authorization, and boundary conditions.
 
 ## Generated Code
 
@@ -198,11 +210,20 @@ go run cmd/csghub-server/main.go migration create_sql <name>
 
 Use `builder/store/database/migrations/20240201061926_create_spaces.go` as a
 reference for Go migrations. Preserve the generated timestamp and ordering;
-do not create timestamps by hand. For edition-specific Go migrations, add the
-appropriate edition suffix and build constraint after generation without
-changing the timestamp or migration name. After generation, implement the
-migration, review both the up and down paths, and validate forward and rollback
-behavior where applicable.
+do not create timestamps by hand.
+
+Schema migrations that define tables, columns, constraints, or indexes must run
+in CE, EE, and SaaS, including schema used by a private feature. Keep these
+migrations free of edition suffixes and edition build constraints, and verify
+that their prerequisite schema migrations also run in all three editions.
+Apply edition constraints to the feature code that uses the schema. If a
+migration needs edition-specific seed data or data changes, keep that work in
+a separate migration with the appropriate edition suffix and build constraint.
+Preserve the migration timestamp and name when changing build constraints on
+an existing migration.
+
+Review both the up and down paths and validate forward and rollback behavior
+where applicable.
 
 ## Reference Implementations
 

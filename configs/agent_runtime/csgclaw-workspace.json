@@ -1,10 +1,11 @@
 {
   "agent_type": "csgclaw-workspace",
-  "version": "v0.10.0-beta.7",
-  "image": "opencsghq/csgclaw-server-sandbox:2026110605",
+  "version": "v0.12.0-beta.4",
+  "image": "opencsghq/csgclaw-server-sandbox:2026112804",
+  "image_digest": "sha256:84b36c89f2bb733821819d3a9a300a3cc27f7600c70cd4126e450d76f3592220",
   "port": 18080,
   "command": [
-    "/sbin/tini",
+    "/usr/bin/tini",
     "--",
     "/usr/local/bin/docker-entrypoint.sh"
   ],

@@ -12,12 +12,35 @@ import (
 // AgentSkillFilter for list filtering
 type AgentSkillFilter struct {
 	Search  string
-	BuiltIn *bool // nil = all, true = built-in only, false = user-created only
+	BuiltIn *bool  // nil = all, true = built-in only, false = user-created only
+	Scope   string // "", all, public or personal; combined with BuiltIn using AND
+}
+
+// agentSkillBuiltInExpr matches skills carrying the agentichub-skills tag.
+const agentSkillBuiltInExpr = `EXISTS (SELECT 1 FROM repository_tags rt JOIN tags t ON rt.tag_id = t.id AND t.name = ? AND t.scope = ? WHERE rt.repository_id = s.repository_id AND rt.count > 0)`
+
+func applyAgentSkillBuiltInFilter(query *bun.SelectQuery, builtIn bool) *bun.SelectQuery {
+	if builtIn {
+		return query.Where(agentSkillBuiltInExpr, types.AgentichubSkillsTagName, types.SkillTagScope)
+	}
+	return query.Where("NOT "+agentSkillBuiltInExpr, types.AgentichubSkillsTagName, types.SkillTagScope)
+}
+
+// applyAgentSkillScope narrows the query to public skills or the user's own namespace.
+func applyAgentSkillScope(query *bun.SelectQuery, username, scope string) *bun.SelectQuery {
+	switch scope {
+	case types.AgentSkillScopePublic:
+		return query.Where("r.private = false")
+	case types.AgentSkillScopePersonal:
+		return query.Where("split_part(r.path, '/', 1) = ?", username)
+	}
+	return query
 }
 
 type AgentSkillStore interface {
 	// ListForAgent returns skills for the agent UI: user-created + platform (agentichub-skills), with pin ordering
 	ListForAgent(ctx context.Context, userUUID string, username string, filter AgentSkillFilter, per, page int) ([]types.AgentSkillListItem, int, error)
+	ListAccessible(ctx context.Context, userUUID, username string, filter AgentSkillFilter, scope RepositoryAccessScope, per, page int) ([]types.AgentSkillListItem, int, error)
 }
 
 type agentSkillStoreImpl struct {
@@ -41,23 +64,14 @@ func applyAgentSkillFilter(query *bun.SelectQuery, username string, filter Agent
 		query = query.Where("(LOWER(r.name) LIKE LOWER(?) OR LOWER(COALESCE(r.description, '')) LIKE LOWER(?))", searchPattern, searchPattern)
 	}
 
-	// Apply built_in filter
-	agentichubExists := `EXISTS(
-		SELECT 1 FROM repository_tags rt
-		JOIN tags t ON rt.tag_id = t.id AND t.name = ? AND t.scope = ?
-		WHERE rt.repository_id = s.repository_id AND rt.count > 0
-	)`
+	query = applyAgentSkillScope(query, username, filter.Scope)
+
+	// Visible skills: any public skill or the user's own
+	query = query.Where("r.private = false OR split_part(r.path, '/', 1) = ?", username)
+
+	// built_in filter: skills carrying the agentichub-skills tag
 	if filter.BuiltIn != nil {
-		if *filter.BuiltIn {
-			// Only built-in skills (platform skills: agentichub-skills tag, public, and NOT user's own)
-			query = query.Where(agentichubExists+" AND r.private = false AND r.path NOT LIKE ?", types.AgentichubSkillsTagName, types.SkillTagScope, username+"/%")
-		} else {
-			// Only user-created skills (user's own skills, no tag required)
-			query = query.Where("r.path LIKE ?", username+"/%")
-		}
-	} else {
-		// All: user-created skills (path) OR platform skills (agentichub-skills tag + public)
-		query = query.Where("("+agentichubExists+" AND r.private = false) OR r.path LIKE ?", types.AgentichubSkillsTagName, types.SkillTagScope, username+"/%")
+		query = applyAgentSkillBuiltInFilter(query, *filter.BuiltIn)
 	}
 
 	return query
@@ -65,6 +79,15 @@ func applyAgentSkillFilter(query *bun.SelectQuery, username string, filter Agent
 
 // ListForAgent returns user-created skills (with or without agentichub-skills tag) and platform skills (with agentichub-skills tag) for the agent UI
 func (s *agentSkillStoreImpl) ListForAgent(ctx context.Context, userUUID string, username string, filter AgentSkillFilter, per, page int) ([]types.AgentSkillListItem, int, error) {
+	return s.list(ctx, userUUID, username, filter, nil, per, page)
+}
+
+// ListAccessible returns curated public skills and skills readable by the user.
+func (s *agentSkillStoreImpl) ListAccessible(ctx context.Context, userUUID, username string, filter AgentSkillFilter, scope RepositoryAccessScope, per, page int) ([]types.AgentSkillListItem, int, error) {
+	return s.list(ctx, userUUID, username, filter, &scope, per, page)
+}
+
+func (s *agentSkillStoreImpl) list(ctx context.Context, userUUID, username string, filter AgentSkillFilter, scope *RepositoryAccessScope, per, page int) ([]types.AgentSkillListItem, int, error) {
 	var skills []types.AgentSkillListItem
 
 	// Build the base query with pin join (select from existing "skills" table)
@@ -74,21 +97,19 @@ func (s *agentSkillStoreImpl) ListForAgent(ctx context.Context, userUUID string,
 		ColumnExpr("r.id AS repository_id").
 		ColumnExpr("(pin_pref.id IS NOT NULL) AS is_pinned").
 		ColumnExpr("pin_pref.created_at AS pinned_at").
-		ColumnExpr(`(EXISTS(
-			SELECT 1 FROM repository_tags rt
-			JOIN tags t ON rt.tag_id = t.id AND t.name = ? AND t.scope = ?
-			WHERE rt.repository_id = s.repository_id AND rt.count > 0
-		) AND r.path NOT LIKE ?) AS built_in`, types.AgentichubSkillsTagName, types.SkillTagScope, username+"/%").
+		ColumnExpr("("+agentSkillBuiltInExpr+") AS built_in", types.AgentichubSkillsTagName, types.SkillTagScope).
 		ColumnExpr("r.path AS path").
 		ColumnExpr("r.default_branch AS default_branch").
 		ColumnExpr("r.name AS name").
 		ColumnExpr("r.description AS description").
 		ColumnExpr("r.private AS private").
 		ColumnExpr("(NOT r.private) AS public").
-		ColumnExpr("u.username AS owner").
-		ColumnExpr("COALESCE(u.avatar, '') AS owner_avatar").
+		// owner/owner_avatar describe the repository namespace (user or organization), not the creator.
+		ColumnExpr("split_part(r.path, '/', 1) AS owner").
+		ColumnExpr("COALESCE(NULLIF(o.logo, ''), u.avatar, '') AS owner_avatar").
 		Join("LEFT JOIN repositories AS r ON s.repository_id = r.id").
-		Join("LEFT JOIN users AS u ON r.user_id = u.id").
+		Join("LEFT JOIN users AS u ON u.username = split_part(r.path, '/', 1)").
+		Join("LEFT JOIN organizations AS o ON o.path = split_part(r.path, '/', 1) AND o.deleted_at IS NULL").
 		Join(`
 			LEFT JOIN agent_user_preferences pin_pref
 			ON pin_pref.user_uuid = ?
@@ -96,13 +117,17 @@ func (s *agentSkillStoreImpl) ListForAgent(ctx context.Context, userUUID string,
 			AND pin_pref.entity_type = ?
 			AND pin_pref.entity_id = CAST(s.id AS TEXT)
 		`, userUUID, types.AgentUserPreferenceActionPin, types.AgentUserPreferenceEntityTypeAgentSkill).
-		Where("r.id IS NOT NULL").
+		Where("r.id IS NOT NULL AND r.deleted_at IS NULL").
 		Where("(COALESCE(r.sync_status, '') = '' OR r.sync_status = ?)", types.SyncStatusCompleted).
 		Where("r.repository_type = ?", types.SkillRepo)
 
 	// Apply filters
 	query = applyAgentSkillCuration(query, username)
-	query = applyAgentSkillFilter(query, username, filter)
+	if scope == nil {
+		query = applyAgentSkillFilter(query, username, filter)
+	} else {
+		query = applyAccessibleAgentSkillFilter(query, username, filter, *scope)
+	}
 
 	// Order: pinned first (by pin time desc), then by updated_at desc
 	query = orderAgentSkillCuration(query)
@@ -131,4 +156,26 @@ func (s *agentSkillStoreImpl) ListForAgent(ctx context.Context, userUUID string,
 	}
 
 	return skills, total, nil
+}
+
+func applyAccessibleAgentSkillFilter(query *bun.SelectQuery, username string, filter AgentSkillFilter, scope RepositoryAccessScope) *bun.SelectQuery {
+	search := strings.TrimSpace(filter.Search)
+	if search != "" {
+		pattern := "%" + search + "%"
+		query.Where("(LOWER(r.name) LIKE LOWER(?) OR LOWER(COALESCE(r.description, '')) LIKE LOWER(?))", pattern, pattern)
+	}
+	query = applyAgentSkillScope(query, username, filter.Scope)
+	if filter.BuiltIn != nil {
+		query = applyAgentSkillBuiltInFilter(query, *filter.BuiltIn)
+	}
+	if scope.Mode == RepositoryAccessAdmin {
+		return query
+	}
+	return query.WhereGroup(" AND ", func(q *bun.SelectQuery) *bun.SelectQuery {
+		q = q.Where("r.private = false")
+		if len(scope.ReadableRepositoryIDs) > 0 {
+			q = q.WhereOr("r.id IN (?)", bun.In(scope.ReadableRepositoryIDs))
+		}
+		return q
+	})
 }

@@ -156,14 +156,14 @@ func (ibc *imagebuilderComponentImpl) checkAndRemoveExistingWorkflow(ctx context
 	return nil
 }
 
+// Stop deletes a build workflow; an already removed workflow is an idempotent success.
 func (ibc *imagebuilderComponentImpl) Stop(ctx context.Context, req ctypes.ImageBuildStopReq) error {
 	cluster, err := ibc.GetCluster(ctx, req.ClusterID)
 	if err != nil {
 		return fmt.Errorf("failed to imagebuilder get cluster by id: %w", err)
 	}
 	wfName := ibc.generateWorkName(req.OrgName, req.SpaceName, req.DeployId, req.TaskId)
-	err = cluster.ArgoClient.ArgoprojV1alpha1().Workflows(ibc.config.Cluster.SpaceNamespace).Delete(ctx, wfName, metav1.DeleteOptions{})
-	return err
+	return deleteWorkflowInArgo(ctx, cluster.ArgoClient.ArgoprojV1alpha1().Workflows(ibc.config.Cluster.SpaceNamespace), wfName)
 }
 
 func workFlowInit(ctx context.Context, config *config.Config, clusterPool cluster.Pool) error {

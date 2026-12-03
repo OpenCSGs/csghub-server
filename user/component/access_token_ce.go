@@ -4,11 +4,21 @@ package component
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"opencsg.com/csghub-server/builder/store/database"
+	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 )
+
+// validateMemberBinding rejects member-bound API keys in CE before any credential writes.
+func (c *accessTokenComponentImpl) validateMemberBinding(boundUserUUID string) error {
+	if boundUserUUID != "" {
+		return errorx.ReqParamInvalid(errors.New("organization API key member binding is not supported in this edition"), nil)
+	}
+	return nil
+}
 
 func (c *accessTokenComponentImpl) buildNewAccessTokenQuotas(key *database.AccessToken, req *types.CreateUserTokenRequest) ([]*database.AccountAccessTokenQuota, error) {
 	if req == nil || len(req.Quotas) < 1 {
@@ -78,6 +88,11 @@ func (c *accessTokenComponentImpl) updateAccessTokenQuotas(ctx context.Context, 
 
 func (c *accessTokenComponentImpl) GetAPIKeyQuotas(ctx context.Context, apiKey string) ([]database.AccountAccessTokenQuota, error) {
 	return []database.AccountAccessTokenQuota{}, nil
+}
+
+// checkTokenAccount preserves CE creator identity without account restriction enforcement.
+func (c *accessTokenComponentImpl) checkTokenAccount(_ context.Context, token *database.AccessToken) (*database.User, bool, error) {
+	return token.User, false, nil
 }
 
 // setAccessTokenCreationLimit leaves CE API key creation unrestricted.

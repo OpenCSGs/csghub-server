@@ -755,6 +755,14 @@ func (h *RepoHandler) DeployUpdate(ctx *gin.Context) {
 			httpbase.ForbiddenError(ctx, err)
 			return
 		}
+		// A resource change with no usable runtime framework is a client-visible
+		// conflict with the requested hardware, not a server failure.
+		if errors.Is(err, errorx.ErrBadRequest) {
+			slog.WarnContext(ctx.Request.Context(), "invalid deploy update", slog.String("namespace", namespace),
+				slog.String("name", name), slog.Any("username", currentUser), slog.Int64("deploy_id", deployID), slog.Any("error", err))
+			httpbase.BadRequestWithExt(ctx, err)
+			return
+		}
 		slog.ErrorContext(ctx.Request.Context(), "failed to update deploy", slog.String("namespace", namespace), slog.String("name", name), slog.Any("username", currentUser), slog.Int64("deploy_id", deployID), slog.Any("error", err))
 		httpbase.ServerError(ctx, fmt.Errorf("failed to update deploy, %w", err))
 		return

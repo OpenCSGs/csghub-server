@@ -72,10 +72,26 @@ func (b *messagesHandlerBridge) ServeProxy(c *gin.Context, backendURL, host stri
 		var readErr error
 		body, readErr = types.ReadRequestBody(c.Request.Body)
 		if readErr != nil {
-			c.Status(http.StatusBadRequest)
+			c.JSON(http.StatusBadRequest, gin.H{"type": "error", "error": gin.H{"type": types.ErrTypeInvalidRequest, "message": readErr.Error()}})
 			return
 		}
 		c.Request.Body = io.NopCloser(bytes.NewReader(body))
+	}
+	if decision := types.AutoRouteDecisionFromContext(c.Request.Context()); decision != nil && decision.RewriteReasoning != nil {
+		var err error
+		body, err = types.ReadRequestBody(c.Request.Body)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"type": "error", "error": gin.H{"type": types.ErrTypeInvalidRequest, "message": err.Error()}})
+			return
+		}
+		body, err = decision.RewriteReasoning(target.UpstreamID, target.Protocol, body)
+		if err != nil {
+			SetMetricsError(c, "proxy_error", err.Error())
+			c.JSON(http.StatusInternalServerError, gin.H{"type": "error", "error": gin.H{"type": types.ErrTypeAPI, "message": err.Error()}})
+			return
+		}
+		c.Request.Body = io.NopCloser(bytes.NewReader(body))
+		c.Request.ContentLength = int64(len(body))
 	}
 	observation := component.ObserveRouteCall(c.Request.Context(), target, body)
 	rp, err := newArchiveProxy(backendURL, proxy.WithoutAcceptEncoding(), proxy.WithResponseModifier(observation.Modify))

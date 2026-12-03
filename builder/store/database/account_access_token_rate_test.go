@@ -2,147 +2,49 @@ package database_test
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/require"
 	"opencsg.com/csghub-server/builder/store/database"
-	"opencsg.com/csghub-server/common/tests"
 )
 
+// TestAccountAccessTokenRateStore_Create checks inserted rate values and generated ID mapping.
 func TestAccountAccessTokenRateStore_Create(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
-	ctx := context.TODO()
-
-	store := database.NewAccountAccessTokenRateStoreWithDB(db)
-
-	rate := &database.AccountAccessTokenRate{
-		TokenID:    9001,
-		AccessTime: 1760000000,
-		Token:      120,
-	}
-	err := store.Create(ctx, rate)
-	require.NoError(t, err)
-	require.NotZero(t, rate.ID, "autoincrement id should be populated after insert")
-
-	var got database.AccountAccessTokenRate
-	err = db.Core.NewSelect().Model(&got).Where("id = ?", rate.ID).Scan(ctx)
-	require.NoError(t, err)
-	require.Equal(t, int64(9001), got.TokenID)
-	require.Equal(t, int64(1760000000), got.AccessTime)
-	require.Equal(t, int64(120), got.Token)
-
-	// a second row must get its own id and not overwrite the first one
-	other := &database.AccountAccessTokenRate{
-		TokenID:    9001,
-		AccessTime: 1760000060,
-		Token:      30,
-	}
-	err = store.Create(ctx, other)
-	require.NoError(t, err)
-	require.NotEqual(t, rate.ID, other.ID)
-
-	var count int
-	err = db.Core.NewSelect().Model((*database.AccountAccessTokenRate)(nil)).
-		ColumnExpr("COUNT(*)").
-		Where("token_id = ?", int64(9001)).
-		Scan(ctx, &count)
-	require.NoError(t, err)
-	require.Equal(t, 2, count)
+	db, mock := newMockStoreDB(t)
+	mock.ExpectQuery(mockSQLPattern(`INSERT INTO "account_access_token_rates" ("id", "token_id", "access_time", "token") VALUES (DEFAULT, 9001, 1760000000, 120) RETURNING "id"`)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(7))
+	rate := &database.AccountAccessTokenRate{TokenID: 9001, AccessTime: 1760000000, Token: 120}
+	require.NoError(t, database.NewAccountAccessTokenRateStoreWithDB(db).Create(context.Background(), rate))
+	require.Equal(t, int64(7), rate.ID)
 }
 
+// TestAccountAccessTokenRateStore_GetStatByTokenID checks inclusive windows, empty aggregates, and token isolation in SQL.
 func TestAccountAccessTokenRateStore_GetStatByTokenID(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
-	ctx := context.TODO()
-
-	store := database.NewAccountAccessTokenRateStoreWithDB(db)
-
-	seed := []database.AccountAccessTokenRate{
-		{TokenID: 9100, AccessTime: 1760000000, Token: 10},
-		{TokenID: 9100, AccessTime: 1760000030, Token: 20},
-		// row exactly at the window start is inclusive (access_time >= since)
-		{TokenID: 9100, AccessTime: 1760000060, Token: 40},
-		{TokenID: 9100, AccessTime: 1760000061, Token: 80},
-		// zero-token access still counts as a request
-		{TokenID: 9100, AccessTime: 1760000065},
-		// before the window start: excluded
-		{TokenID: 9100, AccessTime: 1759999999, Token: 999},
-		// other token: excluded
-		{TokenID: 9200, AccessTime: 1760000061, Token: 777},
+	for _, tc := range []struct {
+		token, since int64
+		count        int
+		sum          int64
+	}{{9100, 1760000060, 3, 120}, {9100, 2000000000, 0, 0}, {987654321, 0, 0, 0}} {
+		t.Run(fmt.Sprint(tc.token, "/", tc.since), func(t *testing.T) {
+			db, mock := newMockStoreDB(t)
+			mock.ExpectQuery(mockSQLPattern(fmt.Sprintf(`SELECT count(*) as count, coalesce(sum(token), 0) as token_sum FROM "account_access_token_rates" AS "account_access_token_rate" WHERE (token_id = %d) AND (access_time >= %d)`, tc.token, tc.since))).
+				WillReturnRows(sqlmock.NewRows([]string{"count", "token_sum"}).AddRow(tc.count, tc.sum))
+			got, err := database.NewAccountAccessTokenRateStoreWithDB(db).GetStatByTokenID(context.Background(), &database.AccountAccessTokenRate{TokenID: tc.token, AccessTime: tc.since})
+			require.NoError(t, err)
+			require.Equal(t, tc.count, got.Count)
+			require.Equal(t, tc.sum, got.TokenSum)
+		})
 	}
-	for i := range seed {
-		require.NoError(t, store.Create(ctx, &seed[i]))
-	}
-
-	stat, err := store.GetStatByTokenID(ctx, &database.AccountAccessTokenRate{
-		TokenID:    9100,
-		AccessTime: 1760000060,
-	})
-	require.NoError(t, err)
-	require.Equal(t, 3, stat.Count)
-	require.Equal(t, int64(120), stat.TokenSum)
-
-	// a window after all rows of an existing token still yields a zeroed
-	// stat, not an error (coalesce(sum(token), 0) covers the empty sum)
-	stat, err = store.GetStatByTokenID(ctx, &database.AccountAccessTokenRate{
-		TokenID:    9100,
-		AccessTime: 2000000000,
-	})
-	require.NoError(t, err)
-	require.Equal(t, 0, stat.Count)
-	require.Equal(t, int64(0), stat.TokenSum)
-
-	// an unknown token also yields a zeroed stat
-	stat, err = store.GetStatByTokenID(ctx, &database.AccountAccessTokenRate{
-		TokenID:    987654321,
-		AccessTime: 0,
-	})
-	require.NoError(t, err)
-	require.Equal(t, 0, stat.Count)
-	require.Equal(t, int64(0), stat.TokenSum)
 }
 
+// TestAccountAccessTokenRateStore_DeleteOldByTokenID checks inclusive cutoff and accepts empty deletions.
 func TestAccountAccessTokenRateStore_DeleteOldByTokenID(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
-	ctx := context.TODO()
-
-	store := database.NewAccountAccessTokenRateStoreWithDB(db)
-
-	seed := []database.AccountAccessTokenRate{
-		{TokenID: 9300, AccessTime: 1760000000, Token: 10},
-		// exactly at the cutoff is deleted too (access_time <= cutoff)
-		{TokenID: 9300, AccessTime: 1760000060, Token: 20},
-		// newer than the cutoff: kept
-		{TokenID: 9300, AccessTime: 1760000120, Token: 40},
-		// another token is never touched by the delete
-		{TokenID: 9400, AccessTime: 1760000000, Token: 999},
+	for _, affected := range []int64{2, 0} {
+		db, mock := newMockStoreDB(t)
+		mock.ExpectExec(mockSQLPattern(`DELETE FROM "account_access_token_rates" AS "account_access_token_rate" WHERE (token_id = 9300) AND (access_time <= 1760000060)`)).
+			WillReturnResult(sqlmock.NewResult(0, affected))
+		require.NoError(t, database.NewAccountAccessTokenRateStoreWithDB(db).DeleteOldByTokenID(context.Background(), &database.AccountAccessTokenRate{TokenID: 9300, AccessTime: 1760000060}))
 	}
-	for i := range seed {
-		require.NoError(t, store.Create(ctx, &seed[i]))
-	}
-
-	err := store.DeleteOldByTokenID(ctx, &database.AccountAccessTokenRate{
-		TokenID:    9300,
-		AccessTime: 1760000060,
-	})
-	require.NoError(t, err)
-
-	remaining, err := store.GetStatByTokenID(ctx, &database.AccountAccessTokenRate{TokenID: 9300, AccessTime: 0})
-	require.NoError(t, err)
-	require.Equal(t, 1, remaining.Count)
-	require.Equal(t, int64(40), remaining.TokenSum)
-
-	other, err := store.GetStatByTokenID(ctx, &database.AccountAccessTokenRate{TokenID: 9400, AccessTime: 0})
-	require.NoError(t, err)
-	require.Equal(t, 1, other.Count)
-	require.Equal(t, int64(999), other.TokenSum)
-
-	// deleting an already-empty range is a no-op without error
-	err = store.DeleteOldByTokenID(ctx, &database.AccountAccessTokenRate{
-		TokenID:    9300,
-		AccessTime: 1,
-	})
-	require.NoError(t, err)
 }

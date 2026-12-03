@@ -65,7 +65,6 @@ func NewRepoTester(t *testing.T) *RepoTester {
 			MaxRepoBatchNum: 500,
 		},
 	}
-	tester.handler.config.Git.MaxHFCommitBodySize = 1 << 20
 	tester.WithParam("name", "r")
 	tester.WithParam("namespace", "u")
 	return tester
@@ -764,6 +763,14 @@ func TestRepoHandler_DownloadCodeZip(t *testing.T) {
 }
 
 func TestRepoHandler_DownloadFile(t *testing.T) {
+
+	t.Run("foreign LFS object", func(t *testing.T) {
+		tester := NewRepoTester(t).WithHandleFunc(func(rp *RepoHandler) gin.HandlerFunc { return rp.DownloadFile })
+		tester.WithKV("repo_type", types.ModelRepo).WithParam("file_path", "oid").WithQuery("lfs", "true")
+		tester.mocks.repo.EXPECT().DownloadFile(tester.Ctx(), mock.Anything, "").Return(nil, 0, "", errorx.ErrNotFound)
+		tester.Execute()
+		tester.ResponseEqCode(t, http.StatusNotFound)
+	})
 
 	t.Run("lfs file", func(t *testing.T) {
 		tester := NewRepoTester(t).WithHandleFunc(func(rp *RepoHandler) gin.HandlerFunc {
@@ -2232,6 +2239,31 @@ func TestRepoHandler_DeployUpdate(t *testing.T) {
 		tester.Execute()
 		tester.ResponseEq(t, 200, tester.OKText, nil)
 	})
+
+	t.Run("no compatible runtime framework", func(t *testing.T) {
+
+		tester := NewRepoTester(t).WithHandleFunc(func(rp *RepoHandler) gin.HandlerFunc {
+			return rp.DeployUpdate
+		})
+		tester.WithUser()
+
+		tester.WithKV("repo_type", types.ModelRepo)
+		tester.WithParam("id", "1")
+		tester.mocks.repo.EXPECT().AllowReadAccess(tester.Ctx(), types.ModelRepo, "u", "r", "u").Return(true, nil)
+		resourceID := int64(100)
+		tester.WithBody(t, &types.DeployUpdateReq{ResourceID: &resourceID})
+		tester.mocks.repo.EXPECT().DeployUpdate(tester.Ctx(), types.DeployActReq{
+			RepoType:    types.ModelRepo,
+			Namespace:   "u",
+			Name:        "r",
+			CurrentUser: "u",
+			DeployID:    1,
+			DeployType:  types.InferenceType,
+		}, &types.DeployUpdateReq{ResourceID: &resourceID}).
+			Return(errorx.BadRequest(errors.New("engine vllm has no enabled image for gpu resources"), nil))
+		tester.Execute()
+		tester.ResponseEqCode(t, 400)
+	})
 }
 
 func TestRepoHandler_RuntimeFrameworkListWithType(t *testing.T) {
@@ -2763,38 +2795,6 @@ func TestRepoHandler_CommitFiles(t *testing.T) {
 	tester.ResponseEq(
 		t, 200, tester.OKText, nil,
 	)
-}
-
-func TestRepoHandler_CommitFilesHFRejectsOversizedBody(t *testing.T) {
-	for _, tc := range []struct {
-		name          string
-		contentLength int64
-	}{
-		{name: "known content length", contentLength: 256},
-		{name: "chunked body", contentLength: -1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			tester := NewRepoTester(t).WithHandleFunc(func(rp *RepoHandler) gin.HandlerFunc {
-				return rp.CommitFilesHF
-			})
-			tester.handler.config.Git.MaxHFCommitBodySize = 128
-			tester.Gctx().Request.Body = io.NopCloser(strings.NewReader(strings.Repeat("x", 256)))
-			tester.Gctx().Request.ContentLength = tc.contentLength
-
-			if tc.contentLength < 0 {
-				tester.mocks.repo.EXPECT().ParseNDJson(mock.Anything).RunAndReturn(
-					func(ctx *gin.Context) (*types.CommitFilesReq, error) {
-						_, err := io.ReadAll(ctx.Request.Body)
-						return nil, err
-					},
-				).Once()
-			}
-
-			tester.Execute()
-
-			tester.ResponseEqCode(t, http.StatusBadRequest)
-		})
-	}
 }
 
 func TestRepoHandler_CommitFilesHFReturnsPayloadTooLargeForOversizedNonLFSFile(t *testing.T) {

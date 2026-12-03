@@ -13,6 +13,11 @@ const (
 	// ProtocolSystemOne is the Jev (System One) state-and-questions API
 	// (/v1/systemone), following the TypeSafe SDK guide.
 	ProtocolSystemOne Protocol = "systemone"
+	// ProtocolRealtime is the OpenAI Realtime API (/v1/realtime), a
+	// bidirectional WebSocket session protocol for speech-to-speech models
+	// (e.g. omni realtime). Events are passed through to the upstream
+	// unmodified.
+	ProtocolRealtime Protocol = "realtime"
 	// ProtocolDecisions is the OpenAI typed decision API (/v1/decisions).
 	ProtocolDecisions Protocol = "decisions"
 )
@@ -78,6 +83,18 @@ var DefaultProtocolCapabilities = map[Protocol]ProtocolCapability{
 		Streaming:        false,
 		Tools:            false,
 		Vision:           false,
+		Thinking:         false,
+		PromptCaching:    false,
+		StructuredOutput: false,
+	},
+	ProtocolRealtime: {
+		// The Realtime protocol is a WebSocket session streaming audio and
+		// text bidirectionally; sessions can call tools and take image
+		// input depending on the model.
+		Protocol:         ProtocolRealtime,
+		Streaming:        true,
+		Tools:            true,
+		Vision:           true,
 		Thinking:         false,
 		PromptCaching:    false,
 		StructuredOutput: false,

@@ -91,6 +91,78 @@ func TestSGLangDiffusionAdapter_BuildCreateRequest_KeepsCallerTask(t *testing.T)
 	require.JSONEq(t, `{"prompt":"a fox","task":"fl2va","target":{"short_edge":768,"aspect_ratio":"16:9","duration_seconds":5}}`, string(providerReq.Body))
 }
 
+func TestSGLangDiffusionAdapter_BuildCreateRequest_Conditions(t *testing.T) {
+	adapter := NewSGLangDiffusionAdapter()
+	omni := newSGLangDiffusionModel()
+	omni.CSGHubModelID = "FastVideo/FastVideo-FastH3-Omni-8-Step-V1"
+	const conditions = `[{"type":"image","role":"reference","uri":"https://93.184.216.34/fox.png"}]`
+	build := func(model *types.Model, body string) (*ProviderRequest, error) {
+		var req types.VideoGenerationRequest
+		require.NoError(t, json.Unmarshal([]byte(body), &req))
+		return adapter.BuildCreateRequest(context.Background(), model, CreateRequestInput{Request: req})
+	}
+	task := func(providerReq *ProviderRequest) any {
+		var body map[string]any
+		require.NoError(t, json.Unmarshal(providerReq.Body, &body))
+		require.Len(t, body["conditions"], 1)
+		return body["task"]
+	}
+	var validationErr *RequestValidationError
+
+	// Only FastH3 Omni implies ref2va, because base MiniMax-H3 serves one
+	// partition chosen at deploy time.
+	providerReq, err := build(omni, `{"prompt":"a fox","conditions":`+conditions+`}`)
+	require.NoError(t, err)
+	require.Equal(t, "ref2va", task(providerReq))
+
+	_, err = build(newSGLangDiffusionModel(), `{"prompt":"a fox","conditions":`+conditions+`}`)
+	require.ErrorAs(t, err, &validationErr)
+
+	providerReq, err = build(newSGLangDiffusionModel(), `{"prompt":"a fox","task":"fl2va","conditions":`+conditions+`}`)
+	require.NoError(t, err)
+	require.Equal(t, "fl2va", task(providerReq))
+
+	for _, rejected := range []string{
+		`"not-a-list"`,
+		`["not-an-object"]`,
+		`[{"type":"image"}]`,
+		`[{"type":"image","uri":"/etc/passwd"}]`,
+		`[{"type":"image","uri":"file:///etc/passwd"}]`,
+		`[{"type":"image","uri":"http://127.0.0.1:9000/a.png"}]`,
+		`[{"type":"image","uri":"http://10.0.0.8/a.png"}]`,
+		`[{"type":"image","uri":"http://169.254.169.254/latest/meta-data"}]`,
+		`[{"type":"image","uri":"http://[::1]/a.png"}]`,
+		`[{"type":"image","uri":"http://localhost/a.png"}]`,
+		`[{"type":"image","uri":"https://93.184.216.34:6443/a.png"}]`,
+	} {
+		_, err := build(omni, `{"prompt":"a fox","conditions":`+rejected+`}`)
+		require.ErrorAs(t, err, &validationErr, rejected)
+	}
+}
+
+func TestSGLangDiffusionAdapter_BuildCreateRequest_BilledSpec(t *testing.T) {
+	adapter := NewSGLangDiffusionAdapter()
+	cases := []struct {
+		name    string
+		req     types.VideoGenerationRequest
+		size    string
+		seconds int64
+	}{
+		{"defaults", types.VideoGenerationRequest{Prompt: "a fox"}, "1344x768", 5},
+		{"caller spec", types.VideoGenerationRequest{Prompt: "a fox", Size: "720x1280", Seconds: 10}, "720x1280", 10},
+		{"caller size only", types.VideoGenerationRequest{Prompt: "a fox", Size: "720x1280"}, "720x1280", 5},
+		{"caller seconds only", types.VideoGenerationRequest{Prompt: "a fox", Seconds: 10}, "1344x768", 10},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			providerReq, err := adapter.BuildCreateRequest(context.Background(), newSGLangDiffusionModel(), CreateRequestInput{Request: tc.req})
+			require.NoError(t, err)
+			require.Equal(t, tc.size, providerReq.BilledSize)
+			require.Equal(t, tc.seconds, providerReq.BilledSeconds)
+		})
+	}
+}
+
 func TestSGLangDiffusionAdapter_BuildCreateRequest_Rejects(t *testing.T) {
 	adapter := NewSGLangDiffusionAdapter()
 

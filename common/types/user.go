@@ -8,6 +8,50 @@ import (
 	"opencsg.com/csghub-server/builder/rebac"
 )
 
+// AccountStatus controls whether an account may authenticate independently of its credentials.
+type AccountStatus string
+
+const (
+	// AccountStatusActive allows an account to use otherwise valid credentials.
+	AccountStatusActive AccountStatus = "active"
+	// AccountStatusBanned prevents an account from authenticating when enforcement is enabled.
+	AccountStatusBanned AccountStatus = "banned"
+)
+
+// UserStatusType identifies the restriction recorded in the user status history.
+type UserStatusType string
+
+// BanUserRequest accepts an optional administrator explanation.
+type BanUserRequest struct {
+	Reason string `json:"reason"`
+}
+
+// UnbanUserRequest accepts an optional revocation explanation.
+type UnbanUserRequest struct {
+	RevokeReason string `json:"revoke_reason"`
+}
+
+// ChangeUserAccountStatusReq carries trusted identity and the desired account state.
+type ChangeUserAccountStatusReq struct {
+	UserUUID      string
+	OperatorUUID  string
+	AccountStatus AccountStatus
+	Reason        string
+}
+
+// UserAccountStatusResult reports the committed state and affected audit record.
+// StatusID identifies the revoked record on unban, and is nil for an already active account.
+type UserAccountStatusResult struct {
+	UUID          string        `json:"uuid"`
+	AccountStatus AccountStatus `json:"account_status"`
+	StatusID      *int64        `json:"status_id"`
+}
+
+const (
+	// UserStatusTypeBan records an administrator-imposed account ban.
+	UserStatusTypeBan UserStatusType = "ban"
+)
+
 // UserQueryOption controls optional data loaded alongside a user's active roles.
 type UserQueryOption uint8
 
@@ -162,6 +206,11 @@ type UpdateUserResp struct {
 type OAuthExchangeTokenReq struct {
 	// AccessToken is the Casdoor-issued JWT access token.
 	AccessToken string `json:"access_token" binding:"required"`
+	// Type and Purpose select an explicitly allowed credential; empty fields preserve ordinary login exchange.
+	Type    string `json:"type,omitempty"`
+	Purpose string `json:"purpose,omitempty"`
+	// Repository binds repo_read credentials to one canonical path.
+	Repository string `json:"repository,omitempty"`
 	// Scopes is a reserved field for future authorization checks.
 	// The current implementation keeps the parameter for forward compatibility
 	// but does not validate or enforce any scope values yet.
@@ -174,6 +223,9 @@ type OAuthExchangeTokenResp struct {
 	JWT         string `json:"jwt"`
 	CurrentUser string `json:"current_user"`
 	UserUUID    string `json:"user_uuid"`
+	// Repository and ExpiresAt are returned only for a repository-scoped exchange.
+	Repository string     `json:"repository,omitempty"`
+	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
 }
 
 type CreateUserTokenRequest struct {
@@ -187,6 +239,8 @@ type CreateUserTokenRequest struct {
 	// default to empty, means full permission
 	Permission string    `json:"permission,omitempty"`
 	ExpiredAt  time.Time `json:"expired_at"`
+	// BoundUserUUID optionally ties an EE/SaaS organization API key to a direct member.
+	BoundUserUUID string `json:"-"`
 	// Quotas supports submitting multiple quota records in one create request.
 	Quotas []UpdateAPIKeyQuotaItem `json:"quotas"`
 }
@@ -213,11 +267,13 @@ type CheckAccessTokenReq struct {
 }
 
 type CheckAccessTokenResp struct {
-	ID          int64          `json:"id"`
-	Token       string         `json:"token"`
-	TokenName   string         `json:"token_name"`
-	Application AccessTokenApp `json:"application"`
-	Permission  string         `json:"permission,omitempty"`
+	// OrganizationKey identifies a key whose authority belongs to an organization, not its creator.
+	OrganizationKey bool           `json:"organization_key,omitempty"`
+	ID              int64          `json:"id"`
+	Token           string         `json:"token"`
+	TokenName       string         `json:"token_name"`
+	Application     AccessTokenApp `json:"application"`
+	Permission      string         `json:"permission,omitempty"`
 	// the login name
 	Username  string                        `json:"user_name"`
 	UserUUID  string                        `json:"user_uuid"`
@@ -228,6 +284,10 @@ type CheckAccessTokenResp struct {
 	UpdatedAt time.Time                     `json:"updated_at"`
 	TokenType string                        `json:"token_type"`
 	IsActive  bool                          `json:"is_active"`
+	// Bound member display fields are independent of the creator identity above.
+	BoundUserUUID     string `json:"bound_user_uuid,omitempty"`
+	BoundUserName     string `json:"bound_user_name,omitempty"`
+	BoundUserUsername string `json:"bound_user_username,omitempty"`
 }
 
 // AccountAccessTokenQuotaResp is the response representation of a single quota
@@ -245,15 +305,21 @@ type AccountAccessTokenQuotaResp struct {
 }
 
 type GetAccessTokenRequest struct {
-	Username    string         `json:"username"`
-	OpUUID      string         `json:"op_uuid"`
-	NSUUID      string         `json:"ns_uuid"`
-	Application AccessTokenApp `json:"application"`
+	Username string `json:"username"`
+	OpUUID   string `json:"op_uuid"`
+	NSUUID   string `json:"ns_uuid"`
+	// NamespaceType is the playground selection kind ("user" or
+	// "organization"). It is only consumed by the internal playground key
+	// resolution; the namespace-scoped admin entries keep using NSUUID alone.
+	NamespaceType string         `json:"namespace_type,omitempty"`
+	Application   AccessTokenApp `json:"application"`
 }
 
 type CreateAPIKeyRequest struct {
 	KeyName   string     `json:"name" binding:"required"`
 	ExpiredAt *time.Time `json:"expired_at"`
+	// BoundUserUUID identifies the direct member whose departure or ban revokes the key (EE/SaaS only).
+	BoundUserUUID string `json:"bound_user_uuid,omitempty"`
 	// Quotas supports submitting multiple quota records in one request.
 	Quotas []UpdateAPIKeyQuotaItem `json:"quotas" binding:"required,min=1,dive"`
 }
@@ -323,6 +389,13 @@ type OffsetPagination struct {
 	Offset int `json:"offset"`
 }
 
+// AdminCandidateSearch contains the only inputs used to find recipients of administrator roles.
+type AdminCandidateSearch struct {
+	Search string
+	Page   int
+	Per    int
+}
+
 // UserChoice contains only identifiers and display fields needed by administrator selectors.
 // It intentionally excludes account contact details, roles, tags, and authentication metadata.
 type UserChoice struct {
@@ -357,6 +430,8 @@ const (
 
 // User contains visible profile data and authorization facts computed by the user service.
 type User struct {
+	// AccountStatus is included in trusted internal user responses and administrator account lists.
+	AccountStatus     AccountStatus     `json:"account_status,omitempty"`
 	ID                int64             `json:"id,omitempty"`
 	Username          string            `json:"username"`
 	Nickname          string            `json:"nickname"`
@@ -382,12 +457,6 @@ type User struct {
 	Admin bool `json:"is_admin,omitempty"`
 	// SuperAdmin identifies an active role assignment granting the global wildcard permission.
 	SuperAdmin bool `json:"is_super_admin,omitempty"`
-}
-
-// IsSuperAdmin reports global administrator authorization verified by the user service.
-// Role names alone never grant the unrestricted access required by legacy consumers.
-func (u User) IsSuperAdmin() bool {
-	return u.SuperAdmin
 }
 
 type UserLikesRequest struct {
@@ -434,6 +503,8 @@ type AccessTokenType string
 const (
 	AccessTokenTypeBuiltIn AccessTokenType = "builtin"
 	AccessTokenTypeOwner   AccessTokenType = "owner"
+	// AccessTokenTypePersonal distinguishes explicitly disabled tokens from old rotation records.
+	AccessTokenTypePersonal AccessTokenType = "personal"
 )
 
 type UserRepoPermission struct {
@@ -797,4 +868,28 @@ type SetRiskRuleEnabledReq struct {
 type BulkCreateResult struct {
 	Inserted int `json:"inserted"`
 	Skipped  int `json:"skipped"`
+}
+
+// ResourceStopTarget is a credential-free snapshot of one runtime selected for shutdown.
+// River retains the resource identifiers until the shutdown job finishes.
+type ResourceStopTarget struct {
+	AllocationIDs    []int64  `json:"allocation_ids,omitempty"`
+	RuntimeFramework string   `json:"runtime_framework,omitempty"`
+	Kind             string   `json:"kind"`
+	ResourceID       int64    `json:"resource_id"`
+	UserUUID         string   `json:"user_uuid"`
+	ClusterID        string   `json:"cluster_id,omitempty"`
+	Namespace        string   `json:"namespace,omitempty"`
+	Name             string   `json:"name,omitempty"`
+	DeployType       int      `json:"deploy_type,omitempty"`
+	GitPath          string   `json:"git_path,omitempty"`
+	BuildTaskIDs     []int64  `json:"build_task_ids,omitempty"`
+	OrderDetailID    int64    `json:"order_detail_id,omitempty"`
+	WorkflowIDs      []string `json:"workflow_ids,omitempty"`
+	ScheduleIDs      []string `json:"schedule_ids,omitempty"`
+}
+
+// UsesAdminStop reports deployments handled by the existing administrator stop path.
+func (t ResourceStopTarget) UsesAdminStop() bool {
+	return t.Kind == "deploy" && !IsSandboxType(t.DeployType)
 }

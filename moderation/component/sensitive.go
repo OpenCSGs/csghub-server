@@ -5,10 +5,10 @@ import (
 	"fmt"
 
 	gwtype "opencsg.com/csghub-server/aigateway/types"
-	"opencsg.com/csghub-server/builder/sensitive"
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/types"
 	ss_type "opencsg.com/csghub-server/common/types/sensitive"
+	"opencsg.com/csghub-server/moderation/checker"
 )
 
 type SensitiveComponent interface {
@@ -33,24 +33,24 @@ type SensitiveComponentImpl struct {
 
 func NewSensitiveComponentFromConfig(config *config.Config) SensitiveComponent {
 	return SensitiveComponentImpl{
-		checker: sensitive.NewChainCheckerFromConfig(config),
+		checker: checker.Initial(config),
 		cfg:     config,
 	}
 }
 
 func (c SensitiveComponentImpl) PassTextCheck(ctx context.Context, scenario types.SensitiveScenario, text string) (*ss_type.CheckResult, error) {
-	return c.checker.PassTextCheck(ctx, scenario, text)
+	return checker.Current(c.checker).PassTextCheck(ctx, scenario, text)
 }
 
 func (c SensitiveComponentImpl) PassImageCheck(ctx context.Context, scenario types.SensitiveScenario, ossBucketName, ossObjectName string) (*ss_type.CheckResult, error) {
-	return c.checker.PassImageCheck(ctx, scenario, ossBucketName, ossObjectName)
+	return checker.Current(c.checker).PassImageCheck(ctx, scenario, ossBucketName, ossObjectName)
 }
 
 func (c SensitiveComponentImpl) PassStreamCheck(ctx context.Context, req *types.LLMCheckRequest) (*ss_type.CheckResult, error) {
 	req.Stream = true
 	req.IsAppendSystemPromot = false
 	req.Role = string(gwtype.RoleAssistant)
-	return c.checker.PassLLMCheck(ctx, req)
+	return checker.Current(c.checker).PassLLMCheck(ctx, req)
 }
 
 func (c SensitiveComponentImpl) PassLLMQueryCheck(ctx context.Context, req *types.LLMCheckRequest) (*ss_type.CheckResult, error) {
@@ -59,15 +59,22 @@ func (c SensitiveComponentImpl) PassLLMQueryCheck(ctx context.Context, req *type
 		req.IsAppendSystemPromot = true
 	}
 	req.Role = string(gwtype.RoleUser)
-	return c.checker.PassLLMCheck(ctx, req)
+	chain, revision := checker.CurrentWithRevision(c.checker)
+	result, err := chain.PassLLMCheck(ctx, req)
+	if err != nil || result == nil {
+		return result, err
+	}
+	verdict := *result
+	verdict.PolicyRevision = revision
+	return &verdict, nil
 }
 
 func (c SensitiveComponentImpl) PassImageURLCheck(ctx context.Context, scenario types.SensitiveScenario, imageURL string) (*ss_type.CheckResult, error) {
-	return c.checker.PassImageURLCheck(ctx, scenario, imageURL)
+	return checker.Current(c.checker).PassImageURLCheck(ctx, scenario, imageURL)
 }
 
 func (c SensitiveComponentImpl) SubmitMediaModeration(ctx context.Context, req types.MediaModerationRequest) (*types.MediaModerationSubmission, error) {
-	mc, ok := c.checker.(ss_type.MediaSensitiveChecker)
+	mc, ok := checker.Current(c.checker).(ss_type.MediaSensitiveChecker)
 	if !ok {
 		return nil, fmt.Errorf("configured sensitive checker does not support media moderation")
 	}
@@ -75,7 +82,7 @@ func (c SensitiveComponentImpl) SubmitMediaModeration(ctx context.Context, req t
 }
 
 func (c SensitiveComponentImpl) QueryMediaModerationResult(ctx context.Context, req types.MediaModerationRequest) (*types.MediaModerationResult, error) {
-	mc, ok := c.checker.(ss_type.MediaSensitiveChecker)
+	mc, ok := checker.Current(c.checker).(ss_type.MediaSensitiveChecker)
 	if !ok {
 		return nil, fmt.Errorf("configured sensitive checker does not support media moderation")
 	}

@@ -42,6 +42,7 @@ import (
 	storecache "opencsg.com/csghub-server/builder/store/cache"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/builder/store/s3"
+	"opencsg.com/csghub-server/common/commitsession"
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
@@ -127,10 +128,18 @@ type RepoComponent interface {
 	DeleteRepo(ctx context.Context, req types.DeleteRepoReq) (*database.Repository, error)
 	// CreateFork creates a fork of a repository
 	CreateFork(ctx context.Context, req types.CreateForkReq) (*database.Repository, error)
+	// EnsureRepositoryOwnerAccess synchronously projects the owner relationship
+	// for a repository just created in a personal or organization namespace.
+	// It is not a general authorization grant: callers must have created the
+	// repository through the authorized creation path first.
+	EnsureRepositoryOwnerAccess(ctx context.Context, repoType types.RepositoryType, namespace, name, currentUser string) error
 	// PublicToUser gets repositories visible to the given user.
 	PublicToUser(ctx context.Context, repoType types.RepositoryType, userName string, filter *types.RepoFilter, per, page int) (repos []*database.Repository, count int, err error)
 	// PublicToUserV2 is like PublicToUser but skips Tag eager-loading for faster list queries.
 	PublicToUserV2(ctx context.Context, repoType types.RepositoryType, userName string, filter *types.RepoFilter, per, page int) (repos []*database.Repository, count int, err error)
+	// LocalModelFilterCandidates returns model repositories left in the local-model-filter
+	// candidate set, with the query state carried on the result.
+	LocalModelFilterCandidates(ctx context.Context, userName string, filter *types.RepoFilter, excludePaths []string) (*types.LocalModelFilterCandidateResult, error)
 	CreateFile(ctx context.Context, req *types.CreateFileReq) (*types.CreateFileResp, error)
 	UpdateFile(ctx context.Context, req *types.UpdateFileReq) (*types.UpdateFileResp, error)
 	DeleteFile(ctx context.Context, req *types.DeleteFileReq) (*types.DeleteFileResp, error)
@@ -197,13 +206,18 @@ type RepoComponent interface {
 	VisiableToUser(ctx context.Context, repos []*database.Repository, currentUser string) ([]*database.Repository, error)
 	GenerateEndpoint(ctx context.Context, deploy *database.Deploy) (string, string)
 	FixRepoSource(ctx context.Context) error
-	IsAdminRole(user database.User) bool
 	CheckAccountAndResource(ctx context.Context, chkReq types.CheckResourceAndAccountReq, resource *database.SpaceResource) (*types.CheckExclusiveResp, error)
 	DiffBetweenTwoCommits(ctx context.Context, req types.GetDiffBetweenCommitsReq) ([]types.GiteaCallbackPushReq_Commit, error)
 	RemoteDiff(ctx context.Context, req types.GetDiffBetweenCommitsReq) ([]types.RemoteDiffs, error)
 	SendAssetManagementMsg(ctx context.Context, req types.RepoNotificationReq) error
 	Preupload(ctx context.Context, req types.PreuploadReq) (*types.PreuploadResp, error)
 	CommitFiles(ctx context.Context, req types.CommitFilesReq) error
+	// CreateCommitSession starts a batched commit session whose batches land on
+	// an internal staging branch until FinalizeCommitSession commits once.
+	CreateCommitSession(ctx context.Context, req types.CreateCommitSessionReq) (*types.CreateCommitSessionResp, error)
+	CommitSessionBatch(ctx context.Context, req types.CommitSessionBatchReq) (*types.CommitSessionBatchResp, error)
+	FinalizeCommitSession(ctx context.Context, req types.FinalizeCommitSessionReq) (*types.FinalizeCommitSessionResp, error)
+	AbortCommitSession(ctx context.Context, req types.AbortCommitSessionReq) error
 	IsExists(ctx context.Context, repoType types.RepositoryType, namespace, name string) (bool, error)
 	ValidateYaml(ctx context.Context, req types.ValidateYamlReq) error
 	ParseNDJson(ctx *gin.Context) (*types.CommitFilesReq, error)
@@ -233,15 +247,15 @@ type RepoComponent interface {
 }
 
 type AgentUIOptionRepository interface {
-	ListAgentUIOptions(ctx context.Context, currentUser, namespace string, per, page int) ([]types.AgentUIOption, int, error)
+	ListAgentUIOptions(ctx context.Context, currentUser string, filter types.AgentUIOptionFilter, per, page int) ([]types.AgentUIOption, int, error)
 }
 
-func (c *repoComponentImpl) ListAgentUIOptions(ctx context.Context, currentUser, namespace string, per, page int) ([]types.AgentUIOption, int, error) {
+func (c *repoComponentImpl) ListAgentUIOptions(ctx context.Context, currentUser string, filter types.AgentUIOptionFilter, per, page int) ([]types.AgentUIOption, int, error) {
 	scope, err := c.loadRepositoryReadScope(ctx, currentUser)
 	if err != nil {
 		return nil, 0, err
 	}
-	return database.NewAgentUIOptionStore().List(ctx, scope, namespace, per, page)
+	return database.NewAgentUIOptionStore().List(ctx, scope, currentUser, filter, per, page)
 }
 
 func NewRepoComponentImpl(config *config.Config) (*repoComponentImpl, error) {
@@ -279,14 +293,12 @@ func (c *repoComponentImpl) CreateRepo(ctx context.Context, req types.CreateRepo
 		return nil, nil, commitFilesReq, errorx.ErrUserEmailEmpty
 	}
 
-	if !user.CanAdmin() {
-		canWrite, err := c.CheckCurrentUserPermission(ctx, req.Username, req.Namespace, rebac.NamespaceCanWrite)
-		if err != nil {
-			return nil, nil, commitFilesReq, err
-		}
-		if !canWrite {
-			return nil, nil, commitFilesReq, errorx.ErrForbiddenMsg("users do not have permission to create repo in this namespace")
-		}
+	canWrite, err := c.CheckCurrentUserPermission(ctx, req.Username, req.Namespace, rebac.NamespaceCanWrite)
+	if err != nil {
+		return nil, nil, commitFilesReq, err
+	}
+	if !canWrite {
+		return nil, nil, commitFilesReq, errorx.ErrForbiddenMsg("users do not have permission to create repo in this namespace")
 	}
 	return c.createRepoWithResolvedUser(ctx, req, user)
 }
@@ -435,15 +447,15 @@ func (c *repoComponentImpl) UpdateRepo(ctx context.Context, req types.UpdateRepo
 		return nil, errors.New("namespace does not exist")
 	}
 
-	user, err := c.userStore.FindByUsername(ctx, req.Username, types.UserWithAdminPermissions)
+	_, err = c.userStore.FindByUsername(ctx, req.Username)
 	if err != nil {
 		return nil, errors.New("user does not exist")
 	}
 
 	// Authorized administrator requests retain the existing administrator update rules.
-	isAdmin := types.IsAdminAuthorized(ctx) || user.CanAdmin()
+	isAdmin := types.IsAdminAuthorized(ctx)
 	if req.Private != nil && !isAdmin {
-		if err := c.authorizeVisibilityChange(user, req.RepoType); err != nil {
+		if err := c.authorizeVisibilityChange(req.RepoType); err != nil {
 			return nil, err
 		}
 	}
@@ -608,17 +620,15 @@ func (c *repoComponentImpl) DeleteRepo(ctx context.Context, req types.DeleteRepo
 		return nil, errors.New("user does not exist")
 	}
 
-	if !user.CanAdmin() {
-		canAdmin, err := c.CheckUserRepoPermission(ctx, req.Username, repo, rebac.RepositoryCanAdmin)
-		if err != nil {
-			return nil, err
+	canAdmin, err := c.CheckUserRepoPermission(ctx, req.Username, repo, rebac.RepositoryCanAdmin)
+	if err != nil {
+		return nil, err
+	}
+	if !canAdmin {
+		if namespace.NamespaceType == database.OrgNamespace {
+			return nil, errorx.ErrForbiddenMsg("users do not have permission to delete repo in this organization")
 		}
-		if !canAdmin {
-			if namespace.NamespaceType == database.OrgNamespace {
-				return nil, errorx.ErrForbiddenMsg("users do not have permission to delete repo in this organization")
-			}
-			return nil, errorx.ErrForbiddenMsg("users do not have permission to delete repo in this namespace")
-		}
+		return nil, errorx.ErrForbiddenMsg("users do not have permission to delete repo in this namespace")
 	}
 
 	err = c.repoStore.DeleteRepo(ctx, *repo)
@@ -669,15 +679,12 @@ func (c *repoComponentImpl) CreateFork(ctx context.Context, req types.CreateFork
 		return nil, fmt.Errorf("user does not exist, error: %w", err)
 	}
 
-	// Platform administrators retain the existing global bypass for namespace writes.
-	if !user.CanAdmin() {
-		canWriteTarget, err := c.CheckCurrentUserPermission(ctx, req.CurrentUser, req.TargetNamespace, rebac.NamespaceCanWrite)
-		if err != nil {
-			return nil, fmt.Errorf("failed to check target namespace write permission, error: %w", err)
-		}
-		if !canWriteTarget {
-			return nil, errorx.ErrForbiddenMsg("users do not have permission to write to target namespace")
-		}
+	canWriteTarget, err := c.CheckCurrentUserPermission(ctx, req.CurrentUser, req.TargetNamespace, rebac.NamespaceCanWrite)
+	if err != nil {
+		return nil, fmt.Errorf("failed to check target namespace write permission, error: %w", err)
+	}
+	if !canWriteTarget {
+		return nil, errorx.ErrForbiddenMsg("users do not have permission to write to target namespace")
 	}
 
 	tempPath := strings.SplitN(uuid.NewString(), "-", 2)
@@ -785,6 +792,44 @@ func (c *repoComponentImpl) copyLfsObjects(ctx context.Context, sourceRepoID, ta
 	return nil
 }
 
+// EnsureRepositoryOwnerAccess synchronously projects the owner relationship for
+// a repository created in a personal or organization namespace. Repository
+// creation enqueues this projection asynchronously, so a caller that reads or
+// writes the new repository immediately would otherwise race it. The queued job
+// later writes the same relationship idempotently.
+//
+// Creation authorization belongs to the create path; this method only projects
+// the tuple implied by the repository's actual namespace.
+func (c *repoComponentImpl) EnsureRepositoryOwnerAccess(ctx context.Context, repoType types.RepositoryType, namespace, name, currentUser string) error {
+	if strings.TrimSpace(currentUser) == "" {
+		return errors.New("repository owner access requires a current user")
+	}
+	repo, err := c.repoStore.FindByPath(ctx, repoType, namespace, name)
+	if err != nil {
+		return fmt.Errorf("find repository for owner access: %w", err)
+	}
+	if repo == nil {
+		return errors.New("repository not found")
+	}
+	ns, err := c.namespaceStore.FindByPath(ctx, namespace)
+	if err != nil {
+		return fmt.Errorf("find namespace for owner access: %w", err)
+	}
+	switch ns.NamespaceType {
+	case database.UserNamespace:
+		// repo.UserID records the creator, which equals the namespace owner only
+		// when the repository was created by the namespace owner.
+		if ns.UserID != repo.UserID || !strings.EqualFold(ns.Path, currentUser) {
+			return errors.New("repository is not owned by the current user's personal namespace")
+		}
+	case database.OrgNamespace:
+		// The organization tuple is the repository's correct ownership projection.
+	default:
+		return fmt.Errorf("unsupported repository namespace type %q", ns.NamespaceType)
+	}
+	return ensureRepositoryNamespaceRelationship(ctx, c.rebac, c.orgStore, ns, repo.ID, repo.OrgInheritBlocked)
+}
+
 // repositoryAccessCacheKeyPrefix versions the per-user authorization snapshot format.
 const repositoryAccessCacheKeyPrefix = "repo:access:read:v2:"
 
@@ -820,7 +865,7 @@ func (c *repoComponentImpl) loadRepositoryReadScope(ctx context.Context, current
 	return loadRepositoryReadScope(ctx, currentUser, c.userSvcClient, c.rebac, c.repositoryAccessCache, c.config)
 }
 
-// loadRepositoryReadScope grants administrator requests full scope and otherwise applies existing user permissions.
+// loadRepositoryReadScope grants full scope only when the request carries administrator authorization.
 // The per-user snapshot is intentionally TTL-only, so short-lived permission staleness is allowed.
 func loadRepositoryReadScope(ctx context.Context, currentUser string, userSvcClient rpc.UserSvcClient, authorizer rebac.Authorizer, accessCache storecache.RedisClient, cfg *config.Config) (database.RepositoryAccessScope, error) {
 	if currentUser == "" {
@@ -834,7 +879,7 @@ func loadRepositoryReadScope(ctx context.Context, currentUser string, userSvcCli
 	if user == nil {
 		return database.RepositoryAccessScope{}, fmt.Errorf("user %q not found", currentUser)
 	}
-	if types.IsAdminAuthorized(ctx) || user.IsSuperAdmin() {
+	if types.IsAdminAuthorized(ctx) {
 		return database.NewRepositoryAccessScope(database.RepositoryAccessAdmin, nil), nil
 	}
 	if user.UUID == "" {
@@ -946,6 +991,19 @@ func (c *repoComponentImpl) PublicToUserV2(ctx context.Context, repoType types.R
 	return repos, count, nil
 }
 
+// LocalModelFilterCandidates gets repositories in the local-model-filter candidate set.
+func (c *repoComponentImpl) LocalModelFilterCandidates(ctx context.Context, userName string, filter *types.RepoFilter, excludePaths []string) (*types.LocalModelFilterCandidateResult, error) {
+	scope, err := c.loadRepositoryReadScope(ctx, userName)
+	if err != nil {
+		return nil, err
+	}
+	result, err := c.repoStore.ListLocalModelFilterCandidates(ctx, types.ModelRepo, &scope, filter, excludePaths)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get local model filter candidates, error: %w", err)
+	}
+	return result, nil
+}
+
 // RelatedRepos gets all repos related to the given repo, and return them by repo type
 func (c *repoComponentImpl) RelatedRepos(ctx context.Context, repoID int64, currentUser string) (map[types.RepositoryType][]*database.Repository, error) {
 	fromRelations, err := c.repoRelationsStore.From(ctx, repoID)
@@ -1014,6 +1072,13 @@ func (c *repoComponentImpl) VisiableToUser(ctx context.Context, repos []*databas
 	return res, nil
 }
 
+func (c *repoComponentImpl) checkFileWriteTarget(repo *database.Repository, kind types.RepositoryType, branch string) error {
+	if commitsession.IsRepositoryStagingBranch(c.config.Git.CommitSessionSigningKey, kind, repo.ID, repo.Path, branch) {
+		return errorx.ErrForbiddenMsg("commit session staging branch is read-only")
+	}
+	return nil
+}
+
 func (c *repoComponentImpl) CreateFile(ctx context.Context, req *types.CreateFileReq) (*types.CreateFileResp, error) {
 	slog.Debug("creating file get request", slog.String("namespace", req.Namespace), slog.String("filepath", req.FilePath))
 	var (
@@ -1032,6 +1097,14 @@ func (c *repoComponentImpl) CreateFile(ctx context.Context, req *types.CreateFil
 	}
 	if !permission {
 		return nil, errorx.ErrUnauthorized
+	}
+
+	target := req.NewBranch
+	if target == "" {
+		target = req.Branch
+	}
+	if err := c.checkFileWriteTarget(repo, req.RepoType, target); err != nil {
+		return nil, err
 	}
 
 	user, err = c.userStore.FindByUsername(ctx, req.Username)
@@ -1162,6 +1235,10 @@ func (c *repoComponentImpl) UpdateFile(ctx context.Context, req *types.UpdateFil
 		return nil, errorx.ErrForbiddenMsg("users do not have permission to update file in this repo")
 	}
 
+	if err := c.checkFileWriteTarget(repo, req.RepoType, req.Branch); err != nil {
+		return nil, err
+	}
+
 	user, err = c.userStore.FindByUsername(ctx, req.Username)
 	if err != nil {
 		return nil, fmt.Errorf("fail to check user, cause: %w", err)
@@ -1259,6 +1336,10 @@ func (c *repoComponentImpl) DeleteFile(ctx context.Context, req *types.DeleteFil
 	}
 	if !permission {
 		return nil, errorx.ErrForbiddenMsg("users do not have permission to delete file in this repo")
+	}
+
+	if err := c.checkFileWriteTarget(repo, req.RepoType, req.Branch); err != nil {
+		return nil, err
 	}
 
 	user, err = c.userStore.FindByUsername(ctx, req.Username)
@@ -1493,12 +1574,42 @@ func (c *repoComponentImpl) FileRaw(ctx context.Context, req *types.GetFileReq) 
 	return raw, nil
 }
 
+// Shared storage keys have no repository identity. Check the repository's
+// verified association before passing such a key to either signing backend.
+func (c *repoComponentImpl) lfsDownloadKey(ctx context.Context, repo *database.Repository, oid string) (string, error) {
+	if !(types.Pointer{Oid: oid}).Valid() {
+		return "", errorx.ErrNotFound
+	}
+	if !repo.Migrated {
+		if err := requireLFSDownloadMeta(ctx, c.lfsMetaObjectStore, repo, oid); err != nil {
+			return "", err
+		}
+	}
+	return common.BuildLfsPath(repo.ID, oid, repo.Migrated), nil
+}
+
+func (c *repoComponentImpl) presignLFSDownload(ctx context.Context, repo *database.Repository, oid, saveAs string) (string, error) {
+	key, err := c.lfsDownloadKey(ctx, repo, oid)
+	if err != nil {
+		return "", err
+	}
+	params := make(url.Values)
+	if saveAs != "" {
+		params.Set("response-content-disposition", fmt.Sprintf("attachment;filename=%s", saveAs))
+	}
+	var signed *url.URL
+	if repo.XnetEnabled {
+		signed, err = c.xnetClient.PresignedGetObject(ctx, key, types.OssFileExpire, params)
+	} else {
+		signed, err = c.s3Client.PresignedGetObject(ctx, c.lfsBucket, key, types.OssFileExpire, params)
+	}
+	if err != nil {
+		return "", err
+	}
+	return signed.String(), nil
+}
+
 func (c *repoComponentImpl) DownloadFile(ctx context.Context, req *types.GetFileReq, _ string) (io.ReadCloser, int64, string, error) {
-	var (
-		reader      io.ReadCloser
-		downloadUrl string
-		size        int64
-	)
 	repo, err := c.repoStore.FindByPath(ctx, req.RepoType, req.Namespace, req.Name)
 	if err != nil {
 		return nil, 0, "", fmt.Errorf("failed to find repo, error: %w", err)
@@ -1519,26 +1630,9 @@ func (c *repoComponentImpl) DownloadFile(ctx context.Context, req *types.GetFile
 		req.Ref = repo.DefaultBranch
 	}
 	if req.Lfs {
-		objectKey := common.BuildLfsPath(repo.ID, strings.ReplaceAll(req.Path, "/", ""), repo.Migrated)
-		reqParams := make(url.Values)
-		if req.SaveAs != "" {
-			// allow rename when download through content-disposition header
-			reqParams.Set("response-content-disposition", fmt.Sprintf("attachment;filename=%s", req.SaveAs))
-		}
-		if repo.XnetEnabled {
-			signedUrl, err := c.xnetClient.PresignedGetObject(ctx, objectKey, types.OssFileExpire, reqParams)
-			if err != nil {
-				return nil, 0, downloadUrl, err
-			}
-			downloadUrl = signedUrl.String()
-		} else {
-			signedUrl, err := c.s3Client.PresignedGetObject(ctx, c.lfsBucket, objectKey, types.OssFileExpire, reqParams)
-			if err != nil {
-				return nil, 0, downloadUrl, err
-			}
-			downloadUrl = signedUrl.String()
-		}
-		return nil, 0, downloadUrl, nil
+		oid := strings.ReplaceAll(req.Path, "/", "")
+		downloadURL, err := c.presignLFSDownload(ctx, repo, oid, req.SaveAs)
+		return nil, 0, downloadURL, err
 	}
 
 	getFileReaderReq := gitserver.GetRepoInfoByPathReq{
@@ -1548,11 +1642,11 @@ func (c *repoComponentImpl) DownloadFile(ctx context.Context, req *types.GetFile
 		Path:      req.Path,
 		RepoType:  req.RepoType,
 	}
-	reader, size, err = c.git.GetRepoFileReader(ctx, getFileReaderReq)
+	reader, size, err := c.git.GetRepoFileReader(ctx, getFileReaderReq)
 	if err != nil {
 		return nil, 0, "", fmt.Errorf("failed to download git %s repository file, error: %w", req.RepoType, err)
 	}
-	return reader, size, downloadUrl, nil
+	return reader, size, "", nil
 }
 
 func (c *repoComponentImpl) Branches(ctx context.Context, req *types.GetBranchesReq) ([]types.Branch, error) {
@@ -1583,6 +1677,15 @@ func (c *repoComponentImpl) Branches(ctx context.Context, req *types.GetBranches
 		}
 		return nil, fmt.Errorf("failed to get git %s repository branches, error: %w", req.RepoType, err)
 	}
+	// Staging branches are internal state of batched commit sessions.
+	visible := bs[:0]
+	for _, b := range bs {
+		if commitsession.IsRepositoryStagingBranch(c.config.Git.CommitSessionSigningKey, req.RepoType, repo.ID, repo.Path, b.Name) {
+			continue
+		}
+		visible = append(visible, b)
+	}
+	bs = visible
 	for i := range bs {
 		bs[i].IsDefault = bs[i].Name == repo.DefaultBranch
 	}
@@ -2010,7 +2113,6 @@ func isRepositoryContentNotFound(err error) bool {
 
 // SDKDownloadFile authorizes and prepares a download, recording it when req.CountDownload is true.
 func (c *repoComponentImpl) SDKDownloadFile(ctx context.Context, req *types.GetFileReq, userName string) (io.ReadCloser, int64, string, error) {
-	var downloadUrl string
 	repo, err := c.repoStore.FindByPath(ctx, req.RepoType, req.Namespace, req.Name)
 	if err != nil {
 		return nil, 0, "", fmt.Errorf("failed to find repo, error: %w", err)
@@ -2046,26 +2148,8 @@ func (c *repoComponentImpl) SDKDownloadFile(ctx context.Context, req *types.GetF
 		if err != nil {
 			return nil, 0, "", err
 		}
-		objectKey := common.BuildLfsPath(repo.ID, file.LfsSHA256, repo.Migrated)
-		reqParams := make(url.Values)
-		if req.SaveAs != "" {
-			// allow rename when download through content-disposition header
-			reqParams.Set("response-content-disposition", fmt.Sprintf("attachment;filename=%s", req.SaveAs))
-		}
-		if repo.XnetEnabled {
-			signedUrl, err := c.xnetClient.PresignedGetObject(ctx, objectKey, types.OssFileExpire, reqParams)
-			if err != nil {
-				return nil, 0, downloadUrl, err
-			}
-			downloadUrl = signedUrl.String()
-		} else {
-			signedUrl, err := c.s3Client.PresignedGetObject(ctx, c.lfsBucket, objectKey, types.OssFileExpire, reqParams)
-			if err != nil {
-				return nil, 0, downloadUrl, err
-			}
-			downloadUrl = signedUrl.String()
-		}
-		return nil, 0, downloadUrl, nil
+		downloadURL, err := c.presignLFSDownload(ctx, repo, file.LfsSHA256, req.SaveAs)
+		return nil, 0, downloadURL, err
 	}
 	getFileReaderReq := gitserver.GetRepoInfoByPathReq{
 		Namespace: req.Namespace,
@@ -2078,11 +2162,11 @@ func (c *repoComponentImpl) SDKDownloadFile(ctx context.Context, req *types.GetF
 	reader, size, err := c.git.GetRepoFileReader(ctx, getFileReaderReq)
 	if err != nil {
 		if err.Error() == ErrNotFoundMessage {
-			return nil, 0, downloadUrl, errorx.ErrNotFound
+			return nil, 0, "", errorx.ErrNotFound
 		}
 		return nil, 0, "", fmt.Errorf("failed to download git %s repository file, error: %w", req.RepoType, err)
 	}
-	return reader, size, downloadUrl, nil
+	return reader, size, "", nil
 }
 
 func (c *repoComponentImpl) InternalDownloadFile(ctx context.Context, req *types.GetFileReq) (io.ReadCloser, int64, string, error) {
@@ -2106,7 +2190,10 @@ func (c *repoComponentImpl) InternalDownloadFile(ctx context.Context, req *types
 		if err != nil {
 			return nil, 0, "", err
 		}
-		objectKey := common.BuildLfsPath(repo.ID, file.LfsSHA256, repo.Migrated)
+		objectKey, err := c.lfsDownloadKey(ctx, repo, file.LfsSHA256)
+		if err != nil {
+			return nil, 0, "", err
+		}
 		reqParams := make(url.Values)
 		if req.SaveAs != "" {
 			// allow rename when download through content-disposition header
@@ -2314,12 +2401,12 @@ func (c *repoComponentImpl) GetUserRepoPermission(ctx context.Context, userName 
 		return &types.UserRepoPermission{CanRead: !repo.Private}, nil
 	}
 
-	user, err := c.userStore.FindByUsername(ctx, userName, types.UserWithAdminPermissions)
+	user, err := c.userStore.FindByUsername(ctx, userName)
 	if err != nil {
 		return nil, fmt.Errorf("find user %q for repository permission: %w", userName, err)
 	}
-	// Request authorization and existing global grants bypass resource authorization.
-	if types.IsAdminAuthorized(ctx) || user.CanAdmin() {
+	// An authorized administrator request bypasses resource authorization.
+	if types.IsAdminAuthorized(ctx) {
 		return &types.UserRepoPermission{CanRead: true, CanWrite: true, CanAdmin: true}, nil
 	}
 	readCorrelationID := rebac.BatchCheckCorrelationID(0)
@@ -2387,7 +2474,7 @@ func (c *repoComponentImpl) GetUserRepoPermission(ctx context.Context, userName 
 	}, nil
 }
 
-// CheckUserRepoPermission checks one effective repository permission, honoring request authorization and existing global grants.
+// CheckUserRepoPermission checks one effective repository permission, honoring request authorization and resource permissions.
 func (c *repoComponentImpl) CheckUserRepoPermission(ctx context.Context, userName string, repo *database.Repository, permission rebac.Permission) (bool, error) {
 	switch permission {
 	case rebac.RepositoryCanRead, rebac.RepositoryCanWrite, rebac.RepositoryCanAdmin:
@@ -2399,12 +2486,12 @@ func (c *repoComponentImpl) CheckUserRepoPermission(ctx context.Context, userNam
 		return permission == rebac.RepositoryCanRead && !repo.Private, nil
 	}
 
-	user, err := c.userStore.FindByUsername(ctx, userName, types.UserWithAdminPermissions)
+	user, err := c.userStore.FindByUsername(ctx, userName)
 	if err != nil {
 		return false, fmt.Errorf("find user %q for repository permission: %w", userName, err)
 	}
-	// Request authorization and existing global grants bypass resource authorization.
-	if types.IsAdminAuthorized(ctx) || user.CanAdmin() {
+	// An authorized administrator request bypasses resource authorization.
+	if types.IsAdminAuthorized(ctx) {
 		return true, nil
 	}
 
@@ -2434,12 +2521,12 @@ func (c *repoComponentImpl) CheckCurrentUserPermission(ctx context.Context, user
 		return false, fmt.Errorf("unsupported namespace permission %q", permission)
 	}
 
-	user, err := c.userStore.FindByUsername(ctx, userName, types.UserWithAdminPermissions)
+	user, err := c.userStore.FindByUsername(ctx, userName)
 	if err != nil {
 		return false, fmt.Errorf("find user %q: %w", userName, err)
 	}
 
-	if types.IsAdminAuthorized(ctx) || user.CanAdmin() {
+	if types.IsAdminAuthorized(ctx) {
 		return true, nil
 	}
 
@@ -2531,11 +2618,6 @@ func (c *repoComponentImpl) AllFiles(ctx context.Context, req types.GetAllFilesR
 		return nil, err
 	}
 	return resp, nil
-}
-
-func (c *repoComponentImpl) IsAdminRole(user database.User) bool {
-	slog.Debug("Check if user is admin", slog.Any("user", user))
-	return user.CanAdmin()
 }
 
 func (c *repoComponentImpl) IsInSameOrg(ctx context.Context, currentID int64, ownerID int64) bool {
@@ -2748,6 +2830,10 @@ func (c *repoComponentImpl) DiffBetweenTwoCommits(ctx context.Context, req types
 	return diff.Commits, nil
 }
 
+func isMissingPreuploadRule(err error) bool {
+	return errors.Is(err, errorx.ErrGitFileNotFound) || status.Code(err) == codes.InvalidArgument
+}
+
 func (c *repoComponentImpl) Preupload(ctx context.Context, req types.PreuploadReq) (*types.PreuploadResp, error) {
 	var (
 		resp               types.PreuploadResp
@@ -2796,7 +2882,7 @@ func (c *repoComponentImpl) Preupload(ctx context.Context, req types.PreuploadRe
 		Ref:       req.Revision,
 		Path:      GitAttributesFileName,
 	})
-	if err != nil && status.Code(err) != codes.InvalidArgument {
+	if err != nil && !isMissingPreuploadRule(err) {
 		return nil, fmt.Errorf("failed to get gitattributes file, err: %w", err)
 	}
 
@@ -2814,8 +2900,7 @@ func (c *repoComponentImpl) Preupload(ctx context.Context, req types.PreuploadRe
 		Ref:       req.Revision,
 		Path:      GitIgnoreFileName,
 	})
-	code := status.Code(err)
-	if err != nil && code != codes.InvalidArgument {
+	if err != nil && !isMissingPreuploadRule(err) {
 		return nil, fmt.Errorf("failed to get .gitignore file, err: %w", err)
 	}
 
@@ -2865,10 +2950,6 @@ func (c *repoComponentImpl) Preupload(ctx context.Context, req types.PreuploadRe
 }
 
 func (c *repoComponentImpl) CommitFiles(ctx context.Context, req types.CommitFilesReq) error {
-	var (
-		files    []gitserver.CommitFile
-		lfsFiles []types.Pointer
-	)
 	repo, err := c.repoStore.FindByPath(ctx, req.RepoType, req.Namespace, req.Name)
 	if err != nil {
 		return fmt.Errorf("failed to find repo, err: %w", err)
@@ -2885,25 +2966,71 @@ func (c *repoComponentImpl) CommitFiles(ctx context.Context, req types.CommitFil
 		return errorx.ErrForbiddenMsg("users do not have permission to get diff bewtween two commits in this repo")
 	}
 
+	if err := c.checkFileWriteTarget(repo, req.RepoType, req.Revision); err != nil {
+		return err
+	}
+
 	user, err := c.userStore.FindByUsername(ctx, req.CurrentUser)
 	if err != nil {
 		return fmt.Errorf("failed to find user, err: %w", err)
 	}
-	existFiles, err := c.git.GetRepoAllFiles(ctx, gitserver.GetRepoAllFilesReq{
-		Namespace: req.Namespace,
-		Name:      req.Name,
-		RepoType:  req.RepoType,
-		Ref:       req.Revision,
+
+	commit := gitserver.CommitFilesReq{
+		RepoType: req.RepoType, Namespace: req.Namespace, Name: req.Name, Revision: req.Revision,
+		Username: user.Username, Email: user.Email, Message: req.Message,
+	}
+	commit.Files, err = c.prepareFileActions(ctx, repo, commit, req.Files)
+	if err != nil {
+		return err
+	}
+	if err := c.git.CommitFiles(ctx, commit); err != nil {
+		return err
+	}
+	c.asyncSyncRepositoryPackage(ctx, repo, req.Namespace, req.Name, req.Revision)
+	return nil
+}
+
+func (c *repoComponentImpl) existingCreatePaths(ctx context.Context, commit gitserver.CommitFilesReq, inputs []types.CommitFileReq) (map[string]bool, error) {
+	var paths []string
+	for _, file := range inputs {
+		if file.Action == types.CommitActionCreate {
+			paths = append(paths, file.Path)
+		}
+	}
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	revision := commit.StartSha
+	if revision == "" {
+		revision = commit.Revision
+	}
+	files, err := c.git.GetFilesByRevisionAndPaths(ctx, gitserver.GetFilesByRevisionAndPathsReq{
+		Namespace: commit.Namespace, Name: commit.Name, RepoType: commit.RepoType,
+		Revision: revision, Paths: paths, PathsOnly: true,
 	})
 	if err != nil {
-		return fmt.Errorf("failed to get repo files, err: %w", err)
+		return nil, fmt.Errorf("lookup commit paths: %w", err)
+	}
+	existing := make(map[string]bool, len(files))
+	for _, file := range files {
+		existing[file.Path] = true
+	}
+	return existing, nil
+}
+
+func (c *repoComponentImpl) prepareFileActions(ctx context.Context, repo *database.Repository, commit gitserver.CommitFilesReq, inputs []types.CommitFileReq) ([]gitserver.CommitFile, error) {
+	var (
+		files    []gitserver.CommitFile
+		lfsFiles []types.Pointer
+	)
+	existing, err := c.existingCreatePaths(ctx, commit, inputs)
+	if err != nil {
+		return nil, err
 	}
 
-	for _, file := range req.Files {
-		for _, existFile := range existFiles {
-			if existFile.Path == file.Path && file.Action == types.CommitActionCreate {
-				file.Action = types.CommitActionUpdate
-			}
+	for _, file := range inputs {
+		if file.Action == types.CommitActionCreate && existing[file.Path] {
+			file.Action = types.CommitActionUpdate
 		}
 		var action gitserver.CommitAction
 		switch file.Action {
@@ -2914,69 +3041,84 @@ func (c *repoComponentImpl) CommitFiles(ctx context.Context, req types.CommitFil
 		case types.CommitActionDelete:
 			action = gitserver.CommitActionDelete
 		default:
-			return fmt.Errorf("invalid action: %s", file.Action)
+			return nil, fmt.Errorf("invalid action: %s", file.Action)
 		}
 		cleanedContent := cleanBase64(file.Content)
-		content, err := base64.StdEncoding.DecodeString(cleanedContent)
-		if err != nil {
-			return fmt.Errorf("failed to decode content, err: %w", err)
-		}
-		pointer, isLFSPointer := parseCanonicalLFSPointer(content)
-		if !isLFSPointer && c.config.Git.MaxUnLfsFileSize > 0 && int64(len(content)) > c.config.Git.MaxUnLfsFileSize {
-			return fmt.Errorf(
-				"%w: file %s exceeds the maximum allowed size for non-LFS files: %d > %d",
-				errorx.ErrFileTooLarge, file.Path, len(content), c.config.Git.MaxUnLfsFileSize,
-			)
-		}
 
 		files = append(files, gitserver.CommitFile{
 			Path:    file.Path,
 			Content: cleanedContent,
 			Action:  action,
 		})
-		if isLFSPointer {
-			lfsFiles = append(lfsFiles, pointer)
+		content, err := base64.StdEncoding.DecodeString(cleanedContent)
+		if err != nil {
+			return nil, fmt.Errorf("failed to decode content, err: %w", err)
 		}
+		if action == gitserver.CommitActionDelete {
+			continue
+		}
+		p, err := gitaly.ReadPointerFromBuffer(content)
+		if err != nil {
+			continue
+		}
+		lfsFiles = append(lfsFiles, p)
 	}
 
-	for _, lfsFile := range lfsFiles {
-		if repo.XnetEnabled {
-			lfsExistReq := &types.XetFileExistsReq{
-				RepoID:    strconv.FormatInt(repo.ID, 10),
-				ObjectKey: lfsFile.Oid,
-			}
-			if lfsFileExist, err := c.xnetClient.FileExists(ctx, lfsExistReq); err != nil || !lfsFileExist {
-				return fmt.Errorf("failed to request xnet, exist:%t err: %w", lfsFileExist, err)
-			}
+	for _, pointer := range lfsFiles {
+		if err := c.checkCommitLFSPointer(ctx, repo, pointer); err != nil {
+			return nil, err
 		}
-		_, err := c.lfsMetaObjectStore.UpdateOrCreate(ctx, database.LfsMetaObject{
-			Oid:          lfsFile.Oid,
-			Size:         lfsFile.Size,
-			Existing:     true,
-			RepositoryID: repo.ID,
+	}
+	return files, nil
+}
+
+// Shared legacy S3 keys carry no repository identity. Only an existing
+// repository association authorizes referencing such an object in a commit.
+func (c *repoComponentImpl) checkCommitLFSPointer(ctx context.Context, repo *database.Repository, pointer types.Pointer) error {
+	if pointer.Size < 0 {
+		return types.ErrSizeMismatch
+	}
+	meta, err := c.lfsMetaObjectStore.FindByOID(ctx, repo.ID, pointer.Oid)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("lookup repository LFS object: %w", err)
+	}
+	if meta != nil && meta.Existing && meta.Size != pointer.Size {
+		return types.ErrSizeMismatch
+	}
+	if repo.XnetEnabled {
+		exists, err := c.xnetClient.FileExists(ctx, &types.XetFileExistsReq{
+			RepoID: strconv.FormatInt(repo.ID, 10), ObjectKey: pointer.Oid,
 		})
 		if err != nil {
-			return fmt.Errorf("failed to update or create lfs meta object, err: %w", err)
+			return fmt.Errorf("check repository XNet object: %w", err)
+		}
+		if !exists {
+			return fmt.Errorf("%w: %s has not been uploaded to this repository", errorx.ErrLFSNotFound, pointer.Oid)
 		}
 	}
-
-	err = c.git.CommitFiles(ctx, gitserver.CommitFilesReq{
-		Namespace: req.Namespace,
-		Name:      req.Name,
-		RepoType:  req.RepoType,
-		Revision:  req.Revision,
-		Username:  user.Username,
-		Email:     user.Email,
-		Message:   req.Message,
-		Files:     files,
+	if meta != nil && meta.Existing {
+		return nil
+	}
+	if !repo.XnetEnabled {
+		if !repo.Migrated {
+			return fmt.Errorf("%w: %s has not been verified for this repository", errorx.ErrLFSNotFound, pointer.Oid)
+		}
+		key := common.BuildLfsPath(repo.ID, pointer.Oid, true)
+		info, err := c.s3Client.StatObject(ctx, c.config.S3.Bucket, key, minio.StatObjectOptions{})
+		if noSuchKey(err) {
+			return fmt.Errorf("%w: %s", errorx.ErrLFSNotFound, pointer.Oid)
+		}
+		if err != nil {
+			return fmt.Errorf("check repository LFS object: %w", err)
+		}
+		if info.Size != pointer.Size {
+			return types.ErrSizeMismatch
+		}
+	}
+	_, err = c.lfsMetaObjectStore.UpdateOrCreate(ctx, database.LfsMetaObject{
+		RepositoryID: repo.ID, Oid: pointer.Oid, Size: pointer.Size, Existing: true,
 	})
-	if err != nil {
-		return err
-	}
-	if supportedRepositoryPackageType(req.RepoType) && c.repositoryPackageSyncer != nil {
-		c.asyncSyncRepositoryPackage(ctx, repo, req.Namespace, req.Name, req.Revision)
-	}
-	return nil
+	return err
 }
 
 func (c *repoComponentImpl) IsExists(ctx context.Context, repoType types.RepositoryType, namespace, name string) (bool, error) {
@@ -3059,23 +3201,6 @@ func cleanBase64(input string) string {
 		cleaned += strings.Repeat("=", 4-m)
 	}
 	return cleaned
-}
-
-func parseCanonicalLFSPointer(content []byte) (types.Pointer, bool) {
-	pointer, err := gitaly.ReadPointerFromBuffer(content)
-	if err != nil || !pointer.Valid() {
-		return types.Pointer{}, false
-	}
-
-	expected := fmt.Sprintf(
-		"%s\n%s%s\nsize %d",
-		gitaly.MetaFileIdentifier, gitaly.MetaFileOidPrefix, pointer.Oid, pointer.Size,
-	)
-	if !bytes.Equal(bytes.TrimSuffix(content, []byte("\n")), []byte(expected)) {
-		return types.Pointer{}, false
-	}
-
-	return pointer, true
 }
 
 func (c *repoComponentImpl) SendAssetManagementMsg(ctx context.Context, req types.RepoNotificationReq) error {
@@ -3369,10 +3494,12 @@ func (c *repoComponentImpl) ChangePath(ctx context.Context, req types.ChangePath
 	repo.GitPath = fmt.Sprintf("%ss_%s/%s", req.RepoType, newNamespace, newName)
 	repo.Hashed = true
 	repo.TupleNamespacePath = newNamespace
+	oldPath := fmt.Sprintf("%s/%s", req.Namespace, req.Name)
 	_, err = c.repoStore.UpdateRepo(ctx, *repo)
 	if err != nil {
 		return fmt.Errorf("failed to update repo, error: %w", err)
 	}
+	c.syncAgentTemplatesAfterPathChange(ctx, repo, oldPath)
 
 	return nil
 }
@@ -3439,10 +3566,12 @@ func (c *repoComponentImpl) TransferOwnership(ctx context.Context, req types.Tra
 	repo.Hashed = true
 	repo.UserID = targetNamespace.UserID
 	repo.TupleNamespacePath = req.NewNamespace
+	oldPath := fmt.Sprintf("%s/%s", req.Namespace, req.Name)
 	_, err = c.repoStore.UpdateRepo(ctx, *repo)
 	if err != nil {
 		return fmt.Errorf("failed to update repo, error: %w", err)
 	}
+	c.syncAgentTemplatesAfterPathChange(ctx, repo, oldPath)
 
 	return nil
 }
@@ -3490,7 +3619,30 @@ func (c *repoComponentImpl) checkChangePathDependencies(ctx context.Context, rep
 	if blocker != nil {
 		return blocker
 	}
+	// A legacy branch was signed for its path. Keep that path until the
+	// session is finalized, aborted, or removed by TTL cleanup.
+	if commitsession.ValidateKey(c.config.Git.CommitSessionSigningKey) == nil {
+		return checkOne(func() (bool, error) { return c.hasLegacySessionBranch(ctx, repo) }, "legacy commit sessions", repo)
+	}
+
 	return nil
+}
+
+func (c *repoComponentImpl) hasLegacySessionBranch(ctx context.Context, repo *database.Repository) (bool, error) {
+	namespace, name, ok := strings.Cut(repo.Path, "/")
+	if !ok {
+		return false, fmt.Errorf("invalid repository path %q", repo.Path)
+	}
+	branches, err := c.git.GetRepoBranches(ctx, gitserver.GetBranchesReq{RepoType: repo.RepositoryType, Namespace: namespace, Name: name})
+	if err != nil {
+		return false, err
+	}
+	for _, branch := range branches {
+		if !commitsession.NeedsRepositoryID(branch.Name) && commitsession.IsStagingBranch(c.config.Git.CommitSessionSigningKey, repo.RepositoryType, repo.Path, branch.Name) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func checkOne(check func() (bool, error), entity string, repo *database.Repository) error {
@@ -3742,9 +3894,8 @@ func (c *repoComponentImpl) BatchGetRepoExtra(ctx context.Context, repoIDs []int
 	return result, nil
 }
 
-// batchReadableRepositories checks exactly the requested repositories in one ReBAC batch.
-// Public repositories remain readable by the effective repository permission rule.
-// Local administrator authorization and legacy super administrators can read every requested repository.
+// batchReadableRepositories filters the requested repositories to public and individually readable ones.
+// A request carrying administrator authorization can read the entire batch.
 func (c *repoComponentImpl) batchReadableRepositories(ctx context.Context, repos []*database.Repository, currentUser string) ([]*database.Repository, error) {
 	if len(repos) == 0 {
 		return nil, nil
@@ -3766,7 +3917,7 @@ func (c *repoComponentImpl) batchReadableRepositories(ctx context.Context, repos
 	if user == nil {
 		return nil, fmt.Errorf("user %q not found", currentUser)
 	}
-	if types.IsAdminAuthorized(ctx) || user.IsSuperAdmin() {
+	if types.IsAdminAuthorized(ctx) {
 		return repos, nil
 	}
 	if user.UUID == "" {

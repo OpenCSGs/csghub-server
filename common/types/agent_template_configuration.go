@@ -12,10 +12,19 @@ type SaveAgentTemplateConfigurationRequest struct {
 	RemovePreservedSkills []string              `json:"remove_preserved_skills,omitempty"`
 }
 
+// AgentInstanceTemplateConfig adds runtime environment variables to the template selections.
+type AgentInstanceTemplateConfig struct {
+	SaveAgentTemplateConfigurationRequest
+	Environment     *map[string]string `json:"environment,omitempty"`
+	PreservedMCPs   []string           `json:"preserved_mcps,omitempty"`
+	PreservedSkills []string           `json:"preserved_skills,omitempty"`
+}
+
 type SaveAgentTemplateConfigurationResponse struct {
-	RepoPath string                              `json:"repo_path"`
-	Status   string                              `json:"status"`
-	Warnings []AgentTemplateConfigurationWarning `json:"warnings,omitempty"`
+	TemplateID int64                               `json:"template_id,omitempty"`
+	RepoPath   string                              `json:"repo_path"`
+	Status     string                              `json:"status"`
+	Warnings   []AgentTemplateConfigurationWarning `json:"warnings,omitempty"`
 }
 
 type AgentTemplateConfigurationWarning struct {

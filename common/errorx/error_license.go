@@ -10,6 +10,8 @@ const (
 	invalidLicenseExtra
 	customerLicenseNotFound
 	licenseProductMismatch
+	customerLicenseDeviceLimit
+	licenseAlreadyImported
 )
 
 var (
@@ -91,6 +93,30 @@ var (
 	// zh-CN: 许可证产品 {{.actual}} 与预期产品 {{.expected}} 不匹配
 	// zh-HK: 許可證產品 {{.actual}} 與預期產品 {{.expected}} 不符
 	ErrLicenseProductMismatch error = CustomError{prefix: errLicensePrefix, code: licenseProductMismatch}
+	// customer license device limit reached
+	//
+	// Description: The license has reached its device limit and no more devices can be activated.
+	//
+	// Description_ZH: 许可证已达到设备数上限，无法再激活新设备。
+	//
+	// en-US: License device limit reached ({{.used}}/{{.limit}})
+	//
+	// zh-CN: 许可证设备数已达上限（{{.used}}/{{.limit}}）
+	//
+	// zh-HK: 許可證設備數已達上限（{{.used}}/{{.limit}}）
+	ErrCustomerLicenseDeviceLimit error = CustomError{prefix: errLicensePrefix, code: customerLicenseDeviceLimit}
+	// license already imported
+	//
+	// Description: An active license with the same key already exists, so the import would create a duplicate row.
+	//
+	// Description_ZH: 已存在相同 key 的有效许可证，重复导入会产生重复记录。
+	//
+	// en-US: License already imported, delete the existing license before importing it again
+	//
+	// zh-CN: 许可证已导入，请先删除已有许可证再重新导入
+	//
+	// zh-HK: 許可證已匯入，請先刪除現有許可證再重新匯入
+	ErrLicenseAlreadyImported error = CustomError{prefix: errLicensePrefix, code: licenseAlreadyImported}
 )
 
 // NewInvalidLicenseExtraError wraps the underlying validation detail (unknown
@@ -106,4 +132,11 @@ func CustomerLicenseNotFound(err error, errCtx context) error {
 
 func LicenseProductMismatch(expected, actual string) error {
 	return NewCustomError(errLicensePrefix, licenseProductMismatch, nil, Ctx().Set("expected", expected).Set("actual", actual))
+}
+
+// CustomerLicenseDeviceLimit reports the 409 error used when a license has no
+// device seat left. The numbers travel in the error context so the HTTP layer
+// can render them in the response body.
+func CustomerLicenseDeviceLimit(used, limit int) error {
+	return NewCustomError(errLicensePrefix, customerLicenseDeviceLimit, nil, Ctx().Set("used", used).Set("limit", limit))
 }

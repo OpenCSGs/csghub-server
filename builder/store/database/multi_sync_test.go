@@ -7,13 +7,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"opencsg.com/csghub-server/builder/store/database"
-	"opencsg.com/csghub-server/common/tests"
+	"opencsg.com/csghub-server/common/testutil"
 	"opencsg.com/csghub-server/common/types"
 )
 
 func TestMultiSyncStore_CRUD(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+	db := newFixtureStoreDB(t, sqlFixturesMultiSync)
 	ctx := context.TODO()
 
 	store := database.NewMultiSyncStoreWithDB(db)
@@ -62,8 +61,7 @@ func TestMultiSyncStore_CRUD(t *testing.T) {
 }
 
 func TestMultiSyncStore_GetNotCompletedDistinct(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+	db := newFixtureStoreDB(t, sqlFixturesMultiSync)
 	ctx := context.TODO()
 
 	store := database.NewMultiSyncStoreWithDB(db)
@@ -162,3 +160,40 @@ func TestMultiSyncStore_GetNotCompletedDistinct(t *testing.T) {
 	require.Equal(t, int64(150), resultMap["2-repo1-model"])   // only version for group 3
 	require.Equal(t, int64(130), resultMap["1-repo1-dataset"]) // only version for group 4
 }
+
+// sqlFixturesMultiSync shares exact SQL and columns and decodes only the selected test.
+var sqlFixturesMultiSync = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitions{
+	Columns: map[string][]string{
+		"syncVersionsFields_c83c293": {"version", "source_id", "repo_path", "repo_type", "last_modified_at", "change_log", "completed"},
+	},
+	Tests: map[string]map[string]string{
+		"TestMultiSyncStore_CRUD": {
+			"default": `[
+{"sql":"INSERT INTO \"sync_versions\" (\"version\", \"source_id\", \"repo_path\", \"repo_type\", \"last_modified_at\", \"change_log\", \"completed\") VALUES (123, 1, 'a', 'model', '0001-01-01 00:00:00+00:00', '', FALSE)","affected":1},
+{"sql":"SELECT \"sync_version\".\"version\", \"sync_version\".\"source_id\", \"sync_version\".\"repo_path\", \"sync_version\".\"repo_type\", \"sync_version\".\"last_modified_at\", \"sync_version\".\"change_log\", \"sync_version\".\"completed\" FROM \"sync_versions\" AS \"sync_version\" WHERE (version=123)","rows":[[123,1,"a","model",{"time":"0001-01-01T00:00:00Z"},"",false]],"columns_ref":"syncVersionsFields_c83c293"},
+{"sql":"INSERT INTO \"sync_versions\" (\"version\", \"source_id\", \"repo_path\", \"repo_type\", \"last_modified_at\", \"change_log\", \"completed\") VALUES (103, 1, 'a', 'model', '0001-01-01 00:00:00+00:00', '', FALSE)","affected":1},
+{"sql":"INSERT INTO \"sync_versions\" (\"version\", \"source_id\", \"repo_path\", \"repo_type\", \"last_modified_at\", \"change_log\", \"completed\") VALUES (143, 1, 'a', 'model', '0001-01-01 00:00:00+00:00', '', FALSE)","affected":1},
+{"sql":"SELECT \"sync_version\".\"version\", \"sync_version\".\"source_id\", \"sync_version\".\"repo_path\", \"sync_version\".\"repo_type\", \"sync_version\".\"last_modified_at\", \"sync_version\".\"change_log\", \"sync_version\".\"completed\" FROM \"sync_versions\" AS \"sync_version\" WHERE (version > 123) ORDER BY \"version\" asc LIMIT 1","rows":[[143,1,"a","model",{"time":"0001-01-01T00:00:00Z"},"",false]],"columns_ref":"syncVersionsFields_c83c293"},
+{"sql":"SELECT \"sync_version\".\"version\", \"sync_version\".\"source_id\", \"sync_version\".\"repo_path\", \"sync_version\".\"repo_type\", \"sync_version\".\"last_modified_at\", \"sync_version\".\"change_log\", \"sync_version\".\"completed\" FROM \"sync_versions\" AS \"sync_version\" ORDER BY \"version\" desc LIMIT 1","rows":[[143,1,"a","model",{"time":"0001-01-01T00:00:00Z"},"",false]],"columns_ref":"syncVersionsFields_c83c293"},
+{"sql":"SELECT DISTINCT ON (source_id, repo_path, repo_type) version, source_id, repo_path, repo_type, last_modified_at, change_log FROM \"sync_versions\" AS \"sync_version\" WHERE (version > 100) ORDER BY \"source_id\", \"repo_path\", \"repo_type\", \"version\" DESC","columns":["version","source_id","repo_path","repo_type","last_modified_at","change_log"],"rows":[[143,1,"a","model",{"time":"0001-01-01T00:00:00Z"},""]]}
+]`,
+		},
+		"TestMultiSyncStore_GetNotCompletedDistinct": {
+			"default": `[
+{"sql":"INSERT INTO \"sync_versions\" (\"version\", \"source_id\", \"repo_path\", \"repo_type\", \"last_modified_at\", \"change_log\", \"completed\") VALUES (100, 1, 'repo1', 'model', '0001-01-01 00:00:00+00:00', '', TRUE)","affected":1},
+{"sql":"INSERT INTO \"sync_versions\" (\"version\", \"source_id\", \"repo_path\", \"repo_type\", \"last_modified_at\", \"change_log\", \"completed\") VALUES (110, 1, 'repo1', 'model', '0001-01-01 00:00:00+00:00', '', FALSE)","affected":1},
+{"sql":"INSERT INTO \"sync_versions\" (\"version\", \"source_id\", \"repo_path\", \"repo_type\", \"last_modified_at\", \"change_log\", \"completed\") VALUES (120, 1, 'repo1', 'model', '0001-01-01 00:00:00+00:00', '', FALSE)","affected":1},
+{"sql":"INSERT INTO \"sync_versions\" (\"version\", \"source_id\", \"repo_path\", \"repo_type\", \"last_modified_at\", \"change_log\", \"completed\") VALUES (200, 1, 'repo2', 'model', '0001-01-01 00:00:00+00:00', '', FALSE)","affected":1},
+{"sql":"INSERT INTO \"sync_versions\" (\"version\", \"source_id\", \"repo_path\", \"repo_type\", \"last_modified_at\", \"change_log\", \"completed\") VALUES (150, 2, 'repo1', 'model', '0001-01-01 00:00:00+00:00', '', FALSE)","affected":1},
+{"sql":"INSERT INTO \"sync_versions\" (\"version\", \"source_id\", \"repo_path\", \"repo_type\", \"last_modified_at\", \"change_log\", \"completed\") VALUES (130, 1, 'repo1', 'dataset', '0001-01-01 00:00:00+00:00', '', FALSE)","affected":1},
+{"sql":"INSERT INTO \"sync_versions\" (\"version\", \"source_id\", \"repo_path\", \"repo_type\", \"last_modified_at\", \"change_log\", \"completed\") VALUES (300, 3, 'repo3', 'model', '0001-01-01 00:00:00+00:00', '', TRUE)","affected":1},
+{"sql":"SELECT DISTINCT ON (source_id, repo_path, repo_type) version, source_id, repo_path, repo_type, last_modified_at, change_log FROM \"sync_versions\" AS \"sync_version\" WHERE (completed = FALSE) ORDER BY \"source_id\", \"repo_path\", \"repo_type\", \"version\" DESC","columns":["version","source_id","repo_path","repo_type","last_modified_at","change_log"],"rows":[
+  [130,1,"repo1","dataset",{"time":"0001-01-01T00:00:00Z"},""],
+  [120,1,"repo1","model",{"time":"0001-01-01T00:00:00Z"},""],
+  [200,1,"repo2","model",{"time":"0001-01-01T00:00:00Z"},""],
+  [150,2,"repo1","model",{"time":"0001-01-01T00:00:00Z"},""]
+]}
+]`,
+		},
+	},
+})

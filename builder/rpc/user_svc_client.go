@@ -2,8 +2,10 @@ package rpc
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 
 	"opencsg.com/csghub-server/api/httpbase"
@@ -19,6 +21,10 @@ type UserSvcClient interface {
 	GetOrCreateFirstAvaiTokens(ctx context.Context, userName, visitorName, app, tokenName string) (string, error)
 	// GetOrCreateBuiltinAPIKey returns the builtin (aigateway) API key token for a user namespace.
 	GetOrCreateBuiltinAPIKey(ctx context.Context, userName, nsUUID string) (string, error)
+	// GetPlaygroundBuiltinKey resolves the raw builtin (aigateway) API key for
+	// the playground scope after the user service has verified the caller.
+	// Internal: the key must never be returned to a browser.
+	GetPlaygroundBuiltinKey(ctx context.Context, userName, userUUID, namespaceType, namespaceUUID string) (string, error)
 	VerifyByAccessToken(ctx context.Context, token string) (*types.CheckAccessTokenResp, error)
 	// OAuthExchangeToken exchanges an OAuth access token for a locally issued JWT.
 	OAuthExchangeToken(ctx context.Context, req *types.OAuthExchangeTokenReq) (*types.OAuthExchangeTokenResp, error)
@@ -129,6 +135,80 @@ func (c *UserSvcHttpClient) GetOrCreateBuiltinAPIKey(ctx context.Context, userNa
 				Set("userName", userName))
 	}
 	return r.Data.(*types.CheckAccessTokenResp).Token, nil
+}
+
+// GetPlaygroundBuiltinKey resolves the raw builtin AI Gateway key for the
+// selected playground namespace after the user service has verified the
+// caller. It is an internal, server-to-server call: the key must never be
+// returned to a browser.
+func (c *UserSvcHttpClient) GetPlaygroundBuiltinKey(ctx context.Context, userName, userUUID, namespaceType, namespaceUUID string) (string, error) {
+	params := url.Values{}
+	params.Set("current_user", userName)
+	if userUUID != "" {
+		params.Set("current_user_uuid", userUUID)
+	}
+	if namespaceType != "" {
+		params.Set("namespace_type", namespaceType)
+	}
+	if namespaceUUID != "" {
+		params.Set("namespace_uuid", namespaceUUID)
+	}
+
+	// The internal endpoint distinguishes membership rejection (403) from
+	// infrastructure failures, so the request is built here instead of using
+	// HttpClient.Get, which discards the status code.
+	fullPath := fmt.Sprintf("%s/api/v1/internal/playground/builtin-key?%s", c.hc.endpoint, params.Encode())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullPath, nil)
+	if err != nil {
+		return "", fmt.Errorf("create playground builtin key request: %w", err)
+	}
+	for _, opt := range c.hc.authOpts {
+		opt.Set(req)
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return "", errorx.RemoteSvcFail(err,
+			errorx.Ctx().
+				Set("service", "user service").
+				Set("action", "get playground builtin api key").
+				Set("userName", userName).
+				Set("namespaceType", namespaceType))
+	}
+	defer resp.Body.Close()
+
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusForbidden:
+		// Membership or namespace validation failed. Keep the forbidden
+		// sentinel so the API service can answer 403 without proxying.
+		return "", fmt.Errorf("user service refused the playground namespace: %w", errorx.ErrForbidden)
+	default:
+		return "", errorx.RemoteSvcFail(
+			fmt.Errorf("user service returned status %d", resp.StatusCode),
+			errorx.Ctx().
+				Set("service", "user service").
+				Set("action", "get playground builtin api key").
+				Set("userName", userName).
+				Set("namespaceType", namespaceType))
+	}
+
+	var r httpbase.R
+	r.Data = &types.CheckAccessTokenResp{}
+	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
+		return "", errorx.RemoteSvcFail(err,
+			errorx.Ctx().
+				Set("service", "user service").
+				Set("action", "decode playground builtin api key"))
+	}
+	key, _ := r.Data.(*types.CheckAccessTokenResp)
+	if key == nil || key.Token == "" {
+		return "", errorx.RemoteSvcFail(
+			fmt.Errorf("empty playground builtin key"),
+			errorx.Ctx().
+				Set("service", "user service").
+				Set("action", "get playground builtin api key"))
+	}
+	return key.Token, nil
 }
 
 func (c *UserSvcHttpClient) VerifyByAccessToken(ctx context.Context, token string) (*types.CheckAccessTokenResp, error) {

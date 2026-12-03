@@ -6,12 +6,11 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"opencsg.com/csghub-server/builder/store/database"
-	"opencsg.com/csghub-server/common/tests"
+	"opencsg.com/csghub-server/common/testutil"
 )
 
 func TestSpaceSDKStore_CRUD(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+	db := newFixtureStoreDB(t, sqlFixturesSpaceSdk)
 	ctx := context.TODO()
 
 	store := database.NewSpaceSdkStoreWithDB(db)
@@ -48,3 +47,24 @@ func TestSpaceSDKStore_CRUD(t *testing.T) {
 	require.NotNil(t, err)
 
 }
+
+// sqlFixturesSpaceSdk shares exact SQL and columns and decodes only the selected test.
+var sqlFixturesSpaceSdk = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitions{
+	Queries: map[string]string{
+		"selectSpaceSdks_ab89f20": `SELECT "space_sdk"."id", "space_sdk"."name", "space_sdk"."version", "space_sdk"."created_at", "space_sdk"."updated_at" FROM "space_sdks" AS "space_sdk" WHERE ("space_sdk"."id" = 1)`,
+	},
+	Tests: map[string]map[string]string{
+		"TestSpaceSDKStore_CRUD": {
+			"default": `[
+{"sql":"INSERT INTO \"space_sdks\" (\"id\", \"name\", \"version\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'r1', 'v1', DEFAULT, DEFAULT) RETURNING \"id\", \"created_at\", \"updated_at\"","columns":["id","created_at","updated_at"],"rows":[[1,{"time":"2026-11-04T17:18:46.753686Z"},{"time":"2026-11-04T17:18:46.753686Z"}]]},
+{"sql":"SELECT \"space_sdk\".\"id\", \"space_sdk\".\"name\", \"space_sdk\".\"version\", \"space_sdk\".\"created_at\", \"space_sdk\".\"updated_at\" FROM \"space_sdks\" AS \"space_sdk\" WHERE (name='r1')","columns":["id","name","version","created_at","updated_at"],"rows":[[1,"r1","v1",{"time":"2026-11-04T17:18:46.753686Z"},{"time":"2026-11-04T17:18:46.753686Z"}]]},
+{"columns":["id","name","version","created_at","updated_at"],"rows":[[1,"r1","v1",{"time":"2026-11-04T17:18:46.753686Z"},{"time":"2026-11-04T17:18:46.753686Z"}]],"sql_ref":"selectSpaceSdks_ab89f20"},
+{"sql":"SELECT \"space_sdk\".\"id\", \"space_sdk\".\"name\", \"space_sdk\".\"version\", \"space_sdk\".\"created_at\", \"space_sdk\".\"updated_at\" FROM \"space_sdks\" AS \"space_sdk\"","columns":["id","name","version","created_at","updated_at"],"rows":[[1,"r1","v1",{"time":"2026-11-04T17:18:46.753686Z"},{"time":"2026-11-04T17:18:46.753686Z"}]]},
+{"sql":"UPDATE \"space_sdks\" AS \"space_sdk\" SET \"name\" = 'r2', \"version\" = 'v1', \"updated_at\" = '{{timestamp}}' WHERE (\"space_sdk\".\"id\" = 1)","affected":1},
+{"columns":["id","name","version","created_at","updated_at"],"rows":[[1,"r2","v1",{"time":"2026-11-04T17:18:46.753686Z"},{"time":"2026-11-04T17:18:46.755954Z"}]],"sql_ref":"selectSpaceSdks_ab89f20"},
+{"sql":"DELETE FROM \"space_sdks\" AS \"space_sdk\" WHERE (\"space_sdk\".\"id\" = 1)","affected":1},
+{"columns":["id","name","version","created_at","updated_at"],"sql_ref":"selectSpaceSdks_ab89f20"}
+]`,
+		},
+	},
+})

@@ -121,6 +121,49 @@ func (m *mirrorComponentImpl) requeueMirrorFromSaas(ctx context.Context, repo *d
 
 // CreateMirrorRepo creates or binds one mirror source to one target repository.
 func (m *mirrorComponentImpl) CreateMirrorRepo(ctx context.Context, req types.CreateMirrorRepoReq) (*database.Mirror, error) {
+	plan, err := m.prepareMirrorOperation(ctx, req, newMirrorPreparation())
+	if err != nil {
+		if plan != nil {
+			return plan.existing, err
+		}
+		return nil, err
+	}
+	if plan.Create != nil {
+		mirror, err := m.mirrorRepoStore.CreateMirrorRepoRecords(ctx, *plan.Create)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create mirror repo records: %w", err)
+		}
+		return mirror, nil
+	}
+	input := plan.Requeue
+	if _, err := m.mirrorTaskJobStore.RequeueMirrorRepoTask(ctx, *input); err != nil {
+		return nil, fmt.Errorf("failed to sync mirror repo: %w", err)
+	}
+	if input.Username != nil {
+		plan.existing.Username = *input.Username
+		plan.existing.AccessToken = *input.AccessToken
+	}
+	return plan.existing, nil
+}
+
+type preparedMirrorOperation struct {
+	database.MirrorBatchItem
+	existing *database.Mirror
+}
+
+// A preparation belongs to one actor and one request. Existing repositories have their own ACL.
+type mirrorPreparation struct {
+	writable   map[string]bool
+	namespaces map[string]database.Namespace
+	user       *database.User
+	hosts      map[string]bool
+}
+
+func newMirrorPreparation() *mirrorPreparation {
+	return &mirrorPreparation{writable: map[string]bool{}, namespaces: map[string]database.Namespace{}, hosts: map[string]bool{}}
+}
+
+func (m *mirrorComponentImpl) prepareMirrorOperation(ctx context.Context, req types.CreateMirrorRepoReq, shared *mirrorPreparation) (*preparedMirrorOperation, error) {
 	if req.CurrentUser == "" {
 		err := fmt.Errorf("current user is required")
 		return nil, errorx.BadRequest(err, errorx.Ctx().Set("current user", req.CurrentUser))
@@ -142,8 +185,15 @@ func (m *mirrorComponentImpl) CreateMirrorRepo(ctx context.Context, req types.Cr
 	if err != nil {
 		return nil, err
 	}
-	if err := m.validateMirrorDestination(ctx, sourceURL); err != nil {
+	parsed, err := url.Parse(sourceURL)
+	if err != nil {
 		return nil, err
+	}
+	if !shared.hosts[parsed.Host] {
+		if err := m.validateMirrorDestination(ctx, sourceURL); err != nil {
+			return nil, err
+		}
+		shared.hosts[parsed.Host] = true
 	}
 	req.SourceGitCloneUrl = sourceURL
 	req.Username = username
@@ -173,73 +223,24 @@ func (m *mirrorComponentImpl) CreateMirrorRepo(ctx context.Context, req types.Cr
 		return nil, fmt.Errorf("failed to check target repo existence, error: %w", err)
 	}
 
-	// repo exists
 	if repo != nil && repo.ID != 0 {
-		canWrite, err := m.repoComp.CheckUserRepoPermission(ctx, req.CurrentUser, repo, rebac.RepositoryCanWrite)
+		return m.prepareExistingMirrorOperation(ctx, req, repo)
+	}
+
+	return m.prepareNewMirrorOperation(ctx, req, shared)
+}
+
+func (m *mirrorComponentImpl) prepareNewMirrorOperation(ctx context.Context, req types.CreateMirrorRepoReq, shared *mirrorPreparation) (*preparedMirrorOperation, error) {
+	namespace, name := resolveMirrorRepoTarget(req)
+	if !shared.writable[namespace] {
+		canWrite, err := m.repoComp.CheckCurrentUserPermission(ctx, req.CurrentUser, namespace, rebac.NamespaceCanWrite)
 		if err != nil {
-			return nil, fmt.Errorf("failed to check existing mirror repo permission: %w", err)
+			return nil, fmt.Errorf("failed to check mirror repo permission: %w", err)
 		}
 		if !canWrite {
-			return nil, errorx.ErrForbiddenMsg("users do not have permission to create mirror for this repo")
+			return nil, errorx.ErrForbiddenMsg("users do not have permission to create mirror in this namespace")
 		}
-		if req.CreateTargetRepo != nil && *req.CreateTargetRepo {
-			return nil, errorx.ErrRepoAlreadyExist
-		}
-
-		mirror, err := m.mirrorStore.FindByRepoID(ctx, repo.ID)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, fmt.Errorf("failed to find mirror by target repo, error: %w", err)
-		}
-
-		// mirror exists
-		if mirror != nil && mirror.ID != 0 {
-			if mirror.SourceUrl == req.SourceGitCloneUrl {
-				metadata, err := m.prepareExistingMirrorRepoMetadata(ctx, repo, req)
-				if err != nil {
-					return nil, err
-				}
-				metadataUpdate, err := buildMirrorRepoMetadataUpdate(req, repo, metadata)
-				if err != nil {
-					return nil, err
-				}
-
-				var usernamePtr, accessTokenPtr *string
-				if req.Username != "" {
-					usernamePtr = &req.Username
-					accessTokenPtr = &req.AccessToken
-				}
-				if _, err := m.requeueMirrorRepoTaskWithMetadata(ctx, repo, mirror, usernamePtr, accessTokenPtr, req.Priority, req.Urgent, metadataUpdate); err != nil {
-					return nil, fmt.Errorf("failed to sync mirror repo, error: %w", err)
-				}
-				if req.Username != "" {
-					mirror.Username = req.Username
-					mirror.AccessToken = req.AccessToken
-				}
-				return mirror, nil
-			}
-			return &database.Mirror{RepositoryID: repo.ID}, errorx.MirrorSourceConflict(
-				fmt.Errorf("target repo already has mirror source url: %s", mirror.SourceUrl),
-				errorx.Ctx().
-					Set("repo type", req.RepoType).
-					Set("target namespace", namespace).
-					Set("target name", name).
-					Set("source url", req.SourceGitCloneUrl),
-			)
-		}
-
-		metadata, err := m.prepareExistingMirrorRepoMetadata(ctx, repo, req)
-		if err != nil {
-			return nil, err
-		}
-		repoNamespace, _ := repo.NamespaceAndName()
-		return m.createMirrorRepoRecords(ctx, req, repo, repoNamespace, repo.Name, false, metadata, nil)
-	}
-	canWrite, err := m.repoComp.CheckCurrentUserPermission(ctx, req.CurrentUser, namespace, rebac.NamespaceCanWrite)
-	if err != nil {
-		return nil, fmt.Errorf("failed to check mirror repo permission: %w", err)
-	}
-	if !canWrite {
-		return nil, errorx.ErrForbiddenMsg("users do not have permission to create mirror in this namespace")
+		shared.writable[namespace] = true
 	}
 	if req.CreateTargetRepo != nil && !*req.CreateTargetRepo {
 		return nil, errorx.RepoNotFound(
@@ -280,7 +281,7 @@ func (m *mirrorComponentImpl) CreateMirrorRepo(ctx context.Context, req types.Cr
 	if !req.SkipSourcePath {
 		sourceType, sourcePath, _ = common.GetSourceTypeAndPathFromURL(req.SourceGitCloneUrl)
 	}
-	dbRepo, targetNamespace, err := m.prepareMirrorRepository(ctx, createRepoReq, sourceType, sourcePath)
+	dbRepo, targetNamespace, err := m.prepareMirrorRepository(ctx, createRepoReq, sourceType, sourcePath, shared)
 	if err != nil {
 		return nil, fmt.Errorf("failed to prepare mirror repository, error: %w", err)
 	}
@@ -290,8 +291,82 @@ func (m *mirrorComponentImpl) CreateMirrorRepo(ctx context.Context, req types.Cr
 		dbRepo.PendingPublish = !private
 	}
 
-	repoNamespace, _ := dbRepo.NamespaceAndName()
-	return m.createMirrorRepoRecords(ctx, req, dbRepo, repoNamespace, dbRepo.Name, true, metadata, &targetNamespace)
+	return prepareMirrorRecords(req, dbRepo, metadata, &targetNamespace)
+}
+
+func (m *mirrorComponentImpl) prepareExistingMirrorOperation(ctx context.Context, req types.CreateMirrorRepoReq, repo *database.Repository) (*preparedMirrorOperation, error) {
+	namespace, name := resolveMirrorRepoTarget(req)
+	canWrite, err := m.repoComp.CheckUserRepoPermission(ctx, req.CurrentUser, repo, rebac.RepositoryCanWrite)
+	if err != nil {
+		return nil, fmt.Errorf("failed to check existing mirror repo permission: %w", err)
+	}
+	if !canWrite {
+		return nil, errorx.ErrForbiddenMsg("users do not have permission to create mirror for this repo")
+	}
+	if req.CreateTargetRepo != nil && *req.CreateTargetRepo {
+		return nil, errorx.ErrRepoAlreadyExist
+	}
+
+	mirror, err := m.mirrorStore.FindByRepoID(ctx, repo.ID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("failed to find mirror by target repo, error: %w", err)
+	}
+
+	// mirror exists
+	if mirror != nil && mirror.ID != 0 {
+		if mirror.SourceUrl == req.SourceGitCloneUrl {
+			return m.prepareMirrorRetry(ctx, req, repo, mirror)
+		}
+		return &preparedMirrorOperation{existing: &database.Mirror{RepositoryID: repo.ID}}, errorx.MirrorSourceConflict(
+			fmt.Errorf("target repo already has mirror source url: %s", mirror.SourceUrl),
+			errorx.Ctx().
+				Set("repo type", req.RepoType).
+				Set("target namespace", namespace).
+				Set("target name", name).
+				Set("source url", req.SourceGitCloneUrl),
+		)
+	}
+
+	if req.RejectUnmirroredTarget {
+		return nil, errorx.ErrRepoAlreadyExist
+	}
+
+	metadata, err := m.prepareExistingMirrorRepoMetadata(ctx, repo, req)
+	if err != nil {
+		return nil, err
+	}
+	return prepareMirrorRecords(req, repo, metadata, nil)
+}
+
+func (m *mirrorComponentImpl) prepareMirrorRetry(ctx context.Context, req types.CreateMirrorRepoReq, repo *database.Repository, mirror *database.Mirror) (*preparedMirrorOperation, error) {
+	if req.RejectUnmirroredTarget && req.Private != nil && *req.Private && !repo.Private {
+		return nil, fmt.Errorf("cannot sync a private source into an existing public repository: %w", errorx.ErrMirrorTargetConflict)
+	}
+	metadata, err := m.prepareExistingMirrorRepoMetadata(ctx, repo, req)
+	if err != nil {
+		return nil, err
+	}
+	metadataUpdate, err := buildMirrorRepoMetadataUpdate(req, repo, metadata)
+	if err != nil {
+		return nil, err
+	}
+
+	var usernamePtr, accessTokenPtr *string
+	if req.Username != "" {
+		usernamePtr = &req.Username
+		accessTokenPtr = &req.AccessToken
+	}
+	retry := &database.RequeueMirrorRepoTaskInput{
+		MirrorID: mirror.ID, RepositoryID: repo.ID,
+		Username: usernamePtr, AccessToken: accessTokenPtr,
+		Priority: req.Priority, Urgent: req.Urgent, Metadata: metadataUpdate,
+		JobClient: m.mirrorRepoJobClient, JobCancelClient: m.mirrorJobClient,
+	}
+	item := database.MirrorBatchItem{
+		Requeue: retry, SourceURL: req.SourceGitCloneUrl, SourceID: req.MirrorSourceID,
+		Private: req.Private != nil && *req.Private,
+	}
+	return &preparedMirrorOperation{existing: mirror, MirrorBatchItem: item}, nil
 }
 
 // fetchMirrorRepoMetadata imports MCP or skill metadata from the source API before repository creation.
@@ -628,12 +703,14 @@ func resolveMirrorRepoTarget(req types.CreateMirrorRepoReq) (string, string) {
 	return strings.TrimSpace(req.ForkNamespace), strings.TrimSpace(req.ForkName)
 }
 
-// createMirrorRepoRecords creates mirror rows transactionally, and optionally the target repo rows too.
-func (m *mirrorComponentImpl) createMirrorRepoRecords(ctx context.Context, req types.CreateMirrorRepoReq, repo *database.Repository, namespace, name string, createRepository bool, metadata *mirrorRepoMetadata, targetNamespace *database.Namespace) (*database.Mirror, error) {
+// prepareMirrorRecords builds the inputs shared by the single and batch transactions.
+func prepareMirrorRecords(req types.CreateMirrorRepoReq, repo *database.Repository, metadata *mirrorRepoMetadata, targetNamespace *database.Namespace) (*preparedMirrorOperation, error) {
+	createRepository := repo.ID == 0
+	namespace, _ := repo.NamespaceAndName()
 	if createRepository && targetNamespace == nil {
 		return nil, fmt.Errorf("mirror repository namespace is required")
 	}
-	mirror := buildMirrorRepoRecord(req, repo, namespace, name)
+	mirror := buildMirrorRepoRecord(req, repo, namespace, repo.Name)
 	if !createRepository && !req.SkipSourcePath {
 		sourceType, sourcePath, _ := common.GetSourceTypeAndPathFromURL(req.SourceGitCloneUrl)
 		applyMirrorRepositorySourcePath(repo, sourceType, sourcePath)
@@ -650,7 +727,7 @@ func (m *mirrorComponentImpl) createMirrorRepoRecords(ctx context.Context, req t
 		}
 	}
 
-	reqMirror, err := m.mirrorRepoStore.CreateMirrorRepoRecords(ctx, database.CreateMirrorRepoRecordsInput{
+	records := &database.CreateMirrorRepoRecordsInput{
 		Repository:          repo,
 		CreateRepository:    createRepository,
 		Metadata:            metadataUpdate,
@@ -658,36 +735,41 @@ func (m *mirrorComponentImpl) createMirrorRepoRecords(ctx context.Context, req t
 		MCPServerProperties: mcpServerProperties,
 		Mirror:              mirror,
 		Urgent:              req.Urgent,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to create mirror repo records: %w", err)
 	}
-	return reqMirror, nil
+	item := database.MirrorBatchItem{Create: records}
+	if targetNamespace != nil {
+		item.NamespaceID = targetNamespace.ID
+	}
+	return &preparedMirrorOperation{MirrorBatchItem: item}, nil
 }
 
 // prepareMirrorRepository validates repo creation inputs and builds the repository row.
-func (m *mirrorComponentImpl) prepareMirrorRepository(ctx context.Context, req types.CreateRepoReq, sourceType, sourcePath string) (*database.Repository, database.Namespace, error) {
+func (m *mirrorComponentImpl) prepareMirrorRepository(ctx context.Context, req types.CreateRepoReq, sourceType, sourcePath string, shared *mirrorPreparation) (*database.Repository, database.Namespace, error) {
 	valid, err := common.IsValidName(req.Name)
 	if !valid {
 		slog.ErrorContext(ctx, "repo name is invalid", slog.Any("error", err))
 		return nil, database.Namespace{}, errorx.ErrRepoNameInvalid
 	}
 
-	namespace, err := m.namespaceStore.FindByPath(ctx, req.Namespace)
-	if err != nil {
-		slog.ErrorContext(ctx, "namespace does not exist", slog.Any("error", err))
-		return nil, database.Namespace{}, errorx.ErrNamespaceNotFound
+	namespace, ok := shared.namespaces[req.Namespace]
+	if !ok {
+		namespace, err = m.namespaceStore.FindByPath(ctx, req.Namespace)
+		if err != nil {
+			return nil, database.Namespace{}, errorx.ErrNamespaceNotFound
+		}
+		shared.namespaces[req.Namespace] = namespace
 	}
-
-	user, err := m.userStore.FindByUsername(ctx, req.Username)
-	if err != nil {
-		slog.ErrorContext(ctx, "user does not exist", slog.Any("error", err))
-		return nil, database.Namespace{}, errorx.ErrUserNotFound
+	if shared.user == nil {
+		user, err := m.userStore.FindByUsername(ctx, req.Username)
+		if err != nil {
+			return nil, database.Namespace{}, errorx.ErrUserNotFound
+		}
+		if user.Email == "" {
+			return nil, database.Namespace{}, errorx.ErrUserEmailEmpty
+		}
+		shared.user = &user
 	}
-	if user.Email == "" {
-		slog.ErrorContext(ctx, "user email is empty", slog.Any("user", user))
-		return nil, database.Namespace{}, errorx.ErrUserEmailEmpty
-	}
+	user := shared.user
 
 	if req.DefaultBranch == "" {
 		req.DefaultBranch = types.MainBranch
@@ -710,7 +792,7 @@ func (m *mirrorComponentImpl) prepareMirrorRepository(ctx context.Context, req t
 		DefaultBranch:        req.DefaultBranch,
 		RepositoryType:       req.RepoType,
 		StarCount:            req.StarCount,
-		User:                 user,
+		User:                 *user,
 	}
 	applyMirrorRepositorySourcePath(repo, sourceType, sourcePath)
 	return repo, namespace, nil

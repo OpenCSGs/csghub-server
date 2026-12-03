@@ -245,6 +245,26 @@ func Test_CheckNodeResource(t *testing.T) {
 			},
 			want: false,
 		},
+		{
+			name: "Failure - Node is unschedulable",
+			node: types.NodeResourceInfo{
+				NodeStatus:    "Ready",
+				Unschedulable: true,
+				NodeHardware: types.NodeHardware{
+					AvailableCPU:     16,
+					AvailableMem:     8,
+					AvailableXPU:     2,
+					XPUModel:         "NVIDIA-A100",
+					XPUCapacityLabel: "nvidia.com/gpu",
+				},
+			},
+			hardware: &types.HardWare{
+				Cpu:    types.CPU{Num: "8"},
+				Memory: "4Gi",
+				Gpu:    types.Processor{Num: "1", Type: "NVIDIA-A100"},
+			},
+			want: false,
+		},
 	}
 
 	for _, tc := range testCases {
@@ -256,6 +276,10 @@ func Test_CheckNodeResource(t *testing.T) {
 			// Check that offline nodes have the correct reason
 			if tc.node.NodeStatus == string(types.NodeStatusOffline) {
 				require.Equal(t, types.UnAvailableTypeNodeOffline, got.Reason)
+			}
+			// Check that admin-disabled nodes have the correct reason
+			if tc.node.Unschedulable {
+				require.Equal(t, types.UnAvailableTypeNodeUnschedulable, got.Reason)
 			}
 		})
 	}
@@ -329,6 +353,62 @@ func TestDeployer_GetClusterById(t *testing.T) {
 		require.Equal(t, float64(3), clusterRes.AvailableCPU)
 		require.Equal(t, float64(8), clusterRes.AvailableMem)
 		require.Equal(t, int64(4), clusterRes.AvailableGPU)
+	})
+
+	t.Run("disabled nodes excluded from totals", func(t *testing.T) {
+		tester := newTestDeployer(t)
+		ctx := context.TODO()
+		tester.config.Runner.HearBeatIntervalInSec = 30
+
+		now := time.Now().Unix()
+		stale := now - 120 // beyond the 2*30s offline cutoff
+
+		tester.mocks.stores.ClusterInfoMock().EXPECT().GetClusterResources(ctx, "1").Return(&types.ClusterRes{
+			ClusterID: "1",
+			Resources: []types.NodeResourceInfo{
+				{
+					// schedulable, fresh heartbeat
+					UpdateAt: now,
+					NodeHardware: types.NodeHardware{
+						AvailableCPU: 1,
+						AvailableMem: 3,
+					},
+				},
+				{
+					// admin-disabled, fresh heartbeat
+					Unschedulable: true,
+					UpdateAt:      now,
+					NodeHardware: types.NodeHardware{
+						AvailableCPU: 2,
+						AvailableMem: 5,
+						AvailableXPU: 4,
+					},
+				},
+				{
+					// admin-disabled and stale: counted by both counters
+					Unschedulable: true,
+					UpdateAt:      stale,
+				},
+				{
+					// schedulable but stale: still contributes to totals
+					UpdateAt: stale,
+					NodeHardware: types.NodeHardware{
+						AvailableCPU: 4,
+					},
+				},
+			},
+		}, nil)
+
+		clusterRes, err := tester.GetClusterById(ctx, "1")
+		require.Nil(t, err)
+		// totals exclude disabled nodes but keep stale schedulable ones
+		require.Equal(t, float64(5), clusterRes.AvailableCPU)
+		require.Equal(t, float64(3), clusterRes.AvailableMem)
+		require.Equal(t, int64(0), clusterRes.AvailableGPU)
+		require.Equal(t, 4, clusterRes.NodeNumber)
+		// counters use the same rules as the usage endpoint (getClusterUsageById)
+		require.Equal(t, 2, clusterRes.NodeDisabled)
+		require.Equal(t, 2, clusterRes.NodeOfflines)
 	})
 
 	t.Run("empty nodes", func(t *testing.T) {

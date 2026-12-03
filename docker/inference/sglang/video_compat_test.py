@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(__file__))
 import video_compat
@@ -94,10 +95,42 @@ class TranslateTest(unittest.TestCase):
         target = video_compat.lightx2v_to_sglang({"prompt": "a fox", "size": "720x1280", "video_duration": 10})["target"]
         self.assertEqual(target, {"short_edge": 720, "aspect_ratio": "9:16", "duration_seconds": 10})
 
-    def test_image_selects_ref2va(self):
-        payload = video_compat.lightx2v_to_sglang({"prompt": "a cat"}, image_path="/tmp/cat.jpg")
+    def test_image_on_reference_only_model_selects_ref2va(self):
+        with mock.patch.dict(os.environ, {video_compat.REFERENCE_ONLY_ENV: "1"}):
+            payload = video_compat.lightx2v_to_sglang({"prompt": "a cat"}, image_path="/tmp/cat.jpg")
         self.assertEqual(payload["task"], "ref2va")
-        self.assertEqual(payload["input_reference"], "/tmp/cat.jpg")
+        self.assertEqual(payload["conditions"], [{"type": "image", "role": "reference", "uri": "/tmp/cat.jpg"}])
+        self.assertNotIn("input_reference", payload)
+
+    def test_image_on_other_models_requires_task(self):
+        with self.assertRaises(ValueError):
+            video_compat.lightx2v_to_sglang({"prompt": "a cat"}, image_path="/tmp/cat.jpg")
+        payload = video_compat.lightx2v_to_sglang({"prompt": "a cat", "task": "ref2va"}, image_path="/tmp/cat.jpg")
+        self.assertEqual(payload["task"], "ref2va")
+
+    def test_public_image_path_is_accepted(self):
+        with mock.patch.dict(os.environ, {video_compat.REFERENCE_ONLY_ENV: "1"}):
+            payload = video_compat.lightx2v_to_sglang({"prompt": "a cat", "image_path": "https://93.184.216.34/cat.jpg"})
+        self.assertEqual(payload["task"], "ref2va")
+        self.assertEqual(payload["conditions"][0]["uri"], "https://93.184.216.34/cat.jpg")
+
+    def test_non_public_image_path_is_rejected(self):
+        for reference in (
+            "/etc/passwd",
+            "file:///etc/passwd",
+            "http://127.0.0.1:9000/a.png",
+            "http://127.0.0.1/a.png",
+            "http://10.0.0.8/a.png",
+            "http://169.254.169.254/latest/meta-data",
+            "http://[::1]/a.png",
+            "http://[::ffff:10.0.0.8]/a.png",
+            "http://localhost/a.png",
+            "https://93.184.216.34:6443/a.png",
+            "http://[bad/a.png",
+        ):
+            for field in ("image_path", "input_reference"):
+                with self.assertRaises(ValueError, msg=reference):
+                    video_compat.lightx2v_to_sglang({"prompt": "a cat", field: reference})
 
     def test_prompt_required(self):
         with self.assertRaises(ValueError):
@@ -163,6 +196,7 @@ class MiddlewareTest(unittest.TestCase):
         self.assertEqual(forwarded["target"]["duration_seconds"], 3)
         self.assertIsInstance(forwarded["target"]["duration_seconds"], int)
 
+    @mock.patch.dict(os.environ, {video_compat.REFERENCE_ONLY_ENV: "1"})
     def test_form_upload_becomes_ref2va(self):
         boundary = "compat"
         body = (
@@ -174,9 +208,10 @@ class MiddlewareTest(unittest.TestCase):
         self.assertEqual(resp["status"], 200)
         forwarded = json.loads(self.sglang.requests[-1][3])
         self.assertEqual(forwarded["task"], "ref2va")
-        with open(forwarded["input_reference"], "rb") as handle:
+        uploaded = forwarded["conditions"][0]["uri"]
+        with open(uploaded, "rb") as handle:
             self.assertEqual(handle.read(), b"jpeg-bytes")
-        os.remove(forwarded["input_reference"])
+        os.remove(uploaded)
 
 
 if __name__ == "__main__":

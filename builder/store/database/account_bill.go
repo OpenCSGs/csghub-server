@@ -61,6 +61,7 @@ type AccountBill struct {
 	ClusterID         string            `bun:",notnull,default:''" json:"cluster_id"`
 	HardwareType      string            `bun:",notnull,default:''" json:"hardware_type"`
 	PeriodID          int64             `bun:",notnull,default:0" json:"period_id"`
+	RegularValue      float64           `bun:",notnull,default:0" json:"regular_value"`
 	times
 }
 
@@ -85,6 +86,7 @@ type TotalResult struct {
 	TotalReasoningToken    float64 `bun:"total_reasoning_token"`
 	TotalVoucherValue      float64 `bun:"total_voucher_value"`
 	TotalCashValue         float64 `bun:"total_cash_value"`
+	TotalRegularValue      float64 `bun:"total_regular_value"`
 	TotalDuration          float64 `bun:"total_duration"`
 	TotalCount             float64 `bun:"total_count"`
 }
@@ -108,6 +110,7 @@ func (s *accountBillStoreImpl) ListByUserIDAndDate(ctx context.Context, req type
 		ColumnExpr("resolution").
 		ColumnExpr("unit_type").
 		ColumnExpr("sum(value) as value").
+		ColumnExpr("sum(regular_value) as regular_value").
 		ColumnExpr("sum(consumption) as consumption").
 		ColumnExpr("sum(prompt_token) as prompt_token").
 		ColumnExpr("sum(prompt_cached_token) as prompt_cached_token").
@@ -165,6 +168,7 @@ func (s *accountBillStoreImpl) ListByUserIDAndDate(ctx context.Context, req type
 		ColumnExpr("SUM(reasoning_token) as total_reasoning_token").
 		ColumnExpr("SUM(voucher_value) as total_voucher_value").
 		ColumnExpr("SUM(cash_value) as total_cash_value").
+		ColumnExpr("SUM(regular_value) as total_regular_value").
 		ColumnExpr("SUM(duration) as total_duration").
 		ColumnExpr("SUM(count) as total_count").
 		Scan(ctx, &totalResult)
@@ -200,6 +204,7 @@ func (s *accountBillStoreImpl) ListByUserIDAndDate(ctx context.Context, req type
 			TotalReasoningToken:    totalResult.TotalReasoningToken,
 			TotalVoucherValue:      totalResult.TotalVoucherValue,
 			TotalCashValue:         totalResult.TotalCashValue,
+			TotalRegularValue:      totalResult.TotalRegularValue,
 			TotalDuration:          totalResult.TotalDuration,
 			TotalCount:             totalResult.TotalCount,
 		},

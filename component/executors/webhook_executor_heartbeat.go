@@ -40,7 +40,9 @@ func NewHeartbeatExecutor(config *config.Config) (HeartbeatExecutor, error) {
 }
 
 func (h *heartbeatExecutorImpl) ProcessEvent(ctx context.Context, event *types.WebHookRecvEvent) error {
-	slog.Info("heartbeat_event_received", slog.Any("event_body_len", len(event.Data)))
+	slog.Info("heartbeat_event_received",
+		slog.Any("event_body_len", len(event.Data)),
+		slog.String("reason", event.Reason))
 
 	eventData := []*types.ClusterRes{}
 
@@ -49,7 +51,17 @@ func (h *heartbeatExecutorImpl) ProcessEvent(ctx context.Context, event *types.W
 		return fmt.Errorf("failed to unmarshal webhook heartbeat event error: %w", err)
 	}
 
-	return h.UpdateClusterStatus(ctx, eventData)
+	err = h.UpdateClusterStatus(ctx, eventData)
+	if err != nil {
+		return err
+	}
+	// marks the point where the reported resources are visible to deploy
+	// pre-checks, correlatable with the runner-side "fast resource report
+	// sent" log by the reason field
+	slog.Info("cluster resources updated by heartbeat event",
+		slog.String("reason", event.Reason),
+		slog.Int("cluster_number", len(eventData)))
+	return nil
 }
 
 func (h *heartbeatExecutorImpl) UpdateClusterStatus(ctx context.Context, eventData []*types.ClusterRes) error {

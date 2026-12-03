@@ -309,7 +309,7 @@ func TestSanitizeMeteringEventForLog(t *testing.T) {
 	require.True(t, strings.Contains(sanitized.Extra, `"completion_token_num":"8"`))
 }
 
-// TestOpenAIComponent_CanManageModel checks the expected user query options.
+// TestOpenAIComponent_CanManageModel verifies management is limited to the owning user or namespace.
 func TestOpenAIComponent_CanManageModel(t *testing.T) {
 	ctx := context.Background()
 	model := &types.Model{
@@ -318,24 +318,34 @@ func TestOpenAIComponent_CanManageModel(t *testing.T) {
 		},
 	}
 
-	t.Run("admin can manage any model", func(t *testing.T) {
+	t.Run("global administrator cannot manage another owner's model", func(t *testing.T) {
 		mockUserStore := mockdb.NewMockUserStore(t)
 		comp := &openaiComponentImpl{userStore: mockUserStore}
-		mockUserStore.EXPECT().FindByUsername(ctx, "adminuser", commontypes.UserWithAdminPermissions).Return(database.User{UUID: "admin-uuid", RoleAssignments: []database.UserRole{{RoleCode: "owner", Role: &database.Role{IsAdmin: true,
+		mockUserStore.EXPECT().FindByUsername(ctx, "adminuser").Return(database.User{UUID: "admin-uuid", RoleAssignments: []database.UserRole{{RoleCode: "owner", Role: &database.Role{IsAdmin: true,
 			RoleCode: "owner", Permissions: []database.AdminRolePermission{{PermissionCode: commontypes.AdminPermissionAll}},
 		}}}}, nil).Once()
 
 		allowed, err := comp.CanManageModel(ctx, "adminuser", "admin-uuid", model)
 		require.NoError(t, err)
-		assert.True(t, allowed)
+		assert.False(t, allowed)
 	})
 
 	t.Run("deploy owner can manage", func(t *testing.T) {
 		mockUserStore := mockdb.NewMockUserStore(t)
 		comp := &openaiComponentImpl{userStore: mockUserStore}
-		mockUserStore.EXPECT().FindByUsername(ctx, "owner", commontypes.UserWithAdminPermissions).Return(database.User{UUID: "owner-uuid"}, nil).Once()
+		mockUserStore.EXPECT().FindByUsername(ctx, "owner").Return(database.User{UUID: "owner-uuid"}, nil).Once()
 
-		allowed, err := comp.CanManageModel(ctx, "owner", "owner-uuid", model)
+		allowed, err := comp.CanManageModel(ctx, "owner", "other-namespace", model)
+		require.NoError(t, err)
+		assert.True(t, allowed)
+	})
+
+	t.Run("owning namespace can manage", func(t *testing.T) {
+		mockUserStore := mockdb.NewMockUserStore(t)
+		comp := &openaiComponentImpl{userStore: mockUserStore}
+		mockUserStore.EXPECT().FindByUsername(ctx, "member").Return(database.User{UUID: "member-uuid"}, nil).Once()
+
+		allowed, err := comp.CanManageModel(ctx, "member", model.OwnerUUID, model)
 		require.NoError(t, err)
 		assert.True(t, allowed)
 	})
@@ -343,19 +353,19 @@ func TestOpenAIComponent_CanManageModel(t *testing.T) {
 	t.Run("other user is denied", func(t *testing.T) {
 		mockUserStore := mockdb.NewMockUserStore(t)
 		comp := &openaiComponentImpl{userStore: mockUserStore}
-		mockUserStore.EXPECT().FindByUsername(ctx, "other", commontypes.UserWithAdminPermissions).Return(database.User{UUID: "other-uuid"}, nil).Once()
+		mockUserStore.EXPECT().FindByUsername(ctx, "other").Return(database.User{UUID: "other-uuid"}, nil).Once()
 
 		allowed, err := comp.CanManageModel(ctx, "other", "other-uuid", model)
 		require.NoError(t, err)
 		assert.False(t, allowed)
 	})
 
-	t.Run("external model without owner denies non-admin", func(t *testing.T) {
+	t.Run("model with an empty owner cannot be managed", func(t *testing.T) {
 		mockUserStore := mockdb.NewMockUserStore(t)
 		comp := &openaiComponentImpl{userStore: mockUserStore}
-		mockUserStore.EXPECT().FindByUsername(ctx, "someone", commontypes.UserWithAdminPermissions).Return(database.User{UUID: "someone-uuid"}, nil).Once()
+		mockUserStore.EXPECT().FindByUsername(ctx, "someone").Return(database.User{UUID: "someone-uuid"}, nil).Once()
 
-		allowed, err := comp.CanManageModel(ctx, "someone", "someone-uuid", &types.Model{})
+		allowed, err := comp.CanManageModel(ctx, "someone", "", &types.Model{})
 		require.NoError(t, err)
 		assert.False(t, allowed)
 	})
@@ -610,11 +620,16 @@ func TestBuildUsageExtraDataIncludesCachedPromptTokens(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			extraData, err := buildUsageExtraData(&types.Model{}, "target-model", &token.Usage{
-				PromptTokens:       100,
-				CachedPromptTokens: tt.cachedPromptTokens,
-				CompletionTokens:   50,
-			}, 0, meteringInfo)
+			extraData, err := buildUsageExtraData(usageExtraDataInput{
+				Model:             &types.Model{},
+				UpstreamModelName: "target-model",
+				Usage: &token.Usage{
+					PromptTokens:       100,
+					CachedPromptTokens: tt.cachedPromptTokens,
+					CompletionTokens:   50,
+				},
+				MeteringInfo: meteringInfo,
+			})
 			require.NoError(t, err)
 
 			var extra usageMeteringExtra
@@ -747,7 +762,13 @@ func TestBuildUsageExtraDataUpstreamID(t *testing.T) {
 	usage := &token.Usage{PromptTokens: 100, CompletionTokens: 50}
 
 	t.Run("upstream id reported", func(t *testing.T) {
-		extraData, err := buildUsageExtraData(&types.Model{UpstreamID: 42}, "target-model", usage, 0, meteringInfo)
+		extraData, err := buildUsageExtraData(usageExtraDataInput{
+			Model:             &types.Model{UpstreamID: 42},
+			UpstreamModelName: "target-model",
+			Usage:             usage,
+			MeteringInfo:      meteringInfo,
+			RequestModel:      "",
+		})
 		require.NoError(t, err)
 		var extra usageMeteringExtra
 		require.NoError(t, json.Unmarshal([]byte(extraData), &extra))
@@ -755,7 +776,13 @@ func TestBuildUsageExtraDataUpstreamID(t *testing.T) {
 	})
 
 	t.Run("zero upstream id omitted", func(t *testing.T) {
-		extraData, err := buildUsageExtraData(&types.Model{}, "target-model", usage, 0, meteringInfo)
+		extraData, err := buildUsageExtraData(usageExtraDataInput{
+			Model:             &types.Model{},
+			UpstreamModelName: "target-model",
+			Usage:             usage,
+			MeteringInfo:      meteringInfo,
+			RequestModel:      "",
+		})
 		require.NoError(t, err)
 		require.NotContains(t, extraData, "upstream_id")
 	})
@@ -781,11 +808,16 @@ func TestBuildUsageExtraDataIncludesReasoningTokens(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			extraData, err := buildUsageExtraData(&types.Model{}, "target-model", &token.Usage{
-				PromptTokens:     100,
-				CompletionTokens: 50,
-				ReasoningTokens:  tt.reasoningTokens,
-			}, 0, meteringInfo)
+			extraData, err := buildUsageExtraData(usageExtraDataInput{
+				Model:             &types.Model{},
+				UpstreamModelName: "target-model",
+				Usage: &token.Usage{
+					PromptTokens:     100,
+					CompletionTokens: 50,
+					ReasoningTokens:  tt.reasoningTokens,
+				},
+				MeteringInfo: meteringInfo,
+			})
 			require.NoError(t, err)
 
 			var extra usageMeteringExtra
@@ -1319,4 +1351,65 @@ func TestBuildInternalModel_TaskLabels(t *testing.T) {
 			require.True(t, f(&model))
 		}
 	})
+}
+
+func TestBuildUsageExtraDataRequestModel(t *testing.T) {
+	meteringInfo := usageMeteringInfo{OwnerType: commontypes.ExternalInference}
+	usage := &token.Usage{PromptTokens: 10, CompletionTokens: 5}
+
+	t.Run("requested model is recorded", func(t *testing.T) {
+		extraData, err := buildUsageExtraData(usageExtraDataInput{
+			Model:             &types.Model{},
+			UpstreamModelName: "serving-model",
+			Usage:             usage,
+			MeteringInfo:      meteringInfo,
+			RequestModel:      "auto",
+		})
+		require.NoError(t, err)
+		var extra usageMeteringExtra
+		require.NoError(t, json.Unmarshal([]byte(extraData), &extra))
+		require.Equal(t, "auto", extra.RequestModel)
+		require.Equal(t, "serving-model", extra.ModelName)
+	})
+
+	t.Run("empty requested model is omitted", func(t *testing.T) {
+		extraData, err := buildUsageExtraData(usageExtraDataInput{
+			Model:             &types.Model{},
+			UpstreamModelName: "serving-model",
+			Usage:             usage,
+			MeteringInfo:      meteringInfo,
+			RequestModel:      "",
+		})
+		require.NoError(t, err)
+		require.NotContains(t, extraData, "request_model")
+	})
+}
+
+// TestBuildUsageMeteringEventReadsRequestModelFromContext pins the planner
+// contract: the requested model comes from the context only, and a
+// planner-bypassing path must leave it empty instead of borrowing the served
+// model ID (which would hide a lost propagation).
+func TestBuildUsageMeteringEventReadsRequestModelFromContext(t *testing.T) {
+	model := &types.Model{
+		BaseModel: types.BaseModel{
+			ID:       "deepseek-v4-flash",
+			Metadata: map[string]any{types.MetaKeyLLMType: commontypes.ProviderTypeExternalLLM},
+		},
+	}
+	usage := &token.Usage{TotalTokens: 10}
+	comp := &openaiComponentImpl{}
+
+	event, err := comp.BuildUsageMeteringEvent(types.WithRequestModel(context.Background(), "auto"),
+		"owner-uuid", model, "serving-model", usage, 1)
+	require.NoError(t, err)
+	var extra usageMeteringExtra
+	require.NoError(t, json.Unmarshal([]byte(event.Extra), &extra))
+	require.Equal(t, "auto", extra.RequestModel)
+
+	event, err = comp.BuildUsageMeteringEvent(context.Background(),
+		"owner-uuid", model, "serving-model", usage, 1)
+	require.NoError(t, err)
+	extra = usageMeteringExtra{}
+	require.NoError(t, json.Unmarshal([]byte(event.Extra), &extra))
+	require.Empty(t, extra.RequestModel)
 }

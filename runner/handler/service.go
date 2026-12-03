@@ -31,8 +31,8 @@ type K8sHandler struct {
 	serviceComponent   component.ServiceComponent
 }
 
-func NewK8sHandler(config *config.Config, clusterPool cluster.Pool, logReporter reporter.LogCollector) (*K8sHandler, error) {
-	serviceComponent := component.NewServiceComponent(config, clusterPool, logReporter)
+func NewK8sHandler(config *config.Config, clusterPool cluster.Pool, logReporter reporter.LogCollector, resourceReporter component.ClusterResourceReporter) (*K8sHandler, error) {
+	serviceComponent := component.NewServiceComponent(config, clusterPool, logReporter, resourceReporter)
 	return &K8sHandler{
 		k8sNameSpace:       config.Cluster.SpaceNamespace,
 		clusterPool:        clusterPool,

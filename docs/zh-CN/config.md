@@ -11,6 +11,8 @@
 | STARHUB_DATABASE_DRIVER | pg | 数据库的类别 |
 | STARHUB_DATABASE_DSN | postgresql://postgres:postgres@localhost:5432/STARHUB_SERVER?sslmode=disable | 数据库的 DSN |
 | STARHUB_SERVER_TIMEZONE | Asia/Shanghai | 应用全局时区（用于格式化 Loki 日志时间戳） |
+| STARHUB_SERVER_GIT_COMMIT_SESSION_SIGNING_KEY | 无 | 批量提交会话的必需配置。使用至少 32 字节的随机密钥，可用 `openssl rand -hex 32` 生成。所有 API 副本和暂存分支清理任务使用同一个值。轮换前用旧密钥清理遗留的暂存分支和发布凭据。要保留已有会话的重试时间，可以等它们过期后再运行清理命令。 |
+| STARHUB_SERVER_GIT_COMMIT_SESSION_TTL | 86400 | 批量提交会话有效期，单位为秒。有效期内重试 finalize 会返回首次发布的 SHA，即使目标分支已经移动。清理命令会删除过期的暂存分支和发布凭据。此配置也是 `trigger clean-staging-branches` 默认使用的过期阈值。 Git 已发布后返回 503 时，请用同一个会话 ID 重试 finalize，以补发回调任务。 |
 | STARHUB_SERVER_GITSERVER_URL | http://localhost:3000 | Git server 的地址 |
 | STARHUB_SERVER_GITSERVER_TYPE | gitea | Git server 的类别，目前只支持 gitea |
 | STARHUB_SERVER_GITSERVER_HOST | http://localhost:3000 | Git server 的 Host |

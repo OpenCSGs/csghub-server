@@ -16,6 +16,18 @@ import (
 
 // TestDatasetCompnent_Create checks the expected user query options.
 func TestDatasetCompnent_Create(t *testing.T) {
+	t.Run("global role without namespace write permission", func(t *testing.T) {
+		ctx := context.Background()
+		dc := initializeTestDatasetComponent(ctx, t)
+		req := &types.CreateDatasetReq{CreateRepoReq: types.CreateRepoReq{Username: "operator", Namespace: "org", Name: "dataset"}}
+		dc.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, "org").Return(database.Namespace{}, nil).Once()
+		dc.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "operator", types.UserWithAdminPermissions).Return(database.User{RoleAssignments: superAdminRoleAssignments()}, nil).Once()
+		dc.mocks.components.repo.EXPECT().CheckCurrentUserPermission(ctx, "operator", "org", rebac.NamespaceCanWrite).Return(false, nil).Once()
+		dataset, err := dc.Create(ctx, req)
+		require.Error(t, err)
+		require.Nil(t, dataset)
+	})
+
 	ctx := context.TODO()
 	dc := initializeTestDatasetComponent(ctx, t)
 

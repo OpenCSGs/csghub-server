@@ -36,6 +36,8 @@ type AccountingComponent interface {
 	ListStatementByUserIDAndTime(ctx context.Context, req types.ActStatementsReq) (interface{}, error)
 	ListBillsByUserIDAndDate(ctx context.Context, req types.ActStatementsReq) (interface{}, error)
 	ListBillsDetailByUserID(ctx context.Context, req types.AcctBillsDetailReq) (interface{}, error)
+	// GetAutoUsage returns the automatic-routing usage statistics of one user.
+	GetAutoUsage(ctx context.Context, req types.AutoUsageReq) (interface{}, error)
 	RechargeAccountingUser(ctx context.Context, UUID string, req types.RechargeReq) (interface{}, error)
 	// RechargeUserForAdmin confines an authorized account/user recharge to an active personal user.
 	RechargeUserForAdmin(ctx context.Context, UUID string, req types.RechargeReq) (interface{}, error)
@@ -45,12 +47,18 @@ type AccountingComponent interface {
 	GetQuotaStatement(currentUser string, req types.AcctQuotaStatementReq) (interface{}, error)
 	QueryPricesBySKUType(currentUser string, req types.AcctPriceListReq) (*database.PriceResp, error)
 	QueryPricesBySkuTypeAndKinds(currentUser string, req types.AcctPriceListByKindsReq) (any, error)
+	QueryTimeRulePrices(currentUser string, req types.AcctPriceListByKindsReq) (any, error)
 	QueryDistinctPrices(currentUser string, req types.AcctPriceDistinctListReq) (any, error)
 	GetPriceByID(currentUser string, id int64) (interface{}, error)
 	CreatePrice(currentUser string, req types.AcctPriceCreateReq) (interface{}, error)
 	BatchCreatePrice(currentUser string, req types.AcctPriceBatchCreateReq) (interface{}, error)
 	UpdatePrice(currentUser string, req types.AcctPriceUpdateReq, id int64) (interface{}, error)
 	DeletePrice(currentUser string, id int64) (interface{}, error)
+	ListPriceTimeRules(currentUser string, per, page int) (interface{}, error)
+	GetPriceTimeRule(currentUser string, id int64) (interface{}, error)
+	CreatePriceTimeRule(currentUser string, req types.AcctPriceTimeRuleReq) (interface{}, error)
+	UpdatePriceTimeRule(currentUser string, id int64, req types.AcctPriceTimeRuleReq) (interface{}, error)
+	DeletePriceTimeRule(currentUser string, id int64) (interface{}, error)
 	CreateOrder(currentUser string, req types.AcctOrderCreateReq) (*database.AccountOrder, error)
 	ListMeteringsByUserIDAndTime(ctx context.Context, req types.ActStatementsReq) (interface{}, error)
 	ListRecharge(ctx context.Context, req types.AcctRechargeListReq) (interface{}, error)
@@ -136,11 +144,8 @@ func (ac *accountingComponentImpl) ListMeteringsByUserIDAndTime(ctx context.Cont
 	return ac.accountingClient.ListMeteringsByUserIDAndTime(req)
 }
 
-// checkOwnerOrOrgMemberPermission checks permission to query the target user's data.
-// Permission is granted if:
-// 1. Current user is the same as the target user (querying own data)
-// 2. The request has administrator authorization or the user has global super administrator permission
-// 3. Current user can read the organization namespace that owns the target user's namespace
+// checkOwnerOrOrgMemberPermission allows authorized administrator requests, the owner,
+// and users with read access to the target organization namespace.
 func checkOwnerOrOrgMemberPermission(ctx context.Context, userSvcClient rpc.UserSvcClient, authorizer rebac.Authorizer, currentUser, targetUUID string) (*rpc.Namespace, error) {
 	user, err := userSvcClient.GetUserByName(ctx, currentUser)
 	if err != nil {
@@ -152,7 +157,7 @@ func checkOwnerOrOrgMemberPermission(ctx context.Context, userSvcClient rpc.User
 		return ns, fmt.Errorf("target namespace not found: %w", err)
 	}
 
-	if types.IsAdminAuthorized(ctx) || user.IsSuperAdmin() || user.UUID == targetUUID {
+	if types.IsAdminAuthorized(ctx) || user.UUID == targetUUID {
 		return ns, nil
 	}
 

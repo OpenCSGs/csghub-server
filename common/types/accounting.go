@@ -17,6 +17,12 @@ var (
 	ErrDuplicatedAcademyOrder  = errors.New("duplicated academy order by user_uuid, scene and customer_id")
 )
 
+type ChargingPriority string
+
+const (
+	ChargingPriorityDiscount ChargingPriority = "discount"
+)
+
 const (
 	OrderDetailID        = "order_detail_id"
 	MeterFromSource      = "from_source"
@@ -34,6 +40,12 @@ const (
 	MeterUpstreamID = "upstream_id"
 	// MeterProvider is the serving upstream's provider (服务商) display string.
 	MeterProvider = "provider"
+	// MeterRequestModel is the model ID the client asked for, before automatic
+	// routing replaced it with the serving model (e.g. the virtual "auto"
+	// model). The planner sets it for every request; events from paths that
+	// bypass the planner carry no value. It powers the Auto usage statistics
+	// on the personal billing page.
+	MeterRequestModel = "request_model"
 )
 
 type DataType string
@@ -100,6 +112,9 @@ var (
 	SKUStarship     SKUType = 2 // starship is deprecated
 	SKUUpstreamCost SKUType = 3 // upstream procurement cost; never used to charge users
 	SKUCSGLite      SKUType = 4 // CSGLite enterprise subscription
+	// SKUBaselineToken is a reference price used only to compute the savings
+	// of automatic ("auto") model routing; it is never used to charge users.
+	SKUBaselineToken SKUType = 5
 )
 
 type SKUKind int
@@ -218,6 +233,7 @@ type AcctEventReq struct {
 	Quota             float64         `json:"quota"`
 	SubBillID         int64           `json:"sub_bill_id"`
 	Discount          float64         `json:"discount"`
+	DiscountNo        string          `json:"discount_no"`
 	RegularValue      float64         `json:"regular_value"`
 	PromptToken       float64         `json:"prompt_token"`
 	PromptCachedToken float64         `json:"prompt_cached_token"`
@@ -238,6 +254,10 @@ type AcctEventReq struct {
 	Provider            string  `json:"provider"`
 	UpstreamID          int64   `json:"upstream_id"`
 	TokenPlanPeriodID   int64   `json:"token_plan_period_id"`
+	// RequestModel is the client-requested model (the planner sets it for
+	// every request, e.g. "auto" before automatic routing); it is empty when
+	// the request bypassed the planner.
+	RequestModel string `json:"request_model"`
 }
 
 // generate charge event from client
@@ -386,6 +406,7 @@ type AcctSummary struct {
 	TotalReasoningToken    float64 `json:"total_reasoning_token"`
 	TotalVoucherValue      float64 `json:"total_voucher_value"`
 	TotalCashValue         float64 `json:"total_cash_value"`
+	TotalRegularValue      float64 `json:"total_regular_value"`
 	TotalDuration          float64 `json:"total_duration"`
 	TotalCount             float64 `json:"total_count"`
 }
@@ -394,6 +415,7 @@ type ITEM struct {
 	Consumption       float64     `json:"consumption"`
 	InstanceName      string      `json:"instance_name"`
 	Value             float64     `json:"value"`
+	RegularValue      float64     `json:"regular_value"`
 	CreatedAt         time.Time   `json:"created_at"`
 	Status            string      `json:"status"`
 	RepoPath          string      `json:"repo_path"`
@@ -449,10 +471,13 @@ type MeteringExtra struct {
 	Duration          float64     `bun:",notnull,default:0" json:"duration"`
 	SkuUnitType       SkuUnitType `json:"sku_unit_type"`
 	APIKey            string      `json:"api_key"` // store token ID instead of token value
+	// RequestModel is the client-requested model (e.g. "auto"), carried from
+	// the metering event extra; empty when the request bypassed the planner.
+	RequestModel string `json:"request_model"`
 }
 
 type AcctPriceCreateReq struct {
-	SkuType          SKUType     `json:"sku_type" binding:"required,oneof=1 2 3 4"`
+	SkuType          SKUType     `json:"sku_type" binding:"required,oneof=1 2 3 4 5"`
 	SkuPrice         int64       `json:"sku_price"`
 	SkuUnit          int64       `json:"sku_unit" binding:"required,min=1"`
 	SkuDesc          string      `json:"sku_desc" binding:"required"`
@@ -467,6 +492,10 @@ type AcctPriceCreateReq struct {
 	Resolution       string      `json:"resolution"`
 	SkuStatus        SkuStatus   `json:"sku_status" binding:"required,oneof=1 9"`
 	SkuCachedPrice   *int64      `json:"sku_cached_price"`
+	// TimeRuleID binds the price to a price time rule (e.g. off-peak); 0 is
+	// the base price. Only model API token and multimodal prices may set it,
+	// and an enabled base price of the same tier must exist.
+	TimeRuleID int64 `json:"time_rule_id" binding:"omitempty,min=0"`
 }
 
 type AcctPriceBatchCreateReq struct {
@@ -633,6 +662,43 @@ type AcctPriceDistinctItem struct {
 	ResourceID string            `json:"resource_id"`
 	SkuStatus  SkuStatus         `json:"sku_status"`
 	Details    []AcctPriceDetail `json:"details"`
+}
+
+// AcctPriceTimeRuleReq creates or replaces a price time rule: a weekly window
+// of local minutes [start_minute, end_minute) on the weekdays in the bitmask
+// (bit0 = Sunday ... bit6 = Saturday). end_minute < start_minute crosses
+// midnight and belongs to the weekday the window starts on. An empty
+// timezone uses the application timezone.
+type AcctPriceTimeRuleReq struct {
+	Name        string `json:"name" binding:"required,max=255"`
+	Description string `json:"description"`
+	Timezone    string `json:"timezone" binding:"max=64"`
+	Weekdays    int16  `json:"weekdays" binding:"required,min=1,max=127"`
+	StartMinute int16  `json:"start_minute" binding:"min=0,max=1439"`
+	EndMinute   int16  `json:"end_minute" binding:"min=0,max=1440"`
+	Priority    int    `json:"priority"`
+}
+
+type AcctPriceTimeRuleResp struct {
+	ID          int64     `json:"id"`
+	Name        string    `json:"name"`
+	Description string    `json:"description"`
+	Timezone    string    `json:"timezone"`
+	Weekdays    int16     `json:"weekdays"`
+	StartMinute int16     `json:"start_minute"`
+	EndMinute   int16     `json:"end_minute"`
+	Priority    int       `json:"priority"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+// AcctTimedPriceReq selects the model API prices of a resource that apply at
+// a point in time, with time-window prices taking precedence over the base.
+type AcctTimedPriceReq struct {
+	SkuType    SKUType   `json:"sku_type"`
+	SkuKinds   []SKUKind `json:"sku_kinds"`
+	ResourceID string    `json:"resource_id"`
+	At         time.Time `json:"at"`
 }
 
 type AcctPriceGroupKeyReq struct {
@@ -1056,4 +1122,91 @@ type DeductionSummary struct {
 
 type AcctStatementExtra struct {
 	CheckBalance bool
+}
+
+// AutoUsageReq is the query of the automatic-routing usage statistics on the
+// personal billing page. Dates are inclusive calendar days (YYYY-MM-DD) in the
+// accounting time zone.
+type AutoUsageReq struct {
+	CurrentUser  string `json:"-"`
+	TargetUUID   string `json:"-"`
+	RequestModel string `json:"request_model"`
+	StartDate    string `json:"start_date"`
+	EndDate      string `json:"end_date"`
+}
+
+// AutoUsageMaxRangeDays bounds one statistics query so the personal billing
+// page cannot turn into a full-table scan.
+const AutoUsageMaxRangeDays = 366
+
+// ValidateAutoUsageRange validates the inclusive date range shared by the
+// public API handler and the accounting service handler, so the two copies of
+// the rule cannot drift apart.
+func ValidateAutoUsageRange(startDate, endDate string) error {
+	start, err := time.Parse(time.DateOnly, startDate)
+	if err != nil {
+		return errors.New("invalid start_date format, expected YYYY-MM-DD")
+	}
+	end, err := time.Parse(time.DateOnly, endDate)
+	if err != nil {
+		return errors.New("invalid end_date format, expected YYYY-MM-DD")
+	}
+	if end.Before(start) {
+		return errors.New("end_date must not be earlier than start_date")
+	}
+	if end.Sub(start) > AutoUsageMaxRangeDays*24*time.Hour {
+		return errors.New("date range is too large")
+	}
+	return nil
+}
+
+// AutoUsageSummary is the header card group: money is in cents, cache hit rate
+// is a fraction in [0, 1]. Currency is the ISO code of the charged currency;
+// it is empty when the period mixes currencies or no row recorded one.
+type AutoUsageSummary struct {
+	RequestCount int64   `json:"request_count"`
+	Cost         float64 `json:"cost"`
+	Saved        float64 `json:"saved"`
+	CacheHitRate float64 `json:"cache_hit_rate"`
+	Currency     string  `json:"currency"`
+}
+
+// AutoUsageModelItem is one served model of one day.
+type AutoUsageModelItem struct {
+	Model      string `json:"model"`
+	ResourceID string `json:"resource_id"`
+	// Currency is the ISO code of the statement's sku_price_currency, empty
+	// when the charged rows did not record one.
+	Currency string `json:"currency"`
+	// RequestCount is the number of metering events; RequestCountPercent is
+	// its share of the day's requests as a fraction in [0, 1] (like
+	// CacheHitRate), despite its name.
+	RequestCount        int64   `json:"request_count"`
+	RequestCountPercent float64 `json:"request_count_percent"`
+	PromptToken         float64 `json:"prompt_token"`
+	CompletionToken     float64 `json:"completion_token"`
+	PromptCachedToken   float64 `json:"prompt_cached_token"`
+	CacheHitRate        float64 `json:"cache_hit_rate"`
+	Cost                float64 `json:"cost"`
+	Saved               float64 `json:"saved"`
+}
+
+// AutoUsageDailyItem is one calendar day of automatic-routing usage.
+type AutoUsageDailyItem struct {
+	Date              string               `json:"date"`
+	RequestCount      int64                `json:"request_count"`
+	PromptToken       float64              `json:"prompt_token"`
+	CompletionToken   float64              `json:"completion_token"`
+	PromptCachedToken float64              `json:"prompt_cached_token"`
+	CacheHitRate      float64              `json:"cache_hit_rate"`
+	Cost              float64              `json:"cost"`
+	Saved             float64              `json:"saved"`
+	Models            []AutoUsageModelItem `json:"models"`
+}
+
+// AutoUsageResp is the payload of the Auto usage statistics API.
+type AutoUsageResp struct {
+	RequestModel string               `json:"request_model"`
+	Summary      AutoUsageSummary     `json:"summary"`
+	Daily        []AutoUsageDailyItem `json:"daily"`
 }

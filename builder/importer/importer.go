@@ -1,8 +1,13 @@
 package importer
 
+import "context"
+
 type Importer interface {
-	GetRepositoryList(baseURL, accessToken, search string, page, per int) ([]Repository, error)
-	GetUser(baseURL, accessToken string) (*User, error)
+	GetRepositoryPage(ctx context.Context, baseURL, accessToken, search string, page, per int) ([]Repository, error)
+	ValidateInstance(ctx context.Context, baseURL, accessToken string) error
+	GetProject(ctx context.Context, baseURL, accessToken, path string) (Repository, error)
+	GetRepositoryList(ctx context.Context, baseURL, accessToken, search string, page, per int) ([]Repository, error)
+	GetUser(ctx context.Context, baseURL, accessToken string) (*User, error)
 }
 
 type Repository struct {

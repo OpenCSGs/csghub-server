@@ -129,6 +129,7 @@ func TestOpenAIHandler_UploadVoice(t *testing.T) {
 
 		require.Equal(t, http.StatusForbidden, w.Code)
 		require.Contains(t, w.Body.String(), "insufficient_permissions")
+		require.Contains(t, w.Body.String(), "only the model owner can manage voices")
 	})
 
 	t.Run("oversized upload rejected", func(t *testing.T) {
@@ -227,6 +228,7 @@ func TestOpenAIHandler_DeleteVoice(t *testing.T) {
 
 		require.Equal(t, http.StatusForbidden, w.Code)
 		require.Contains(t, w.Body.String(), "insufficient_permissions")
+		require.Contains(t, w.Body.String(), "only the model owner can manage voices")
 	})
 
 	t.Run("missing voice name", func(t *testing.T) {

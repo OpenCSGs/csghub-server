@@ -27,6 +27,8 @@ const (
 	cannotPromoteSelfToAdmin
 	cannotSetRepoVisibility
 	lastAccountAdmin
+	adminRoleInUse
+	adminRoleSelectionExpired
 )
 
 var (
@@ -139,11 +141,18 @@ var (
 	//
 	// zh-HK: 禁止更改存儲庫的可见性設置
 	ErrCannotSetRepoVisibility = CustomError{prefix: errSysPrefix, code: cannotSetRepoVisibility}
-	// ErrLastAccountAdmin prevents role revocation or user deletion from removing the last administrator manager.
-	// en-US: Cannot perform this operation: at least one user must retain permission to manage administrators.
-	// zh-CN: 无法执行此操作：至少需要保留一名有权管理管理员的用户。
-	// zh-HK: 無法執行此操作：至少需要保留一名有權管理管理員的使用者。
+	// ErrLastAccountAdmin protects the last administrator who can sign in and manage administrators.
+	// en-US: Cannot perform this operation: at least one user must be able to sign in and manage administrators.
+	// zh-CN: 无法执行此操作：至少需要保留一名可登录且有权管理管理员的用户。
+	// zh-HK: 無法執行此操作：至少需要保留一名可登入且有權管理管理員的使用者。
 	ErrLastAccountAdmin = CustomError{prefix: errSysPrefix, code: lastAccountAdmin}
+	// ErrAdminRoleInUse prevents deletion while an administrator still holds the role.
+	// en-US: This role is still assigned to administrators. Remove their assignments before deleting it.
+	// zh-CN: 仍有管理员拥有此角色，请先移除这些管理员的角色分配，再删除角色。
+	// zh-HK: 仍有管理員擁有此角色，請先移除這些管理員的角色指派，再刪除角色。
+	ErrAdminRoleInUse = CustomError{prefix: errSysPrefix, code: adminRoleInUse}
+	// ErrAdminRoleSelectionExpired indicates that the selected role definition no longer exists.
+	ErrAdminRoleSelectionExpired = CustomError{prefix: errSysPrefix, code: adminRoleSelectionExpired}
 )
 
 // Used in DB to convert db error to custom error

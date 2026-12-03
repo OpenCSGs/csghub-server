@@ -14,8 +14,6 @@ func NewRouter(config *config.Config) (*gin.Engine, error) {
 	r.Use(gin.Recovery())
 	r.Use(middleware.Log())
 	needAPIKey := middleware.NeedAPIKey(config)
-	needAdmin := middleware.NeedAdmin(config)
-	authMiddleware := middleware.Authenticator(config)
 
 	//add router for golang pprof
 	debugGroup := r.Group("/debug", needAPIKey)
@@ -25,11 +23,16 @@ func NewRouter(config *config.Config) (*gin.Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	r.POST("/api/v1/lfs_sync/stop_worker_by_id", authMiddleware, needAdmin, managerHandler.StopWorkerByID)
-	r.POST("/api/v1/lfs_sync/cancel", authMiddleware, needAdmin, managerHandler.Cancel)
-	adminGroup := r.Group("/api/v1", authMiddleware)
-	createAdminRoutes(adminGroup, middleware.NewPlatformAdmin(), managerHandler)
-	r.POST("/api/v1/lfs_sync_internal/cancel", authMiddleware, needAPIKey, managerHandler.Cancel)
-
+	registerMirrorRoutes(r.Group("/api/v1"), middleware.Authenticator(config), needAPIKey, managerHandler)
 	return r, nil
+}
+
+// registerMirrorRoutes keeps retired endpoints outside the authenticated Mirror API group.
+func registerMirrorRoutes(api *gin.RouterGroup, authenticate, needAPIKey gin.HandlerFunc, manager *handler.ManagerHandler) {
+	api.POST("/lfs_sync/stop_worker_by_id", middleware.DeprecatedRoute)
+	api.POST("/lfs_sync/cancel", middleware.DeprecatedRoute)
+
+	authenticated := api.Group("", authenticate)
+	createAdminRoutes(authenticated, middleware.NewPlatformAdmin(), manager)
+	authenticated.POST("/lfs_sync_internal/cancel", needAPIKey, manager.Cancel)
 }

@@ -3,11 +3,13 @@ package types
 import (
 	"encoding/json"
 	"fmt"
+	commonweights "opencsg.com/csghub-server/common/types"
 )
 
 // ResponsesRequest is the AIGateway-owned DTO for OpenAI-compatible
 // POST /v1/responses. Unknown fields are preserved for native passthrough.
 type ResponsesRequest struct {
+	RoutingWeights *commonweights.RoutingWeights `json:"-"`
 	// RetainRoutingBody controls routing-only snapshots; nil preserves direct decode compatibility.
 	RetainRoutingBody    func(string) bool          `json:"-"`
 	RawBody              json.RawMessage            `json:"-"`
@@ -44,6 +46,11 @@ type ResponsesRequest struct {
 }
 
 func (r *ResponsesRequest) UnmarshalJSON(data []byte) error {
+	clean, weights, weightsErr := extractRoutingWeights(data)
+	if weightsErr != nil {
+		return weightsErr
+	}
+	data = clean
 	type alias ResponsesRequest
 	var tmp alias
 	if err := json.Unmarshal(data, &tmp); err != nil {
@@ -69,6 +76,7 @@ func (r *ResponsesRequest) UnmarshalJSON(data []byte) error {
 		tmp.RawBody = append(json.RawMessage(nil), data...)
 	}
 	*r = ResponsesRequest(tmp)
+	r.RoutingWeights = weights
 	return nil
 }
 

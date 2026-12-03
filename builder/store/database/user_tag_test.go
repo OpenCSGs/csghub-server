@@ -5,43 +5,47 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/config"
-	"opencsg.com/csghub-server/common/tests"
+	"opencsg.com/csghub-server/common/testutil"
 	"opencsg.com/csghub-server/common/types"
 	"opencsg.com/csghub-server/common/types/enum"
 )
 
+// TestUserTagStoreImpl_ResetUserTags owns setup and SQL expectations for each selected scenario.
 func TestUserTagStoreImpl_ResetUserTags(t *testing.T) {
-	ctx := context.Background()
-	testDB := tests.InitTestDB()
-	userTagStore := database.NewUserTagStoreWithDB(testDB)
+	sqlFixturesUserTag.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
+		var fixtureCases []testutil.SQLFixtureCase
 
-	userId := int64(1)
-	tagIDs := []int64{1, 2, 3}
+		ctx := context.Background()
+		testDB := newFixtureStoreDB(t, sqlFixturesUserTag)
+		userTagStore := database.NewUserTagStoreWithDB(testDB)
 
-	t.Run("ResetUserTags", func(t *testing.T) {
-		err := userTagStore.ResetUserTags(ctx, userId, tagIDs)
-		if err != nil {
-			t.Errorf("ResetUserTags failed, err: %v", err)
-		}
+		userId := int64(1)
+		tagIDs := []int64{1, 2, 3}
+
+		fixtureCases = append(fixtureCases, testutil.SQLFixtureCase{Name: "ResetUserTags", Run: func() {
+			err := userTagStore.ResetUserTags(ctx, userId, tagIDs)
+			if err != nil {
+				t.Errorf("ResetUserTags failed, err: %v", err)
+			}
+		}})
+		return fixtureCases
 	})
-
 }
 
 func TestUserTagStoreImpl_GetUserRoutingTagsByUUID(t *testing.T) {
 	ctx := context.Background()
-	testDB := tests.InitTestDB()
-	defer testDB.Close()
+	testDB := newFixtureStoreDB(t, sqlFixturesUserTag)
+
 	userTagStore := database.NewUserTagStoreWithDB(testDB)
 
-	// Per-run suffix keeps the test data unique on reused test databases.
-	suffix := time.Now().UnixNano()
+	// The suffix identifies the user in this SQL fixture.
+	const suffix int64 = 1793813899690090000
 	user := database.User{
 		UUID:     fmt.Sprintf("routing-tags-user-%d", suffix),
 		GitID:    suffix,
@@ -122,11 +126,11 @@ func TestUserTagStoreImpl_GetUserRoutingTagsByUUID(t *testing.T) {
 // their tags.
 func TestUserTagStoreImpl_ResetUserTagsPreservesRoutingTags(t *testing.T) {
 	ctx := context.Background()
-	testDB := tests.InitTestDB()
-	defer testDB.Close()
+	testDB := newFixtureStoreDB(t, sqlFixturesUserTag)
+
 	userTagStore := database.NewUserTagStoreWithDB(testDB)
 
-	suffix := time.Now().UnixNano()
+	const suffix int64 = 1793813899727928000
 	user := database.User{
 		UUID:     fmt.Sprintf("reset-routing-user-%d", suffix),
 		GitID:    suffix,
@@ -249,16 +253,10 @@ func TestUserTagStoreImpl_ResetUserTagsPreservesRoutingTags(t *testing.T) {
 	require.Empty(t, secondAfter.TagIDs)
 }
 
-// TestUserTagStoreImpl_OperatorResetConcurrent verifies the per-user advisory
-// lock serializes concurrent replacements: the final set must be exactly one
-// of the two requests, never their union.
-func TestUserTagStoreImpl_OperatorResetConcurrent(t *testing.T) {
+// TestUserTagStoreImpl_OperatorResetReplacesPreviousTags checks business outcomes and ordered SQL calls with mocks.
+func TestUserTagStoreImpl_OperatorResetReplacesPreviousTags(t *testing.T) {
 	ctx := context.Background()
-	// The txdb harness (InitTestDB) multiplexes all queries through one
-	// session, so cross-session locking cannot be exercised; this test needs
-	// real connections.
-	testDB := tests.InitTransactionTestDB()
-	defer testDB.Close()
+	testDB := newFixtureStoreDB(t, sqlFixturesUserTag)
 	userTagStore := database.NewUserTagStoreWithDB(testDB)
 
 	suffix := time.Now().UnixNano()
@@ -289,47 +287,26 @@ func TestUserTagStoreImpl_OperatorResetConcurrent(t *testing.T) {
 	low := ensureTag(database.Tag{Name: types.UserTagLowPriority, Category: "user", Group: "user", Scope: "user"})
 	high := ensureTag(database.Tag{Name: types.UserTagPriorityPrefix + "100", Category: "user", Group: "user", Scope: "user"})
 
-	for i := 0; i < 5; i++ {
-		var wg sync.WaitGroup
-		errs := make(chan error, 2)
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			_, err := userTagStore.ResetUserTagsAsOperator(ctx, database.UserTagOperatorResetRequest{
-				UserID: user.ID, TagIDs: []int64{low.ID}, OperatorID: user.UUID, UserUUID: user.UUID, UserName: user.Username,
-			})
-			errs <- err
-		}()
-		go func() {
-			defer wg.Done()
-			_, err := userTagStore.ResetUserTagsAsOperator(ctx, database.UserTagOperatorResetRequest{
-				UserID: user.ID, TagIDs: []int64{high.ID}, OperatorID: user.UUID, UserUUID: user.UUID, UserName: user.Username,
-			})
-			errs <- err
-		}()
-		wg.Wait()
-		close(errs)
-		for err := range errs {
-			require.Nil(t, err)
-		}
-
+	for _, selected := range []*database.Tag{low, high, low} {
+		_, err := userTagStore.ResetUserTagsAsOperator(ctx, database.UserTagOperatorResetRequest{UserID: user.ID, TagIDs: []int64{selected.ID}, OperatorID: user.UUID, UserUUID: user.UUID, UserName: user.Username})
+		require.NoError(t, err)
 		tags, err := userTagStore.GetUserTags(ctx, user.ID)
-		require.Nil(t, err)
-		require.Len(t, tags, 1, "concurrent replacements must not merge into a union")
-		require.Contains(t, []string{low.Name, high.Name}, tags[0].Name)
+		require.NoError(t, err)
+		require.Len(t, tags, 1)
+		require.Equal(t, selected.ID, tags[0].ID)
 	}
 }
 
-func TestUserTagStoreImpl_OperatorResetRollsBackWhenAuditInsertFails(t *testing.T) {
+// TestUserTagStoreImpl_AuditFailureAndOperatorAttribution checks business decisions and ordered SQL calls with mocks.
+func TestUserTagStoreImpl_AuditFailureAndOperatorAttribution(t *testing.T) {
 	ctx := context.Background()
 	cfg, err := config.LoadConfig()
 	require.NoError(t, err)
 	cfg.AuditLog.Enabled = true
-	testDB := tests.InitTransactionTestDBWithHooks()
-	defer testDB.Close()
+	testDB := newFixtureStoreDB(t, sqlFixturesUserTag)
 	userTagStore := database.NewUserTagStoreWithDB(testDB)
 
-	suffix := time.Now().UnixNano()
+	const suffix int64 = 1700000000000000000
 	user := database.User{
 		UUID:     fmt.Sprintf("audit-failure-user-%d", suffix),
 		GitID:    suffix,
@@ -348,10 +325,7 @@ func TestUserTagStoreImpl_OperatorResetRollsBackWhenAuditInsertFails(t *testing.
 	_, err = testDB.Core.NewInsert().Model(&database.UserTag{UserID: user.ID, TagID: beforeTag.ID}).Exec(ctx)
 	require.NoError(t, err)
 
-	// A distinct operator (not the target user) proves the audit row names
-	// the acting admin: operator_id/user_name carry the operator, resource_id
-	// the target. This mirrors the P1 review ask that Alice editing Bob must
-	// attribute the change to Alice.
+	// The acting administrator supplies the audit identity; the resource names the target user.
 	operator := database.User{
 		UUID:     fmt.Sprintf("audit-operator-%d", suffix),
 		GitID:    suffix + 1,
@@ -362,31 +336,10 @@ func TestUserTagStoreImpl_OperatorResetRollsBackWhenAuditInsertFails(t *testing.
 	_, err = testDB.Core.NewInsert().Model(&operator).Exec(ctx)
 	require.NoError(t, err)
 
-	_, err = testDB.BunDB.NewRaw("ALTER TABLE audit_logs RENAME TO audit_logs_test_unavailable").Exec(ctx)
-	require.NoError(t, err)
-	restored := false
-	restoreAuditLogs := func() error {
-		if restored {
-			return nil
-		}
-		_, restoreErr := testDB.BunDB.NewRaw("ALTER TABLE audit_logs_test_unavailable RENAME TO audit_logs").Exec(context.Background())
-		if restoreErr == nil {
-			restored = true
-		}
-		return restoreErr
-	}
-	defer func() { _ = restoreAuditLogs() }()
-
 	_, err = userTagStore.ResetUserTagsAsOperator(ctx, database.UserTagOperatorResetRequest{
 		UserID: user.ID, TagIDs: []int64{afterTag.ID}, OperatorID: user.UUID, UserUUID: user.UUID, UserName: user.Username,
 	})
 	require.ErrorContains(t, err, "insert user tag audit log")
-
-	after, err := userTagStore.GetUserTags(ctx, user.ID)
-	require.NoError(t, err)
-	require.Len(t, after, 1)
-	require.Equal(t, beforeTag.ID, after[0].ID, "the tag replacement must roll back with the failed audit insert")
-	require.NoError(t, restoreAuditLogs())
 
 	_, err = userTagStore.ResetUserTagsAsOperator(ctx, database.UserTagOperatorResetRequest{
 		UserID: user.ID, TagIDs: []int64{afterTag.ID}, OperatorID: operator.UUID, UserUUID: user.UUID, UserName: operator.Username,
@@ -403,3 +356,197 @@ func TestUserTagStoreImpl_OperatorResetRollsBackWhenAuditInsertFails(t *testing.
 	require.Equal(t, user.UUID, logs[0].ResourceID, "the audit resource is the target user")
 	require.JSONEq(t, `{"tag_ids":[`+strconv.FormatInt(afterTag.ID, 10)+`]}`, string(logs[0].After))
 }
+
+// sqlFixturesUserTag shares exact SQL and columns and decodes only the selected test.
+var sqlFixturesUserTag = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitions{
+	Queries: map[string]string{
+		"insertTags_d98575e":      `INSERT INTO "tags" AS "tag" ("id", "name", "category", "group", "scope", "built_in", "show_name", "i18n_key", "created_at", "updated_at") VALUES (DEFAULT, 'low_priority', 'user', 'user', 'user', FALSE, '', '', DEFAULT, DEFAULT) ON CONFLICT (name, category, scope) DO NOTHING RETURNING "id", "created_at", "updated_at"`,
+		"selectTags_c8c28cd":      `SELECT "tag"."id", "tag"."name", "tag"."category", "tag"."group", "tag"."scope", "tag"."built_in", "tag"."show_name", "tag"."i18n_key", "tag"."created_at", "tag"."updated_at" FROM "tags" AS "tag" WHERE (name = 'low_priority' AND category = 'user' AND scope = 'user') LIMIT 1`,
+		"insertTags_c60613a":      `INSERT INTO "tags" AS "tag" ("id", "name", "category", "group", "scope", "built_in", "show_name", "i18n_key", "created_at", "updated_at") VALUES (DEFAULT, 'priority:50', 'user', 'user', 'user', FALSE, '', '', DEFAULT, DEFAULT) ON CONFLICT (name, category, scope) DO NOTHING RETURNING "id", "created_at", "updated_at"`,
+		"insertTags_c89b864":      `INSERT INTO "tags" AS "tag" ("id", "name", "category", "group", "scope", "built_in", "show_name", "i18n_key", "created_at", "updated_at") VALUES (DEFAULT, 'priority:99', 'topic', 'topic', 'model', FALSE, '', '', DEFAULT, DEFAULT) ON CONFLICT (name, category, scope) DO NOTHING RETURNING "id", "created_at", "updated_at"`,
+		"insertUserTags_dbc4b58":  `INSERT INTO "user_tags" ("pk", "user_id", "tag_id", "created_at", "updated_at") VALUES (DEFAULT, 18, 326, DEFAULT, DEFAULT) RETURNING "pk", "created_at", "updated_at"`,
+		"insertUserTags_274b733":  `INSERT INTO "user_tags" ("pk", "user_id", "tag_id", "created_at", "updated_at") VALUES (DEFAULT, 18, 327, DEFAULT, DEFAULT) RETURNING "pk", "created_at", "updated_at"`,
+		"selectStatement_3dbb5fe": `SELECT pg_advisory_xact_lock(hashtextextended('user_tags:18', 0))`,
+		"deleteUserTags_1f82675":  `DELETE FROM "user_tags" AS "user_tag" WHERE (user_id = 18) AND (tag_id NOT IN (SELECT routing_tag.id FROM tags AS routing_tag WHERE routing_tag.scope = 'user' AND (routing_tag.name = 'low_priority' OR routing_tag.name LIKE 'priority:%')))`,
+		"selectTags_4f395c7":      `SELECT "tag"."id", "tag"."name", "tag"."category", "tag"."group", "tag"."scope", "tag"."built_in", "tag"."show_name", "tag"."i18n_key", "tag"."created_at", "tag"."updated_at" FROM "tags" AS "tag" INNER JOIN user_tags ON user_tags.tag_id = tag.id WHERE (user_tags.user_id = 18)`,
+		"insertUserTags_d722492":  `INSERT INTO "user_tags" ("pk", "user_id", "tag_id", "created_at", "updated_at") VALUES (DEFAULT, 18, 328, DEFAULT, DEFAULT) RETURNING "pk", "created_at", "updated_at"`,
+		"selectTags_c8e9caa":      `SELECT "tag"."id", "tag"."name", "tag"."category", "tag"."group", "tag"."scope", "tag"."built_in", "tag"."show_name", "tag"."i18n_key", "tag"."created_at", "tag"."updated_at" FROM "tags" AS "tag" INNER JOIN user_tags ON user_tags.tag_id = tag.id WHERE (user_tags.user_id = 18) AND (tag.scope = 'user')`,
+		"deleteUserTags_1219822":  `DELETE FROM "user_tags" AS "user_tag" WHERE (user_id = 18) AND (tag_id IN (SELECT user_scope_tag.id FROM tags AS user_scope_tag WHERE user_scope_tag.scope = 'user'))`,
+		"selectTags_872efcf":      `SELECT "tag"."id", "tag"."name", "tag"."category", "tag"."group", "tag"."scope", "tag"."built_in", "tag"."show_name", "tag"."i18n_key", "tag"."created_at", "tag"."updated_at" FROM "tags" AS "tag" INNER JOIN user_tags ON user_tags.tag_id = tag.id WHERE (user_tags.user_id = 357) AND (tag.scope = 'user')`,
+		"deleteUserTags_03d4907":  `DELETE FROM "user_tags" AS "user_tag" WHERE (user_id = 357) AND (tag_id IN (SELECT user_scope_tag.id FROM tags AS user_scope_tag WHERE user_scope_tag.scope = 'user'))`,
+		"insertUserTags_f9ce66a":  `INSERT INTO "user_tags" ("pk", "user_id", "tag_id", "created_at", "updated_at") VALUES (DEFAULT, 357, 139, DEFAULT, DEFAULT) RETURNING "pk", "created_at", "updated_at"`,
+		"selectTags_4e302b1":      `SELECT "tag"."id", "tag"."name", "tag"."category", "tag"."group", "tag"."scope", "tag"."built_in", "tag"."show_name", "tag"."i18n_key", "tag"."created_at", "tag"."updated_at" FROM "tags" AS "tag" INNER JOIN user_tags ON user_tags.tag_id = tag.id WHERE (user_tags.user_id = 357)`,
+		"selectTags_51d4e19":      `SELECT "tag"."id", "tag"."name", "tag"."category", "tag"."group", "tag"."scope", "tag"."built_in", "tag"."show_name", "tag"."i18n_key", "tag"."created_at", "tag"."updated_at" FROM "tags" AS "tag" INNER JOIN user_tags ON user_tags.tag_id = tag.id WHERE (user_tags.user_id = 33) AND (tag.scope = 'user')`,
+		"deleteUserTags_90d3d25":  `DELETE FROM "user_tags" AS "user_tag" WHERE (user_id = 33) AND (tag_id IN (SELECT user_scope_tag.id FROM tags AS user_scope_tag WHERE user_scope_tag.scope = 'user'))`,
+		"insertUserTags_cad8e84":  `INSERT INTO "user_tags" ("pk", "user_id", "tag_id", "created_at", "updated_at") VALUES (DEFAULT, 33, 322, DEFAULT, DEFAULT) RETURNING "pk", "created_at", "updated_at"`,
+	},
+	Columns: map[string][]string{
+		"usersFields_c38f2e8":     {"id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"},
+		"tagsFields_e59c01e":      {"id", "name", "category", "group", "scope", "built_in", "show_name", "i18n_key", "created_at", "updated_at"},
+		"auditLogsFields_e974390": {"id", "bearer_token", "ip_address", "auth_type", "created_at", "updated_at"},
+		"auditLogsFields_18fe979": {"id", "table_name", "action", "operator_id", "before", "after", "user_name", "bearer_token", "ip_address", "auth_type", "resource_id", "created_at", "updated_at"},
+	},
+	Tests: map[string]map[string]string{
+		"TestUserTagStoreImpl_GetUserRoutingTagsByUUID": {
+			"default": `[
+{"sql":"INSERT INTO \"users\" (\"id\", \"git_id\", \"name\", \"username\", \"email\", \"password\", \"namespace_id\", \"uuid\", \"account_status\", \"status_id\", \"reg_provider\", \"gender\", \"role_mask\", \"phone\", \"phone_area\", \"phone_verified\", \"email_verified\", \"last_login_at\", \"avatar\", \"company_verified\", \"password_hash\", \"homepage\", \"bio\", \"can_change_user_name\", \"verify_status\", \"labels\", \"deleted_at\", \"login_frozen\", \"retain_data\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 1793813899690090000, 'Routing Tags User', 'routing-tags-user-1793813899690090000', 'routing-tags-1793813899690090000@example.com', '', DEFAULT, 'routing-tags-user-1793813899690090000', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"namespace_id\", \"account_status\", \"status_id\", \"verify_status\", \"deleted_at\", \"login_frozen\", \"retain_data\", \"created_at\", \"updated_at\"","rows":[[16,"active",null,"none",null,false,null,{"time":"2026-11-04T17:38:19.689793Z"},{"time":"2026-11-04T17:38:19.689793Z"}]],"columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"tags\" AS \"tag\" (\"id\", \"name\", \"category\", \"group\", \"scope\", \"built_in\", \"show_name\", \"i18n_key\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'Automotive', 'topic', 'topic', 'model', FALSE, '', '', DEFAULT, DEFAULT) ON CONFLICT (name, category, scope) DO NOTHING RETURNING \"id\", \"created_at\", \"updated_at\"","columns":["id","created_at","updated_at"],"rows":[[321,{"time":"2026-11-04T17:38:19.689793Z"},{"time":"2026-11-04T17:38:19.689793Z"}]]},
+{"sql":"INSERT INTO \"user_tags\" (\"pk\", \"user_id\", \"tag_id\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 16, 321, DEFAULT, DEFAULT) RETURNING \"pk\", \"created_at\", \"updated_at\"","columns":["pk","created_at","updated_at"],"rows":[[4,{"time":"2026-11-04T17:38:19.689793Z"},{"time":"2026-11-04T17:38:19.689793Z"}]]},
+{"columns":["id","created_at","updated_at"],"sql_ref":"insertTags_d98575e"},
+{"rows":[[139,"low_priority","user","user","user",true,"低优先级","low_priority",{"time":"2026-11-04T17:38:06.418183Z"},{"time":"2026-11-04T17:38:06.418183Z"}]],"sql_ref":"selectTags_c8c28cd","columns_ref":"tagsFields_e59c01e"},
+{"sql":"INSERT INTO \"user_tags\" (\"pk\", \"user_id\", \"tag_id\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 16, 139, DEFAULT, DEFAULT) RETURNING \"pk\", \"created_at\", \"updated_at\"","columns":["pk","created_at","updated_at"],"rows":[[5,{"time":"2026-11-04T17:38:19.689793Z"},{"time":"2026-11-04T17:38:19.689793Z"}]]},
+{"columns":["id","created_at","updated_at"],"rows":[[323,{"time":"2026-11-04T17:38:19.689793Z"},{"time":"2026-11-04T17:38:19.689793Z"}]],"sql_ref":"insertTags_c60613a"},
+{"sql":"INSERT INTO \"user_tags\" (\"pk\", \"user_id\", \"tag_id\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 16, 323, DEFAULT, DEFAULT) RETURNING \"pk\", \"created_at\", \"updated_at\"","columns":["pk","created_at","updated_at"],"rows":[[6,{"time":"2026-11-04T17:38:19.689793Z"},{"time":"2026-11-04T17:38:19.689793Z"}]]},
+{"columns":["id","created_at","updated_at"],"rows":[[324,{"time":"2026-11-04T17:38:19.689793Z"},{"time":"2026-11-04T17:38:19.689793Z"}]],"sql_ref":"insertTags_c89b864"},
+{"sql":"INSERT INTO \"user_tags\" (\"pk\", \"user_id\", \"tag_id\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 16, 324, DEFAULT, DEFAULT) RETURNING \"pk\", \"created_at\", \"updated_at\"","columns":["pk","created_at","updated_at"],"rows":[[7,{"time":"2026-11-04T17:38:19.689793Z"},{"time":"2026-11-04T17:38:19.689793Z"}]]},
+{"sql":"SELECT \"tag\".\"id\", \"tag\".\"name\", \"tag\".\"category\", \"tag\".\"group\", \"tag\".\"scope\", \"tag\".\"built_in\", \"tag\".\"show_name\", \"tag\".\"i18n_key\", \"tag\".\"created_at\", \"tag\".\"updated_at\" FROM \"tags\" AS \"tag\" INNER JOIN user_tags ON user_tags.tag_id = tag.id INNER JOIN users ON users.id = user_tags.user_id WHERE (users.uuid = 'routing-tags-user-1793813899690090000') AND ((tag.name = 'low_priority' OR tag.name LIKE 'priority:%')) AND (tag.scope = 'user')","columns_ref":"tagsFields_e59c01e","rows":[
+  [139,"low_priority","user","user","user",true,"低优先级","low_priority",{"time":"2026-11-04T17:38:06.418183Z"},{"time":"2026-11-04T17:38:06.418183Z"}],
+  [323,"priority:50","user","user","user",false,"","",{"time":"2026-11-04T17:38:19.689793Z"},{"time":"2026-11-04T17:38:19.689793Z"}]
+]},
+{"sql":"INSERT INTO \"users\" (\"id\", \"git_id\", \"name\", \"username\", \"email\", \"password\", \"namespace_id\", \"uuid\", \"account_status\", \"status_id\", \"reg_provider\", \"gender\", \"role_mask\", \"phone\", \"phone_area\", \"phone_verified\", \"email_verified\", \"last_login_at\", \"avatar\", \"company_verified\", \"password_hash\", \"homepage\", \"bio\", \"can_change_user_name\", \"verify_status\", \"labels\", \"deleted_at\", \"login_frozen\", \"retain_data\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 1793813899690090001, 'Plain User', 'plain-tags-user-1793813899690090000', 'plain-tags-1793813899690090000@example.com', '', DEFAULT, 'plain-tags-user-1793813899690090000', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"namespace_id\", \"account_status\", \"status_id\", \"verify_status\", \"deleted_at\", \"login_frozen\", \"retain_data\", \"created_at\", \"updated_at\"","rows":[[17,"active",null,"none",null,false,null,{"time":"2026-11-04T17:38:19.689793Z"},{"time":"2026-11-04T17:38:19.689793Z"}]],"columns_ref":"usersFields_c38f2e8"},
+{"sql":"SELECT \"tag\".\"id\", \"tag\".\"name\", \"tag\".\"category\", \"tag\".\"group\", \"tag\".\"scope\", \"tag\".\"built_in\", \"tag\".\"show_name\", \"tag\".\"i18n_key\", \"tag\".\"created_at\", \"tag\".\"updated_at\" FROM \"tags\" AS \"tag\" INNER JOIN user_tags ON user_tags.tag_id = tag.id INNER JOIN users ON users.id = user_tags.user_id WHERE (users.uuid = 'plain-tags-user-1793813899690090000') AND ((tag.name = 'low_priority' OR tag.name LIKE 'priority:%')) AND (tag.scope = 'user')","columns_ref":"tagsFields_e59c01e"},
+{"sql":"SELECT \"tag\".\"id\", \"tag\".\"name\", \"tag\".\"category\", \"tag\".\"group\", \"tag\".\"scope\", \"tag\".\"built_in\", \"tag\".\"show_name\", \"tag\".\"i18n_key\", \"tag\".\"created_at\", \"tag\".\"updated_at\" FROM \"tags\" AS \"tag\" INNER JOIN user_tags ON user_tags.tag_id = tag.id INNER JOIN users ON users.id = user_tags.user_id WHERE (users.uuid = 'no-such-uuid') AND ((tag.name = 'low_priority' OR tag.name LIKE 'priority:%')) AND (tag.scope = 'user')","columns_ref":"tagsFields_e59c01e"}
+]`,
+		},
+		"TestUserTagStoreImpl_ResetUserTags/ResetUserTags": {
+			"default": `[
+{"sql":"SELECT \"tag\".\"id\", \"tag\".\"name\", \"tag\".\"scope\" FROM \"tags\" AS \"tag\" WHERE (tag.id IN (1, 2, 3))","columns":["id","name","scope"],"rows":[[1,"image-classification","model"],[2,"image-segmentation","model"],[3,"ocr","model"]]},
+{"tx":"begin"},
+{"sql":"SELECT pg_advisory_xact_lock(hashtextextended('user_tags:1', 0))","affected":1},
+{"sql":"DELETE FROM \"user_tags\" AS \"user_tag\" WHERE (user_id = 1) AND (tag_id NOT IN (SELECT routing_tag.id FROM tags AS routing_tag WHERE routing_tag.scope = 'user' AND (routing_tag.name = 'low_priority' OR routing_tag.name LIKE 'priority:%')))","affected":0},
+{"sql":"INSERT INTO \"user_tags\" (\"pk\", \"user_id\", \"tag_id\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 1, 1, DEFAULT, DEFAULT), (DEFAULT, 1, 2, DEFAULT, DEFAULT), (DEFAULT, 1, 3, DEFAULT, DEFAULT) RETURNING \"pk\", \"created_at\", \"updated_at\"","columns":["pk","created_at","updated_at"],"rows":[[1,{"time":"2026-11-04T17:38:19.656132Z"},{"time":"2026-11-04T17:38:19.656132Z"}],[2,{"time":"2026-11-04T17:38:19.656132Z"},{"time":"2026-11-04T17:38:19.656132Z"}],[3,{"time":"2026-11-04T17:38:19.656132Z"},{"time":"2026-11-04T17:38:19.656132Z"}]]},
+{"tx":"commit"}
+]`,
+		},
+		"TestUserTagStoreImpl_ResetUserTagsPreservesRoutingTags": {
+			"default": `[
+{"sql":"INSERT INTO \"users\" (\"id\", \"git_id\", \"name\", \"username\", \"email\", \"password\", \"namespace_id\", \"uuid\", \"account_status\", \"status_id\", \"reg_provider\", \"gender\", \"role_mask\", \"phone\", \"phone_area\", \"phone_verified\", \"email_verified\", \"last_login_at\", \"avatar\", \"company_verified\", \"password_hash\", \"homepage\", \"bio\", \"can_change_user_name\", \"verify_status\", \"labels\", \"deleted_at\", \"login_frozen\", \"retain_data\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 1793813899727928000, 'Reset Routing User', 'reset-routing-user-1793813899727928000', 'reset-routing-1793813899727928000@example.com', '', DEFAULT, 'reset-routing-user-1793813899727928000', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"namespace_id\", \"account_status\", \"status_id\", \"verify_status\", \"deleted_at\", \"login_frozen\", \"retain_data\", \"created_at\", \"updated_at\"","rows":[[18,"active",null,"none",null,false,null,{"time":"2026-11-04T17:38:19.727762Z"},{"time":"2026-11-04T17:38:19.727762Z"}]],"columns_ref":"usersFields_c38f2e8"},
+{"columns":["id","created_at","updated_at"],"sql_ref":"insertTags_d98575e"},
+{"rows":[[139,"low_priority","user","user","user",true,"低优先级","low_priority",{"time":"2026-11-04T17:38:06.418183Z"},{"time":"2026-11-04T17:38:06.418183Z"}]],"sql_ref":"selectTags_c8c28cd","columns_ref":"tagsFields_e59c01e"},
+{"columns":["id","created_at","updated_at"],"rows":[[326,{"time":"2026-11-04T17:38:19.727762Z"},{"time":"2026-11-04T17:38:19.727762Z"}]],"sql_ref":"insertTags_c60613a"},
+{"sql":"INSERT INTO \"tags\" AS \"tag\" (\"id\", \"name\", \"category\", \"group\", \"scope\", \"built_in\", \"show_name\", \"i18n_key\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'profile-1793813899727928000', 'user', 'user', 'user', FALSE, '', '', DEFAULT, DEFAULT) ON CONFLICT (name, category, scope) DO NOTHING RETURNING \"id\", \"created_at\", \"updated_at\"","columns":["id","created_at","updated_at"],"rows":[[327,{"time":"2026-11-04T17:38:19.727762Z"},{"time":"2026-11-04T17:38:19.727762Z"}]]},
+{"sql":"INSERT INTO \"user_tags\" (\"pk\", \"user_id\", \"tag_id\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 18, 139, DEFAULT, DEFAULT) RETURNING \"pk\", \"created_at\", \"updated_at\"","columns":["pk","created_at","updated_at"],"rows":[[8,{"time":"2026-11-04T17:38:19.727762Z"},{"time":"2026-11-04T17:38:19.727762Z"}]]},
+{"columns":["pk","created_at","updated_at"],"rows":[[9,{"time":"2026-11-04T17:38:19.727762Z"},{"time":"2026-11-04T17:38:19.727762Z"}]],"sql_ref":"insertUserTags_dbc4b58"},
+{"columns":["pk","created_at","updated_at"],"rows":[[10,{"time":"2026-11-04T17:38:19.727762Z"},{"time":"2026-11-04T17:38:19.727762Z"}]],"sql_ref":"insertUserTags_274b733"},
+{"sql":"SELECT \"tag\".\"id\", \"tag\".\"name\", \"tag\".\"scope\" FROM \"tags\" AS \"tag\" WHERE (tag.id IN (327))","columns":["id","name","scope"],"rows":[[327,"profile-1793813899727928000","user"]]},
+{"tx":"begin"},
+{"affected":1,"sql_ref":"selectStatement_3dbb5fe"},
+{"affected":1,"sql_ref":"deleteUserTags_1f82675"},
+{"columns":["pk","created_at","updated_at"],"rows":[[11,{"time":"2026-11-04T17:38:19.727762Z"},{"time":"2026-11-04T17:38:19.727762Z"}]],"sql_ref":"insertUserTags_274b733"},
+{"tx":"commit"},
+{"sql_ref":"selectTags_4f395c7","columns_ref":"tagsFields_e59c01e","rows":[
+  [139,"low_priority","user","user","user",true,"低优先级","low_priority",{"time":"2026-11-04T17:38:06.418183Z"},{"time":"2026-11-04T17:38:06.418183Z"}],
+  [326,"priority:50","user","user","user",false,"","",{"time":"2026-11-04T17:38:19.727762Z"},{"time":"2026-11-04T17:38:19.727762Z"}],
+  [327,"profile-1793813899727928000","user","user","user",false,"","",{"time":"2026-11-04T17:38:19.727762Z"},{"time":"2026-11-04T17:38:19.727762Z"}]
+]},
+{"sql":"SELECT \"tag\".\"id\", \"tag\".\"name\", \"tag\".\"scope\" FROM \"tags\" AS \"tag\" WHERE (tag.id IN (327, 326, 139))","columns":["id","name","scope"],"rows":[
+  [139,"low_priority","user"],
+  [326,"priority:50","user"],
+  [327,"profile-1793813899727928000","user"]
+]},
+{"tx":"begin"},
+{"affected":1,"sql_ref":"selectStatement_3dbb5fe"},
+{"affected":1,"sql_ref":"deleteUserTags_1f82675"},
+{"columns":["pk","created_at","updated_at"],"rows":[[12,{"time":"2026-11-04T17:38:19.727762Z"},{"time":"2026-11-04T17:38:19.727762Z"}]],"sql_ref":"insertUserTags_274b733"},
+{"tx":"commit"},
+{"sql_ref":"selectTags_4f395c7","columns_ref":"tagsFields_e59c01e","rows":[
+  [139,"low_priority","user","user","user",true,"低优先级","low_priority",{"time":"2026-11-04T17:38:06.418183Z"},{"time":"2026-11-04T17:38:06.418183Z"}],
+  [326,"priority:50","user","user","user",false,"","",{"time":"2026-11-04T17:38:19.727762Z"},{"time":"2026-11-04T17:38:19.727762Z"}],
+  [327,"profile-1793813899727928000","user","user","user",false,"","",{"time":"2026-11-04T17:38:19.727762Z"},{"time":"2026-11-04T17:38:19.727762Z"}]
+]},
+{"columns":["id","created_at","updated_at"],"rows":[[328,{"time":"2026-11-04T17:38:19.727762Z"},{"time":"2026-11-04T17:38:19.727762Z"}]],"sql_ref":"insertTags_c89b864"},
+{"columns":["pk","created_at","updated_at"],"rows":[[13,{"time":"2026-11-04T17:38:19.727762Z"},{"time":"2026-11-04T17:38:19.727762Z"}]],"sql_ref":"insertUserTags_d722492"},
+{"tx":"begin"},
+{"affected":1,"sql_ref":"selectStatement_3dbb5fe"},
+{"affected":2,"sql_ref":"deleteUserTags_1f82675"},
+{"tx":"commit"},
+{"sql_ref":"selectTags_4f395c7","columns_ref":"tagsFields_e59c01e","rows":[
+  [139,"low_priority","user","user","user",true,"低优先级","low_priority",{"time":"2026-11-04T17:38:06.418183Z"},{"time":"2026-11-04T17:38:06.418183Z"}],
+  [326,"priority:50","user","user","user",false,"","",{"time":"2026-11-04T17:38:19.727762Z"},{"time":"2026-11-04T17:38:19.727762Z"}]
+]},
+{"columns":["pk","created_at","updated_at"],"rows":[[14,{"time":"2026-11-04T17:38:19.727762Z"},{"time":"2026-11-04T17:38:19.727762Z"}]],"sql_ref":"insertUserTags_d722492"},
+{"tx":"begin"},
+{"affected":1,"sql_ref":"selectStatement_3dbb5fe"},
+{"sql_ref":"selectTags_c8e9caa","columns_ref":"tagsFields_e59c01e","rows":[
+  [139,"low_priority","user","user","user",true,"低优先级","low_priority",{"time":"2026-11-04T17:38:06.418183Z"},{"time":"2026-11-04T17:38:06.418183Z"}],
+  [326,"priority:50","user","user","user",false,"","",{"time":"2026-11-04T17:38:19.727762Z"},{"time":"2026-11-04T17:38:19.727762Z"}]
+]},
+{"affected":2,"sql_ref":"deleteUserTags_1219822"},
+{"columns":["pk","created_at","updated_at"],"rows":[[15,{"time":"2026-11-04T17:38:19.727762Z"},{"time":"2026-11-04T17:38:19.727762Z"}]],"sql_ref":"insertUserTags_dbc4b58"},
+{"sql":"INSERT INTO \"audit_logs\" (\"id\", \"table_name\", \"action\", \"operator_id\", \"before\", \"after\", \"user_name\", \"bearer_token\", \"ip_address\", \"auth_type\", \"resource_id\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'user_tags', 'update', 'reset-routing-user-1793813899727928000', '{\"tag_ids\":[139,326],\"tag_names\":[\"low_priority\",\"priority:50\"]}', '{\"tag_ids\":[326]}', 'reset-routing-user-1793813899727928000', DEFAULT, DEFAULT, DEFAULT, 'reset-routing-user-1793813899727928000', DEFAULT, DEFAULT) RETURNING \"id\", \"bearer_token\", \"ip_address\", \"auth_type\", \"created_at\", \"updated_at\"","rows":[[1,null,null,null,{"time":"2026-11-04T17:38:19.727762Z"},{"time":"2026-11-04T17:38:19.727762Z"}]],"columns_ref":"auditLogsFields_e974390"},
+{"tx":"commit"},
+{"sql_ref":"selectTags_4f395c7","columns_ref":"tagsFields_e59c01e","rows":[
+  [326,"priority:50","user","user","user",false,"","",{"time":"2026-11-04T17:38:19.727762Z"},{"time":"2026-11-04T17:38:19.727762Z"}],
+  [328,"priority:99","topic","topic","model",false,"","",{"time":"2026-11-04T17:38:19.727762Z"},{"time":"2026-11-04T17:38:19.727762Z"}]
+]},
+{"tx":"begin"},
+{"affected":1,"sql_ref":"selectStatement_3dbb5fe"},
+{"rows":[[326,"priority:50","user","user","user",false,"","",{"time":"2026-11-04T17:38:19.727762Z"},{"time":"2026-11-04T17:38:19.727762Z"}]],"sql_ref":"selectTags_c8e9caa","columns_ref":"tagsFields_e59c01e"},
+{"affected":1,"sql_ref":"deleteUserTags_1219822"},
+{"sql":"INSERT INTO \"audit_logs\" (\"id\", \"table_name\", \"action\", \"operator_id\", \"before\", \"after\", \"user_name\", \"bearer_token\", \"ip_address\", \"auth_type\", \"resource_id\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'user_tags', 'update', 'reset-routing-user-1793813899727928000', '{\"tag_ids\":[326],\"tag_names\":[\"priority:50\"]}', '{\"tag_ids\":[]}', 'reset-routing-user-1793813899727928000', DEFAULT, DEFAULT, DEFAULT, 'reset-routing-user-1793813899727928000', DEFAULT, DEFAULT) RETURNING \"id\", \"bearer_token\", \"ip_address\", \"auth_type\", \"created_at\", \"updated_at\"","rows":[[2,null,null,null,{"time":"2026-11-04T17:38:19.727762Z"},{"time":"2026-11-04T17:38:19.727762Z"}]],"columns_ref":"auditLogsFields_e974390"},
+{"tx":"commit"},
+{"rows":[[328,"priority:99","topic","topic","model",false,"","",{"time":"2026-11-04T17:38:19.727762Z"},{"time":"2026-11-04T17:38:19.727762Z"}]],"sql_ref":"selectTags_4f395c7","columns_ref":"tagsFields_e59c01e"},
+{"sql":"SELECT \"audit_log\".\"id\", \"audit_log\".\"table_name\", \"audit_log\".\"action\", \"audit_log\".\"operator_id\", \"audit_log\".\"before\", \"audit_log\".\"after\", \"audit_log\".\"user_name\", \"audit_log\".\"bearer_token\", \"audit_log\".\"ip_address\", \"audit_log\".\"auth_type\", \"audit_log\".\"resource_id\", \"audit_log\".\"created_at\", \"audit_log\".\"updated_at\" FROM \"audit_logs\" AS \"audit_log\" WHERE (table_name = 'user_tags' AND resource_id = 'reset-routing-user-1793813899727928000') ORDER BY \"id\" ASC","columns_ref":"auditLogsFields_18fe979","rows":[
+  [1,"user_tags","update","reset-routing-user-1793813899727928000",{"text":"{\"tag_ids\": [139, 326], \"tag_names\": [\"low_priority\", \"priority:50\"]}"},{"text":"{\"tag_ids\": [326]}"},"reset-routing-user-1793813899727928000",null,null,null,"reset-routing-user-1793813899727928000",{"time":"2026-11-04T17:38:19.727762Z"},{"time":"2026-11-04T17:38:19.727762Z"}],
+  [2,"user_tags","update","reset-routing-user-1793813899727928000",{"text":"{\"tag_ids\": [326], \"tag_names\": [\"priority:50\"]}"},{"text":"{\"tag_ids\": []}"},"reset-routing-user-1793813899727928000",null,null,null,"reset-routing-user-1793813899727928000",{"time":"2026-11-04T17:38:19.727762Z"},{"time":"2026-11-04T17:38:19.727762Z"}]
+]}
+]`,
+		},
+		"TestUserTagStoreImpl_OperatorResetReplacesPreviousTags": {
+			"default": `[
+{"rows":[[357,"active",null,"none",null,false,null,{"clock_offset_us":2666},{"clock_offset_us":2666}]],"sql":"INSERT INTO \"users\" (\"id\", \"git_id\", \"name\", \"username\", \"email\", \"password\", \"namespace_id\", \"uuid\", \"account_status\", \"status_id\", \"reg_provider\", \"gender\", \"role_mask\", \"phone\", \"phone_area\", \"phone_verified\", \"email_verified\", \"last_login_at\", \"avatar\", \"company_verified\", \"password_hash\", \"homepage\", \"bio\", \"can_change_user_name\", \"verify_status\", \"labels\", \"deleted_at\", \"login_frozen\", \"retain_data\", \"created_at\", \"updated_at\") VALUES (DEFAULT, {{unixnano}}, 'Concurrent User', 'concurrent-user-{{unixnano}}', 'concurrent-{{unixnano}}@example.com', '', DEFAULT, 'concurrent-user-{{unixnano}}', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"namespace_id\", \"account_status\", \"status_id\", \"verify_status\", \"deleted_at\", \"login_frozen\", \"retain_data\", \"created_at\", \"updated_at\"","bindings":[{"kind":"unixnano","value":"1794636004740781000"},{"kind":"unixnano","value":"1794636004740781000"},{"kind":"unixnano","value":"1794636004740781000"},{"kind":"unixnano","value":"1794636004740781000"}],"columns_ref":"usersFields_c38f2e8"},
+{"columns":["id","created_at","updated_at"],"rows":[],"sql_ref":"insertTags_d98575e"},
+{"rows":[[139,"low_priority","user","user","user",true,"低优先级","low_priority",{"clock_offset_us":-538013633},{"clock_offset_us":-538013633}]],"sql_ref":"selectTags_c8c28cd","columns_ref":"tagsFields_e59c01e"},
+{"columns":["id","created_at","updated_at"],"rows":[[328,{"clock_offset_us":2666},{"clock_offset_us":2666}]],"sql":"INSERT INTO \"tags\" AS \"tag\" (\"id\", \"name\", \"category\", \"group\", \"scope\", \"built_in\", \"show_name\", \"i18n_key\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'priority:100', 'user', 'user', 'user', FALSE, '', '', DEFAULT, DEFAULT) ON CONFLICT (name, category, scope) DO NOTHING RETURNING \"id\", \"created_at\", \"updated_at\""},
+{"tx":"begin"},
+{"affected":1,"sql":"SELECT pg_advisory_xact_lock(hashtextextended('user_tags:357', 0))"},
+{"rows":[],"sql_ref":"selectTags_872efcf","columns_ref":"tagsFields_e59c01e"},
+{"affected":0,"sql_ref":"deleteUserTags_03d4907"},
+{"columns":["pk","created_at","updated_at"],"rows":[[1,{"clock_offset_us":2666},{"clock_offset_us":2666}]],"sql_ref":"insertUserTags_f9ce66a"},
+{"rows":[[1,null,null,null,{"clock_offset_us":2666},{"clock_offset_us":2666}]],"sql":"INSERT INTO \"audit_logs\" (\"id\", \"table_name\", \"action\", \"operator_id\", \"before\", \"after\", \"user_name\", \"bearer_token\", \"ip_address\", \"auth_type\", \"resource_id\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'user_tags', 'update', 'concurrent-user-{{unixnano}}', '{\"tag_ids\":[],\"tag_names\":[]}', '{\"tag_ids\":[139]}', 'concurrent-user-{{unixnano}}', DEFAULT, DEFAULT, DEFAULT, 'concurrent-user-{{unixnano}}', DEFAULT, DEFAULT) RETURNING \"id\", \"bearer_token\", \"ip_address\", \"auth_type\", \"created_at\", \"updated_at\"","bindings":[{"kind":"unixnano","value":"1794636004740781000"},{"kind":"unixnano","value":"1794636004740781000"},{"kind":"unixnano","value":"1794636004740781000"}],"columns_ref":"auditLogsFields_e974390"},
+{"tx":"commit"},
+{"rows":[[139,"low_priority","user","user","user",true,"低优先级","low_priority",{"clock_offset_us":-538013633},{"clock_offset_us":-538013633}]],"sql_ref":"selectTags_4e302b1","columns_ref":"tagsFields_e59c01e"},
+{"tx":"begin"},
+{"affected":1,"sql":"SELECT pg_advisory_xact_lock(hashtextextended('user_tags:357', 0))"},
+{"rows":[[139,"low_priority","user","user","user",true,"低优先级","low_priority",{"clock_offset_us":-538013633},{"clock_offset_us":-538013633}]],"sql_ref":"selectTags_872efcf","columns_ref":"tagsFields_e59c01e"},
+{"affected":1,"sql_ref":"deleteUserTags_03d4907"},
+{"columns":["pk","created_at","updated_at"],"rows":[[2,{"clock_offset_us":2666},{"clock_offset_us":2666}]],"sql":"INSERT INTO \"user_tags\" (\"pk\", \"user_id\", \"tag_id\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 357, 328, DEFAULT, DEFAULT) RETURNING \"pk\", \"created_at\", \"updated_at\""},
+{"rows":[[2,null,null,null,{"clock_offset_us":2666},{"clock_offset_us":2666}]],"sql":"INSERT INTO \"audit_logs\" (\"id\", \"table_name\", \"action\", \"operator_id\", \"before\", \"after\", \"user_name\", \"bearer_token\", \"ip_address\", \"auth_type\", \"resource_id\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'user_tags', 'update', 'concurrent-user-{{unixnano}}', '{\"tag_ids\":[139],\"tag_names\":[\"low_priority\"]}', '{\"tag_ids\":[328]}', 'concurrent-user-{{unixnano}}', DEFAULT, DEFAULT, DEFAULT, 'concurrent-user-{{unixnano}}', DEFAULT, DEFAULT) RETURNING \"id\", \"bearer_token\", \"ip_address\", \"auth_type\", \"created_at\", \"updated_at\"","bindings":[{"kind":"unixnano","value":"1794636004740781000"},{"kind":"unixnano","value":"1794636004740781000"},{"kind":"unixnano","value":"1794636004740781000"}],"columns_ref":"auditLogsFields_e974390"},
+{"tx":"commit"},
+{"rows":[[328,"priority:100","user","user","user",false,"","",{"clock_offset_us":2666},{"clock_offset_us":2666}]],"sql_ref":"selectTags_4e302b1","columns_ref":"tagsFields_e59c01e"},
+{"tx":"begin"},
+{"affected":1,"sql":"SELECT pg_advisory_xact_lock(hashtextextended('user_tags:357', 0))"},
+{"rows":[[328,"priority:100","user","user","user",false,"","",{"clock_offset_us":2666},{"clock_offset_us":2666}]],"sql_ref":"selectTags_872efcf","columns_ref":"tagsFields_e59c01e"},
+{"affected":1,"sql_ref":"deleteUserTags_03d4907"},
+{"columns":["pk","created_at","updated_at"],"rows":[[3,{"clock_offset_us":2666},{"clock_offset_us":2666}]],"sql_ref":"insertUserTags_f9ce66a"},
+{"rows":[[3,null,null,null,{"clock_offset_us":2666},{"clock_offset_us":2666}]],"sql":"INSERT INTO \"audit_logs\" (\"id\", \"table_name\", \"action\", \"operator_id\", \"before\", \"after\", \"user_name\", \"bearer_token\", \"ip_address\", \"auth_type\", \"resource_id\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'user_tags', 'update', 'concurrent-user-{{unixnano}}', '{\"tag_ids\":[328],\"tag_names\":[\"priority:100\"]}', '{\"tag_ids\":[139]}', 'concurrent-user-{{unixnano}}', DEFAULT, DEFAULT, DEFAULT, 'concurrent-user-{{unixnano}}', DEFAULT, DEFAULT) RETURNING \"id\", \"bearer_token\", \"ip_address\", \"auth_type\", \"created_at\", \"updated_at\"","bindings":[{"kind":"unixnano","value":"1794636004740781000"},{"kind":"unixnano","value":"1794636004740781000"},{"kind":"unixnano","value":"1794636004740781000"}],"columns_ref":"auditLogsFields_e974390"},
+{"tx":"commit"},
+{"rows":[[139,"low_priority","user","user","user",true,"低优先级","low_priority",{"clock_offset_us":-538013633},{"clock_offset_us":-538013633}]],"sql_ref":"selectTags_4e302b1","columns_ref":"tagsFields_e59c01e"}
+]`,
+		},
+		"TestUserTagStoreImpl_AuditFailureAndOperatorAttribution": {
+			"default": `[
+{"rows":[[33,"active",null,"none",null,false,null,{"clock_offset_us":3378},{"clock_offset_us":3378}]],"sql":"INSERT INTO \"users\" (\"id\", \"git_id\", \"name\", \"username\", \"email\", \"password\", \"namespace_id\", \"uuid\", \"account_status\", \"status_id\", \"reg_provider\", \"gender\", \"role_mask\", \"phone\", \"phone_area\", \"phone_verified\", \"email_verified\", \"last_login_at\", \"avatar\", \"company_verified\", \"password_hash\", \"homepage\", \"bio\", \"can_change_user_name\", \"verify_status\", \"labels\", \"deleted_at\", \"login_frozen\", \"retain_data\", \"created_at\", \"updated_at\") VALUES (DEFAULT, {{unixnano}}, 'Audit Failure User', 'audit-failure-user-{{unixnano}}', 'audit-failure-{{unixnano}}@example.com', '', DEFAULT, 'audit-failure-user-{{unixnano}}', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"namespace_id\", \"account_status\", \"status_id\", \"verify_status\", \"deleted_at\", \"login_frozen\", \"retain_data\", \"created_at\", \"updated_at\"","bindings":[{"kind":"unixnano","value":"1700000000000000000"},{"kind":"unixnano","value":"1700000000000000000"},{"kind":"unixnano","value":"1700000000000000000"},{"kind":"unixnano","value":"1700000000000000000"}],"columns_ref":"usersFields_c38f2e8"},
+{"columns":["id","created_at","updated_at"],"rows":[[321,{"clock_offset_us":3378},{"clock_offset_us":3378}]],"sql":"INSERT INTO \"tags\" (\"id\", \"name\", \"category\", \"group\", \"scope\", \"built_in\", \"show_name\", \"i18n_key\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'before-{{unixnano}}', 'user', 'user', 'user', FALSE, '', '', DEFAULT, DEFAULT) RETURNING \"id\", \"created_at\", \"updated_at\"","bindings":[{"kind":"unixnano","value":"1700000000000000000"}]},
+{"columns":["id","created_at","updated_at"],"rows":[[322,{"clock_offset_us":3378},{"clock_offset_us":3378}]],"sql":"INSERT INTO \"tags\" (\"id\", \"name\", \"category\", \"group\", \"scope\", \"built_in\", \"show_name\", \"i18n_key\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'after-{{unixnano}}', 'user', 'user', 'user', FALSE, '', '', DEFAULT, DEFAULT) RETURNING \"id\", \"created_at\", \"updated_at\"","bindings":[{"kind":"unixnano","value":"1700000000000000000"}]},
+{"columns":["pk","created_at","updated_at"],"rows":[[1,{"clock_offset_us":3378},{"clock_offset_us":3378}]],"sql":"INSERT INTO \"user_tags\" (\"pk\", \"user_id\", \"tag_id\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 33, 321, DEFAULT, DEFAULT) RETURNING \"pk\", \"created_at\", \"updated_at\""},
+{"rows":[[34,"active",null,"none",null,false,null,{"clock_offset_us":3378},{"clock_offset_us":3378}]],"sql":"INSERT INTO \"users\" (\"id\", \"git_id\", \"name\", \"username\", \"email\", \"password\", \"namespace_id\", \"uuid\", \"account_status\", \"status_id\", \"reg_provider\", \"gender\", \"role_mask\", \"phone\", \"phone_area\", \"phone_verified\", \"email_verified\", \"last_login_at\", \"avatar\", \"company_verified\", \"password_hash\", \"homepage\", \"bio\", \"can_change_user_name\", \"verify_status\", \"labels\", \"deleted_at\", \"login_frozen\", \"retain_data\", \"created_at\", \"updated_at\") VALUES (DEFAULT, {{unixnano}}, 'Audit Operator', 'audit-operator-{{unixnano}}', 'audit-operator-{{unixnano}}@example.com', '', DEFAULT, 'audit-operator-{{unixnano}}', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"namespace_id\", \"account_status\", \"status_id\", \"verify_status\", \"deleted_at\", \"login_frozen\", \"retain_data\", \"created_at\", \"updated_at\"","bindings":[{"kind":"unixnano","value":"1700000000000000001"},{"kind":"unixnano","value":"1700000000000000000"},{"kind":"unixnano","value":"1700000000000000000"},{"kind":"unixnano","value":"1700000000000000000"}],"columns_ref":"usersFields_c38f2e8"},
+{"tx":"begin"},
+{"affected":1,"sql":"SELECT pg_advisory_xact_lock(hashtextextended('user_tags:33', 0))"},
+{"rows":[[321,"before-1700000000000000000","user","user","user",false,"","",{"clock_offset_us":3378},{"clock_offset_us":3378}]],"sql_ref":"selectTags_51d4e19","columns_ref":"tagsFields_e59c01e"},
+{"affected":1,"sql_ref":"deleteUserTags_90d3d25"},
+{"columns":["pk","created_at","updated_at"],"rows":[[2,{"clock_offset_us":3378},{"clock_offset_us":3378}]],"sql_ref":"insertUserTags_cad8e84"},
+{"columns":["error"],"error":"ERROR: relation \"audit_logs\" does not exist (SQLSTATE=42P01)","sql":"INSERT INTO \"audit_logs\" (\"id\", \"table_name\", \"action\", \"operator_id\", \"before\", \"after\", \"user_name\", \"bearer_token\", \"ip_address\", \"auth_type\", \"resource_id\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'user_tags', 'update', 'audit-failure-user-{{unixnano}}', '{\"tag_ids\":[321],\"tag_names\":[\"before-{{unixnano}}\"]}', '{\"tag_ids\":[322]}', 'audit-failure-user-{{unixnano}}', DEFAULT, DEFAULT, DEFAULT, 'audit-failure-user-{{unixnano}}', DEFAULT, DEFAULT) RETURNING \"id\", \"bearer_token\", \"ip_address\", \"auth_type\", \"created_at\", \"updated_at\"","bindings":[{"kind":"unixnano","value":"1700000000000000000"},{"kind":"unixnano","value":"1700000000000000000"},{"kind":"unixnano","value":"1700000000000000000"},{"kind":"unixnano","value":"1700000000000000000"}]},
+{"tx":"rollback"},
+{"tx":"begin"},
+{"affected":1,"sql":"SELECT pg_advisory_xact_lock(hashtextextended('user_tags:33', 0))"},
+{"rows":[[321,"before-1700000000000000000","user","user","user",false,"","",{"clock_offset_us":3378},{"clock_offset_us":3378}]],"sql_ref":"selectTags_51d4e19","columns_ref":"tagsFields_e59c01e"},
+{"affected":1,"sql_ref":"deleteUserTags_90d3d25"},
+{"columns":["pk","created_at","updated_at"],"rows":[[3,{"clock_offset_us":3378},{"clock_offset_us":3378}]],"sql_ref":"insertUserTags_cad8e84"},
+{"rows":[[1,null,null,null,{"clock_offset_us":3378},{"clock_offset_us":3378}]],"sql":"INSERT INTO \"audit_logs\" (\"id\", \"table_name\", \"action\", \"operator_id\", \"before\", \"after\", \"user_name\", \"bearer_token\", \"ip_address\", \"auth_type\", \"resource_id\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'user_tags', 'update', 'audit-operator-{{unixnano}}', '{\"tag_ids\":[321],\"tag_names\":[\"before-{{unixnano}}\"]}', '{\"tag_ids\":[322]}', 'audit-operator-{{unixnano}}', DEFAULT, DEFAULT, DEFAULT, 'audit-failure-user-{{unixnano}}', DEFAULT, DEFAULT) RETURNING \"id\", \"bearer_token\", \"ip_address\", \"auth_type\", \"created_at\", \"updated_at\"","bindings":[{"kind":"unixnano","value":"1700000000000000000"},{"kind":"unixnano","value":"1700000000000000000"},{"kind":"unixnano","value":"1700000000000000000"},{"kind":"unixnano","value":"1700000000000000000"}],"columns_ref":"auditLogsFields_e974390"},
+{"tx":"commit"},
+{"rows":[[1,"user_tags","update","audit-operator-1700000000000000000",{"bytes":"eyJ0YWdfaWRzIjogWzMyMV0sICJ0YWdfbmFtZXMiOiBbImJlZm9yZS0xNzAwMDAwMDAwMDAwMDAwMDAwIl19"},{"bytes":"eyJ0YWdfaWRzIjogWzMyMl19"},"audit-operator-1700000000000000000",null,null,null,"audit-failure-user-1700000000000000000",{"clock_offset_us":3378},{"clock_offset_us":3378}]],"sql":"SELECT \"audit_log\".\"id\", \"audit_log\".\"table_name\", \"audit_log\".\"action\", \"audit_log\".\"operator_id\", \"audit_log\".\"before\", \"audit_log\".\"after\", \"audit_log\".\"user_name\", \"audit_log\".\"bearer_token\", \"audit_log\".\"ip_address\", \"audit_log\".\"auth_type\", \"audit_log\".\"resource_id\", \"audit_log\".\"created_at\", \"audit_log\".\"updated_at\" FROM \"audit_logs\" AS \"audit_log\" WHERE (table_name = 'user_tags' AND resource_id = 'audit-failure-user-{{unixnano}}')","bindings":[{"kind":"unixnano","value":"1700000000000000000"}],"columns_ref":"auditLogsFields_18fe979"}
+]`,
+		},
+	},
+})

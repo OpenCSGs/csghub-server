@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"time"
 
 	"github.com/openai/openai-go/v3"
 	commonutils "opencsg.com/csghub-server/common/utils/common"
@@ -29,6 +30,7 @@ type reverseProxyImpl struct {
 	acceptEncoding         *string
 	requestHeadersToRemove []string
 	responseModifiers      []func(*http.Response) error
+	flushInterval          time.Duration
 }
 
 var DefaultResponseStreamContentType openai.ChatCompletionChunk
@@ -53,6 +55,16 @@ func WithoutAcceptEncoding() ReverseProxyOption {
 func WithoutRequestHeaders(headers ...string) ReverseProxyOption {
 	return func(rp *reverseProxyImpl) {
 		rp.requestHeadersToRemove = append(rp.requestHeadersToRemove, headers...)
+	}
+}
+
+// WithFlushInterval sets how often the proxy flushes buffered response data.
+// -1 flushes immediately after each write, which is required for SSE and
+// other long-lived streaming responses (the stdlib default is 0: flush only
+// for text/event-stream and unknown-length responses).
+func WithFlushInterval(interval time.Duration) ReverseProxyOption {
+	return func(rp *reverseProxyImpl) {
+		rp.flushInterval = interval
 	}
 }
 
@@ -91,6 +103,7 @@ func (rp *reverseProxyImpl) ServeHTTPWithError(w http.ResponseWriter, r *http.Re
 		}
 	}()
 	proxy := httputil.NewSingleHostReverseProxy(rp.target)
+	proxy.FlushInterval = rp.flushInterval
 	proxy.Transport = rp.transport
 	proxy.ErrorHandler = func(rw http.ResponseWriter, req *http.Request, err error) {
 		proxyErr = err

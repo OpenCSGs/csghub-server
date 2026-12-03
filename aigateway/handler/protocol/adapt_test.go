@@ -620,3 +620,16 @@ func TestStripProtocolTail(t *testing.T) {
 		assert.Equal(t, tt.expected, StripProtocolTail(tt.raw), tt.raw)
 	}
 }
+
+func TestWireProtocolChatFallback(t *testing.T) {
+	for _, endpoint := range []string{"https://example.com/v1/responses", "https://example.com/anthropic/messages"} {
+		route, err := ResolveRouting(types.ProtocolChat, RoutingTarget{Target: endpoint, IsFullURL: true})
+		require.NoError(t, err)
+		require.Equal(t, "chat_fallback", route.Reason)
+		require.Equal(t, types.ProtocolChat, route.WireProtocol())
+		require.Contains(t, route.BackendURL, "/chat/completions")
+	}
+	route, err := ResolveRouting(types.ProtocolMessages, RoutingTarget{Target: "https://example.com/v1/responses", IsFullURL: true})
+	require.NoError(t, err)
+	require.Equal(t, types.ProtocolResponses, route.WireProtocol())
+}

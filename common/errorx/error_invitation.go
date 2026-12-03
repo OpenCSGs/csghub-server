@@ -6,6 +6,7 @@ const (
 	userPhoneNotSet = iota
 	invitationNotFound
 	userAlreadyHasInvitationCode
+	userRealNameNotVerified
 )
 
 var (
@@ -45,4 +46,16 @@ var (
 	//
 	// zh-HK: 邀請碼已存在
 	ErrUserAlreadyHasInvitationCode error = CustomError{prefix: errInvitationPrefix, code: userAlreadyHasInvitationCode}
+	// real-name verification is not approved
+	//
+	// Description: The user has not passed real-name verification, cannot create invitation code.
+	//
+	// Description_ZH: 未通过实名认证，不能创建邀请码。
+	//
+	// en-US: Real-name verification is not approved, cannot create invitation code
+	//
+	// zh-CN: 未通过实名认证，不能创建邀请码
+	//
+	// zh-HK: 未通過實名認證，不能創建邀請碼
+	ErrUserRealNameNotVerified error = CustomError{prefix: errInvitationPrefix, code: userRealNameNotVerified}
 )

@@ -28,17 +28,24 @@ var defaultTestMetrics = metricNames{
 	metricKeys:     []string{"pod", "service_name", "namespace", "response_code_class", "le"},
 }
 
-// TestMonitor_DeploySuperAdminAuthorization verifies module roles retain deployment ownership checks.
-func TestMonitor_DeploySuperAdminAuthorization(t *testing.T) {
+// TestMonitor_DeployPermissions verifies that deployment ownership and resource checks apply to all roles.
+func TestMonitor_DeployPermissions(t *testing.T) {
+	const userID, repoID = 7, 8
 	for _, tc := range []struct {
-		name, role string
-		superAdmin bool
-		owner      bool
+		name, role            string
+		superAdmin            bool
+		ownerID, deployRepoID int64
+		instance              string
+		wantError             string
+		allowed               bool
 	}{
-		{name: "module administrator denied", role: "asset_admin"},
-		{name: "legacy administrator denied", role: "admin"},
-		{name: "module administrator owns deployment", role: "asset_admin", owner: true},
-		{name: "custom global administrator", role: "maintainer", superAdmin: true},
+		{name: "module administrator denied", role: "asset_admin", ownerID: 99, deployRepoID: repoID, instance: "service-pod"},
+		{name: "legacy administrator denied", role: "admin", ownerID: 99, deployRepoID: repoID, instance: "service-pod"},
+		{name: "module administrator owns deployment", role: "asset_admin", ownerID: userID, deployRepoID: repoID, instance: "service-pod", allowed: true},
+		{name: "global administrator denied", role: "maintainer", superAdmin: true, ownerID: 99, deployRepoID: repoID, instance: "service-pod"},
+		{name: "global administrator owns deployment", role: "maintainer", superAdmin: true, ownerID: userID, deployRepoID: repoID, instance: "service-pod", allowed: true},
+		{name: "owner with wrong repository", superAdmin: true, ownerID: userID, deployRepoID: 10, instance: "service-pod", wantError: "invalid deploy id"},
+		{name: "owner with wrong instance", superAdmin: true, ownerID: userID, deployRepoID: repoID, instance: "other-pod", wantError: "invalid instance"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -46,21 +53,19 @@ func TestMonitor_DeploySuperAdminAuthorization(t *testing.T) {
 			repoStore := mockdb.NewMockRepoStore(t)
 			deployStore := mockdb.NewMockDeployTaskStore(t)
 			userClient.EXPECT().GetUserInfo(ctx, "alice", "alice").Return(&rpc.User{
-				ID: 7, Username: "alice", Roles: []string{tc.role}, SuperAdmin: tc.superAdmin,
+				ID: userID, Username: "alice", Roles: []string{tc.role}, SuperAdmin: tc.superAdmin,
 			}, nil).Once()
-			req := &types.MonitorReq{CurrentUser: "alice", RepoType: types.SpaceRepo, Namespace: "team", Name: "space", DeployID: 9, Instance: "service-pod"}
-			if !tc.superAdmin {
-				repoStore.EXPECT().FindByPath(ctx, req.RepoType, req.Namespace, req.Name).Return(&database.Repository{ID: 8}, nil).Once()
-				ownerID := int64(99)
-				if tc.owner {
-					ownerID = 7
-				}
-				deployStore.EXPECT().GetDeployByID(ctx, req.DeployID).Return(&database.Deploy{ID: 9, RepoID: 8, UserID: ownerID, SvcName: "service"}, nil).Once()
-			}
+			req := &types.MonitorReq{CurrentUser: "alice", RepoType: types.SpaceRepo, Namespace: "team", Name: "space", DeployID: 9, Instance: tc.instance}
+			repoStore.EXPECT().FindByPath(ctx, req.RepoType, req.Namespace, req.Name).Return(&database.Repository{ID: repoID}, nil).Once()
+			deployStore.EXPECT().GetDeployByID(ctx, req.DeployID).Return(&database.Deploy{ID: 9, RepoID: tc.deployRepoID, UserID: tc.ownerID, SvcName: "service"}, nil).Once()
 			monitor := &monitorComponentImpl{userSvcClient: userClient, repoStore: repoStore, deployTaskStore: deployStore, k8sNameSpace: "spaces"}
 			allowed, err, namespace, container := monitor.hasPermissionForDeploy(ctx, req)
-			require.NoError(t, err)
-			require.Equal(t, tc.superAdmin || tc.owner, allowed)
+			if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tc.allowed, allowed)
 			if allowed {
 				require.Equal(t, "spaces", namespace)
 				require.NotEmpty(t, container)
@@ -479,6 +484,7 @@ func TestMonitor_MemoryUsage_Evaluation(t *testing.T) {
 		ID:        1,
 		Username:  "user",
 		UserUUID:  "user-uuid-1",
+		TaskId:    "test-instance",
 		Namespace: "",
 	}, nil)
 	usc.EXPECT().GetNameSpaceInfoByUUID(ctx, "user-uuid-1").Return(&rpc.Namespace{
@@ -734,6 +740,7 @@ func TestMonitor_CPUUsage_Evaluation_WorkflowNamespace(t *testing.T) {
 		ID:        1,
 		Username:  "user",
 		UserUUID:  "user-uuid-1",
+		TaskId:    "test-instance",
 		Namespace: "workflows",
 	}, nil)
 	usc.EXPECT().GetNameSpaceInfoByUUID(ctx, "user-uuid-1").Return(&rpc.Namespace{
@@ -776,4 +783,129 @@ func TestMonitor_CPUUsage_Evaluation_WorkflowNamespace(t *testing.T) {
 	require.Len(t, resp.Result, 1)
 	require.Len(t, resp.Result[0].Values, 1)
 	require.InDelta(t, 25.0, resp.Result[0].Values[0].Value, 1e-9)
+}
+
+func TestMonitor_CPUUsage_Evaluation_InstanceMismatch(t *testing.T) {
+	ctx := context.TODO()
+
+	req := &types.MonitorReq{
+		CurrentUser:  "user",
+		Namespace:    "ns",
+		Name:         "n",
+		RepoType:     types.SpaceRepo,
+		DeployType:   "evaluation",
+		DeployID:     1,
+		Instance:     "other-tenant-pod",
+		LastDuration: "30m",
+	}
+
+	cfg := &config.Config{}
+
+	usc := mock_rpc.NewMockUserSvcClient(t)
+	client := prometheus_mock.NewMockPrometheusClient(t)
+	deployTaskStore := mockdb.NewMockDeployTaskStore(t)
+	repoStore := mockdb.NewMockRepoStore(t)
+	mockWorkflowStore := mockdb.NewMockArgoWorkFlowStore(t)
+
+	usc.EXPECT().GetUserByName(ctx, req.CurrentUser).Return(&types.User{
+		ID:       1,
+		Username: req.CurrentUser,
+		UUID:     "user-uuid-1",
+		Roles:    []string{"person"},
+	}, nil)
+	// The authorized workflow owns pod "test-instance"; the request targets a
+	// pod of another workflow sharing the same namespace.
+	mockWorkflowStore.EXPECT().FindByID(ctx, req.DeployID).Return(database.ArgoWorkflow{
+		ID:        1,
+		Username:  "user",
+		UserUUID:  "user-uuid-1",
+		TaskId:    "test-instance",
+		Namespace: "workflows",
+	}, nil)
+	usc.EXPECT().GetNameSpaceInfoByUUID(ctx, "user-uuid-1").Return(&rpc.Namespace{
+		Path:   "user",
+		NSType: "user",
+	}, nil)
+
+	mon, err := NewTestMonitorComponent(cfg, client, usc, deployTaskStore, repoStore, mockWorkflowStore, nil, defaultTestMetrics)
+	require.Nil(t, err)
+
+	_, err = mon.CPUUsage(ctx, req)
+	require.ErrorContains(t, err, "does not belong to workflow")
+	_, err = mon.MemoryUsage(ctx, req)
+	require.ErrorContains(t, err, "does not belong to workflow")
+}
+
+func TestMonitor_CPUUsage_NonFiniteLimit(t *testing.T) {
+	ctx := context.TODO()
+
+	req := &types.MonitorReq{
+		CurrentUser:  "user",
+		Namespace:    "ns",
+		Name:         "n",
+		RepoType:     types.SpaceRepo,
+		DeployID:     1,
+		Instance:     "test-instance",
+		LastDuration: "30m",
+	}
+
+	cfg := &config.Config{}
+
+	usc := mock_rpc.NewMockUserSvcClient(t)
+	client := prometheus_mock.NewMockPrometheusClient(t)
+	deployTaskStore := mockdb.NewMockDeployTaskStore(t)
+	repoStore := mockdb.NewMockRepoStore(t)
+
+	usc.EXPECT().GetUserInfo(ctx, req.CurrentUser, req.CurrentUser).Return(&rpc.User{
+		ID:       1,
+		Username: req.CurrentUser,
+		Roles:    []string{"person"},
+	}, nil)
+	repoStore.EXPECT().FindByPath(ctx, req.RepoType, req.Namespace, req.Name).Return(&database.Repository{
+		ID: 1,
+	}, nil)
+	deployTaskStore.EXPECT().GetDeployByID(ctx, req.DeployID).Return(&database.Deploy{
+		ID:      1,
+		RepoID:  1,
+		SvcName: "test",
+		UserID:  1,
+	}, nil)
+
+	// Prometheus can hand back non-finite numbers as strings; the limit is
+	// unusable and the usage percent must fall back to a limit of 1.
+	query := fmt.Sprintf("kube_pod_container_resource_limits{pod='%s',namespace='%s',resource='cpu'}", req.Instance, "")
+	client.EXPECT().SerialData(url.QueryEscape(query), "").Return(&types.PrometheusResponse{
+		Data: types.PrometheusData{
+			ResultType: "vector",
+			Result: []types.PrometheusResult{
+				{
+					Metric: map[string]string{"pod": "test-instance"},
+					Value:  []any{1678617600.0, "+Inf"},
+				},
+			},
+		},
+	}, nil)
+
+	query = fmt.Sprintf("avg_over_time(rate(container_cpu_usage_seconds_total{pod='%s',namespace='%s',container='user-container'}[1m])[%s:])[%s:%s]", req.Instance, "", req.LastDuration, req.LastDuration, req.TimeRange)
+	client.EXPECT().SerialData(url.QueryEscape(query), "").Return(&types.PrometheusResponse{
+		Data: types.PrometheusData{
+			ResultType: "vector",
+			Result: []types.PrometheusResult{
+				{
+					Metric: map[string]string{"pod": "test-instance"},
+					Values: [][]any{{1678617600.0, "0.5"}},
+				},
+			},
+		},
+	}, nil)
+
+	mon, err := NewTestMonitorComponent(cfg, client, usc, deployTaskStore, repoStore, nil, nil, defaultTestMetrics)
+	require.Nil(t, err)
+
+	resp, err := mon.CPUUsage(ctx, req)
+	require.Nil(t, err)
+	require.Len(t, resp.Result, 1)
+	require.Len(t, resp.Result[0].Values, 1)
+	// 0.5 usage against the fallback limit of 1, not the +Inf limit.
+	require.InDelta(t, 50.0, resp.Result[0].Values[0].Value, 1e-9)
 }

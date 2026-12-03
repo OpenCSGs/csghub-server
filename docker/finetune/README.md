@@ -14,52 +14,59 @@ OPENCSG_ACR_PASSWORD=""
 echo "$OPENCSG_ACR_PASSWORD" | docker login $OPENCSG_ACR -u $OPENCSG_ACR_USERNAME --password-stdin
 ```
 
-## Build Multi-Platform Images
+## Build Images for llama-factory
 
 ```bash
-#opencsg-registry.cn-beijing.cr.aliyuncs.com/opencsghq/llama-factory:0.9.5
+#opencsg-registry.cn-beijing.cr.aliyuncs.com/opencsghq/llama-factory:0.9.5-main-f6355ab
 export BUILDX_NO_DEFAULT_ATTESTATIONS=1
-export IMAGE_TAG=0.9.5
-docker buildx build --platform linux/amd64,linux/arm64 \
+export IMAGE_TAG=0.9.5-main-f6355ab
+docker buildx build --platform linux/amd64 \
   -t ${OPENCSG_ACR}/opencsghq/llama-factory:${IMAGE_TAG} \
-  -t ${OPENCSG_ACR}/opencsghq/llama-factory:latest \
   -f Dockerfile.llamafactory \
   --push .
+# the latest tag is applied manually after a release is confirmed, not by regular builds
 ```
 
 ## Build arm64 for npu Images
 
 ```bash
 export BUILDX_NO_DEFAULT_ATTESTATIONS=1
-export IMAGE_TAG=2.1-8.0.rc2.alpha003-910b-ubuntu22.04-py3.8
+export IMAGE_TAG=0.9.5-npu
 docker buildx build --platform linux/arm64 \
   -t ${OPENCSG_ACR}/opencsghq/llama-factory:${IMAGE_TAG} \
-  -t ${OPENCSG_ACR}/opencsghq/llama-factory:latest \
   -f Dockerfile.llamafactory-npu \
   --push .
+# do not tag the npu build as latest: latest is a multi-arch index (amd64+arm64), and
+# overwriting it with an arm64-only image breaks pulls on x86 nodes
 ```
 
-## Build Multi-Platform Images for swift
+## Build Images for swift
 
 ```bash
-#opencsg-registry.cn-beijing.cr.aliyuncs.com/opencsghq/ms-swift:v3.7.2
+#opencsg-registry.cn-beijing.cr.aliyuncs.com/opencsghq/ms-swift:v4.6.0-cu129
 export BUILDX_NO_DEFAULT_ATTESTATIONS=1
-export IMAGE_TAG=v3.11.1
-docker buildx build --platform linux/amd64,linux/arm64 \
+export IMAGE_TAG=v4.6.0-cu129
+docker buildx build --platform linux/amd64 \
   -t ${OPENCSG_ACR}/opencsghq/ms-swift:${IMAGE_TAG} \
-  -t ${OPENCSG_ACR}/opencsghq/ms-swift:latest \
   -f Dockerfile.ms-swift \
   --push .
-export BUILDX_NO_DEFAULT_ATTESTATIONS=1
-export IMAGE_TAG=0.9.5
-docker buildx build --platform linux/amd64 \
-  -t ${OPENCSG_ACR}/opencsghq/llama-factory-amd:${IMAGE_TAG} \
-  -t ${OPENCSG_ACR}/opencsghq/llama-factory-amd:latest \
-  -f Dockerfile.llamafactory-amd \
-  --push .
+# the latest tag is applied manually after a release is confirmed, not by regular builds
 ```
 
-_Note: The above command will create `linux/amd64` and `linux/arm64` images with the tags `${IMAGE_TAG}` and `latest` at the same time._
+## Build Images for amd llama-factory
+
+```bash
+#opencsg-registry.cn-beijing.cr.aliyuncs.com/opencsghq/llama-factory-amd:0.9.5-main-f6355ab
+export BUILDX_NO_DEFAULT_ATTESTATIONS=1
+export IMAGE_TAG=0.9.5-main-f6355ab
+docker buildx build --platform linux/amd64 \
+  -t ${OPENCSG_ACR}/opencsghq/llama-factory-amd:${IMAGE_TAG} \
+  -f Dockerfile.llamafactory-amd \
+  --push .
+# the latest tag is applied manually after a release is confirmed, not by regular builds
+```
+
+_Note: the finetune images above are built for `linux/amd64` only (their CUDA / ROCm base images have no arm64 variant). Only the npu image is `linux/arm64`._
 
 ## build gradio whl
 
@@ -74,10 +81,10 @@ _Note: The above command will create `linux/amd64` and `linux/arm64` images with
 
 ## fintune image name, version and cuda version
 
-| Image Name    | Version | CUDA Version | Fix |
-| ------------- | ------- | ------------ | --- |
-| llama-factory | 0.9.5   | 12.6         | -   |
-| ms-swift      | v3.5.2  | 12.1         | -   |
+| Image Name    | Version             | CUDA Version | Fix |
+| ------------- | ------------------- | ------------ | --- |
+| llama-factory | 0.9.5-main-f6355ab  | 12.6         | -   |
+| ms-swift      | v4.6.0              | 12.9         | -   |
 
 ## Run Finetune Image Locally
 

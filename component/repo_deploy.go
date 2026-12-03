@@ -1,6 +1,7 @@
 package component
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -63,6 +65,7 @@ func (c *repoComponentImpl) ListRuntimeFramework(ctx context.Context, repoType t
 	if err != nil {
 		return nil, fmt.Errorf("failed to list runtime frameworks, error: %w", err)
 	}
+	frames = filterFramesForTypedDecisions(repo.Tags, frames)
 	var frameList []types.RuntimeFramework
 	for _, modelFrame := range frames {
 		frameList = append(frameList, types.RuntimeFramework{
@@ -94,16 +97,41 @@ func (c *repoComponentImpl) ListRuntimeFrameworkV2(ctx context.Context, repoType
 	if err != nil {
 		return nil, fmt.Errorf("failed to list runtime frameworks, error: %w", err)
 	}
+	frames = filterFramesForTypedDecisions(repo.Tags, frames)
+	// Map frame id to the version recorded in the database (config
+	// engine_version). Unlike the image tag, engine_version strips
+	// hardware/variant suffixes such as -cpu, -cu118, and -dtk25.04,
+	// so variants of the same release compare equal and keep store order
+	// instead of competing with the releases they derive from.
+	dbVersions := make(map[int64]string, len(frames))
+	for _, f := range frames {
+		dbVersions[f.ID] = f.FrameVersion
+	}
+	frameList := c.groupRuntimeFrameworks(frames, dbVersions)
+	// when deploy_type=1 (inference), put vllm first if present
+	if deployType == types.InferenceType {
+		for i, f := range frameList {
+			if f.FrameName == string(types.VLLM) && i > 0 {
+				// shift vllm to index 0 without allocating new slice
+				for j := i; j > 0; j-- {
+					frameList[j], frameList[j-1] = frameList[j-1], frameList[j]
+				}
+				break
+			}
+		}
+	}
+	return frameList, nil
+}
+
+// groupRuntimeFrameworks groups frames by engine name and sorts each
+// group's versions newest first by the database frame_version
+// (engine_version). Frames whose GPU driver version exceeds the system
+// driver version are dropped. Group order follows first-seen store order.
+func (c *repoComponentImpl) groupRuntimeFrameworks(frames []database.RuntimeFramework, dbVersions map[int64]string) []types.RuntimeFrameworkV2 {
 	var frameList []types.RuntimeFrameworkV2
 	for _, modelFrame := range frames {
-		systemDriverVersion := c.config.Runner.SystemCUDAVersion
-		if systemDriverVersion != "" && modelFrame.ComputeType == string(types.ResourceTypeGPU) {
-			frameDriverVersion, _ := version.NewVersion(modelFrame.DriverVersion)
-			systemDriverVersion, _ := version.NewVersion(systemDriverVersion)
-			// ignore unsupported driver version
-			if frameDriverVersion.GreaterThan(systemDriverVersion) {
-				continue
-			}
+		if driverTooNew(modelFrame, c.config.Runner.SystemCUDAVersion) {
+			continue
 		}
 		exist, index := c.checkFrameNameExist(modelFrame.FrameName, frameList)
 		if !exist {
@@ -132,19 +160,16 @@ func (c *repoComponentImpl) ListRuntimeFrameworkV2(ctx context.Context, repoType
 		}
 
 	}
-	// when deploy_type=1 (inference), put vllm first if present
-	if deployType == types.InferenceType {
-		for i, f := range frameList {
-			if f.FrameName == "vllm" && i > 0 {
-				// shift vllm to index 0 without allocating new slice
-				for j := i; j > 0; j-- {
-					frameList[j], frameList[j-1] = frameList[j-1], frameList[j]
-				}
-				break
-			}
-		}
+	// sort versions of each framework group newest first so clients can
+	// default to the latest version. Sorting keys on the database
+	// frame_version; sort only within groups because sorting the whole
+	// frameList would reorder the framework groups themselves.
+	for i := range frameList {
+		slices.SortStableFunc(frameList[i].Versions, func(a, b types.RuntimeFramework) int {
+			return compareVersionTagsDesc(dbVersions[a.ID], dbVersions[b.ID])
+		})
 	}
-	return frameList, nil
+	return frameList
 }
 
 // check if the frame name is in the list
@@ -157,15 +182,72 @@ func (c *repoComponentImpl) checkFrameNameExist(frameName string, frameList []ty
 	return false, 0
 }
 
-// CreateRuntimeFramework honors the route grant while retaining legacy super administrator access.
+var versionTokenPattern = regexp.MustCompile(`\d+|\D+`)
+
+// compareVersionTagsDesc compares image-tag style version strings newest
+// first. Digit runs compare numerically and text runs lexicographically,
+// ignoring a leading "v", so tags like "v0.31.0", "0.25.0", "2.4",
+// "rocm7.2.3_vllm_0.31.0", and "25.12-py3" order by version magnitude
+// instead of lexicographically. Equal versions keep input order; version
+// segments that are not digits compare lexicographically.
+func compareVersionTagsDesc(a, b string) int {
+	trimLeadingV := func(s string) string {
+		s = strings.TrimPrefix(s, "v")
+		return strings.TrimPrefix(s, "V")
+	}
+	aTokens := versionTokenPattern.FindAllString(trimLeadingV(a), -1)
+	bTokens := versionTokenPattern.FindAllString(trimLeadingV(b), -1)
+	for i := 0; i < len(aTokens) && i < len(bTokens); i++ {
+		aNum, aErr := strconv.Atoi(aTokens[i])
+		bNum, bErr := strconv.Atoi(bTokens[i])
+		if aErr == nil && bErr == nil {
+			if c := cmp.Compare(aNum, bNum); c != 0 {
+				return -c
+			}
+			continue
+		}
+		if c := strings.Compare(aTokens[i], bTokens[i]); c != 0 {
+			return -c
+		}
+	}
+	return -cmp.Compare(len(aTokens), len(bTokens))
+}
+
+// driverTooNew reports whether a GPU frame needs a newer driver than the system
+// reports. Unparseable versions stay eligible instead of being dropped, which
+// would hide images the previous lookup returned.
+func driverTooNew(frame database.RuntimeFramework, systemDriverVersion string) bool {
+	if systemDriverVersion == "" || frame.ComputeType != string(types.ResourceTypeGPU) {
+		return false
+	}
+	frameDriverVersion, err := version.NewVersion(frame.DriverVersion)
+	if err != nil {
+		return false
+	}
+	systemVersion, err := version.NewVersion(systemDriverVersion)
+	if err != nil {
+		return false
+	}
+	return frameDriverVersion.GreaterThan(systemVersion)
+}
+
+// filterFramesForTypedDecisions drops engine images that would be labelled
+// typed-decisions without serving the SystemOne API, which leaves a decision
+// model that reports ready but fails every decision call.
+func filterFramesForTypedDecisions(tags []database.Tag, frames []database.RuntimeFramework) []database.RuntimeFramework {
+	if !isTypedDecisionModel(tags) {
+		return frames
+	}
+	return slices.DeleteFunc(frames, frameLacksSystemOneSupport)
+}
+
+// CreateRuntimeFramework requires an authorized administrator request.
 func (c *repoComponentImpl) CreateRuntimeFramework(ctx context.Context, req *types.RuntimeFrameworkReq) (*types.RuntimeFramework, error) {
-	// found user id
-	user, err := c.userStore.FindByUsername(ctx, req.CurrentUser, types.UserWithAdminPermissions)
+	_, err := c.userStore.FindByUsername(ctx, req.CurrentUser)
 	if err != nil {
 		return nil, fmt.Errorf("cannot find user for runtime framework, %w", err)
 	}
-	isAdmin := types.IsAdminAuthorized(ctx) || c.IsAdminRole(user)
-	if !isAdmin {
+	if !types.IsAdminAuthorized(ctx) {
 		return nil, errorx.ErrForbiddenMsg("need admin permission for runtime framework")
 	}
 	newFrame := database.RuntimeFramework{
@@ -196,15 +278,13 @@ func (c *repoComponentImpl) CreateRuntimeFramework(ctx context.Context, req *typ
 	return frame, nil
 }
 
-// UpdateRuntimeFramework honors the route grant while retaining legacy super administrator access.
+// UpdateRuntimeFramework requires an authorized administrator request.
 func (c *repoComponentImpl) UpdateRuntimeFramework(ctx context.Context, id int64, req *types.RuntimeFrameworkReq) (*types.RuntimeFramework, error) {
-	// found user id
-	user, err := c.userStore.FindByUsername(ctx, req.CurrentUser, types.UserWithAdminPermissions)
+	_, err := c.userStore.FindByUsername(ctx, req.CurrentUser)
 	if err != nil {
 		return nil, fmt.Errorf("cannot find user for runtime framework, %w", err)
 	}
-	isAdmin := types.IsAdminAuthorized(ctx) || c.IsAdminRole(user)
-	if !isAdmin {
+	if !types.IsAdminAuthorized(ctx) {
 		return nil, errorx.ErrForbiddenMsg("need admin permission for runtime framework")
 	}
 	newFrame := database.RuntimeFramework{
@@ -233,15 +313,13 @@ func (c *repoComponentImpl) UpdateRuntimeFramework(ctx context.Context, id int64
 	}, nil
 }
 
-// DeleteRuntimeFramework honors the route grant while retaining legacy super administrator access.
+// DeleteRuntimeFramework requires an authorized administrator request.
 func (c *repoComponentImpl) DeleteRuntimeFramework(ctx context.Context, currentUser string, id int64) error {
-	// found user id
-	user, err := c.userStore.FindByUsername(ctx, currentUser, types.UserWithAdminPermissions)
+	_, err := c.userStore.FindByUsername(ctx, currentUser)
 	if err != nil {
 		return fmt.Errorf("cannot find user for runtime framework, %w", err)
 	}
-	isAdmin := types.IsAdminAuthorized(ctx) || c.IsAdminRole(user)
-	if !isAdmin {
+	if !types.IsAdminAuthorized(ctx) {
 		return errorx.ErrForbiddenMsg("need admin permission for runtime framework")
 	}
 	frame, err := c.runtimeFrameworksStore.FindByID(ctx, id)
@@ -365,14 +443,13 @@ func (c *repoComponentImpl) CheckDeployPermissionForUser(ctx context.Context, de
 	return c.getDeployForAccess(ctx, deployReq.CurrentUser, deployReq.DeployID, types.DeployAccessRead)
 }
 
-// checkDeployPermissionForServerless honors the route grant while retaining legacy super administrator access.
+// checkDeployPermissionForServerless requires an authorized administrator request.
 func (c *repoComponentImpl) checkDeployPermissionForServerless(ctx context.Context, deployReq types.DeployActReq) (*database.User, *database.Deploy, error) {
-	user, err := c.userStore.FindByUsername(ctx, deployReq.CurrentUser, types.UserWithAdminPermissions)
+	user, err := c.userStore.FindByUsername(ctx, deployReq.CurrentUser)
 	if err != nil {
 		return nil, nil, fmt.Errorf("deploy permission check user failed, %w", err)
 	}
-	isAdmin := types.IsAdminAuthorized(ctx) || c.IsAdminRole(user)
-	if !isAdmin {
+	if !types.IsAdminAuthorized(ctx) {
 		return nil, nil, errorx.ErrForbiddenMsg("need admin permission for Serverless deploy")
 	}
 	deploy, err := c.deployTaskStore.GetDeployByID(ctx, deployReq.DeployID)
@@ -835,14 +912,13 @@ func (c *repoComponentImpl) checkAccessDeployForUser(ctx context.Context, repoID
 	return true, nil
 }
 
-// checkAccessDeployForServerless honors the route grant while retaining legacy super administrator access.
+// checkAccessDeployForServerless requires an authorized administrator request.
 func (c *repoComponentImpl) checkAccessDeployForServerless(ctx context.Context, repoID int64, currentUser string, deploy *database.Deploy) (bool, error) {
-	user, err := c.userStore.FindByUsername(ctx, currentUser, types.UserWithAdminPermissions)
+	_, err := c.userStore.FindByUsername(ctx, currentUser)
 	if err != nil {
 		return false, fmt.Errorf("user %s does not exist", currentUser)
 	}
-	isAdmin := types.IsAdminAuthorized(ctx) || c.IsAdminRole(user)
-	if !isAdmin {
+	if !types.IsAdminAuthorized(ctx) {
 		return false, errorx.ErrForbiddenMsg("need admin permission to see Serverless deploy instances")
 	}
 	if deploy.Type != types.ServerlessType || deploy.RepoID != repoID {
@@ -852,6 +928,7 @@ func (c *repoComponentImpl) checkAccessDeployForServerless(ctx context.Context, 
 	return true, nil
 }
 
+// DeployStop preserves forced and already-absent stops, releasing order bindings before marking the deployment stopped.
 func (c *repoComponentImpl) DeployStop(ctx context.Context, stopReq types.DeployActReq) error {
 	var (
 		deploy *database.Deploy
@@ -880,10 +957,10 @@ func (c *repoComponentImpl) DeployStop(ctx context.Context, stopReq types.Deploy
 		// the operator may be an org member without an order on this instance
 		UserUUID: deploy.UserUUID,
 	}
-	err = c.deployer.Stop(ctx, deployRepo)
-	if err != nil {
+	stopErr := c.deployer.Stop(ctx, deployRepo)
+	if stopErr != nil {
 		// fail to stop deploy instance, maybe service is gone
-		slog.Warn("stop deploy instance with error", slog.Any("error", err), slog.Any("stopReq", stopReq))
+		slog.Warn("stop deploy instance with error", slog.Any("error", stopErr), slog.Any("stopReq", stopReq))
 	}
 
 	if !stopReq.Force {
@@ -903,9 +980,15 @@ func (c *repoComponentImpl) DeployStop(ctx context.Context, stopReq types.Deploy
 		}
 	}
 
-	// update database deploy to stopped. The store matches the deploy by id
-	// and repo only, so organization write members can stop instances they did
-	// not create.
+	// Stop releases the order on success; accepted failures need the same cleanup before finalizing.
+	if stopErr != nil {
+		if err := c.deployer.ReleaseUserResourceByOrder(ctx, deployRepo); err != nil {
+			return fmt.Errorf("failed to release stopped deploy order, %w", err)
+		}
+	}
+
+	// Mark the authorized deployment as stopped by ID, even if repository cleanup
+	// has removed its optional repository link.
 	err = c.deployTaskStore.StopDeploy(ctx, stopReq.RepoType, deploy.RepoID, stopReq.DeployID)
 	if err != nil {
 		return fmt.Errorf("failed to stop deploy instance, %w", err)
@@ -1026,10 +1109,27 @@ func (c *repoComponentImpl) DeployUpdate(ctx context.Context, updateReq types.De
 		if req.ClusterID == nil {
 			req.ClusterID = &resource.ClusterID
 		}
+		// Parse the hardware lazily: a malformed resource row must only fail the
+		// paths that actually read it, not every resource change.
+		var hardware types.HardWare
+		var hardwareLoaded bool
+		loadHardware := func() (types.HardWare, error) {
+			if !hardwareLoaded {
+				if err := json.Unmarshal([]byte(resource.Resources), &hardware); err != nil {
+					return types.HardWare{}, fmt.Errorf("invalid hardware setting for resource %d, %w", resource.ID, err)
+				}
+				hardwareLoaded = true
+			}
+			return hardware, nil
+		}
 		if req.RuntimeFrameworkID == nil {
-			frame, err := c.runtimeFrameworksStore.FindEnabledByName(ctx, deploy.RuntimeFramework)
+			hw, err := loadHardware()
 			if err != nil {
-				return fmt.Errorf("cannot find available runtime framework by name , %w", err)
+				return err
+			}
+			frame, err := c.backfillFrameForResourceChange(ctx, updateReq, deploy, deployStatus.ResourceType(hw))
+			if err != nil {
+				return err
 			}
 			// update runtime image once user changed cpu to gpu
 			req.RuntimeFrameworkID = &frame.ID
@@ -1044,9 +1144,9 @@ func (c *repoComponentImpl) DeployUpdate(ctx context.Context, updateReq types.De
 			pdConfigToBuild = deploy.PD
 		}
 		if pdConfigToBuild != nil && pdConfigToBuild.Enabled {
-			var newHardware types.HardWare
-			if err := json.Unmarshal([]byte(resource.Resources), &newHardware); err != nil {
-				return fmt.Errorf("invalid resource hardware setting, %w", err)
+			newHardware, err := loadHardware()
+			if err != nil {
+				return err
 			}
 			minReplica, maxReplica := extractReplicaBounds(req, deploy)
 			if err := buildPDConfig(pdConfigToBuild, newHardware, minReplica, maxReplica); err != nil {
@@ -1110,6 +1210,16 @@ func (c *repoComponentImpl) DeployUpdate(ctx context.Context, updateReq types.De
 		return errorx.ErrDeployStopFirst
 	}
 
+	// The framework is either the caller's explicit choice or the one backfilled
+	// for a resource change. Both can change the deploy image, so both go through
+	// the decision-model check: the backfill looks the frame up by engine name,
+	// and several images share that name.
+	if req.RuntimeFrameworkID != nil {
+		if err := c.applyDecisionTaskForFrameworkChange(ctx, updateReq, deploy, *req.RuntimeFrameworkID); err != nil {
+			return err
+		}
+	}
+
 	if req.EngineArgs != nil {
 		_, err = common.JsonStrToMap(*req.EngineArgs)
 		if err != nil {
@@ -1127,6 +1237,200 @@ func (c *repoComponentImpl) DeployUpdate(ctx context.Context, updateReq types.De
 	// request; the periodic reconcile pass catches any missed event.
 	go c.publishUpstreamSyncAfterUpdate(ctx, deploy)
 	return nil
+}
+
+// applyDecisionTaskForFrameworkChange keeps a decision model's deploy task in
+// step with the engine image the update settles on — either the caller's
+// explicit choice or the frame backfilled when only the resource changes.
+// Moving such a deploy onto an image that cannot serve /v1/systemone is
+// rejected, and every accepted move recomputes the task the way the create path
+// would, so the gateway never advertises a capability the pod lacks. That
+// includes moves to engines outside the SystemOne set: the create path records
+// the built-in tag task there, and a deploy that keeps its old typed-decisions
+// label would still be listed as a decision model the engine cannot serve. A
+// request that repeats the deploy's current image changes nothing, so it must
+// not block an unrelated update such as a resource switch.
+func (c *repoComponentImpl) applyDecisionTaskForFrameworkChange(ctx context.Context, updateReq types.DeployActReq, deploy *database.Deploy, frameID int64) error {
+	frame, err := c.runtimeFrameworksStore.FindEnabledByID(ctx, frameID)
+	if err != nil {
+		return fmt.Errorf("cannot find available runtime framework, %w", err)
+	}
+	// A frame that repeats the deploy's current image and engine name changes
+	// nothing, so it must not block an unrelated update such as a resource
+	// switch. Compare the engine name too: two engines can share an image, and
+	// the deploy's RuntimeFramework is rewritten from the requested frame even
+	// when the image is unchanged.
+	if frame.FrameImage == deploy.ImageID &&
+		(deploy.RuntimeFramework == "" || strings.EqualFold(frame.FrameName, deploy.RuntimeFramework)) {
+		return nil
+	}
+	// Read the tags of the repository the deploy belongs to, not of the
+	// repository in the request path: the handler checks read access on the
+	// path, while the deploy is authorized by its own ID, so the two can point
+	// at different repositories and the task must follow the deployed model.
+	tags, err := c.deployRepoTags(ctx, updateReq, deploy)
+	if err != nil {
+		return err
+	}
+	if !isTypedDecisionModel(tags) {
+		return nil
+	}
+	if err := validateTypedDecisionsEngine(tags, frame); err != nil {
+		return err
+	}
+	deploy.Task = types.PipelineTask(resolveDeployTask(tags, frame.FrameName, frame.FrameVersion))
+	return nil
+}
+
+// deployRepoTags loads the tags of the repository a deploy belongs to. Rows
+// created before Deploy.RepoID was populated fall back to the request path,
+// which is the only link they carry.
+func (c *repoComponentImpl) deployRepoTags(ctx context.Context, updateReq types.DeployActReq, deploy *database.Deploy) ([]database.Tag, error) {
+	if deploy.RepoID == 0 {
+		repo, err := c.repoStore.FindByPath(ctx, updateReq.RepoType, updateReq.Namespace, updateReq.Name)
+		if err != nil {
+			return nil, fmt.Errorf("cannot find repository, %w", err)
+		}
+		return repo.Tags, nil
+	}
+	tags, err := c.repoStore.Tags(ctx, deploy.RepoID)
+	if err != nil {
+		return nil, fmt.Errorf("cannot find tags of deploy repository %d, %w", deploy.RepoID, err)
+	}
+	return tags, nil
+}
+
+// backfillFrameForResourceChange picks the runtime framework a resource-only
+// update should move the deployment to. The deploy keeps the image it already
+// runs when that image still serves the new hardware and the model; otherwise
+// it takes the newest compatible frame of the same engine. Candidates come from
+// the architecture/model lookup that backs the framework list whenever that
+// lookup can see the engine, so an update does not land on an image the list
+// hides for this model.
+func (c *repoComponentImpl) backfillFrameForResourceChange(ctx context.Context, updateReq types.DeployActReq, deploy *database.Deploy, computeType types.ResourceType) (*database.RuntimeFramework, error) {
+	repo, err := c.deployRepo(ctx, updateReq, deploy)
+	if err != nil {
+		return nil, err
+	}
+	candidates, err := c.compatibleFrames(ctx, repo, deploy.RuntimeFramework, updateReq.DeployType, computeType)
+	if err != nil {
+		return nil, err
+	}
+	candidates = filterFramesForTypedDecisions(repo.Tags, candidates)
+	if len(candidates) == 0 {
+		return nil, errorx.BadRequest(fmt.Errorf(
+			"engine %s has no enabled image for %s resources that supports this model; choose a runtime framework version explicitly",
+			deploy.RuntimeFramework, computeType), nil)
+	}
+	// A resource change alone must not upgrade the engine behind the user's
+	// back. This runs before the driver filter so a deploy keeps its image even
+	// when the driver version cannot be compared.
+	if deploy.ImageID != "" {
+		for i := range candidates {
+			if candidates[i].FrameImage == deploy.ImageID {
+				return &candidates[i], nil
+			}
+		}
+	}
+	eligible := slices.DeleteFunc(candidates, func(frame database.RuntimeFramework) bool {
+		return driverTooNew(frame, c.config.Runner.SystemCUDAVersion)
+	})
+	if len(eligible) == 0 {
+		return nil, errorx.BadRequest(fmt.Errorf(
+			"engine %s has no enabled image for %s resources that runs on driver version %q; choose a runtime framework version explicitly",
+			deploy.RuntimeFramework, computeType, c.config.Runner.SystemCUDAVersion), nil)
+	}
+	slices.SortStableFunc(eligible, func(a, b database.RuntimeFramework) int {
+		if c := compareVersionTagsDesc(a.FrameVersion, b.FrameVersion); c != 0 {
+			return c
+		}
+		if c := compareVersionTagsDesc(frameImageTag(a.FrameImage), frameImageTag(b.FrameImage)); c != 0 {
+			return c
+		}
+		return cmp.Compare(b.ID, a.ID)
+	})
+	return &eligible[0], nil
+}
+
+// deployRepo loads the repository a deploy belongs to together with the tags
+// and metadata the framework lookup reads. Rows created before Deploy.RepoID
+// was populated, and rows whose repository no longer exists, fall back to the
+// request path, which is the only link they carry.
+func (c *repoComponentImpl) deployRepo(ctx context.Context, updateReq types.DeployActReq, deploy *database.Deploy) (*database.Repository, error) {
+	if deploy.RepoID != 0 {
+		repo, err := c.repoStore.FindById(ctx, deploy.RepoID)
+		if err != nil && !errors.Is(err, errorx.ErrDatabaseNoRows) {
+			return nil, fmt.Errorf("cannot find deploy repository %d, %w", deploy.RepoID, err)
+		}
+		if err == nil {
+			// FindById does not load relations, and the framework lookup needs
+			// the model metadata to match architectures. Reload by path to get
+			// them.
+			fields := strings.SplitN(repo.Path, "/", 2)
+			if len(fields) != 2 {
+				return nil, fmt.Errorf("deploy repository %d has an invalid path %q", deploy.RepoID, repo.Path)
+			}
+			repo, err = c.repoStore.FindByPath(ctx, repo.RepositoryType, fields[0], fields[1])
+			if err != nil {
+				return nil, fmt.Errorf("cannot find deploy repository %d, %w", deploy.RepoID, err)
+			}
+			return repo, nil
+		}
+		// The row is gone; the request path is the only remaining link.
+	}
+	repo, err := c.repoStore.FindByPath(ctx, updateReq.RepoType, updateReq.Namespace, updateReq.Name)
+	if err != nil {
+		return nil, fmt.Errorf("cannot find repository, %w", err)
+	}
+	return repo, nil
+}
+
+// compatibleFrames lists the enabled frames of the deploy's engine that serve
+// the model on the target compute type, mirroring the lookup behind the
+// framework list. It falls back to the engine name when that lookup cannot see
+// the engine at all.
+func (c *repoComponentImpl) compatibleFrames(ctx context.Context, repo *database.Repository, engineName string, deployType int, computeType types.ResourceType) ([]database.RuntimeFramework, error) {
+	matchesEngine := func(frame database.RuntimeFramework) bool {
+		return frame.ComputeType == string(computeType) && strings.EqualFold(frame.FrameName, engineName)
+	}
+	frames, err := c.runtimeFrameworksStore.ListByArchsNameAndType(
+		ctx, repo.OriginName(), repo.Format(), repo.Archs(), deployType)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list runtime frameworks, %w", err)
+	}
+	matching := slices.DeleteFunc(frames, func(frame database.RuntimeFramework) bool {
+		return !matchesEngine(frame)
+	})
+	if len(matching) == 0 {
+		// Engines without architecture metadata are invisible to the lookup
+		// above, and some deploy types store frames under another type. Fall
+		// back to the engine name for them; the architecture filter still
+		// applies whenever the lookup can see the engine.
+		slog.DebugContext(ctx, "no architecture match for runtime framework, falling back to engine name",
+			slog.String("engine", engineName),
+			slog.String("compute_type", string(computeType)),
+			slog.Int("deploy_type", deployType),
+			slog.String("model", repo.OriginName()))
+		frames, err = c.runtimeFrameworksStore.FindByFrameName(ctx, engineName)
+		if err != nil {
+			return nil, fmt.Errorf("cannot find available runtime framework by name, %w", err)
+		}
+		matching = slices.DeleteFunc(frames, func(frame database.RuntimeFramework) bool {
+			return !matchesEngine(frame)
+		})
+	}
+	return slices.DeleteFunc(matching, func(frame database.RuntimeFramework) bool {
+		return frame.Enabled != 1
+	}), nil
+}
+
+// frameImageTag returns the tag of an image reference. Comparing whole image
+// references would let a registry prefix outrank the version.
+func frameImageTag(image string) string {
+	if i := strings.LastIndex(image, ":"); i >= 0 {
+		return image[i+1:]
+	}
+	return image
 }
 
 // publishUpstreamSyncAfterUpdate republishes a running-sync event for a

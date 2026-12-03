@@ -5,6 +5,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"strings"
 	"testing"
+
+	commontypes "opencsg.com/csghub-server/common/types"
 )
 
 // TestModelSerialization tests the custom serialization of Model struct
@@ -342,4 +344,10 @@ func TestModelAccessPolicySerialization(t *testing.T) {
 		require.NoError(t, json.Unmarshal(data, &parsed))
 		require.Equal(t, "whitelist", parsed.AccessPolicy)
 	})
+}
+
+func TestModelServedByEdgeNode(t *testing.T) {
+	require.True(t, (&Model{ExternalModelInfo: ExternalModelInfo{Provider: commontypes.EdgeServingProvider}}).ServedByEdgeNode())
+	require.False(t, (&Model{ExternalModelInfo: ExternalModelInfo{Provider: "openai"}}).ServedByEdgeNode())
+	require.False(t, (*Model)(nil).ServedByEdgeNode())
 }

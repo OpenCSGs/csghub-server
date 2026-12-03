@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/uptrace/bun"
@@ -18,7 +20,7 @@ type InvitationStore interface {
 	GetInvitationActivityByID(ctx context.Context, activityID int64) (*InvitationActivity, error)
 	ListInvitationActivities(ctx context.Context, req types.InvitationActivityFilter) ([]InvitationActivity, int, error)
 	GetInvitationActivityByInviteeUUID(ctx context.Context, inviteeUUID string) (*InvitationActivity, error)
-	CreateInvitationActivity(ctx context.Context, req types.CreateInvitationActivityReq) error
+	CreateInvitationActivity(ctx context.Context, req types.CreateInvitationActivityReq) (types.CreateInvitationActivityResult, error)
 	UpdateInviteeStatus(ctx context.Context, inviteeUUID string, status types.InvitationActivityStatus) error
 	AwardCreditToInviter(ctx context.Context, activityID int64) error
 	ExpireStaleInviterAward(ctx context.Context, activityID int64) error
@@ -169,8 +171,9 @@ func (s *InvitationStoreImpl) GetInvitationActivityByInviteeUUID(ctx context.Con
 	return &activity, nil
 }
 
-func (s *InvitationStoreImpl) CreateInvitationActivity(ctx context.Context, req types.CreateInvitationActivityReq) error {
-	return s.db.RunInTx(ctx, func(ctx context.Context, tx Operator) error {
+func (s *InvitationStoreImpl) CreateInvitationActivity(ctx context.Context, req types.CreateInvitationActivityReq) (types.CreateInvitationActivityResult, error) {
+	var result types.CreateInvitationActivityResult
+	err := s.db.RunInTx(ctx, func(ctx context.Context, tx Operator) error {
 		var inv Invitation
 		if err := tx.Core.NewSelect().Model(&inv).
 			Where("user_uuid = ?", req.InviterUUID).
@@ -179,16 +182,50 @@ func (s *InvitationStoreImpl) CreateInvitationActivity(ctx context.Context, req 
 			return err
 		}
 
+		inviterStatus := types.InvitationActivityStatusPending
+		pendingCredit := req.InviterCreditAmount
+		inviteeStatus := types.InvitationActivityStatusAwarded
+
+		// A closed inviter activity creates no reward obligation, so the reward
+		// limit it protects does not apply and the invitation is still recorded.
+		// The limit only caps the inviter reward: the invitation and the
+		// invitee reward are still recorded when the inviter already holds the
+		// maximum number of rewards.
+		skipInviterReward := req.SkipInviterReward
+		if skipInviterReward {
+			inviterStatus = types.InvitationActivityStatusNoActivity
+			pendingCredit = 0
+		} else {
+			allowed, err := inviterRewardSlotAvailable(ctx, tx.Core, req.InviterUUID)
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				slog.InfoContext(ctx, "inviter reward limit reached, record the invitation without the inviter reward",
+					slog.String("inviter_uuid", req.InviterUUID),
+					slog.String("invitee_uuid", req.InviteeUUID))
+				// Report the capped inviter reward so the caller does not
+				// announce an inviter award that was not recorded.
+				result.InviterRewardLimitReached = true
+				inviterStatus = types.InvitationActivityStatusLimitReached
+				pendingCredit = 0
+			}
+		}
+
+		if req.SkipInviteeReward {
+			inviteeStatus = types.InvitationActivityStatusNoActivity
+		}
+
 		if err := assertAffectedOneRow(tx.Core.NewInsert().Model(&InvitationActivity{
 			InviterUUID:         req.InviterUUID,
 			InviteCode:          req.InviteCode,
 			InviteeUUID:         req.InviteeUUID,
 			InviteeName:         req.InviteeName,
 			RegisterAt:          req.RegisterAt,
-			InviterCreditAmount: req.InviterCreditAmount,
+			InviterCreditAmount: pendingCredit,
 			InviteeCreditAmount: req.InviteeCreditAmount,
-			InviterStatus:       types.InvitationActivityStatusPending,
-			InviteeStatus:       types.InvitationActivityStatusAwarded,
+			InviterStatus:       inviterStatus,
+			InviteeStatus:       inviteeStatus,
 			AwardAt:             req.AwardAt,
 		}).Exec(ctx)); err != nil {
 			return err
@@ -197,21 +234,74 @@ func (s *InvitationStoreImpl) CreateInvitationActivity(ctx context.Context, req 
 		if err := assertAffectedOneRow(tx.Core.NewUpdate().Model((*Invitation)(nil)).
 			Where("id = ?", inv.ID).
 			Set("invites = invites + 1").
-			Set("pending_credit = pending_credit + ?", req.InviterCreditAmount).
+			Set("pending_credit = pending_credit + ?", pendingCredit).
 			Set("updated_at = now()").
 			Exec(ctx)); err != nil {
 			return err
 		}
+
 		return nil
 	})
+	if err != nil {
+		return types.CreateInvitationActivityResult{}, err
+	}
+	return result, nil
 }
 
+// inviterRewardSlotAvailable reports whether the inviter may still earn the
+// reward of one more invitation. The limit is the inviter activity's
+// account_activities.max_rewards_count_per_user; zero (or a missing activity
+// row) means unlimited, which keeps the historical behavior. Only pending and
+// awarded invitations hold a slot, so an expired or failed award releases it
+// again. Callers must hold the inviter's invitations row lock: that lock
+// serializes concurrent invitations of the same inviter, so the count and the
+// following insert cannot interleave.
+func inviterRewardSlotAvailable(ctx context.Context, db bun.IDB, inviterUUID string) (bool, error) {
+	var activity AccountActivity
+	err := db.NewSelect().Model(&activity).Where("act_id = ?", types.InviterCredit.ID).Scan(ctx)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		slog.WarnContext(ctx, "inviter activity is missing, inviter reward limit is disabled",
+			slog.Int64("activity_id", types.InviterCredit.ID))
+		return false, fmt.Errorf("inviter activity %d is missing", types.InviterCredit.ID)
+	case err != nil:
+		return false, fmt.Errorf("load inviter activity %d for reward limit, error: %w", types.InviterCredit.ID, err)
+	}
+	if activity.MaxRewardsCountPerUser <= 0 {
+		return true, nil
+	}
+
+	count, err := db.NewSelect().Model((*InvitationActivity)(nil)).
+		Where("inviter_uuid = ?", inviterUUID).
+		Where("inviter_status IN (?)", bun.In([]string{
+			string(types.InvitationActivityStatusPending),
+			string(types.InvitationActivityStatusAwarded),
+		})).
+		Count(ctx)
+	if err != nil {
+		return false, fmt.Errorf("count inviter rewards, inviter_uuid: %s, error: %w", inviterUUID, err)
+	}
+	if int64(count) >= activity.MaxRewardsCountPerUser {
+		slog.WarnContext(ctx, "inviter reward limit reached",
+			slog.Any("inviter_uuid", inviterUUID),
+			slog.Any("max_rewards_count_per_user", activity.MaxRewardsCountPerUser),
+			slog.Any("inviter_reward.count", count))
+		return false, nil
+	}
+	return true, nil
+}
+
+// UpdateInviteeStatus records the outcome of the immediate invitee reward.
+// That outcome is independent of the deferred inviter reward: the inviter row
+// may already be expired (the inviter activity is closed), awarded, or failed
+// when the invitee award fails. Filtering on inviter_status would silently skip
+// the update and leave an uncredited invitee marked as awarded.
+// invitee_uuid is unique, so it identifies the row on its own.
 func (s *InvitationStoreImpl) UpdateInviteeStatus(ctx context.Context, inviteeUUID string, status types.InvitationActivityStatus) error {
 	return s.db.RunInTx(ctx, func(ctx context.Context, tx Operator) error {
 		var activity InvitationActivity
 		err := tx.Core.NewSelect().Model(&activity).
 			Where("invitee_uuid = ?", inviteeUUID).
-			Where("inviter_status = ?", types.InvitationActivityStatusPending).
 			Scan(ctx)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {

@@ -2,7 +2,9 @@ package handler
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,9 +17,13 @@ import (
 	mockrpc "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/rpc"
 	mockcomponent "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/component"
 	"opencsg.com/csghub-server/api/httpbase"
+	"opencsg.com/csghub-server/api/middleware"
 	"opencsg.com/csghub-server/builder/proxy"
+	"opencsg.com/csghub-server/builder/rpc"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/builder/testutil"
+	"opencsg.com/csghub-server/common/errorx"
+	"opencsg.com/csghub-server/common/i18n"
 	"opencsg.com/csghub-server/common/types"
 )
 
@@ -49,21 +55,22 @@ func (t *PlatformDataflowTester) WithUserAndUUID() *PlatformDataflowTester {
 	return t
 }
 
+// TestPlatformDataflowHandler_CreateJob verifies request validation and job creation responses.
 func TestPlatformDataflowHandler_CreateJob(t *testing.T) {
+	req := &types.DataflowArgoJobReq{
+		ResourceId:  1,
+		JobID:       "job-1",
+		JobName:     "test-job",
+		StorageSize: "10Gi",
+		Entrypoint:  "python script.py",
+		DagTasks:    []types.ArgoDagTask{{ID: "task1", Name: "task1", Template: "main"}},
+	}
 	t.Run("success", func(t *testing.T) {
 		tester := NewPlatformDataflowTester(t).WithHandleFunc(func(h *PlatformDataflowHandler) gin.HandlerFunc {
 			return h.CreateJob
 		})
 		tester.WithUserAndUUID()
 
-		req := &types.DataflowArgoJobReq{
-			ResourceId:  1,
-			JobID:       "job-1",
-			JobName:     "test-job",
-			StorageSize: "10Gi",
-			Entrypoint:  "python script.py",
-			DagTasks:    []types.ArgoDagTask{{ID: "task1", Name: "task1", Template: "main"}},
-		}
 		resp := &types.DataflowArgoJobResp{
 			ID:         1,
 			ArgoTaskID: "argo-task-1",
@@ -115,20 +122,25 @@ func TestPlatformDataflowHandler_CreateJob(t *testing.T) {
 		tester.ResponseEqCode(t, 400)
 	})
 
+	t.Run("personal_token_limit_reached", func(t *testing.T) {
+		tester := NewPlatformDataflowTester(t)
+		tester.Handler(tester.handler.CreateJob)
+		tester.WithUserAndUUID()
+		err := fmt.Errorf("failed to get user access token: %w", errorx.ErrAccessTokenLimitReached)
+		tester.mockComp.EXPECT().CreateJob(tester.Ctx(), mock.Anything).Return(nil, err)
+
+		tester.WithBody(t, req).Execute()
+		tester.ResponseEqCode(t, http.StatusBadRequest)
+		var response httpbase.R
+		require.NoError(t, json.Unmarshal(tester.Response().Body.Bytes(), &response))
+		require.Equal(t, "USER-ERR-32", response.Code)
+	})
+
 	t.Run("component_error", func(t *testing.T) {
 		tester := NewPlatformDataflowTester(t).WithHandleFunc(func(h *PlatformDataflowHandler) gin.HandlerFunc {
 			return h.CreateJob
 		})
 		tester.WithUserAndUUID()
-
-		req := &types.DataflowArgoJobReq{
-			ResourceId:  1,
-			JobID:       "job-1",
-			JobName:     "test-job",
-			StorageSize: "10Gi",
-			Entrypoint:  "python script.py",
-			DagTasks:    []types.ArgoDagTask{{ID: "task1", Name: "task1", Template: "main"}},
-		}
 
 		tester.mockComp.EXPECT().CreateJob(tester.Ctx(), mock.Anything).Return(nil, errors.New("some error"))
 
@@ -257,6 +269,46 @@ func TestPlatformDataflowHandler_GetJob(t *testing.T) {
 	})
 }
 
+// TestDataflowRuntimeTokenErrors checks quota translation across the User RPC boundary.
+func TestDataflowRuntimeTokenErrors(t *testing.T) {
+	i18n.InitLocalizersFromEmbedFile()
+	for _, tc := range []struct {
+		name       string
+		userStatus int
+		userCode   string
+		wantStatus int
+	}{
+		{"quota reached", 400, "USER-ERR-32", 400},
+		{"unrelated bad request", 400, "USER-ERR-33", 500},
+		{"unexpected server failure", 500, "USER-ERR-32", 500},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			userService := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.userStatus)
+				_ = json.NewEncoder(w).Encode(httpbase.R{Code: tc.userCode})
+			}))
+			defer userService.Close()
+			users := mockcomponent.NewMockUserComponent(t)
+			users.EXPECT().GetUserByName(mock.Anything, "alice").Return(&database.User{Username: "alice"}, nil)
+			h := &DataflowProxyHandler{forwardType: ForwardTypeDataflow, user: users, usc: rpc.NewUserSvcHttpClient(userService.URL)}
+			engine := gin.New()
+			engine.Use(middleware.LocalizedErrorMiddleware(), func(c *gin.Context) { httpbase.SetCurrentUser(c, "alice") })
+			engine.POST("/api/v1/dataflow/*any", h.Proxy)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/dataflow/jobs", nil)
+			req.Header.Set("Accept-Language", "zh-CN")
+			rec := httptest.NewRecorder()
+			engine.ServeHTTP(rec, req)
+			require.Equal(t, tc.wantStatus, rec.Code)
+			if tc.wantStatus == http.StatusBadRequest {
+				var result httpbase.R
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
+				require.Equal(t, "USER-ERR-32", result.Code)
+				require.Equal(t, "USER-ERR-32: Access Token 数量已达上限，请删除不再使用的令牌后重试。", result.Msg)
+			}
+		})
+	}
+}
+
 // TestAcademyProxyOrdinaryRequests preserves anonymous access and authenticated business identity.
 func TestAcademyProxyOrdinaryRequests(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -306,7 +358,7 @@ func TestAcademyProxyOrdinaryRequests(t *testing.T) {
 			require.Equal(t, http.StatusNoContent, response.StatusCode)
 			got := <-headers
 			require.Equal(t, "Bearer original-jwt", got.Get("Authorization"))
-			require.Equal(t, strconv.FormatBool(tc.super), got.Get("isadmin"))
+			require.Equal(t, "false", got.Get("isadmin"))
 			if tc.username == "" {
 				for _, key := range []string{"User-Id", "User-Name", "User-Email", "User-Token", "X-Academy-User-Uuid"} {
 					require.Empty(t, got.Get(key), key)

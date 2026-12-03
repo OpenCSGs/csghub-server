@@ -1,7 +1,12 @@
 package handler
 
 import (
+	"errors"
+	"github.com/stretchr/testify/require"
+	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/mock"
@@ -12,6 +17,7 @@ import (
 	"opencsg.com/csghub-server/api/workflow"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/builder/testutil"
+	"opencsg.com/csghub-server/common/commitsession"
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/types"
 )
@@ -172,32 +178,105 @@ func TestInternalHandler_PreReceive(t *testing.T) {
 }
 
 func TestInternalHandler_PostReceive(t *testing.T) {
+	key := "01234567890123456789012345678901"
+	signed := commitsession.NewRepositoryBranch(key, types.ModelRepo, 7, time.Now())
+	for _, tc := range []struct{ ref, name string }{
+		{"refs/heads/__staging_release", "__staging_release"},
+		{"refs/heads/feature/__staging_release", "feature/__staging_release"},
+		{"refs/heads/release　candidate　", "release　candidate　"},
+		{"refs/tags/" + signed, signed},
+	} {
+		tester := NewInternalTester(t).WithHandleFunc(func(h *InternalHandler) gin.HandlerFunc {
+			return h.PostReceive
+		})
+		tester.handler.config.Git.CommitSessionSigningKey = key
+		tester.handler.config.Git.WelcomeMessage = "Welcome to OpenCSG!"
+
+		tester.mocks.internal.EXPECT().RepositoryID(tester.Ctx(), types.ModelRepo, "u", "r").Return(7, nil).Once()
+		tester.mocks.internal.EXPECT().GetCommitDiff(tester.Ctx(), types.GetDiffBetweenTwoCommitsReq{
+			LeftCommitId:  "foo",
+			RightCommitId: "bar",
+			Namespace:     "u",
+			Name:          "r",
+			Ref:           tc.name,
+			RepoType:      types.ModelRepo,
+		}).Return(&types.GiteaCallbackPushReq{Ref: "foo"}, nil)
+
+		runMock := &temporal_mock.WorkflowRun{}
+		runMock.On("GetID").Return("id")
+		tester.mocks.workflow.EXPECT().ExecuteWorkflow(
+			tester.Ctx(), client.StartWorkflowOptions{
+				TaskQueue: workflow.HandlePushQueueName,
+				ID:        "post-receive-model-u-r-bar-" + tc.ref,
+			}, mock.Anything,
+			&types.GiteaCallbackPushReq{Ref: tc.ref},
+		).Return(
+			runMock, nil,
+		)
+		tester.WithHeader("Content-Type", "application/json").WithBody(t, &types.PostReceiveReq{
+			Changes:      "old new refs/heads/" + signed + "\nfoo bar " + tc.ref + "\n",
+			GlRepository: "models/u/r",
+		}).Execute()
+
+		tester.ResponseEqSimple(t, 200, gin.H{
+			"reference_counter_decreased": true,
+			"messages": []Messages{
+				{
+					Message: "Welcome to OpenCSG!",
+					Type:    "alert",
+				},
+			},
+		})
+	}
+}
+
+func TestSessionHookQueuesReceiptWithoutReadingDiff(t *testing.T) {
+	tester := NewInternalTester(t).WithHandleFunc(func(h *InternalHandler) gin.HandlerFunc { return h.PostReceive })
+	const key = "01234567890123456789012345678901"
+	const repoID int64 = 7
+	tester.handler.config.Git.CommitSessionSigningKey = key
+	staging := commitsession.NewRepositoryBranch(key, types.SkillRepo, repoID, time.Now())
+	receipt := commitsession.ResultBranch(key, types.SkillRepo, repoID, "u/r", staging)
+	old, sha, zero := strings.Repeat("1", 40), strings.Repeat("2", 40), strings.Repeat("0", 40)
+	tester.mocks.internal.EXPECT().RepositoryID(tester.Ctx(), types.SkillRepo, "u", "r").Return(repoID, nil)
+	pub := types.PublishedPackage{RepoID: repoID, Branch: "main", BaseSHA: old, CommitSHA: sha}
+	tester.mocks.workflow.EXPECT().ExecuteWorkflow(tester.Ctx(), mock.Anything, mock.Anything, pub).Return(nil, nil).Twice()
+	tester.WithHeader("Content-Type", "application/json").WithBody(t, &types.PostReceiveReq{
+		Identifier: "user-" + commitsession.PublishHookUserID, GlRepository: "skills/u/r",
+		Changes: old + " " + sha + " refs/heads/main\n" + old + " " + zero + " refs/heads/" + staging + "\n" + zero + " " + sha + " refs/heads/" + receipt,
+	}).Execute()
+	require.Equal(t, http.StatusOK, tester.Response().Code)
+}
+
+func TestPostReceiveContinuesAfterRefError(t *testing.T) {
+	tester := NewInternalTester(t).WithHandleFunc(func(h *InternalHandler) gin.HandlerFunc { return h.PostReceive })
+	tester.mocks.internal.EXPECT().GetCommitDiff(tester.Ctx(), mock.MatchedBy(func(req types.GetDiffBetweenTwoCommitsReq) bool {
+		return req.Ref == "broken"
+	})).Return(nil, errors.New("invalid commit")).Once()
+	tester.mocks.internal.EXPECT().GetCommitDiff(tester.Ctx(), mock.MatchedBy(func(req types.GetDiffBetweenTwoCommitsReq) bool {
+		return req.Ref == "main"
+	})).Return(&types.GiteaCallbackPushReq{}, nil).Once()
+	run := &temporal_mock.WorkflowRun{}
+	run.On("GetID").Return("id")
+	tester.mocks.workflow.EXPECT().ExecuteWorkflow(tester.Ctx(), mock.Anything, mock.Anything, &types.GiteaCallbackPushReq{Ref: "refs/heads/main"}).Return(run, nil).Once()
+	tester.WithHeader("Content-Type", "application/json").WithBody(t, &types.PostReceiveReq{
+		Changes: "old new refs/tags/broken\nold new refs/heads/main", GlRepository: "models/u/r",
+	}).Execute()
+	require.Equal(t, http.StatusInternalServerError, tester.Response().Code)
+}
+
+func TestInternalHandler_PostReceiveSkipsStagingBranch(t *testing.T) {
 	tester := NewInternalTester(t).WithHandleFunc(func(h *InternalHandler) gin.HandlerFunc {
 		return h.PostReceive
 	})
 	tester.handler.config.Git.WelcomeMessage = "Welcome to OpenCSG!"
 
-	tester.mocks.internal.EXPECT().GetCommitDiff(tester.Ctx(), types.GetDiffBetweenTwoCommitsReq{
-		LeftCommitId:  "foo",
-		RightCommitId: "bar",
-		Namespace:     "u",
-		Name:          "r",
-		Ref:           "main",
-		RepoType:      types.ModelRepo,
-	}).Return(&types.GiteaCallbackPushReq{Ref: "foo"}, nil)
+	tester.handler.config.Git.CommitSessionSigningKey = "01234567890123456789012345678901"
 
-	runMock := &temporal_mock.WorkflowRun{}
-	runMock.On("GetID").Return("id")
-	tester.mocks.workflow.EXPECT().ExecuteWorkflow(
-		tester.Ctx(), client.StartWorkflowOptions{
-			TaskQueue: workflow.HandlePushQueueName,
-		}, mock.Anything,
-		&types.GiteaCallbackPushReq{Ref: "ref/heads/main"},
-	).Return(
-		runMock, nil,
-	)
+	// Staging pushes are internal to commit sessions: no diff lookup and no
+	// repository sync workflow may be started for them.
 	tester.WithHeader("Content-Type", "application/json").WithBody(t, &types.PostReceiveReq{
-		Changes:      "foo bar ref/heads/main\n",
+		Changes:      "foo bar refs/heads/" + commitsession.NewBranch(tester.handler.config.Git.CommitSessionSigningKey, types.ModelRepo, "u/r", time.Now()) + "\n",
 		GlRepository: "models/u/r",
 	}).Execute()
 
@@ -227,4 +306,23 @@ func TestInternalHandler_GetAuthorizedKeys(t *testing.T) {
 		"id":  int64(1),
 		"key": "kk",
 	})
+}
+
+func TestCommitSessionStagingPushDenied(t *testing.T) {
+	key := "01234567890123456789012345678901"
+	branch := commitsession.NewRepositoryBranch(key, types.ModelRepo, 42, time.Now())
+	for _, tc := range []struct {
+		route             func(*InternalHandler) gin.HandlerFunc
+		proto, repo, user string
+	}{
+		{func(h *InternalHandler) gin.HandlerFunc { return h.Allowed }, "http", "model/ns/r", "0"},
+		{func(h *InternalHandler) gin.HandlerFunc { return h.SSHAllowed }, "ssh", "models/ns/r", "1"},
+		{func(h *InternalHandler) gin.HandlerFunc { return h.SSHAllowed }, "web", "models/ns/r", "1"},
+	} {
+		tester := NewInternalTester(t).WithHandleFunc(tc.route)
+		tester.handler.config.Git.CommitSessionSigningKey = key
+		tester.mocks.internal.EXPECT().RepositoryID(tester.Ctx(), types.ModelRepo, "ns", "r").Return(42, nil).Once()
+		tester.WithHeader("Content-Type", "application/json").WithBody(t, types.GitalyAllowedReq{Protocol: tc.proto, UserID: tc.user, GlRepository: tc.repo, Changes: "a b refs/heads/main\nc d refs/heads/" + branch + "\n"}).Execute()
+		tester.ResponseEqSimple(t, 200, gin.H{"status": false, "message": "commit session staging branch is read-only"})
+	}
 }

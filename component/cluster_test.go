@@ -410,3 +410,114 @@ func TestClusterComponent_IndexPublic_GPUMemParseError(t *testing.T) {
 	require.Equal(t, "A100", result.Hardware[0].XPUModel)
 	require.Equal(t, "us-west-1", result.Hardware[0].Region)
 }
+
+func TestClusterComponent_GetClusterUsages_ExcludesDisabledNodes(t *testing.T) {
+	ctx := context.TODO()
+
+	mockDeployer := mockDeploy.NewMockDeployer(t)
+	clsStore := mockdb.NewMockClusterInfoStore(t)
+
+	cfg := &config.Config{}
+	cfg.Runner.HearBeatIntervalInSec = 30
+	c := &clusterComponentImpl{
+		deployer:     mockDeployer,
+		clusterStore: clsStore,
+		config:       cfg,
+	}
+
+	clsStore.EXPECT().List(ctx).Return([]database.ClusterInfo{
+		{ClusterID: "c1", Enable: true, Region: "us-west-1", Zone: "zone-a", Provider: "aws"},
+	}, nil)
+
+	clsStore.EXPECT().GetClusterResources(ctx, "c1").Return(&types.ClusterRes{
+		ClusterID: "c1",
+		Status:    types.ClusterStatusRunning,
+		Region:    "us-west-1",
+		Zone:      "zone-a",
+		Resources: []types.NodeResourceInfo{
+			{
+				NodeName:   "node-1",
+				NodeStatus: "Ready",
+				NodeHardware: types.NodeHardware{
+					TotalCPU:     64,
+					AvailableCPU: 32,
+					TotalMem:     256,
+					AvailableMem: 128,
+					TotalXPU:     8,
+					AvailableXPU: 4,
+					GPUVendor:    "NVIDIA",
+					XPUModel:     "A100",
+					XPUMem:       "40Gi",
+				},
+				UpdateAt: time.Now().Unix(),
+			},
+			{
+				NodeName:      "node-2",
+				NodeStatus:    "Ready",
+				Unschedulable: true,
+				NodeHardware: types.NodeHardware{
+					TotalCPU:     32,
+					AvailableCPU: 32,
+					TotalMem:     128,
+					AvailableMem: 128,
+					TotalXPU:     4,
+					AvailableXPU: 4,
+					GPUVendor:    "NVIDIA",
+					XPUModel:     "A100",
+					XPUMem:       "40Gi",
+				},
+				UpdateAt: time.Now().Unix(),
+			},
+		},
+	}, nil)
+
+	res, err := c.GetClusterUsages(ctx)
+	require.Nil(t, err)
+	require.Len(t, res, 1)
+
+	// The disabled node contributes to neither capacity nor availability.
+	require.Equal(t, float64(64), res[0].TotalCPU)
+	require.Equal(t, float64(32), res[0].AvailableCPU)
+	require.Equal(t, float64(256), res[0].TotalMem)
+	require.Equal(t, float64(128), res[0].AvailableMem)
+	require.Equal(t, int64(8), res[0].TotalGPU)
+	require.Equal(t, int64(4), res[0].AvailableGPU)
+	require.Equal(t, 2, res[0].NodeNumber)
+	require.Equal(t, 1, res[0].NodeDisabled)
+	require.Equal(t, 0, res[0].NodeOfflines)
+	// Hardware models present on the disabled node are still listed.
+	require.Contains(t, res[0].XPUModels, "A100(40Gi)")
+}
+
+func TestClusterComponent_GetClusterUsages_ErrorFallback(t *testing.T) {
+	ctx := context.TODO()
+
+	mockDeployer := mockDeploy.NewMockDeployer(t)
+	clsStore := mockdb.NewMockClusterInfoStore(t)
+
+	cfg := &config.Config{}
+	cfg.Runner.HearBeatIntervalInSec = 30
+	c := &clusterComponentImpl{
+		deployer:     mockDeployer,
+		clusterStore: clsStore,
+		config:       cfg,
+	}
+
+	clsStore.EXPECT().List(ctx).Return([]database.ClusterInfo{
+		{ClusterID: "c1", Enable: true, Region: "us-west-1", Zone: "zone-a", Provider: "aws",
+			VXPUConfig: map[string]string{"k": "v"}},
+	}, nil)
+	clsStore.EXPECT().GetClusterResources(ctx, "c1").Return(nil, fmt.Errorf("db down"))
+
+	// Must degrade to an Unavailable placeholder for the failing cluster
+	// instead of panicking on the nil result.
+	res, err := c.GetClusterUsages(ctx)
+	require.Nil(t, err)
+	require.Len(t, res, 1)
+	require.Equal(t, "c1", res[0].ClusterID)
+	require.Equal(t, types.ClusterStatusUnavailable, res[0].Status)
+	require.Equal(t, "us-west-1", res[0].Region)
+	require.Equal(t, "zone-a", res[0].Zone)
+	require.Equal(t, "aws", res[0].Provider)
+	require.Equal(t, map[string]string{"k": "v"}, res[0].VXPUConfig)
+}

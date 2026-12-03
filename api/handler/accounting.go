@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -15,10 +16,16 @@ import (
 	"opencsg.com/csghub-server/component"
 )
 
+const defaultAutoUsageRequestModel = "auto"
+
 type AccountingHandler struct {
 	accounting     component.AccountingComponent
 	apiToken       string
 	maxExportPages int
+	// autoRequestModel is the virtual model ID the gateway publishes for
+	// automatic routing. The public API forwards its own value so the stats
+	// query does not depend on the accounting service's copy of the config.
+	autoRequestModel string
 }
 
 func NewAccountingHandler(config *config.Config) (*AccountingHandler, error) {
@@ -26,10 +33,15 @@ func NewAccountingHandler(config *config.Config) (*AccountingHandler, error) {
 	if err != nil {
 		return nil, err
 	}
+	autoRequestModel := strings.TrimSpace(config.AIGateway.SemanticRouter.ModelID)
+	if autoRequestModel == "" {
+		autoRequestModel = defaultAutoUsageRequestModel
+	}
 	return &AccountingHandler{
-		accounting:     acctComp,
-		apiToken:       config.APIToken,
-		maxExportPages: config.Accounting.MaxExportPages,
+		accounting:       acctComp,
+		apiToken:         config.APIToken,
+		maxExportPages:   config.Accounting.MaxExportPages,
+		autoRequestModel: autoRequestModel,
 	}, nil
 }
 

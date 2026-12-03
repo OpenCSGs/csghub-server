@@ -1,20 +1,11 @@
 package types
 
 type ImportReq struct {
-	ImportRepos []ImportBaseReq `json:"import_repos"`
-	CurrentUser string          `json:"-"`
-	BaseURL     string          `json:"base_url" validate:"required,url"`
-	AccessToken string          `json:"access_token" validate:"required"`
-}
-
-type ImportSingleRepoReq struct {
-	Namespace   string `json:"namespace"`
-	Name        string `json:"name"`
-	Username    string `json:"username"`
-	Private     bool   `json:"private"`
-	SourcePath  string `json:"source_path"`
-	BaseURL     string `json:"base_url" validate:"required,url"`
-	AccessToken string `json:"access_token" validate:"required"`
+	TargetNamespace string          `json:"target_namespace,omitempty"`
+	ImportRepos     []ImportBaseReq `json:"import_repos"`
+	CurrentUser     string          `json:"-"`
+	BaseURL         string          `json:"base_url" validate:"required,url"`
+	AccessToken     string          `json:"access_token" validate:"required"`
 }
 
 type ImportBaseReq struct {
@@ -24,29 +15,47 @@ type ImportBaseReq struct {
 }
 
 type GetGitlabReposReq struct {
-	CurrentUser string
-	BaseURL     string
-	AccessToken string
-	Search      string
-	Per         int
-	Page        int
+	CurrentUser string `json:"-"`
+	BaseURL     string `json:"base_url" binding:"required"`
+	AccessToken string `json:"access_token" binding:"required"`
+	Search      string `json:"search"`
+	Per         int    `json:"per" binding:"min=1,max=100"`
+	Page        int    `json:"page" binding:"min=1"`
 }
 
+const MaxMirrorBatchSize = 200
+
 type ImportStatusReq struct {
-	CurrentUser string `json:"-"`
-	Per         int    `json:"per"`
-	Page        int    `json:"page"`
+	BaseURL     string  `json:"-"`
+	TaskIDs     []int64 `json:"-"`
+	CurrentUser string  `json:"-"`
 }
 
 type ImportedRepository struct {
-	SourcePath string `json:"source_path"`
-	LocalPath  string `json:"local_path"`
-	Status     string `json:"status"`
+	TaskID       int64  `json:"mirror_task_id,string,omitempty"`
+	SourcePath   string `json:"source_path"`
+	LocalPath    string `json:"local_path"`
+	Status       string `json:"status"`
+	ErrorMessage string `json:"error_message,omitempty"`
 }
 
+// MirrorImportTask identifies one committed synchronization attempt.
+type MirrorImportTask struct {
+	RepositoryID int64  `json:"repository_id,string"`
+	MirrorID     int64  `json:"mirror_id,string"`
+	TaskID       int64  `json:"mirror_task_id,string"`
+	SourcePath   string `json:"source_path"`
+	LocalPath    string `json:"local_path"`
+	Status       string `json:"status"`
+	ErrorMessage string `json:"error_message,omitempty"`
+}
+
+type ImportResp struct {
+	Tasks []MirrorImportTask `json:"tasks"`
+}
 type ImportStatusResp struct {
 	ImportedRepositories []ImportedRepository `json:"imported_projects"`
-	RemoteRepositories   []RemoteRepository   `json:"remote_repositories"`
+	Tasks                []MirrorImportTask   `json:"tasks"`
 }
 
 type RemoteRepository struct {

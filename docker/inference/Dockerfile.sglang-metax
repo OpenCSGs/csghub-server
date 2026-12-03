@@ -1,10 +1,17 @@
-FROM cr.metax-tech.com/public-ai-release/maca/sglang:0.5.12-maca.ai3.8.2.7-torch2.10-py312-ubuntu22.04-amd64
+FROM cr.metax-tech.com/public-ai-release/maca/sglang:0.5.14-maca.ai3.8.2.122-torch2.10-py312-ubuntu22.04-amd64
 RUN pip config set global.index-url https://mirrors.aliyun.com/pypi/simple
 RUN sed -i 's|http://archive.ubuntu.com/ubuntu|http://mirrors.aliyun.com/ubuntu|g' /etc/apt/sources.list && \
     sed -i 's|http://security.ubuntu.com/ubuntu|http://mirrors.aliyun.com/ubuntu|g' /etc/apt/sources.list && \
     apt-get update && \
     apt-get install -y dumb-init && apt-get clean && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir csghub-sdk==0.7.4 addict
+# The MetaX 0.5.14 build ships a local set_torch_compile_config() in
+# decode_cuda_graph_runner.py that calls monkey_patch_torch_compile() without
+# importing it, so any launch with --enable-torch-compile dies with NameError.
+# Upstream v0.5.14 imports the helper from sglang.srt.utils.patch_torch.
+RUN SGLANG_GRAPH_RUNNER="$(python3 -c "import sysconfig; print(sysconfig.get_paths()['purelib'])")/sglang/srt/model_executor/runner/decode_cuda_graph_runner.py" && \
+    sed -i '/^from sglang.srt.compilation.torch_compile_decoration import set_torch_compile_config$/a from sglang.srt.utils.patch_torch import monkey_patch_torch_compile' "$SGLANG_GRAPH_RUNNER" && \
+    grep -q "from sglang.srt.utils.patch_torch import monkey_patch_torch_compile" "$SGLANG_GRAPH_RUNNER"
 COPY ./sglang/ /etc/csghub/
 RUN chmod +x /etc/csghub/*.sh
 

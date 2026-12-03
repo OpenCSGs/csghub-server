@@ -8,12 +8,16 @@ import (
 )
 
 type MCPResource struct {
-	ID          int64          `bun:",pk,autoincrement" json:"id"`
-	Name        string         `bun:",notnull" json:"name"`
-	Description string         `bun:",notnull" json:"description"`
-	Owner       string         `bun:",nullzero" json:"owner"`
-	Avatar      string         `bun:",nullzero" json:"avatar"`
-	Url         string         `bun:",notnull" json:"url"`
+	ID          int64  `bun:",pk,autoincrement" json:"id"`
+	Name        string `bun:",notnull" json:"name"`
+	Description string `bun:",notnull" json:"description"`
+	Owner       string `bun:",nullzero" json:"owner"`
+	Avatar      string `bun:",nullzero" json:"avatar"`
+	Url         string `bun:",notnull" json:"url"`
+	// SvcName is set for platform MCPs deployed in a Space and is used only by
+	// background inspection. It is excluded from JSON because MCPResource rows
+	// are serialized directly by the resource list API.
+	SvcName     string         `bun:",notnull,default:''" json:"-"`
 	Protocol    string         `bun:",notnull" json:"protocol"` // sse/streamable
 	Headers     map[string]any `bun:"type:jsonb,nullzero" json:"headers"`
 	NeedInstall bool           `bun:",notnull,default:false" json:"need_install"` // set this to true if the headers need to be set by the user or some other before use

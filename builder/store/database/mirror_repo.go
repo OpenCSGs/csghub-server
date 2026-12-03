@@ -12,6 +12,8 @@ import (
 
 // MirrorRepoStore creates a mirror repository in one database transaction.
 type MirrorRepoStore interface {
+	CreateMirrorBatch(context.Context, []MirrorBatchItem) ([]types.MirrorImportTask, error)
+
 	// CreateMirrorRepoRecords creates mirror repository records in one transaction.
 	CreateMirrorRepoRecords(ctx context.Context, input CreateMirrorRepoRecordsInput) (*Mirror, error)
 }
@@ -96,106 +98,113 @@ func NewMirrorRepoStoreWithJobClients(db *DB, mirrorJobs MirrorJobClient, tupleJ
 
 // CreateMirrorRepoRecords creates all business-visible mirror repository rows atomically.
 func (s *mirrorRepoStoreImpl) CreateMirrorRepoRecords(ctx context.Context, input CreateMirrorRepoRecordsInput) (*Mirror, error) {
-	if input.Repository == nil {
-		return nil, fmt.Errorf("repository is required")
-	}
-	if input.CreateRepository && input.Repository.ID != 0 {
-		return nil, fmt.Errorf("repository must not already be created")
-	}
-	if !input.CreateRepository && input.Repository.ID == 0 {
-		return nil, fmt.Errorf("repository must already exist")
-	}
-
-	mirror := input.Mirror
+	var mirror Mirror
 	err := s.db.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		if input.CreateRepository {
-			// Lock the namespace before inserting any records so deletion cannot miss this repository.
-			if err := lockRepositoryNamespaceForWrite(ctx, tx, *input.Repository); err != nil {
-				return err
-			}
-			createdRepo, err := createRepository(ctx, tx, *input.Repository)
-			if err != nil {
-				return err
-			}
-			input.Repository = &createdRepo
-
-			if err := createRecomRepoScore(ctx, tx, input.Repository.ID); err != nil {
-				return err
-			}
-
-			if err := s.createTypedRepo(ctx, tx, input); err != nil {
-				return err
-			}
-		} else {
-			if err := lockRepoWithoutMirror(ctx, tx, input.Repository.ID); err != nil {
-				return err
-			}
-			if err := updateRepoSyncStatus(ctx, tx, input.Repository.ID, types.SyncStatusPending); err != nil {
-				return fmt.Errorf("failed to update repository sync status: %w", err)
-			}
-			input.Repository.SyncStatus = types.SyncStatusPending
-			if err := updateRepoSourceFields(ctx, tx, *input.Repository); err != nil {
-				return fmt.Errorf("failed to update repository source path: %w", err)
-			}
-			if input.Metadata != nil {
-				if input.Metadata.Repository.ID != input.Repository.ID || input.Metadata.Repository.RepositoryType != input.Repository.RepositoryType {
-					return fmt.Errorf("metadata repository does not match mirror target")
-				}
-				if err := updateMirrorRepoMetadata(ctx, tx, *input.Metadata); err != nil {
-					return err
-				}
-			}
-		}
-
-		mirror.RepositoryID = input.Repository.ID
-		mirror.Repository = input.Repository
-		mirror.Status = types.MirrorQueued
-		if _, err := tx.NewInsert().Model(&mirror).Exec(ctx, &mirror); err != nil {
-			return fmt.Errorf("failed to create mirror: %w", err)
-		}
-
-		task, err := createMirrorTask(ctx, tx, mirror, input.Urgent)
-		if err != nil {
-			return err
-		}
-		mirror.CurrentTaskID = task.ID
-		if err := updateMirrorCurrentTask(ctx, tx, mirror.ID, task.ID); err != nil {
-			return err
-		}
-
-		if s.jobClient != nil {
-			repoJobID, err := s.jobClient.InsertMirrorRepoJobTx(ctx, tx.Tx, MirrorJobInput{
-				MirrorID:     mirror.ID,
-				RepositoryID: input.Repository.ID,
-				MirrorTaskID: task.ID,
-				RepoType:     input.Repository.RepositoryType,
-				SourceURL:    mirror.SourceUrl,
-				RepoPath:     input.Repository.Path,
-				Priority:     mirror.Priority,
-				Urgent:       input.Urgent,
-			})
-			if err != nil {
-				return fmt.Errorf("failed to insert mirror repo job: %w", err)
-			}
-			task.RepoJobID = repoJobID
-			if _, err := tx.NewUpdate().
-				Model(&task).
-				Column("repo_job_id").
-				WherePK().
-				Exec(ctx); err != nil {
-				return fmt.Errorf("failed to update mirror repo job id: %w", err)
-			}
-		}
-
-		if input.CreateRepository {
-			return enqueueRepositoryTupleTx(ctx, tx, s.rebacTupleJobClient, nil, input.Repository)
-		}
-		return nil
+		return s.createMirrorRepoTx(ctx, tx, input, &mirror)
 	})
 	if err != nil {
 		return nil, err
 	}
 	return &mirror, nil
+}
+
+func (s *mirrorRepoStoreImpl) createMirrorRepoTx(ctx context.Context, tx bun.Tx, input CreateMirrorRepoRecordsInput, mirror *Mirror) error {
+	if input.Repository == nil {
+		return fmt.Errorf("repository is required")
+	}
+	if input.CreateRepository && input.Repository.ID != 0 {
+		return fmt.Errorf("repository must not already be created")
+	}
+	if !input.CreateRepository && input.Repository.ID == 0 {
+		return fmt.Errorf("repository must already exist")
+	}
+
+	*mirror = input.Mirror
+	if input.CreateRepository {
+		// Lock the namespace before inserting any records so deletion cannot miss this repository.
+		if err := lockRepositoryNamespaceForWrite(ctx, tx, *input.Repository); err != nil {
+			return err
+		}
+		createdRepo, err := createRepository(ctx, tx, *input.Repository)
+		if err != nil {
+			return err
+		}
+		input.Repository = &createdRepo
+
+		if err := createRecomRepoScore(ctx, tx, input.Repository.ID); err != nil {
+			return err
+		}
+
+		if err := s.createTypedRepo(ctx, tx, input); err != nil {
+			return err
+		}
+	} else {
+		if err := lockRepoWithoutMirror(ctx, tx, input.Repository.ID); err != nil {
+			return err
+		}
+		if err := updateRepoSyncStatus(ctx, tx, input.Repository.ID, types.SyncStatusPending); err != nil {
+			return fmt.Errorf("failed to update repository sync status: %w", err)
+		}
+		input.Repository.SyncStatus = types.SyncStatusPending
+		if err := updateRepoSourceFields(ctx, tx, *input.Repository); err != nil {
+			return fmt.Errorf("failed to update repository source path: %w", err)
+		}
+		if input.Metadata != nil {
+			if input.Metadata.Repository.ID != input.Repository.ID || input.Metadata.Repository.RepositoryType != input.Repository.RepositoryType {
+				return fmt.Errorf("metadata repository does not match mirror target")
+			}
+			if err := updateMirrorRepoMetadata(ctx, tx, *input.Metadata); err != nil {
+				return err
+			}
+		}
+	}
+
+	mirror.RepositoryID = input.Repository.ID
+	mirror.Repository = input.Repository
+	mirror.Status = types.MirrorQueued
+	if _, err := tx.NewInsert().Model(mirror).Exec(ctx, mirror); err != nil {
+		return fmt.Errorf("failed to create mirror: %w", err)
+	}
+
+	task, err := createMirrorTask(ctx, tx, *mirror, input.Urgent)
+	if err != nil {
+		return err
+	}
+	mirror.CurrentTaskID = task.ID
+	if err := updateMirrorCurrentTask(ctx, tx, mirror.ID, task.ID); err != nil {
+		return err
+	}
+
+	if s.jobClient != nil {
+		repoJobID, err := s.jobClient.InsertMirrorRepoJobTx(ctx, tx.Tx, MirrorJobInput{
+			MirrorID:     mirror.ID,
+			RepositoryID: input.Repository.ID,
+			MirrorTaskID: task.ID,
+			RepoType:     input.Repository.RepositoryType,
+			SourceURL:    mirror.SourceUrl,
+			RepoPath:     input.Repository.Path,
+			Priority:     mirror.Priority,
+			Urgent:       input.Urgent,
+		})
+		if err != nil {
+			return fmt.Errorf("failed to insert mirror repo job: %w", err)
+		}
+		task.RepoJobID = repoJobID
+		if _, err := tx.NewUpdate().
+			Model(&task).
+			Column("repo_job_id").
+			WherePK().
+			Exec(ctx); err != nil {
+			return fmt.Errorf("failed to update mirror repo job id: %w", err)
+		}
+	}
+
+	if input.CreateRepository {
+		if err := enqueueRepositoryTupleTx(ctx, tx, s.rebacTupleJobClient, nil, input.Repository); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // lockRepoWithoutMirror prevents adding a second mirror to an existing repository.

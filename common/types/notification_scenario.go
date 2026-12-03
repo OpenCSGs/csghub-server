@@ -194,6 +194,11 @@ const (
 	// @BuildTags saas
 	MessageScenarioInvoiceIssued MessageScenario = "invoice-issued"
 
+	// csglite subscription notification (notify the operations mailbox when a
+	// user subscribes to CSGLite). Registered by hand with a user lookup, so
+	// notify-gen does not own this scenario.
+	MessageScenarioCSGLiteSubscribed MessageScenario = "csglite-subscribed"
+
 	// csgbot critical error notification
 	MessageScenarioCSGBotCriticalError MessageScenario = "csgbot-critical-error"
 

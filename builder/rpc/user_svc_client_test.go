@@ -3,6 +3,7 @@ package rpc
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"opencsg.com/csghub-server/api/httpbase"
 	"opencsg.com/csghub-server/builder/store/database"
+	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 )
 
@@ -159,19 +161,18 @@ func TestUserRoleAuthorizationResponse(t *testing.T) {
 			require.Equal(t, tc.roles, user.Roles)
 			require.Equal(t, tc.admin, user.Admin)
 			require.Equal(t, tc.superAdmin, user.SuperAdmin)
-			require.Equal(t, tc.superAdmin, user.IsSuperAdmin())
 
 			byName, err := client.GetUserByName(ctx, "test-user")
 			require.NoError(t, err)
 			require.Equal(t, tc.roles, byName.Roles)
 			require.Equal(t, tc.admin, byName.Admin)
-			require.Equal(t, tc.superAdmin, byName.IsSuperAdmin())
+			require.Equal(t, tc.superAdmin, byName.SuperAdmin)
 
 			byUUID, err := client.GetUserByUUID(ctx, "test-user-uuid")
 			require.NoError(t, err)
 			require.Equal(t, tc.roles, byUUID.Roles)
 			require.Equal(t, tc.admin, byUUID.Admin)
-			require.Equal(t, tc.superAdmin, byUUID.IsSuperAdmin())
+			require.Equal(t, tc.superAdmin, byUUID.SuperAdmin)
 		})
 	}
 }
@@ -604,4 +605,49 @@ func TestGetAPIKeyQuotas_EmptyResult(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NotNil(t, quotas)
 	assert.Len(t, quotas, 0)
+}
+
+func TestGetPlaygroundBuiltinKey(t *testing.T) {
+	t.Run("returns the raw key from the internal endpoint", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "/api/v1/internal/playground/builtin-key", r.URL.Path)
+			assert.Equal(t, http.MethodGet, r.Method)
+			assert.Equal(t, "alice", r.URL.Query().Get("current_user"))
+			assert.Equal(t, "user-uuid", r.URL.Query().Get("current_user_uuid"))
+			assert.Equal(t, "organization", r.URL.Query().Get("namespace_type"))
+			assert.Equal(t, "org-uuid", r.URL.Query().Get("namespace_uuid"))
+			_ = json.NewEncoder(w).Encode(httpbase.R{
+				Data: &types.CheckAccessTokenResp{Token: "gk_playground"},
+			})
+		}))
+		defer server.Close()
+
+		key, err := setupTestClient(server).GetPlaygroundBuiltinKey(
+			context.Background(), "alice", "user-uuid", "organization", "org-uuid")
+		require.NoError(t, err)
+		assert.Equal(t, "gk_playground", key)
+	})
+
+	t.Run("maps a forbidden response to the forbidden sentinel", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+		}))
+		defer server.Close()
+
+		_, err := setupTestClient(server).GetPlaygroundBuiltinKey(
+			context.Background(), "alice", "user-uuid", "organization", "org-uuid")
+		require.ErrorIs(t, err, errorx.ErrForbidden)
+	})
+
+	t.Run("maps other failures to a remote service error", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer server.Close()
+
+		_, err := setupTestClient(server).GetPlaygroundBuiltinKey(
+			context.Background(), "alice", "user-uuid", "user", "")
+		require.Error(t, err)
+		require.False(t, errors.Is(err, errorx.ErrForbidden))
+	})
 }

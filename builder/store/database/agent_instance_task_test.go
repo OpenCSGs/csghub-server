@@ -7,23 +7,22 @@ import (
 	"time"
 
 	"github.com/argoproj/argo-workflows/v3/pkg/apis/workflow/v1alpha1"
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"opencsg.com/csghub-server/builder/deploy/common"
 	"opencsg.com/csghub-server/builder/store/database"
-	"opencsg.com/csghub-server/common/tests"
+	"opencsg.com/csghub-server/common/testutil"
 	"opencsg.com/csghub-server/common/types"
 )
 
 func TestAgentInstanceTaskStore_Create(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+	db := newFixtureStoreDB(t, sqlFixturesAgentInstanceTask)
+	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
 
 	// First create an agent instance to link to
 	instanceStore := database.NewAgentInstanceStoreWithDB(db)
-	userUUID := uuid.New().String()
-	sessionUUID := uuid.New().String()
+	userUUID := fixtureUUID().String()
+	sessionUUID := fixtureUUID().String()
 	instance := &database.AgentInstance{
 		TemplateID: 123,
 		UserUUID:   userUUID,
@@ -57,14 +56,15 @@ func TestAgentInstanceTaskStore_Create(t *testing.T) {
 }
 
 func TestAgentInstanceTaskStore_Create_Duplicate(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
+	db := newFixtureStoreDB(t, sqlFixturesAgentInstanceTask)
+
 	ctx := context.TODO()
 
 	// Create an agent instance
 	instanceStore := database.NewAgentInstanceStoreWithDB(db)
-	userUUID := uuid.New().String()
-	sessionUUID := uuid.New().String()
+	userUUID := phase4UUID().String()
+	sessionUUID := phase4UUID().String()
 	instance := &database.AgentInstance{
 		TemplateID: 123,
 		UserUUID:   userUUID,
@@ -93,7 +93,7 @@ func TestAgentInstanceTaskStore_Create_Duplicate(t *testing.T) {
 		InstanceID:  createdInstance.ID,
 		TaskType:    types.AgentTaskTypeFinetuneJob,
 		TaskID:      "task-duplicate",
-		SessionUUID: uuid.New().String(), // Different session UUID
+		SessionUUID: phase4UUID().String(), // Different session UUID
 		UserUUID:    userUUID,
 	}
 	_, err = store.Create(ctx, duplicateTask)
@@ -101,14 +101,14 @@ func TestAgentInstanceTaskStore_Create_Duplicate(t *testing.T) {
 }
 
 func TestAgentInstanceTaskStore_Create_DifferentTaskType(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+	db := newFixtureStoreDB(t, sqlFixturesAgentInstanceTask)
+	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
 
 	// Create an agent instance
 	instanceStore := database.NewAgentInstanceStoreWithDB(db)
-	userUUID := uuid.New().String()
-	sessionUUID := uuid.New().String()
+	userUUID := fixtureUUID().String()
+	sessionUUID := fixtureUUID().String()
 	instance := &database.AgentInstance{
 		TemplateID: 123,
 		UserUUID:   userUUID,
@@ -148,725 +148,2926 @@ func TestAgentInstanceTaskStore_Create_DifferentTaskType(t *testing.T) {
 	require.Equal(t, "task-same-id", createdTask2.TaskID)
 }
 
+// TestAgentInstanceTaskStore_ListTasks owns setup and SQL expectations for each selected scenario.
 func TestAgentInstanceTaskStore_ListTasks(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
-	ctx := context.TODO()
+	sqlFixturesAgentInstanceTask.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
+		var fixtureCases []testutil.SQLFixtureCase
 
-	// Setup test data
-	instanceStore := database.NewAgentInstanceStoreWithDB(db)
-	sessionStore := database.NewAgentInstanceSessionStoreWithDB(db)
-	argoStore := database.NewArgoWorkFlowStoreWithDB(db)
-	deployStore := database.NewDeployTaskStoreWithDB(db)
-	userStore := database.NewUserStoreWithDBAndJobClients(db, nil, tests.NewFixtureRebacTupleJobClient(db))
-	store := database.NewAgentInstanceTaskStoreWithDB(db)
+		fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
+		fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
+		db := newFixtureStoreDB(t, sqlFixturesAgentInstanceTask)
 
-	userUUID1 := uuid.New().String()
-	userUUID2 := uuid.New().String()
+		ctx := context.TODO()
 
-	// Create users
-	user1 := &database.User{
-		Username: "user1",
-		UUID:     userUUID1,
-		Email:    "user1@example.com",
-	}
-	namespace1 := &database.Namespace{Path: userUUID1}
-	err := userStore.Create(ctx, user1, namespace1)
-	require.NoError(t, err)
+		// Setup test data
+		instanceStore := database.NewAgentInstanceStoreWithDB(db)
+		sessionStore := database.NewAgentInstanceSessionStoreWithDB(db)
+		argoStore := database.NewArgoWorkFlowStoreWithDB(db)
+		deployStore := database.NewDeployTaskStoreWithDB(db)
+		userStore := database.NewUserStoreWithDBAndJobClients(db, nil, fixtureOptions.jobs(db))
+		store := database.NewAgentInstanceTaskStoreWithDB(db)
 
-	user2 := &database.User{
-		Username: "user2",
-		UUID:     userUUID2,
-		Email:    "user2@example.com",
-	}
-	namespace2 := &database.Namespace{Path: userUUID2}
-	err = userStore.Create(ctx, user2, namespace2)
-	require.NoError(t, err)
+		userUUID1 := fixtureUUID().String()
+		userUUID2 := fixtureUUID().String()
 
-	// Create agent instances
-	instance1 := &database.AgentInstance{
-		TemplateID: 123,
-		UserUUID:   userUUID1,
-		Type:       "langflow",
-		ContentID:  "instance-1",
-		Name:       "Instance 1",
-		Public:     false,
-	}
-	createdInstance1, err := instanceStore.Create(ctx, instance1)
-	require.NoError(t, err)
-
-	instance2 := &database.AgentInstance{
-		TemplateID: 123,
-		UserUUID:   userUUID1,
-		Type:       "code",
-		ContentID:  "instance-2",
-		Name:       "Instance 2",
-		Public:     false,
-	}
-	createdInstance2, err := instanceStore.Create(ctx, instance2)
-	require.NoError(t, err)
-
-	// Create sessions
-	session1UUID := uuid.New().String()
-	session1 := &database.AgentInstanceSession{
-		InstanceID: createdInstance1.ID,
-		UserUUID:   userUUID1,
-		UUID:       session1UUID,
-		Name:       "Session 1",
-	}
-	createdSession1, err := sessionStore.Create(ctx, session1)
-	require.NoError(t, err)
-
-	session2UUID := uuid.New().String()
-	session2 := &database.AgentInstanceSession{
-		InstanceID: createdInstance2.ID,
-		UserUUID:   userUUID1,
-		UUID:       session2UUID,
-		Name:       "Session 2",
-	}
-	createdSession2, err := sessionStore.Create(ctx, session2)
-	require.NoError(t, err)
-
-	// Create argo workflows
-	argoWorkflow1 := database.ArgoWorkflow{
-		Username:   "user1",
-		UserUUID:   userUUID1,
-		TaskName:   "Finetune Task 1",
-		TaskId:     "argo-task-1",
-		TaskType:   types.TaskTypeFinetune,
-		ClusterID:  "cluster-1",
-		Namespace:  "ns-1",
-		RepoIds:    []string{"model-1"},
-		RepoType:   "model",
-		Status:     v1alpha1.WorkflowRunning,
-		Image:      "image-1",
-		Datasets:   []string{"dataset-1"},
-		SubmitTime: time.Now().Add(-2 * time.Hour),
-		StartTime:  time.Now().Add(-1 * time.Hour),
-	}
-	_, err = argoStore.CreateWorkFlow(ctx, argoWorkflow1)
-	require.NoError(t, err)
-
-	argoWorkflow2 := database.ArgoWorkflow{
-		Username:   "user1",
-		UserUUID:   userUUID1,
-		TaskName:   "Finetune Task 2",
-		TaskId:     "argo-task-2",
-		TaskType:   types.TaskTypeFinetune,
-		ClusterID:  "cluster-1",
-		Namespace:  "ns-1",
-		RepoIds:    []string{"model-2"},
-		RepoType:   "model",
-		Status:     v1alpha1.WorkflowSucceeded,
-		Image:      "image-1",
-		Datasets:   []string{"dataset-2"},
-		SubmitTime: time.Now().Add(-3 * time.Hour),
-		StartTime:  time.Now().Add(-2 * time.Hour),
-		EndTime:    time.Now().Add(-1 * time.Hour),
-	}
-	_, err = argoStore.CreateWorkFlow(ctx, argoWorkflow2)
-	require.NoError(t, err)
-
-	// Create deploys
-	// Use Deploying status for deploy1 so it maps to in_progress
-	deploy1 := database.Deploy{
-		SpaceID:    0,
-		Status:     common.Deploying,
-		GitPath:    "path1",
-		GitBranch:  "main",
-		Template:   "template1",
-		Hardware:   "hardware1",
-		UserID:     user1.ID,
-		DeployName: "Inference Task 1",
-		Type:       types.InferenceType,
-		UserUUID:   userUUID1,
-	}
-	err = deployStore.CreateDeploy(ctx, &deploy1)
-	require.NoError(t, err)
-
-	deploy2 := database.Deploy{
-		SpaceID:    0,
-		Status:     common.Stopped,
-		GitPath:    "path2",
-		GitBranch:  "main",
-		Template:   "template2",
-		Hardware:   "hardware2",
-		UserID:     user1.ID,
-		DeployName: "Inference Task 2",
-		Type:       types.InferenceType,
-		UserUUID:   userUUID1,
-	}
-	err = deployStore.CreateDeploy(ctx, &deploy2)
-	require.NoError(t, err)
-
-	// Create agent instance tasks
-	task1 := &database.AgentInstanceTask{
-		InstanceID:  createdInstance1.ID,
-		TaskType:    types.AgentTaskTypeFinetuneJob,
-		TaskID:      "argo-task-1",
-		SessionUUID: createdSession1.UUID,
-		UserUUID:    userUUID1,
-	}
-	_, err = store.Create(ctx, task1)
-	require.NoError(t, err)
-
-	task2 := &database.AgentInstanceTask{
-		InstanceID:  createdInstance1.ID,
-		TaskType:    types.AgentTaskTypeFinetuneJob,
-		TaskID:      "argo-task-2",
-		SessionUUID: createdSession1.UUID,
-		UserUUID:    userUUID1,
-	}
-	createdTask2, err := store.Create(ctx, task2)
-	require.NoError(t, err)
-
-	task3 := &database.AgentInstanceTask{
-		InstanceID:  createdInstance2.ID,
-		TaskType:    types.AgentTaskTypeInference,
-		TaskID:      fmt.Sprintf("%d", deploy1.ID),
-		SessionUUID: createdSession2.UUID,
-		UserUUID:    userUUID1,
-	}
-	_, err = store.Create(ctx, task3)
-	require.NoError(t, err)
-
-	// Create task for deploy2 (with Stopped status - maps to failed)
-	task4 := &database.AgentInstanceTask{
-		InstanceID:  createdInstance2.ID,
-		TaskType:    types.AgentTaskTypeInference,
-		TaskID:      fmt.Sprintf("%d", deploy2.ID),
-		SessionUUID: createdSession2.UUID,
-		UserUUID:    userUUID1,
-	}
-	_, err = store.Create(ctx, task4)
-	require.NoError(t, err)
-
-	// Create a deploy with Deleted status - should be filtered out
-	deployDeleted := database.Deploy{
-		SpaceID:    0,
-		Status:     common.Deleted,
-		GitPath:    "path-deleted",
-		GitBranch:  "main",
-		Template:   "template-deleted",
-		Hardware:   "hardware-deleted",
-		UserID:     user1.ID,
-		DeployName: "Deleted Inference Task",
-		Type:       types.InferenceType,
-		UserUUID:   userUUID1,
-	}
-	err = deployStore.CreateDeploy(ctx, &deployDeleted)
-	require.NoError(t, err)
-
-	// Create a task for the deleted deploy - should not appear in list
-	taskDeleted := &database.AgentInstanceTask{
-		InstanceID:  createdInstance2.ID,
-		TaskType:    types.AgentTaskTypeInference,
-		TaskID:      fmt.Sprintf("%d", deployDeleted.ID),
-		SessionUUID: createdSession2.UUID,
-		UserUUID:    userUUID1,
-	}
-	_, err = store.Create(ctx, taskDeleted)
-	require.NoError(t, err)
-
-	t.Run("list all tasks", func(t *testing.T) {
-		tasks, total, err := store.ListTasks(ctx, userUUID1, types.AgentTaskFilter{}, 10, 1)
+		// Create users
+		user1 := &database.User{
+			Username: "user1",
+			UUID:     userUUID1,
+			Email:    "user1@example.com",
+		}
+		namespace1 := &database.Namespace{Path: userUUID1}
+		err := userStore.Create(ctx, user1, namespace1)
 		require.NoError(t, err)
-		// Should be 4 tasks (deleted deploy task should be filtered out)
-		require.Equal(t, 4, total)
-		require.Len(t, tasks, 4)
-		// Verify deleted task is not in the list
-		for _, task := range tasks {
-			require.NotEqual(t, fmt.Sprintf("%d", deployDeleted.ID), task.TaskID, "Deleted deploy task should not appear in list")
-		}
-	})
 
-	t.Run("filter by task type", func(t *testing.T) {
-		filter := types.AgentTaskFilter{
-			TaskType: types.AgentTaskTypeFinetuneJob,
+		user2 := &database.User{
+			Username: "user2",
+			UUID:     userUUID2,
+			Email:    "user2@example.com",
 		}
-		tasks, total, err := store.ListTasks(ctx, userUUID1, filter, 10, 1)
+		namespace2 := &database.Namespace{Path: userUUID2}
+		err = userStore.Create(ctx, user2, namespace2)
 		require.NoError(t, err)
-		require.Equal(t, 2, total)
-		require.Len(t, tasks, 2)
-		for _, task := range tasks {
-			require.Equal(t, types.AgentTaskTypeFinetuneJob, task.TaskType)
-		}
-	})
 
-	t.Run("filter by status in_progress", func(t *testing.T) {
-		filter := types.AgentTaskFilter{
-			Status: types.AgentTaskStatusInProgress,
-		}
-		tasks, total, err := store.ListTasks(ctx, userUUID1, filter, 10, 1)
-		require.NoError(t, err)
-		require.GreaterOrEqual(t, total, 1)
-		require.GreaterOrEqual(t, len(tasks), 1)
-		// All returned tasks should have in_progress status
-		for _, task := range tasks {
-			require.Equal(t, types.AgentTaskStatusInProgress, task.TaskStatus, "task %d (%s) should be in_progress but got %s", task.ID, task.TaskName, task.TaskStatus)
-		}
-	})
-
-	t.Run("filter by status completed", func(t *testing.T) {
-		filter := types.AgentTaskFilter{
-			Status: types.AgentTaskStatusCompleted,
-		}
-		tasks, total, err := store.ListTasks(ctx, userUUID1, filter, 10, 1)
-		require.NoError(t, err)
-		require.GreaterOrEqual(t, total, 1)
-		require.GreaterOrEqual(t, len(tasks), 1)
-		// All returned tasks should have completed status
-		for _, task := range tasks {
-			require.Equal(t, types.AgentTaskStatusCompleted, task.TaskStatus, "task %d (%s) should be completed but got %s", task.ID, task.TaskName, task.TaskStatus)
-		}
-	})
-
-	t.Run("filter by instance_id", func(t *testing.T) {
-		instanceID := createdInstance1.ID
-		filter := types.AgentTaskFilter{
-			InstanceID: &instanceID,
-		}
-		tasks, total, err := store.ListTasks(ctx, userUUID1, filter, 10, 1)
-		require.NoError(t, err)
-		require.Equal(t, 2, total)
-		require.Len(t, tasks, 2)
-		for _, task := range tasks {
-			require.Equal(t, createdInstance1.ID, task.InstanceID)
-		}
-	})
-
-	t.Run("filter by session_uuid", func(t *testing.T) {
-		instanceID := createdInstance1.ID
-		filter := types.AgentTaskFilter{
-			InstanceID:  &instanceID,
-			SessionUUID: createdSession1.UUID,
-		}
-		tasks, total, err := store.ListTasks(ctx, userUUID1, filter, 10, 1)
-		require.NoError(t, err)
-		require.Equal(t, 2, total)
-		require.Len(t, tasks, 2)
-		for _, task := range tasks {
-			require.Equal(t, createdSession1.UUID, task.SessionUUID)
-		}
-	})
-
-	t.Run("search by task name", func(t *testing.T) {
-		filter := types.AgentTaskFilter{
-			Search: "Finetune",
-		}
-		tasks, total, err := store.ListTasks(ctx, userUUID1, filter, 10, 1)
-		require.NoError(t, err)
-		require.GreaterOrEqual(t, total, 1)
-		for _, task := range tasks {
-			require.Contains(t, task.TaskName, "Finetune")
-		}
-	})
-
-	t.Run("pagination", func(t *testing.T) {
-		tasks, total, err := store.ListTasks(ctx, userUUID1, types.AgentTaskFilter{}, 2, 1)
-		require.NoError(t, err)
-		require.Equal(t, 4, total)
-		require.Len(t, tasks, 2)
-
-		tasks2, total2, err := store.ListTasks(ctx, userUUID1, types.AgentTaskFilter{}, 2, 2)
-		require.NoError(t, err)
-		require.Equal(t, 4, total2)
-		require.Len(t, tasks2, 2)
-	})
-
-	t.Run("deleted deploy tasks are filtered out", func(t *testing.T) {
-		// List all tasks - deleted deploy task should not appear
-		tasks, total, err := store.ListTasks(ctx, userUUID1, types.AgentTaskFilter{}, 10, 1)
-		require.NoError(t, err)
-		require.Equal(t, 4, total)
-		// Verify the deleted task is not in results
-		for _, task := range tasks {
-			require.NotEqual(t, fmt.Sprintf("%d", deployDeleted.ID), task.TaskID)
-		}
-	})
-
-	t.Run("pinned tasks appear first", func(t *testing.T) {
-		// Create a preference store to pin a task
-		preferenceStore := database.NewAgentUserPreferenceStoreWithDB(db)
-
-		// Pin task2
-		pinPreference := &database.AgentUserPreference{
+		// Create agent instances
+		instance1 := &database.AgentInstance{
+			TemplateID: 123,
 			UserUUID:   userUUID1,
-			EntityType: types.AgentUserPreferenceEntityTypeAgentTask,
-			EntityID:   fmt.Sprintf("%d", createdTask2.ID),
-			Action:     types.AgentUserPreferenceActionPin,
+			Type:       "langflow",
+			ContentID:  "instance-1",
+			Name:       "Instance 1",
+			Public:     false,
 		}
-		err = preferenceStore.Create(ctx, pinPreference)
+		createdInstance1, err := instanceStore.Create(ctx, instance1)
 		require.NoError(t, err)
 
-		// List tasks - pinned task should appear first
-		tasks, total, err := store.ListTasks(ctx, userUUID1, types.AgentTaskFilter{}, 10, 1)
-		require.NoError(t, err)
-		require.Equal(t, 4, total)
-		require.Len(t, tasks, 4)
-
-		// Find the pinned task
-		var pinnedTask *types.AgentTaskListItem
-		for i := range tasks {
-			if tasks[i].ID == createdTask2.ID {
-				pinnedTask = &tasks[i]
-				break
-			}
+		instance2 := &database.AgentInstance{
+			TemplateID: 123,
+			UserUUID:   userUUID1,
+			Type:       "code",
+			ContentID:  "instance-2",
+			Name:       "Instance 2",
+			Public:     false,
 		}
-		require.NotNil(t, pinnedTask, "Pinned task should be found")
-		require.True(t, pinnedTask.IsPinned, "Task should be marked as pinned")
-		require.NotNil(t, pinnedTask.PinnedAt, "PinnedAt should be set")
-
-		// The pinned task should be first in the list
-		require.Equal(t, createdTask2.ID, tasks[0].ID, "Pinned task should be first")
-		require.True(t, tasks[0].IsPinned, "First task should be pinned")
-	})
-
-	t.Run("filter by status failed", func(t *testing.T) {
-		filter := types.AgentTaskFilter{
-			Status: types.AgentTaskStatusFailed,
-		}
-		tasks, total, err := store.ListTasks(ctx, userUUID1, filter, 10, 1)
+		createdInstance2, err := instanceStore.Create(ctx, instance2)
 		require.NoError(t, err)
-		require.GreaterOrEqual(t, total, 1)
-		require.GreaterOrEqual(t, len(tasks), 1)
-		// All returned tasks should have failed status
-		for _, task := range tasks {
-			require.Equal(t, types.AgentTaskStatusFailed, task.TaskStatus, "task %d (%s) should be failed but got %s", task.ID, task.TaskName, task.TaskStatus)
+
+		// Create sessions
+		session1UUID := fixtureUUID().String()
+		session1 := &database.AgentInstanceSession{
+			InstanceID: createdInstance1.ID,
+			UserUUID:   userUUID1,
+			UUID:       session1UUID,
+			Name:       "Session 1",
 		}
-	})
-
-	t.Run("user can only see own tasks", func(t *testing.T) {
-		tasks, total, err := store.ListTasks(ctx, userUUID2, types.AgentTaskFilter{}, 10, 1)
+		createdSession1, err := sessionStore.Create(ctx, session1)
 		require.NoError(t, err)
-		require.Equal(t, 0, total)
-		require.Len(t, tasks, 0)
-	})
-}
 
-func TestAgentInstanceTaskStore_GetTaskByID(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
-	ctx := context.TODO()
+		session2UUID := fixtureUUID().String()
+		session2 := &database.AgentInstanceSession{
+			InstanceID: createdInstance2.ID,
+			UserUUID:   userUUID1,
+			UUID:       session2UUID,
+			Name:       "Session 2",
+		}
+		createdSession2, err := sessionStore.Create(ctx, session2)
+		require.NoError(t, err)
 
-	// Setup test data
-	instanceStore := database.NewAgentInstanceStoreWithDB(db)
-	sessionStore := database.NewAgentInstanceSessionStoreWithDB(db)
-	argoStore := database.NewArgoWorkFlowStoreWithDB(db)
-	deployStore := database.NewDeployTaskStoreWithDB(db)
-	userStore := database.NewUserStoreWithDBAndJobClients(db, nil, tests.NewFixtureRebacTupleJobClient(db))
-	store := database.NewAgentInstanceTaskStoreWithDB(db)
-
-	userUUID := uuid.New().String()
-
-	// Create user
-	user := &database.User{
-		Username: "testuser",
-		UUID:     userUUID,
-		Email:    "test@example.com",
-	}
-	namespace := &database.Namespace{
-		Path: userUUID,
-	}
-	err := userStore.Create(ctx, user, namespace)
-	require.NoError(t, err)
-
-	// Create agent instance
-	instance := &database.AgentInstance{
-		TemplateID: 123,
-		UserUUID:   userUUID,
-		Type:       "langflow",
-		ContentID:  "instance-test",
-		Name:       "Test Instance",
-		Public:     false,
-	}
-	createdInstance, err := instanceStore.Create(ctx, instance)
-	require.NoError(t, err)
-
-	// Create session
-	sessionUUID := uuid.New().String()
-	session := &database.AgentInstanceSession{
-		InstanceID: createdInstance.ID,
-		UserUUID:   userUUID,
-		UUID:       sessionUUID,
-		Name:       "Test Session",
-	}
-	createdSession, err := sessionStore.Create(ctx, session)
-	require.NoError(t, err)
-
-	t.Run("get finetune job task detail", func(t *testing.T) {
-		// Create argo workflow
-		argoWorkflow := database.ArgoWorkflow{
-			Username:   "testuser",
-			UserUUID:   userUUID,
-			TaskName:   "Test Finetune Task",
-			TaskId:     "test-argo-task",
+		// Create argo workflows
+		argoWorkflow1 := database.ArgoWorkflow{
+			Username:   "user1",
+			UserUUID:   userUUID1,
+			TaskName:   "Finetune Task 1",
+			TaskId:     "argo-task-1",
 			TaskType:   types.TaskTypeFinetune,
-			TaskDesc:   "Test task description",
-			ClusterID:  "cluster-1",
-			Namespace:  "ns-1",
-			RepoIds:    []string{"model-1", "model-2"},
-			RepoType:   "model",
-			Status:     v1alpha1.WorkflowSucceeded,
-			Image:      "image-1",
-			Datasets:   []string{"dataset-1"},
-			SubmitTime: time.Now().Add(-2 * time.Hour),
-			StartTime:  time.Now().Add(-1 * time.Hour),
-			EndTime:    time.Now(),
-			ResultURL:  "https://example.com/result",
-		}
-		_, err = argoStore.CreateWorkFlow(ctx, argoWorkflow)
-		require.NoError(t, err)
-
-		// Create agent instance task
-		task := &database.AgentInstanceTask{
-			InstanceID:  createdInstance.ID,
-			TaskType:    types.AgentTaskTypeFinetuneJob,
-			TaskID:      "test-argo-task",
-			SessionUUID: createdSession.UUID,
-			UserUUID:    userUUID,
-		}
-		createdTask, err := store.Create(ctx, task)
-		require.NoError(t, err)
-
-		// Get task detail
-		detail, err := store.GetTaskByID(ctx, userUUID, createdTask.ID)
-		require.NoError(t, err)
-		require.NotNil(t, detail)
-		require.Equal(t, createdTask.ID, detail.ID)
-		require.Equal(t, "test-argo-task", detail.TaskID)
-		require.Equal(t, "Test Finetune Task", detail.TaskName)
-		require.Equal(t, "Test task description", detail.TaskDesc)
-		require.Equal(t, types.AgentTaskTypeFinetuneJob, detail.TaskType)
-		require.Equal(t, types.AgentTaskStatusCompleted, detail.Status)
-		require.Equal(t, createdInstance.ID, detail.InstanceID)
-		require.Equal(t, "langflow", detail.InstanceType)
-		require.Equal(t, "Test Instance", detail.InstanceName)
-		require.Equal(t, createdSession.UUID, detail.SessionUUID)
-		require.Equal(t, "Test Session", detail.SessionName)
-		require.Equal(t, "testuser", detail.Username)
-		require.Equal(t, "argo_workflow", detail.Backend)
-		require.NotNil(t, detail.Metadata)
-		require.NotEmpty(t, detail.Metadata)
-	})
-
-	t.Run("get inference task detail", func(t *testing.T) {
-		// Create deploy with Running status (maps to completed for inference)
-		deploy := database.Deploy{
-			SpaceID:    0,
-			Status:     common.Running,
-			GitPath:    "path1",
-			GitBranch:  "main",
-			Template:   "template1",
-			Hardware:   "hardware1",
-			UserID:     user.ID,
-			DeployName: "Test Inference Task",
-			Type:       types.InferenceType,
-			UserUUID:   userUUID,
-			Message:    "Test inference message",
-		}
-		err = deployStore.CreateDeploy(ctx, &deploy)
-		require.NoError(t, err)
-		require.NotZero(t, deploy.ID, "deploy ID should be set after creation")
-
-		// Create agent instance task
-		task := &database.AgentInstanceTask{
-			InstanceID:  createdInstance.ID,
-			TaskType:    types.AgentTaskTypeInference,
-			TaskID:      fmt.Sprintf("%d", deploy.ID),
-			SessionUUID: createdSession.UUID,
-			UserUUID:    userUUID,
-		}
-		createdTask, err := store.Create(ctx, task)
-		require.NoError(t, err)
-
-		// Get task detail
-		detail, err := store.GetTaskByID(ctx, userUUID, createdTask.ID)
-		require.NoError(t, err)
-		require.NotNil(t, detail)
-		require.Equal(t, createdTask.ID, detail.ID)
-		require.Equal(t, fmt.Sprintf("%d", deploy.ID), detail.TaskID)
-		require.Equal(t, "Test Inference Task", detail.TaskName)
-		require.Equal(t, types.AgentTaskTypeInference, detail.TaskType)
-		// Running status maps to completed for inference tasks
-		require.Equal(t, types.AgentTaskStatusCompleted, detail.Status)
-		require.Equal(t, createdInstance.ID, detail.InstanceID)
-		require.Equal(t, "langflow", detail.InstanceType)
-		require.Equal(t, "Test Instance", detail.InstanceName)
-		require.Equal(t, createdSession.UUID, detail.SessionUUID)
-		require.Equal(t, "Test Session", detail.SessionName)
-		require.Equal(t, "testuser", detail.Username)
-		require.Equal(t, "deploy", detail.Backend)
-		require.NotNil(t, detail.Metadata)
-		require.NotEmpty(t, detail.Metadata)
-	})
-
-	t.Run("task not found", func(t *testing.T) {
-		detail, err := store.GetTaskByID(ctx, userUUID, 99999)
-		require.Error(t, err)
-		require.Nil(t, detail)
-	})
-
-	t.Run("user cannot access other user's task", func(t *testing.T) {
-		otherUserUUID := uuid.New().String()
-		otherUser := &database.User{
-			Username: "otheruser",
-			UUID:     otherUserUUID,
-			Email:    "other@example.com",
-		}
-		otherNamespace := &database.Namespace{
-			Path: otherUserUUID,
-		}
-		err := userStore.Create(ctx, otherUser, otherNamespace)
-		require.NoError(t, err)
-
-		// Create a task for the first user
-		argoWorkflow := database.ArgoWorkflow{
-			Username:  "testuser",
-			UserUUID:  userUUID,
-			TaskName:  "Private Task",
-			TaskId:    "private-task",
-			TaskType:  types.TaskTypeFinetune,
-			ClusterID: "cluster-1",
-			Namespace: "ns-1",
-			RepoIds:   []string{"model-1"},
-			RepoType:  "model",
-			Status:    "Running",
-			Image:     "image-1",
-		}
-		_, err = argoStore.CreateWorkFlow(ctx, argoWorkflow)
-		require.NoError(t, err)
-
-		task := &database.AgentInstanceTask{
-			InstanceID:  createdInstance.ID,
-			TaskType:    types.AgentTaskTypeFinetuneJob,
-			TaskID:      "private-task",
-			SessionUUID: createdSession.UUID,
-			UserUUID:    userUUID,
-		}
-		createdTask, err := store.Create(ctx, task)
-		require.NoError(t, err)
-
-		// Other user cannot access
-		detail, err := store.GetTaskByID(ctx, otherUserUUID, createdTask.ID)
-		require.Error(t, err)
-		require.Nil(t, detail)
-	})
-
-	t.Run("get finetune job task detail with failed status", func(t *testing.T) {
-		// Create argo workflow with failed status
-		argoWorkflow := database.ArgoWorkflow{
-			Username:   "testuser",
-			UserUUID:   userUUID,
-			TaskName:   "Failed Finetune Task",
-			TaskId:     "failed-argo-task",
-			TaskType:   types.TaskTypeFinetune,
-			TaskDesc:   "Failed task description",
 			ClusterID:  "cluster-1",
 			Namespace:  "ns-1",
 			RepoIds:    []string{"model-1"},
 			RepoType:   "model",
-			Status:     v1alpha1.WorkflowFailed,
+			Status:     v1alpha1.WorkflowRunning,
 			Image:      "image-1",
 			Datasets:   []string{"dataset-1"},
 			SubmitTime: time.Now().Add(-2 * time.Hour),
 			StartTime:  time.Now().Add(-1 * time.Hour),
-			EndTime:    time.Now(),
-			Reason:     "Task failed due to error",
 		}
-		_, err = argoStore.CreateWorkFlow(ctx, argoWorkflow)
+		_, err = argoStore.CreateWorkFlow(ctx, argoWorkflow1)
 		require.NoError(t, err)
 
-		// Create agent instance task
-		task := &database.AgentInstanceTask{
-			InstanceID:  createdInstance.ID,
+		argoWorkflow2 := database.ArgoWorkflow{
+			Username:   "user1",
+			UserUUID:   userUUID1,
+			TaskName:   "Finetune Task 2",
+			TaskId:     "argo-task-2",
+			TaskType:   types.TaskTypeFinetune,
+			ClusterID:  "cluster-1",
+			Namespace:  "ns-1",
+			RepoIds:    []string{"model-2"},
+			RepoType:   "model",
+			Status:     v1alpha1.WorkflowSucceeded,
+			Image:      "image-1",
+			Datasets:   []string{"dataset-2"},
+			SubmitTime: time.Now().Add(-3 * time.Hour),
+			StartTime:  time.Now().Add(-2 * time.Hour),
+			EndTime:    time.Now().Add(-1 * time.Hour),
+		}
+		_, err = argoStore.CreateWorkFlow(ctx, argoWorkflow2)
+		require.NoError(t, err)
+
+		// Create deploys
+		// Use Deploying status for deploy1 so it maps to in_progress
+		deploy1 := database.Deploy{
+			SpaceID:    0,
+			Status:     common.Deploying,
+			GitPath:    "path1",
+			GitBranch:  "main",
+			Template:   "template1",
+			Hardware:   "hardware1",
+			UserID:     user1.ID,
+			DeployName: "Inference Task 1",
+			Type:       types.InferenceType,
+			UserUUID:   userUUID1,
+		}
+		err = deployStore.CreateDeploy(ctx, &deploy1)
+		require.NoError(t, err)
+
+		deploy2 := database.Deploy{
+			SpaceID:    0,
+			Status:     common.Stopped,
+			GitPath:    "path2",
+			GitBranch:  "main",
+			Template:   "template2",
+			Hardware:   "hardware2",
+			UserID:     user1.ID,
+			DeployName: "Inference Task 2",
+			Type:       types.InferenceType,
+			UserUUID:   userUUID1,
+		}
+		err = deployStore.CreateDeploy(ctx, &deploy2)
+		require.NoError(t, err)
+
+		// Create agent instance tasks
+		task1 := &database.AgentInstanceTask{
+			InstanceID:  createdInstance1.ID,
 			TaskType:    types.AgentTaskTypeFinetuneJob,
-			TaskID:      "failed-argo-task",
-			SessionUUID: createdSession.UUID,
-			UserUUID:    userUUID,
+			TaskID:      "argo-task-1",
+			SessionUUID: createdSession1.UUID,
+			UserUUID:    userUUID1,
 		}
-		createdTask, err := store.Create(ctx, task)
+		_, err = store.Create(ctx, task1)
 		require.NoError(t, err)
 
-		// Get task detail
-		detail, err := store.GetTaskByID(ctx, userUUID, createdTask.ID)
-		require.NoError(t, err)
-		require.NotNil(t, detail)
-		require.Equal(t, types.AgentTaskStatusFailed, detail.Status)
-		require.Equal(t, "Failed Finetune Task", detail.TaskName)
-		require.NotNil(t, detail.Metadata)
-	})
-
-	t.Run("get inference task detail with different statuses", func(t *testing.T) {
-		testCases := []struct {
-			name           string
-			status         int
-			expectedStatus types.AgentTaskStatus
-		}{
-			{"Building", common.Building, types.AgentTaskStatusInProgress},
-			{"BuildInQueue", common.BuildInQueue, types.AgentTaskStatusInProgress},
-			{"Startup", common.Startup, types.AgentTaskStatusInProgress},
-			{"BuildFailed", common.BuildFailed, types.AgentTaskStatusFailed},
-			{"DeployFailed", common.DeployFailed, types.AgentTaskStatusFailed},
-			{"RunTimeError", common.RunTimeError, types.AgentTaskStatusFailed},
-		}
-
-		for _, tc := range testCases {
-			t.Run(tc.name, func(t *testing.T) {
-				deploy := database.Deploy{
-					SpaceID:    0,
-					Status:     tc.status,
-					GitPath:    "path1",
-					GitBranch:  "main",
-					Template:   "template1",
-					Hardware:   "hardware1",
-					UserID:     user.ID,
-					DeployName: fmt.Sprintf("Test Inference Task %s", tc.name),
-					Type:       types.InferenceType,
-					UserUUID:   userUUID,
-					Message:    fmt.Sprintf("Test message for %s", tc.name),
-				}
-				err = deployStore.CreateDeploy(ctx, &deploy)
-				require.NoError(t, err)
-				require.NotZero(t, deploy.ID)
-
-				task := &database.AgentInstanceTask{
-					InstanceID:  createdInstance.ID,
-					TaskType:    types.AgentTaskTypeInference,
-					TaskID:      fmt.Sprintf("%d", deploy.ID),
-					SessionUUID: createdSession.UUID,
-					UserUUID:    userUUID,
-				}
-				createdTask, err := store.Create(ctx, task)
-				require.NoError(t, err)
-
-				detail, err := store.GetTaskByID(ctx, userUUID, createdTask.ID)
-				require.NoError(t, err)
-				require.NotNil(t, detail)
-				require.Equal(t, tc.expectedStatus, detail.Status, "Status should be %s for deploy status %d", tc.expectedStatus, tc.status)
-			})
-		}
-	})
-
-	t.Run("get task detail with missing source data", func(t *testing.T) {
-		// Create a task that references a non-existent argo workflow
-		task := &database.AgentInstanceTask{
-			InstanceID:  createdInstance.ID,
+		task2 := &database.AgentInstanceTask{
+			InstanceID:  createdInstance1.ID,
 			TaskType:    types.AgentTaskTypeFinetuneJob,
-			TaskID:      "non-existent-task",
-			SessionUUID: createdSession.UUID,
-			UserUUID:    userUUID,
+			TaskID:      "argo-task-2",
+			SessionUUID: createdSession1.UUID,
+			UserUUID:    userUUID1,
 		}
-		createdTask, err := store.Create(ctx, task)
+		createdTask2, err := store.Create(ctx, task2)
 		require.NoError(t, err)
 
-		// Get task detail - should still work but metadata might be empty
-		detail, err := store.GetTaskByID(ctx, userUUID, createdTask.ID)
-		// This might fail because the join won't find the argo workflow
-		// But the code should handle it gracefully
-		if err == nil {
-			require.NotNil(t, detail)
-			// Metadata might be nil or empty if source data doesn't exist
+		task3 := &database.AgentInstanceTask{
+			InstanceID:  createdInstance2.ID,
+			TaskType:    types.AgentTaskTypeInference,
+			TaskID:      fmt.Sprintf("%d", deploy1.ID),
+			SessionUUID: createdSession2.UUID,
+			UserUUID:    userUUID1,
 		}
+		_, err = store.Create(ctx, task3)
+		require.NoError(t, err)
+
+		// Create task for deploy2 (with Stopped status - maps to failed)
+		task4 := &database.AgentInstanceTask{
+			InstanceID:  createdInstance2.ID,
+			TaskType:    types.AgentTaskTypeInference,
+			TaskID:      fmt.Sprintf("%d", deploy2.ID),
+			SessionUUID: createdSession2.UUID,
+			UserUUID:    userUUID1,
+		}
+		_, err = store.Create(ctx, task4)
+		require.NoError(t, err)
+
+		// Create a deploy with Deleted status - should be filtered out
+		deployDeleted := database.Deploy{
+			SpaceID:    0,
+			Status:     common.Deleted,
+			GitPath:    "path-deleted",
+			GitBranch:  "main",
+			Template:   "template-deleted",
+			Hardware:   "hardware-deleted",
+			UserID:     user1.ID,
+			DeployName: "Deleted Inference Task",
+			Type:       types.InferenceType,
+			UserUUID:   userUUID1,
+		}
+		err = deployStore.CreateDeploy(ctx, &deployDeleted)
+		require.NoError(t, err)
+
+		// Create a task for the deleted deploy - should not appear in list
+		taskDeleted := &database.AgentInstanceTask{
+			InstanceID:  createdInstance2.ID,
+			TaskType:    types.AgentTaskTypeInference,
+			TaskID:      fmt.Sprintf("%d", deployDeleted.ID),
+			SessionUUID: createdSession2.UUID,
+			UserUUID:    userUUID1,
+		}
+		_, err = store.Create(ctx, taskDeleted)
+		require.NoError(t, err)
+
+		fixtureCases = append(fixtureCases, testutil.SQLFixtureCase{Name: "list all tasks", Run: func() {
+			tasks, total, err := store.ListTasks(ctx, userUUID1, types.AgentTaskFilter{}, 10, 1)
+			require.NoError(t, err)
+			// Should be 4 tasks (deleted deploy task should be filtered out)
+			require.Equal(t, 4, total)
+			require.Len(t, tasks, 4)
+			// Verify deleted task is not in the list
+			for _, task := range tasks {
+				require.NotEqual(t, fmt.Sprintf("%d", deployDeleted.ID), task.TaskID, "Deleted deploy task should not appear in list")
+			}
+		}})
+
+		fixtureCases = append(fixtureCases, testutil.SQLFixtureCase{Name: "filter by task type", Run: func() {
+			filter := types.AgentTaskFilter{
+				TaskType: types.AgentTaskTypeFinetuneJob,
+			}
+			tasks, total, err := store.ListTasks(ctx, userUUID1, filter, 10, 1)
+			require.NoError(t, err)
+			require.Equal(t, 2, total)
+			require.Len(t, tasks, 2)
+			for _, task := range tasks {
+				require.Equal(t, types.AgentTaskTypeFinetuneJob, task.TaskType)
+			}
+		}})
+
+		fixtureCases = append(fixtureCases, testutil.SQLFixtureCase{Name: "filter by status in_progress", Run: func() {
+			filter := types.AgentTaskFilter{
+				Status: types.AgentTaskStatusInProgress,
+			}
+			tasks, total, err := store.ListTasks(ctx, userUUID1, filter, 10, 1)
+			require.NoError(t, err)
+			require.GreaterOrEqual(t, total, 1)
+			require.GreaterOrEqual(t, len(tasks), 1)
+			// All returned tasks should have in_progress status
+			for _, task := range tasks {
+				require.Equal(t, types.AgentTaskStatusInProgress, task.TaskStatus, "task %d (%s) should be in_progress but got %s", task.ID, task.TaskName, task.TaskStatus)
+			}
+		}})
+
+		fixtureCases = append(fixtureCases, testutil.SQLFixtureCase{Name: "filter by status completed", Run: func() {
+			filter := types.AgentTaskFilter{
+				Status: types.AgentTaskStatusCompleted,
+			}
+			tasks, total, err := store.ListTasks(ctx, userUUID1, filter, 10, 1)
+			require.NoError(t, err)
+			require.GreaterOrEqual(t, total, 1)
+			require.GreaterOrEqual(t, len(tasks), 1)
+			// All returned tasks should have completed status
+			for _, task := range tasks {
+				require.Equal(t, types.AgentTaskStatusCompleted, task.TaskStatus, "task %d (%s) should be completed but got %s", task.ID, task.TaskName, task.TaskStatus)
+			}
+		}})
+
+		fixtureCases = append(fixtureCases, testutil.SQLFixtureCase{Name: "filter by instance_id", Run: func() {
+			instanceID := createdInstance1.ID
+			filter := types.AgentTaskFilter{
+				InstanceID: &instanceID,
+			}
+			tasks, total, err := store.ListTasks(ctx, userUUID1, filter, 10, 1)
+			require.NoError(t, err)
+			require.Equal(t, 2, total)
+			require.Len(t, tasks, 2)
+			for _, task := range tasks {
+				require.Equal(t, createdInstance1.ID, task.InstanceID)
+			}
+		}})
+
+		fixtureCases = append(fixtureCases, testutil.SQLFixtureCase{Name: "filter by session_uuid", Run: func() {
+			instanceID := createdInstance1.ID
+			filter := types.AgentTaskFilter{
+				InstanceID:  &instanceID,
+				SessionUUID: createdSession1.UUID,
+			}
+			tasks, total, err := store.ListTasks(ctx, userUUID1, filter, 10, 1)
+			require.NoError(t, err)
+			require.Equal(t, 2, total)
+			require.Len(t, tasks, 2)
+			for _, task := range tasks {
+				require.Equal(t, createdSession1.UUID, task.SessionUUID)
+			}
+		}})
+
+		fixtureCases = append(fixtureCases, testutil.SQLFixtureCase{Name: "search by task name", Run: func() {
+			filter := types.AgentTaskFilter{
+				Search: "Finetune",
+			}
+			tasks, total, err := store.ListTasks(ctx, userUUID1, filter, 10, 1)
+			require.NoError(t, err)
+			require.GreaterOrEqual(t, total, 1)
+			for _, task := range tasks {
+				require.Contains(t, task.TaskName, "Finetune")
+			}
+		}})
+
+		fixtureCases = append(fixtureCases, testutil.SQLFixtureCase{Name: "pagination", Run: func() {
+			tasks, total, err := store.ListTasks(ctx, userUUID1, types.AgentTaskFilter{}, 2, 1)
+			require.NoError(t, err)
+			require.Equal(t, 4, total)
+			require.Len(t, tasks, 2)
+
+			tasks2, total2, err := store.ListTasks(ctx, userUUID1, types.AgentTaskFilter{}, 2, 2)
+			require.NoError(t, err)
+			require.Equal(t, 4, total2)
+			require.Len(t, tasks2, 2)
+		}})
+
+		fixtureCases = append(fixtureCases, testutil.SQLFixtureCase{Name: "deleted deploy tasks are filtered out", Run: func() {
+			// List all tasks - deleted deploy task should not appear
+			tasks, total, err := store.ListTasks(ctx, userUUID1, types.AgentTaskFilter{}, 10, 1)
+			require.NoError(t, err)
+			require.Equal(t, 4, total)
+			// Verify the deleted task is not in results
+			for _, task := range tasks {
+				require.NotEqual(t, fmt.Sprintf("%d", deployDeleted.ID), task.TaskID)
+			}
+		}})
+
+		fixtureCases = append(fixtureCases, testutil.SQLFixtureCase{Name: "pinned tasks appear first", Run: func() {
+			// Create a preference store to pin a task
+			preferenceStore := database.NewAgentUserPreferenceStoreWithDB(db)
+
+			// Pin task2
+			pinPreference := &database.AgentUserPreference{
+				UserUUID:   userUUID1,
+				EntityType: types.AgentUserPreferenceEntityTypeAgentTask,
+				EntityID:   fmt.Sprintf("%d", createdTask2.ID),
+				Action:     types.AgentUserPreferenceActionPin,
+			}
+			err = preferenceStore.Create(ctx, pinPreference)
+			require.NoError(t, err)
+
+			// List tasks - pinned task should appear first
+			tasks, total, err := store.ListTasks(ctx, userUUID1, types.AgentTaskFilter{}, 10, 1)
+			require.NoError(t, err)
+			require.Equal(t, 4, total)
+			require.Len(t, tasks, 4)
+
+			// Find the pinned task
+			var pinnedTask *types.AgentTaskListItem
+			for i := range tasks {
+				if tasks[i].ID == createdTask2.ID {
+					pinnedTask = &tasks[i]
+					break
+				}
+			}
+			require.NotNil(t, pinnedTask, "Pinned task should be found")
+			require.True(t, pinnedTask.IsPinned, "Task should be marked as pinned")
+			require.NotNil(t, pinnedTask.PinnedAt, "PinnedAt should be set")
+
+			// The pinned task should be first in the list
+			require.Equal(t, createdTask2.ID, tasks[0].ID, "Pinned task should be first")
+			require.True(t, tasks[0].IsPinned, "First task should be pinned")
+		}})
+
+		fixtureCases = append(fixtureCases, testutil.SQLFixtureCase{Name: "filter by status failed", Run: func() {
+			filter := types.AgentTaskFilter{
+				Status: types.AgentTaskStatusFailed,
+			}
+			tasks, total, err := store.ListTasks(ctx, userUUID1, filter, 10, 1)
+			require.NoError(t, err)
+			require.GreaterOrEqual(t, total, 1)
+			require.GreaterOrEqual(t, len(tasks), 1)
+			// All returned tasks should have failed status
+			for _, task := range tasks {
+				require.Equal(t, types.AgentTaskStatusFailed, task.TaskStatus, "task %d (%s) should be failed but got %s", task.ID, task.TaskName, task.TaskStatus)
+			}
+		}})
+
+		fixtureCases = append(fixtureCases, testutil.SQLFixtureCase{Name: "user can only see own tasks", Run: func() {
+			tasks, total, err := store.ListTasks(ctx, userUUID2, types.AgentTaskFilter{}, 10, 1)
+			require.NoError(t, err)
+			require.Equal(t, 0, total)
+			require.Len(t, tasks, 0)
+		}})
+		return fixtureCases
 	})
 }
+
+// TestAgentInstanceTaskStore_GetTaskByID owns setup and SQL expectations for each selected scenario.
+func TestAgentInstanceTaskStore_GetTaskByID(t *testing.T) {
+	sqlFixturesAgentInstanceTask.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
+		var fixtureCases []testutil.SQLFixtureCase
+
+		fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
+		fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
+		db := newFixtureStoreDB(t, sqlFixturesAgentInstanceTask)
+
+		ctx := context.TODO()
+
+		// Setup test data
+		instanceStore := database.NewAgentInstanceStoreWithDB(db)
+		sessionStore := database.NewAgentInstanceSessionStoreWithDB(db)
+		argoStore := database.NewArgoWorkFlowStoreWithDB(db)
+		deployStore := database.NewDeployTaskStoreWithDB(db)
+		userStore := database.NewUserStoreWithDBAndJobClients(db, nil, fixtureOptions.jobs(db))
+		store := database.NewAgentInstanceTaskStoreWithDB(db)
+
+		userUUID := fixtureUUID().String()
+
+		// Create user
+		user := &database.User{
+			Username: "testuser",
+			UUID:     userUUID,
+			Email:    "test@example.com",
+		}
+		namespace := &database.Namespace{
+			Path: userUUID,
+		}
+		err := userStore.Create(ctx, user, namespace)
+		require.NoError(t, err)
+
+		// Create agent instance
+		instance := &database.AgentInstance{
+			TemplateID: 123,
+			UserUUID:   userUUID,
+			Type:       "langflow",
+			ContentID:  "instance-test",
+			Name:       "Test Instance",
+			Public:     false,
+		}
+		createdInstance, err := instanceStore.Create(ctx, instance)
+		require.NoError(t, err)
+
+		// Create session
+		sessionUUID := fixtureUUID().String()
+		session := &database.AgentInstanceSession{
+			InstanceID: createdInstance.ID,
+			UserUUID:   userUUID,
+			UUID:       sessionUUID,
+			Name:       "Test Session",
+		}
+		createdSession, err := sessionStore.Create(ctx, session)
+		require.NoError(t, err)
+
+		fixtureCases = append(fixtureCases, testutil.SQLFixtureCase{Name: "get finetune job task detail", Run: func() {
+			// Create argo workflow
+			argoWorkflow := database.ArgoWorkflow{
+				Username:   "testuser",
+				UserUUID:   userUUID,
+				TaskName:   "Test Finetune Task",
+				TaskId:     "test-argo-task",
+				TaskType:   types.TaskTypeFinetune,
+				TaskDesc:   "Test task description",
+				ClusterID:  "cluster-1",
+				Namespace:  "ns-1",
+				RepoIds:    []string{"model-1", "model-2"},
+				RepoType:   "model",
+				Status:     v1alpha1.WorkflowSucceeded,
+				Image:      "image-1",
+				Datasets:   []string{"dataset-1"},
+				SubmitTime: time.Now().Add(-2 * time.Hour),
+				StartTime:  time.Now().Add(-1 * time.Hour),
+				EndTime:    time.Now(),
+				ResultURL:  "https://example.com/result",
+			}
+			_, err = argoStore.CreateWorkFlow(ctx, argoWorkflow)
+			require.NoError(t, err)
+
+			// Create agent instance task
+			task := &database.AgentInstanceTask{
+				InstanceID:  createdInstance.ID,
+				TaskType:    types.AgentTaskTypeFinetuneJob,
+				TaskID:      "test-argo-task",
+				SessionUUID: createdSession.UUID,
+				UserUUID:    userUUID,
+			}
+			createdTask, err := store.Create(ctx, task)
+			require.NoError(t, err)
+
+			// Get task detail
+			detail, err := store.GetTaskByID(ctx, userUUID, createdTask.ID)
+			require.NoError(t, err)
+			require.NotNil(t, detail)
+			require.Equal(t, createdTask.ID, detail.ID)
+			require.Equal(t, "test-argo-task", detail.TaskID)
+			require.Equal(t, "Test Finetune Task", detail.TaskName)
+			require.Equal(t, "Test task description", detail.TaskDesc)
+			require.Equal(t, types.AgentTaskTypeFinetuneJob, detail.TaskType)
+			require.Equal(t, types.AgentTaskStatusCompleted, detail.Status)
+			require.Equal(t, createdInstance.ID, detail.InstanceID)
+			require.Equal(t, "langflow", detail.InstanceType)
+			require.Equal(t, "Test Instance", detail.InstanceName)
+			require.Equal(t, createdSession.UUID, detail.SessionUUID)
+			require.Equal(t, "Test Session", detail.SessionName)
+			require.Equal(t, "testuser", detail.Username)
+			require.Equal(t, "argo_workflow", detail.Backend)
+			require.NotNil(t, detail.Metadata)
+			require.NotEmpty(t, detail.Metadata)
+		}})
+
+		fixtureCases = append(fixtureCases, testutil.SQLFixtureCase{Name: "get inference task detail", Run: func() {
+			// Create deploy with Running status (maps to completed for inference)
+			deploy := database.Deploy{
+				SpaceID:    0,
+				Status:     common.Running,
+				GitPath:    "path1",
+				GitBranch:  "main",
+				Template:   "template1",
+				Hardware:   "hardware1",
+				UserID:     user.ID,
+				DeployName: "Test Inference Task",
+				Type:       types.InferenceType,
+				UserUUID:   userUUID,
+				Message:    "Test inference message",
+			}
+			err = deployStore.CreateDeploy(ctx, &deploy)
+			require.NoError(t, err)
+			require.NotZero(t, deploy.ID, "deploy ID should be set after creation")
+
+			// Create agent instance task
+			task := &database.AgentInstanceTask{
+				InstanceID:  createdInstance.ID,
+				TaskType:    types.AgentTaskTypeInference,
+				TaskID:      fmt.Sprintf("%d", deploy.ID),
+				SessionUUID: createdSession.UUID,
+				UserUUID:    userUUID,
+			}
+			createdTask, err := store.Create(ctx, task)
+			require.NoError(t, err)
+
+			// Get task detail
+			detail, err := store.GetTaskByID(ctx, userUUID, createdTask.ID)
+			require.NoError(t, err)
+			require.NotNil(t, detail)
+			require.Equal(t, createdTask.ID, detail.ID)
+			require.Equal(t, fmt.Sprintf("%d", deploy.ID), detail.TaskID)
+			require.Equal(t, "Test Inference Task", detail.TaskName)
+			require.Equal(t, types.AgentTaskTypeInference, detail.TaskType)
+			// Running status maps to completed for inference tasks
+			require.Equal(t, types.AgentTaskStatusCompleted, detail.Status)
+			require.Equal(t, createdInstance.ID, detail.InstanceID)
+			require.Equal(t, "langflow", detail.InstanceType)
+			require.Equal(t, "Test Instance", detail.InstanceName)
+			require.Equal(t, createdSession.UUID, detail.SessionUUID)
+			require.Equal(t, "Test Session", detail.SessionName)
+			require.Equal(t, "testuser", detail.Username)
+			require.Equal(t, "deploy", detail.Backend)
+			require.NotNil(t, detail.Metadata)
+			require.NotEmpty(t, detail.Metadata)
+		}})
+
+		fixtureCases = append(fixtureCases, testutil.SQLFixtureCase{Name: "task not found", Run: func() {
+			detail, err := store.GetTaskByID(ctx, userUUID, 99999)
+			require.Error(t, err)
+			require.Nil(t, detail)
+		}})
+
+		fixtureCases = append(fixtureCases, testutil.SQLFixtureCase{Name: "user cannot access other user's task", Run: func() {
+			otherUserUUID := fixtureUUID().String()
+			otherUser := &database.User{
+				Username: "otheruser",
+				UUID:     otherUserUUID,
+				Email:    "other@example.com",
+			}
+			otherNamespace := &database.Namespace{
+				Path: otherUserUUID,
+			}
+			err := userStore.Create(ctx, otherUser, otherNamespace)
+			require.NoError(t, err)
+
+			// Create a task for the first user
+			argoWorkflow := database.ArgoWorkflow{
+				Username:  "testuser",
+				UserUUID:  userUUID,
+				TaskName:  "Private Task",
+				TaskId:    "private-task",
+				TaskType:  types.TaskTypeFinetune,
+				ClusterID: "cluster-1",
+				Namespace: "ns-1",
+				RepoIds:   []string{"model-1"},
+				RepoType:  "model",
+				Status:    "Running",
+				Image:     "image-1",
+			}
+			_, err = argoStore.CreateWorkFlow(ctx, argoWorkflow)
+			require.NoError(t, err)
+
+			task := &database.AgentInstanceTask{
+				InstanceID:  createdInstance.ID,
+				TaskType:    types.AgentTaskTypeFinetuneJob,
+				TaskID:      "private-task",
+				SessionUUID: createdSession.UUID,
+				UserUUID:    userUUID,
+			}
+			createdTask, err := store.Create(ctx, task)
+			require.NoError(t, err)
+
+			// Other user cannot access
+			detail, err := store.GetTaskByID(ctx, otherUserUUID, createdTask.ID)
+			require.Error(t, err)
+			require.Nil(t, detail)
+		}})
+
+		fixtureCases = append(fixtureCases, testutil.SQLFixtureCase{Name: "get finetune job task detail with failed status", Run: func() {
+			// Create argo workflow with failed status
+			argoWorkflow := database.ArgoWorkflow{
+				Username:   "testuser",
+				UserUUID:   userUUID,
+				TaskName:   "Failed Finetune Task",
+				TaskId:     "failed-argo-task",
+				TaskType:   types.TaskTypeFinetune,
+				TaskDesc:   "Failed task description",
+				ClusterID:  "cluster-1",
+				Namespace:  "ns-1",
+				RepoIds:    []string{"model-1"},
+				RepoType:   "model",
+				Status:     v1alpha1.WorkflowFailed,
+				Image:      "image-1",
+				Datasets:   []string{"dataset-1"},
+				SubmitTime: time.Now().Add(-2 * time.Hour),
+				StartTime:  time.Now().Add(-1 * time.Hour),
+				EndTime:    time.Now(),
+				Reason:     "Task failed due to error",
+			}
+			_, err = argoStore.CreateWorkFlow(ctx, argoWorkflow)
+			require.NoError(t, err)
+
+			// Create agent instance task
+			task := &database.AgentInstanceTask{
+				InstanceID:  createdInstance.ID,
+				TaskType:    types.AgentTaskTypeFinetuneJob,
+				TaskID:      "failed-argo-task",
+				SessionUUID: createdSession.UUID,
+				UserUUID:    userUUID,
+			}
+			createdTask, err := store.Create(ctx, task)
+			require.NoError(t, err)
+
+			// Get task detail
+			detail, err := store.GetTaskByID(ctx, userUUID, createdTask.ID)
+			require.NoError(t, err)
+			require.NotNil(t, detail)
+			require.Equal(t, types.AgentTaskStatusFailed, detail.Status)
+			require.Equal(t, "Failed Finetune Task", detail.TaskName)
+			require.NotNil(t, detail.Metadata)
+		}})
+
+		{
+			testCases := []struct {
+				name           string
+				status         int
+				expectedStatus types.AgentTaskStatus
+			}{
+				{"Building", common.Building, types.AgentTaskStatusInProgress},
+				{"BuildInQueue", common.BuildInQueue, types.AgentTaskStatusInProgress},
+				{"Startup", common.Startup, types.AgentTaskStatusInProgress},
+				{"BuildFailed", common.BuildFailed, types.AgentTaskStatusFailed},
+				{"DeployFailed", common.DeployFailed, types.AgentTaskStatusFailed},
+				{"RunTimeError", common.RunTimeError, types.AgentTaskStatusFailed},
+			}
+
+			for _, tc := range testCases {
+				fixtureCases = append(fixtureCases, testutil.SQLFixtureCase{Name: "get inference task detail with different statuses" + "/" + tc.name, Run: func() {
+					deploy := database.Deploy{
+						SpaceID:    0,
+						Status:     tc.status,
+						GitPath:    "path1",
+						GitBranch:  "main",
+						Template:   "template1",
+						Hardware:   "hardware1",
+						UserID:     user.ID,
+						DeployName: fmt.Sprintf("Test Inference Task %s", tc.name),
+						Type:       types.InferenceType,
+						UserUUID:   userUUID,
+						Message:    fmt.Sprintf("Test message for %s", tc.name),
+					}
+					err = deployStore.CreateDeploy(ctx, &deploy)
+					require.NoError(t, err)
+					require.NotZero(t, deploy.ID)
+
+					task := &database.AgentInstanceTask{
+						InstanceID:  createdInstance.ID,
+						TaskType:    types.AgentTaskTypeInference,
+						TaskID:      fmt.Sprintf("%d", deploy.ID),
+						SessionUUID: createdSession.UUID,
+						UserUUID:    userUUID,
+					}
+					createdTask, err := store.Create(ctx, task)
+					require.NoError(t, err)
+
+					detail, err := store.GetTaskByID(ctx, userUUID, createdTask.ID)
+					require.NoError(t, err)
+					require.NotNil(t, detail)
+					require.Equal(t, tc.expectedStatus, detail.Status, "Status should be %s for deploy status %d", tc.expectedStatus, tc.status)
+				}})
+			}
+		}
+
+		fixtureCases = append(fixtureCases, testutil.SQLFixtureCase{Name: "get task detail with missing source data", Run: func() {
+			// Create a task that references a non-existent argo workflow
+			task := &database.AgentInstanceTask{
+				InstanceID:  createdInstance.ID,
+				TaskType:    types.AgentTaskTypeFinetuneJob,
+				TaskID:      "non-existent-task",
+				SessionUUID: createdSession.UUID,
+				UserUUID:    userUUID,
+			}
+			createdTask, err := store.Create(ctx, task)
+			require.NoError(t, err)
+
+			// Get task detail - should still work but metadata might be empty
+			detail, err := store.GetTaskByID(ctx, userUUID, createdTask.ID)
+			// This might fail because the join won't find the argo workflow
+			// But the code should handle it gracefully
+			if err == nil {
+				require.NotNil(t, detail)
+				// Metadata might be nil or empty if source data doesn't exist
+			}
+		}})
+
+		return fixtureCases
+	})
+}
+
+// sqlFixturesAgentInstanceTask shares exact SQL and columns and decodes only the selected test.
+var sqlFixturesAgentInstanceTask = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitions{
+	Queries: map[string]string{
+		"selectStatement_d70dd0c":                         `SELECT id, task_desc, result_url, repo_ids, datasets, submit_time, start_time, end_time, cluster_id, namespace, repo_type, reason, image, resource_id, resource_name, download_url, failures_url FROM argo_workflows WHERE (task_id = 'test-argo-task')`,
+		"selectStatement_a895952":                         `SELECT id, task_desc, result_url, repo_ids, datasets, submit_time, start_time, end_time, cluster_id, namespace, repo_type, reason, image, resource_id, resource_name, download_url, failures_url FROM argo_workflows WHERE (task_id = 'failed-argo-task')`,
+		"selectUsers_461d82c":                             `SELECT "user"."login_frozen" FROM "users" AS "user" WHERE (id = 30) FOR SHARE`,
+		"selectStatement_3f41ae1":                         `SELECT space_id, git_path, git_branch, env, template, hardware, image_id, runtime_framework, container_port, min_replica, max_replica, svc_name, cluster_id, secure_level, task, sku, order_detail_id, engine_args, variables, reason, updated_at FROM deploys WHERE (id = 20)`,
+		"selectStatement_e06833c":                         `SELECT space_id, git_path, git_branch, env, template, hardware, image_id, runtime_framework, container_port, min_replica, max_replica, svc_name, cluster_id, secure_level, task, sku, order_detail_id, engine_args, variables, reason, updated_at FROM deploys WHERE (id = 21)`,
+		"selectStatement_8c593a6":                         `SELECT space_id, git_path, git_branch, env, template, hardware, image_id, runtime_framework, container_port, min_replica, max_replica, svc_name, cluster_id, secure_level, task, sku, order_detail_id, engine_args, variables, reason, updated_at FROM deploys WHERE (id = 22)`,
+		"selectStatement_6ca7273":                         `SELECT space_id, git_path, git_branch, env, template, hardware, image_id, runtime_framework, container_port, min_replica, max_replica, svc_name, cluster_id, secure_level, task, sku, order_detail_id, engine_args, variables, reason, updated_at FROM deploys WHERE (id = 23)`,
+		"selectStatement_698cbaf":                         `SELECT space_id, git_path, git_branch, env, template, hardware, image_id, runtime_framework, container_port, min_replica, max_replica, svc_name, cluster_id, secure_level, task, sku, order_detail_id, engine_args, variables, reason, updated_at FROM deploys WHERE (id = 24)`,
+		"selectStatement_2e4646c":                         `SELECT space_id, git_path, git_branch, env, template, hardware, image_id, runtime_framework, container_port, min_replica, max_replica, svc_name, cluster_id, secure_level, task, sku, order_detail_id, engine_args, variables, reason, updated_at FROM deploys WHERE (id = 25)`,
+		"selectStatement_935081c":                         `SELECT space_id, git_path, git_branch, env, template, hardware, image_id, runtime_framework, container_port, min_replica, max_replica, svc_name, cluster_id, secure_level, task, sku, order_detail_id, engine_args, variables, reason, updated_at FROM deploys WHERE (id = 26)`,
+		"selectUsers_144c283":                             `SELECT "user"."login_frozen" FROM "users" AS "user" WHERE (id = 32) FOR SHARE`,
+		"selectUsers_164881a":                             `SELECT "user"."login_frozen" FROM "users" AS "user" WHERE (id = 4) FOR SHARE`,
+		"insertAgentInstanceSessions_6d40e6a_case1238f88": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, '70404a94-be94-5539-8352-3bed79e268bd', 'Test Session', 9, 'c7b7d301-f993-50b3-9e25-01bfac53ff2e', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_6d40e6a_case19f3b14": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, '5520872b-52c3-5ec6-a455-67c792e80993', 'Test Session', 9, 'bdaea86d-0dd9-55fe-8ae4-a7f20b3d690a', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_6d40e6a_case4ecee65": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, '52da19c0-0338-534c-98f4-4d655e8ee71e', 'Test Session', 9, '66de8d92-1bb0-50c9-9437-1bfa726a8511', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_6d40e6a_case4fa6d26": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, '71d05379-09f4-5e01-a513-19e2f8bf4125', 'Test Session', 9, '04d816b5-180a-5962-aeac-a151317859c5', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_6d40e6a_case723f8f8": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, '5d391cf1-9381-5d7e-b4cc-e67b38bc9450', 'Test Session', 9, '0ca6c7fd-3f7d-5e2e-8eed-0a7b272dfcb7', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_6d40e6a_case7c29b6d": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, '2c613300-6194-5175-b521-52014cbb4333', 'Test Session', 9, '051815c7-f220-5343-8bec-2a28d51a3f0e', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_6d40e6a_case805bee1": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, '5db12ae1-f409-56de-84bc-cc6b7bb171cc', 'Test Session', 9, '522813e8-9034-59a0-b553-b900fd79eb6a', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_6d40e6a_case835fd0e": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, '5cfe59d4-23c5-5bd3-a40e-810236482e3f', 'Test Session', 9, '97865506-bb7c-565f-bc9f-1270115ae42b', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_6d40e6a_caseb373d4a": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 'cc8690a2-090a-52f1-816a-1ee37abcab64', 'Test Session', 9, '20c0299c-48fe-50f7-bcad-5102379ea7e9', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_6d40e6a_casec059de7": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, '6a4d9946-6ab9-539f-903a-a62d40f3d3fb', 'Test Session', 9, '37156f61-292a-546c-9eaf-9169a2f90e85', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_6d40e6a_casecb84b0c": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, '310e9c94-f026-5a47-b9d8-21e8bb1c5d88', 'Test Session', 9, '79cd1b63-94b8-5a00-8d4a-bd3d460a6853', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_6d40e6a_casedc31a38": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, '637976a1-bb8d-595d-aed1-f7d5e68f10ce', 'Test Session', 9, '6d069537-fec6-529b-aae4-a9579359a6d6', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_1193732_casee25cd26":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 9, 'inference', '26', '6a4d9946-6ab9-539f-903a-a62d40f3d3fb', '37156f61-292a-546c-9eaf-9169a2f90e85', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_188926a_case0f6f980":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 9, 'inference', '21', '5db12ae1-f409-56de-84bc-cc6b7bb171cc', '522813e8-9034-59a0-b553-b900fd79eb6a', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_2eb77c0_case02b19e3":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 9, 'finetuneJob', 'test-argo-task', '71d05379-09f4-5e01-a513-19e2f8bf4125', '04d816b5-180a-5962-aeac-a151317859c5', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_3e5ce1d_case94148f1":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 9, 'inference', '24', '52da19c0-0338-534c-98f4-4d655e8ee71e', '66de8d92-1bb0-50c9-9437-1bfa726a8511', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_7ade3a1_case08a0f5d":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 9, 'inference', '20', '637976a1-bb8d-595d-aed1-f7d5e68f10ce', '6d069537-fec6-529b-aae4-a9579359a6d6', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_8118cb3_case2959c66":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 9, 'inference', '25', '2c613300-6194-5175-b521-52014cbb4333', '051815c7-f220-5343-8bec-2a28d51a3f0e', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_8d0531b_case94f2f33":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 9, 'finetuneJob', 'non-existent-task', 'cc8690a2-090a-52f1-816a-1ee37abcab64', '20c0299c-48fe-50f7-bcad-5102379ea7e9', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_c6ab99f_case69fa664":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 9, 'inference', '23', '5d391cf1-9381-5d7e-b4cc-e67b38bc9450', '0ca6c7fd-3f7d-5e2e-8eed-0a7b272dfcb7', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_cf82e06_case6591a08":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 9, 'inference', '22', '310e9c94-f026-5a47-b9d8-21e8bb1c5d88', '79cd1b63-94b8-5a00-8d4a-bd3d460a6853', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_e05b768_case3528c9d":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 9, 'finetuneJob', 'failed-argo-task', '70404a94-be94-5539-8352-3bed79e268bd', 'c7b7d301-f993-50b3-9e25-01bfac53ff2e', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_ebd5221_case2bdeaad":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 9, 'finetuneJob', 'private-task', '5520872b-52c3-5ec6-a455-67c792e80993', 'bdaea86d-0dd9-55fe-8ae4-a7f20b3d690a', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstances_6f6aa77_case068736b":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, '97865506-bb7c-565f-bc9f-1270115ae42b', 'langflow', 'instance-test', DEFAULT, FALSE, FALSE, 'Test Instance', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_6f6aa77_case10d42f1":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, '66de8d92-1bb0-50c9-9437-1bfa726a8511', 'langflow', 'instance-test', DEFAULT, FALSE, FALSE, 'Test Instance', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_6f6aa77_case18297eb":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, '79cd1b63-94b8-5a00-8d4a-bd3d460a6853', 'langflow', 'instance-test', DEFAULT, FALSE, FALSE, 'Test Instance', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_6f6aa77_case3554572":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, 'c7b7d301-f993-50b3-9e25-01bfac53ff2e', 'langflow', 'instance-test', DEFAULT, FALSE, FALSE, 'Test Instance', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_6f6aa77_case6708b0e":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, '37156f61-292a-546c-9eaf-9169a2f90e85', 'langflow', 'instance-test', DEFAULT, FALSE, FALSE, 'Test Instance', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_6f6aa77_case71a31fa":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, '04d816b5-180a-5962-aeac-a151317859c5', 'langflow', 'instance-test', DEFAULT, FALSE, FALSE, 'Test Instance', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_6f6aa77_case7db5177":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, '6d069537-fec6-529b-aae4-a9579359a6d6', 'langflow', 'instance-test', DEFAULT, FALSE, FALSE, 'Test Instance', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_6f6aa77_case8ceb12d":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, '522813e8-9034-59a0-b553-b900fd79eb6a', 'langflow', 'instance-test', DEFAULT, FALSE, FALSE, 'Test Instance', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_6f6aa77_caseba5bacd":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, 'bdaea86d-0dd9-55fe-8ae4-a7f20b3d690a', 'langflow', 'instance-test', DEFAULT, FALSE, FALSE, 'Test Instance', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_6f6aa77_casecca85e9":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, '0ca6c7fd-3f7d-5e2e-8eed-0a7b272dfcb7', 'langflow', 'instance-test', DEFAULT, FALSE, FALSE, 'Test Instance', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_6f6aa77_casedb57910":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, '051815c7-f220-5343-8bec-2a28d51a3f0e', 'langflow', 'instance-test', DEFAULT, FALSE, FALSE, 'Test Instance', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_6f6aa77_casefe0772e":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, '20c0299c-48fe-50f7-bcad-5102379ea7e9', 'langflow', 'instance-test', DEFAULT, FALSE, FALSE, 'Test Instance', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertArgoWorkflows_02a36f0_case547edd0":         `INSERT INTO "argo_workflows" AS "argo_workflow" ("id", "username", "user_uuid", "task_name", "task_id", "task_type", "cluster_id", "namespace", "repo_ids", "repo_type", "task_desc", "status", "reason", "image", "datasets", "resource_id", "resource_name", "status_update_at", "submit_time", "start_time", "end_time", "result_url", "download_url", "failures_url", "cluster_node", "queue_name", "dag_tasks", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware") VALUES (DEFAULT, 'testuser', '04d816b5-180a-5962-aeac-a151317859c5', 'Test Finetune Task', 'test-argo-task', 'finetune', 'cluster-1', 'ns-1', '["model-1","model-2"]', 'model', 'Test task description', 'Succeeded', '', 'image-1', '["dataset-1"]', DEFAULT, '', DEFAULT, '{{timestamp}}', '{{timestamp}}', '{{timestamp}}', 'https://example.com/result', '', '', '', '', '', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (task_id) DO NOTHING RETURNING "id", "resource_id", "status_update_at", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware"`,
+		"insertArgoWorkflows_796a46d_casebef8298":         `INSERT INTO "argo_workflows" AS "argo_workflow" ("id", "username", "user_uuid", "task_name", "task_id", "task_type", "cluster_id", "namespace", "repo_ids", "repo_type", "task_desc", "status", "reason", "image", "datasets", "resource_id", "resource_name", "status_update_at", "submit_time", "start_time", "end_time", "result_url", "download_url", "failures_url", "cluster_node", "queue_name", "dag_tasks", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware") VALUES (DEFAULT, 'testuser', 'bdaea86d-0dd9-55fe-8ae4-a7f20b3d690a', 'Private Task', 'private-task', 'finetune', 'cluster-1', 'ns-1', '["model-1"]', 'model', '', 'Running', '', 'image-1', 'null', DEFAULT, '', DEFAULT, DEFAULT, DEFAULT, DEFAULT, '', '', '', '', '', '', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (task_id) DO NOTHING RETURNING "id", "resource_id", "status_update_at", "submit_time", "start_time", "end_time", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware"`,
+		"insertArgoWorkflows_9496622_casee7aa034":         `INSERT INTO "argo_workflows" AS "argo_workflow" ("id", "username", "user_uuid", "task_name", "task_id", "task_type", "cluster_id", "namespace", "repo_ids", "repo_type", "task_desc", "status", "reason", "image", "datasets", "resource_id", "resource_name", "status_update_at", "submit_time", "start_time", "end_time", "result_url", "download_url", "failures_url", "cluster_node", "queue_name", "dag_tasks", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware") VALUES (DEFAULT, 'testuser', 'c7b7d301-f993-50b3-9e25-01bfac53ff2e', 'Failed Finetune Task', 'failed-argo-task', 'finetune', 'cluster-1', 'ns-1', '["model-1"]', 'model', 'Failed task description', 'Failed', 'Task failed due to error', 'image-1', '["dataset-1"]', DEFAULT, '', DEFAULT, '{{timestamp}}', '{{timestamp}}', '{{timestamp}}', '', '', '', '', '', '', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (task_id) DO NOTHING RETURNING "id", "resource_id", "status_update_at", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware"`,
+		"insertUsers_cf7acec_case6d483f6":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'otheruser', 'other@example.com', '', DEFAULT, 'd08ede4c-ec24-50c6-ae7d-9ae1543d19a4', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_dbfdeaa_case02cc59e":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'testuser', 'test@example.com', '', DEFAULT, '20c0299c-48fe-50f7-bcad-5102379ea7e9', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_dbfdeaa_case0502ce8":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'testuser', 'test@example.com', '', DEFAULT, '051815c7-f220-5343-8bec-2a28d51a3f0e', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_dbfdeaa_case595a75f":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'testuser', 'test@example.com', '', DEFAULT, '0ca6c7fd-3f7d-5e2e-8eed-0a7b272dfcb7', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_dbfdeaa_case5cf1bd1":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'testuser', 'test@example.com', '', DEFAULT, 'bdaea86d-0dd9-55fe-8ae4-a7f20b3d690a', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_dbfdeaa_case65f6274":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'testuser', 'test@example.com', '', DEFAULT, '66de8d92-1bb0-50c9-9437-1bfa726a8511', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_dbfdeaa_case7190940":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'testuser', 'test@example.com', '', DEFAULT, '522813e8-9034-59a0-b553-b900fd79eb6a', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_dbfdeaa_case799137c":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'testuser', 'test@example.com', '', DEFAULT, '79cd1b63-94b8-5a00-8d4a-bd3d460a6853', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_dbfdeaa_casebababd4":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'testuser', 'test@example.com', '', DEFAULT, '37156f61-292a-546c-9eaf-9169a2f90e85', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_dbfdeaa_casebf849f1":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'testuser', 'test@example.com', '', DEFAULT, '97865506-bb7c-565f-bc9f-1270115ae42b', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_dbfdeaa_casec8be57f":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'testuser', 'test@example.com', '', DEFAULT, '6d069537-fec6-529b-aae4-a9579359a6d6', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_dbfdeaa_casecdd02de":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'testuser', 'test@example.com', '', DEFAULT, '04d816b5-180a-5962-aeac-a151317859c5', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_dbfdeaa_casefb9e8cf":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'testuser', 'test@example.com', '', DEFAULT, 'c7b7d301-f993-50b3-9e25-01bfac53ff2e', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"selectAgentInstanceTasks_0509b75_casec100840":    `SELECT "agent_instance_task"."id", "agent_instance_task"."instance_id", "agent_instance_task"."task_type", "agent_instance_task"."task_id", "agent_instance_task"."session_uuid", "agent_instance_task"."user_uuid", "agent_instance_task"."deleted_at", "agent_instance_task"."created_at", "agent_instance_task"."updated_at" FROM "agent_instance_tasks" AS "agent_instance_task" WHERE (id = 9) AND (user_uuid = 'c7b7d301-f993-50b3-9e25-01bfac53ff2e') AND "agent_instance_task"."deleted_at" IS NULL`,
+		"selectAgentInstanceTasks_18b0f24_case818c456":    `SELECT "agent_instance_task"."id", "agent_instance_task"."instance_id", "agent_instance_task"."task_type", "agent_instance_task"."task_id", "agent_instance_task"."session_uuid", "agent_instance_task"."user_uuid", "agent_instance_task"."deleted_at", "agent_instance_task"."created_at", "agent_instance_task"."updated_at" FROM "agent_instance_tasks" AS "agent_instance_task" WHERE (id = 8) AND (user_uuid = 'd08ede4c-ec24-50c6-ae7d-9ae1543d19a4') AND "agent_instance_task"."deleted_at" IS NULL`,
+		"selectAgentInstanceTasks_1bf8946_case36df254":    `SELECT "agent_instance_task"."id", "agent_instance_task"."instance_id", "agent_instance_task"."task_type", "agent_instance_task"."task_id", "agent_instance_task"."session_uuid", "agent_instance_task"."user_uuid", "agent_instance_task"."deleted_at", "agent_instance_task"."created_at", "agent_instance_task"."updated_at" FROM "agent_instance_tasks" AS "agent_instance_task" WHERE (id = 13) AND (user_uuid = '66de8d92-1bb0-50c9-9437-1bfa726a8511') AND "agent_instance_task"."deleted_at" IS NULL`,
+		"selectAgentInstanceTasks_2380301_case0097b28":    `SELECT "agent_instance_task"."id", "agent_instance_task"."instance_id", "agent_instance_task"."task_type", "agent_instance_task"."task_id", "agent_instance_task"."session_uuid", "agent_instance_task"."user_uuid", "agent_instance_task"."deleted_at", "agent_instance_task"."created_at", "agent_instance_task"."updated_at" FROM "agent_instance_tasks" AS "agent_instance_task" WHERE (id = 14) AND (user_uuid = '051815c7-f220-5343-8bec-2a28d51a3f0e') AND "agent_instance_task"."deleted_at" IS NULL`,
+		"selectAgentInstanceTasks_242a662_case5da41c3":    `SELECT "agent_instance_task"."id", "agent_instance_task"."instance_id", "agent_instance_task"."task_type", "agent_instance_task"."task_id", "agent_instance_task"."session_uuid", "agent_instance_task"."user_uuid", "agent_instance_task"."deleted_at", "agent_instance_task"."created_at", "agent_instance_task"."updated_at" FROM "agent_instance_tasks" AS "agent_instance_task" WHERE (id = 12) AND (user_uuid = '0ca6c7fd-3f7d-5e2e-8eed-0a7b272dfcb7') AND "agent_instance_task"."deleted_at" IS NULL`,
+		"selectAgentInstanceTasks_2e25713_casee233d0a":    `SELECT "agent_instance_task"."id", "agent_instance_task"."instance_id", "agent_instance_task"."task_type", "agent_instance_task"."task_id", "agent_instance_task"."session_uuid", "agent_instance_task"."user_uuid", "agent_instance_task"."deleted_at", "agent_instance_task"."created_at", "agent_instance_task"."updated_at" FROM "agent_instance_tasks" AS "agent_instance_task" WHERE (id = 15) AND (user_uuid = '37156f61-292a-546c-9eaf-9169a2f90e85') AND "agent_instance_task"."deleted_at" IS NULL`,
+		"selectAgentInstanceTasks_4381b71_case80200bd":    `SELECT "agent_instance_task"."id", "agent_instance_task"."instance_id", "agent_instance_task"."task_type", "agent_instance_task"."task_id", "agent_instance_task"."session_uuid", "agent_instance_task"."user_uuid", "agent_instance_task"."deleted_at", "agent_instance_task"."created_at", "agent_instance_task"."updated_at" FROM "agent_instance_tasks" AS "agent_instance_task" WHERE (id = 16) AND (user_uuid = '20c0299c-48fe-50f7-bcad-5102379ea7e9') AND "agent_instance_task"."deleted_at" IS NULL`,
+		"selectAgentInstanceTasks_4cc7ad0_casea4fec6c":    `SELECT "agent_instance_task"."id", "agent_instance_task"."instance_id", "agent_instance_task"."task_type", "agent_instance_task"."task_id", "agent_instance_task"."session_uuid", "agent_instance_task"."user_uuid", "agent_instance_task"."deleted_at", "agent_instance_task"."created_at", "agent_instance_task"."updated_at" FROM "agent_instance_tasks" AS "agent_instance_task" WHERE (id = 10) AND (user_uuid = '522813e8-9034-59a0-b553-b900fd79eb6a') AND "agent_instance_task"."deleted_at" IS NULL`,
+		"selectAgentInstanceTasks_6ad29d9_case395dcb2":    `SELECT "agent_instance_task"."id", "agent_instance_task"."instance_id", "agent_instance_task"."task_type", "agent_instance_task"."task_id", "agent_instance_task"."session_uuid", "agent_instance_task"."user_uuid", "agent_instance_task"."deleted_at", "agent_instance_task"."created_at", "agent_instance_task"."updated_at" FROM "agent_instance_tasks" AS "agent_instance_task" WHERE (id = 99999) AND (user_uuid = '97865506-bb7c-565f-bc9f-1270115ae42b') AND "agent_instance_task"."deleted_at" IS NULL`,
+		"selectAgentInstanceTasks_a748840_case257ff5d":    `SELECT "agent_instance_task"."id", "agent_instance_task"."instance_id", "agent_instance_task"."task_type", "agent_instance_task"."task_id", "agent_instance_task"."session_uuid", "agent_instance_task"."user_uuid", "agent_instance_task"."deleted_at", "agent_instance_task"."created_at", "agent_instance_task"."updated_at" FROM "agent_instance_tasks" AS "agent_instance_task" WHERE (id = 7) AND (user_uuid = '6d069537-fec6-529b-aae4-a9579359a6d6') AND "agent_instance_task"."deleted_at" IS NULL`,
+		"selectAgentInstanceTasks_e0675ad_case17c9d99":    `SELECT "agent_instance_task"."id", "agent_instance_task"."instance_id", "agent_instance_task"."task_type", "agent_instance_task"."task_id", "agent_instance_task"."session_uuid", "agent_instance_task"."user_uuid", "agent_instance_task"."deleted_at", "agent_instance_task"."created_at", "agent_instance_task"."updated_at" FROM "agent_instance_tasks" AS "agent_instance_task" WHERE (id = 11) AND (user_uuid = '79cd1b63-94b8-5a00-8d4a-bd3d460a6853') AND "agent_instance_task"."deleted_at" IS NULL`,
+		"selectAgentInstanceTasks_f979ef7_casee1ba2e2":    `SELECT "agent_instance_task"."id", "agent_instance_task"."instance_id", "agent_instance_task"."task_type", "agent_instance_task"."task_id", "agent_instance_task"."session_uuid", "agent_instance_task"."user_uuid", "agent_instance_task"."deleted_at", "agent_instance_task"."created_at", "agent_instance_task"."updated_at" FROM "agent_instance_tasks" AS "agent_instance_task" WHERE (id = 6) AND (user_uuid = '04d816b5-180a-5962-aeac-a151317859c5') AND "agent_instance_task"."deleted_at" IS NULL`,
+		"selectStatement_16cc542_case60b0ac9":             `SELECT ait.id, ait.task_id, d.deploy_name AS task_name, COALESCE(d.message, d.variables, '') AS task_desc, 'inference' AS task_type, CAST(d.status AS TEXT) AS status, COALESCE(u.username, '') AS username, ait.instance_id, ai.type AS instance_type, ai.name AS instance_name, ait.session_uuid, COALESCE(ais.name, '') AS session_name, ait.created_at, ait.updated_at FROM agent_instance_tasks AS ait LEFT JOIN agent_instances AS ai ON ait.instance_id = ai.id LEFT JOIN agent_instance_sessions AS ais ON ait.session_uuid = ais.uuid LEFT JOIN users AS u ON ait.user_uuid = u.uuid JOIN deploys AS d ON ait.task_id = CAST(d.id AS TEXT) WHERE (d.id = 24) AND (ait.deleted_at IS NULL) AND (ait.user_uuid = '66de8d92-1bb0-50c9-9437-1bfa726a8511') AND (ait.id = 13) AND (d.status != 27)`,
+		"selectStatement_1c4b5d4_case922a71c":             `SELECT ait.id, ait.task_id, d.deploy_name AS task_name, COALESCE(d.message, d.variables, '') AS task_desc, 'inference' AS task_type, CAST(d.status AS TEXT) AS status, COALESCE(u.username, '') AS username, ait.instance_id, ai.type AS instance_type, ai.name AS instance_name, ait.session_uuid, COALESCE(ais.name, '') AS session_name, ait.created_at, ait.updated_at FROM agent_instance_tasks AS ait LEFT JOIN agent_instances AS ai ON ait.instance_id = ai.id LEFT JOIN agent_instance_sessions AS ais ON ait.session_uuid = ais.uuid LEFT JOIN users AS u ON ait.user_uuid = u.uuid JOIN deploys AS d ON ait.task_id = CAST(d.id AS TEXT) WHERE (d.id = 23) AND (ait.deleted_at IS NULL) AND (ait.user_uuid = '0ca6c7fd-3f7d-5e2e-8eed-0a7b272dfcb7') AND (ait.id = 12) AND (d.status != 27)`,
+		"selectStatement_314ee30_case90bfb71":             `SELECT ait.id, ait.task_id, d.deploy_name AS task_name, COALESCE(d.message, d.variables, '') AS task_desc, 'inference' AS task_type, CAST(d.status AS TEXT) AS status, COALESCE(u.username, '') AS username, ait.instance_id, ai.type AS instance_type, ai.name AS instance_name, ait.session_uuid, COALESCE(ais.name, '') AS session_name, ait.created_at, ait.updated_at FROM agent_instance_tasks AS ait LEFT JOIN agent_instances AS ai ON ait.instance_id = ai.id LEFT JOIN agent_instance_sessions AS ais ON ait.session_uuid = ais.uuid LEFT JOIN users AS u ON ait.user_uuid = u.uuid JOIN deploys AS d ON ait.task_id = CAST(d.id AS TEXT) WHERE (d.id = 26) AND (ait.deleted_at IS NULL) AND (ait.user_uuid = '37156f61-292a-546c-9eaf-9169a2f90e85') AND (ait.id = 15) AND (d.status != 27)`,
+		"selectStatement_3c21cc8_case3a50e2c":             `SELECT ait.id, ait.task_id, d.deploy_name AS task_name, COALESCE(d.message, d.variables, '') AS task_desc, 'inference' AS task_type, CAST(d.status AS TEXT) AS status, COALESCE(u.username, '') AS username, ait.instance_id, ai.type AS instance_type, ai.name AS instance_name, ait.session_uuid, COALESCE(ais.name, '') AS session_name, ait.created_at, ait.updated_at FROM agent_instance_tasks AS ait LEFT JOIN agent_instances AS ai ON ait.instance_id = ai.id LEFT JOIN agent_instance_sessions AS ais ON ait.session_uuid = ais.uuid LEFT JOIN users AS u ON ait.user_uuid = u.uuid JOIN deploys AS d ON ait.task_id = CAST(d.id AS TEXT) WHERE (d.id = 20) AND (ait.deleted_at IS NULL) AND (ait.user_uuid = '6d069537-fec6-529b-aae4-a9579359a6d6') AND (ait.id = 7) AND (d.status != 27)`,
+		"selectStatement_6ef44e8_case26952cd":             `SELECT ait.id, ait.task_id, aw.task_name, aw.task_desc, 'finetuneJob' AS task_type, aw.status AS status, COALESCE(u.username, '') AS username, ait.instance_id, ai.type AS instance_type, ai.name AS instance_name, ait.session_uuid, COALESCE(ais.name, '') AS session_name, ait.created_at, ait.updated_at FROM agent_instance_tasks AS ait LEFT JOIN agent_instances AS ai ON ait.instance_id = ai.id LEFT JOIN agent_instance_sessions AS ais ON ait.session_uuid = ais.uuid LEFT JOIN users AS u ON ait.user_uuid = u.uuid JOIN argo_workflows AS aw ON ait.task_id = aw.task_id WHERE (ait.deleted_at IS NULL) AND (ait.user_uuid = 'c7b7d301-f993-50b3-9e25-01bfac53ff2e') AND (ait.id = 9)`,
+		"selectStatement_7d91938_caseec0c324":             `SELECT ait.id, ait.task_id, d.deploy_name AS task_name, COALESCE(d.message, d.variables, '') AS task_desc, 'inference' AS task_type, CAST(d.status AS TEXT) AS status, COALESCE(u.username, '') AS username, ait.instance_id, ai.type AS instance_type, ai.name AS instance_name, ait.session_uuid, COALESCE(ais.name, '') AS session_name, ait.created_at, ait.updated_at FROM agent_instance_tasks AS ait LEFT JOIN agent_instances AS ai ON ait.instance_id = ai.id LEFT JOIN agent_instance_sessions AS ais ON ait.session_uuid = ais.uuid LEFT JOIN users AS u ON ait.user_uuid = u.uuid JOIN deploys AS d ON ait.task_id = CAST(d.id AS TEXT) WHERE (d.id = 22) AND (ait.deleted_at IS NULL) AND (ait.user_uuid = '79cd1b63-94b8-5a00-8d4a-bd3d460a6853') AND (ait.id = 11) AND (d.status != 27)`,
+		"selectStatement_94462b6_casef258811":             `SELECT ait.id, ait.task_id, d.deploy_name AS task_name, COALESCE(d.message, d.variables, '') AS task_desc, 'inference' AS task_type, CAST(d.status AS TEXT) AS status, COALESCE(u.username, '') AS username, ait.instance_id, ai.type AS instance_type, ai.name AS instance_name, ait.session_uuid, COALESCE(ais.name, '') AS session_name, ait.created_at, ait.updated_at FROM agent_instance_tasks AS ait LEFT JOIN agent_instances AS ai ON ait.instance_id = ai.id LEFT JOIN agent_instance_sessions AS ais ON ait.session_uuid = ais.uuid LEFT JOIN users AS u ON ait.user_uuid = u.uuid JOIN deploys AS d ON ait.task_id = CAST(d.id AS TEXT) WHERE (d.id = 25) AND (ait.deleted_at IS NULL) AND (ait.user_uuid = '051815c7-f220-5343-8bec-2a28d51a3f0e') AND (ait.id = 14) AND (d.status != 27)`,
+		"selectStatement_99271bf_caseadb1aa5":             `SELECT ait.id, ait.task_id, d.deploy_name AS task_name, COALESCE(d.message, d.variables, '') AS task_desc, 'inference' AS task_type, CAST(d.status AS TEXT) AS status, COALESCE(u.username, '') AS username, ait.instance_id, ai.type AS instance_type, ai.name AS instance_name, ait.session_uuid, COALESCE(ais.name, '') AS session_name, ait.created_at, ait.updated_at FROM agent_instance_tasks AS ait LEFT JOIN agent_instances AS ai ON ait.instance_id = ai.id LEFT JOIN agent_instance_sessions AS ais ON ait.session_uuid = ais.uuid LEFT JOIN users AS u ON ait.user_uuid = u.uuid JOIN deploys AS d ON ait.task_id = CAST(d.id AS TEXT) WHERE (d.id = 21) AND (ait.deleted_at IS NULL) AND (ait.user_uuid = '522813e8-9034-59a0-b553-b900fd79eb6a') AND (ait.id = 10) AND (d.status != 27)`,
+		"selectStatement_c7b4979_case6076dea":             `SELECT ait.id, ait.task_id, aw.task_name, aw.task_desc, 'finetuneJob' AS task_type, aw.status AS status, COALESCE(u.username, '') AS username, ait.instance_id, ai.type AS instance_type, ai.name AS instance_name, ait.session_uuid, COALESCE(ais.name, '') AS session_name, ait.created_at, ait.updated_at FROM agent_instance_tasks AS ait LEFT JOIN agent_instances AS ai ON ait.instance_id = ai.id LEFT JOIN agent_instance_sessions AS ais ON ait.session_uuid = ais.uuid LEFT JOIN users AS u ON ait.user_uuid = u.uuid JOIN argo_workflows AS aw ON ait.task_id = aw.task_id WHERE (ait.deleted_at IS NULL) AND (ait.user_uuid = '20c0299c-48fe-50f7-bcad-5102379ea7e9') AND (ait.id = 16)`,
+		"selectStatement_fb5d76d_case511df6a":             `SELECT ait.id, ait.task_id, aw.task_name, aw.task_desc, 'finetuneJob' AS task_type, aw.status AS status, COALESCE(u.username, '') AS username, ait.instance_id, ai.type AS instance_type, ai.name AS instance_name, ait.session_uuid, COALESCE(ais.name, '') AS session_name, ait.created_at, ait.updated_at FROM agent_instance_tasks AS ait LEFT JOIN agent_instances AS ai ON ait.instance_id = ai.id LEFT JOIN agent_instance_sessions AS ais ON ait.session_uuid = ais.uuid LEFT JOIN users AS u ON ait.user_uuid = u.uuid JOIN argo_workflows AS aw ON ait.task_id = aw.task_id WHERE (ait.deleted_at IS NULL) AND (ait.user_uuid = '04d816b5-180a-5962-aeac-a151317859c5') AND (ait.id = 6)`,
+		"insertAgentInstanceSessions_1090ec9_case079b563": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, '4106c0d9-c39f-5c6c-b129-74fd1919cf7f', 'Session 2', 8, '212fa903-a108-5e44-b451-ebd2eb24b82b', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_1090ec9_case3495db9": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, '7d6feb1f-7d23-5e30-a086-6f023a4b4492', 'Session 2', 8, 'ac7a6a1b-b049-5fc2-81a9-b3d853804114', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_1090ec9_case47fd8d0": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, '2b364416-f581-5857-a8dc-9fd7560509b2', 'Session 2', 8, '0d0cae49-9f45-53e3-9c83-4735112e59d8', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_1090ec9_case4d8ab69": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 'a6257f22-a7f0-5b83-9928-3d6901031ea5', 'Session 2', 8, 'f905c14f-d808-57f0-b3d0-c4042a6ef912', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_1090ec9_case80606e2": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 'a06eb6d7-7c36-53aa-88fe-d7a06cdc28bd', 'Session 2', 8, '8e1b1256-cba3-5622-8514-0c1156bfc778', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_1090ec9_case852949b": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 'c83277f0-8544-5251-a7d1-aead67784a90', 'Session 2', 8, '87a76d52-ab73-5205-a6b9-1e56d9344bfb', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_1090ec9_casea478e04": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, '03fa4329-2550-5e25-b6ad-292eac618eab', 'Session 2', 8, '6bfd26eb-0ebf-5bee-afff-57a64d0fa98b', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_1090ec9_caseb3a36f9": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, '6ea9917b-fb43-5a84-99ea-6bd5f6eae7b4', 'Session 2', 8, 'd0bb315e-4a6f-523b-9a43-863dedf0055a', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_1090ec9_caseb97b91c": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, '7471e271-579e-5545-bce2-812c0b8b5450', 'Session 2', 8, '72e7b80c-cfed-5743-99aa-8d84289082bb', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_1090ec9_casec1eb230": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, '4e143365-30c7-574d-a9c8-a87b5db25190', 'Session 2', 8, '7632bf5a-a637-5049-a15e-044ae653cfb7', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_1090ec9_casec8d84f0": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, '440754a1-31fd-5193-bfd9-82ab64e9a1e2', 'Session 2', 8, 'becc13d8-82ed-5ff2-a4cb-317230dcda54', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_1090ec9_casef303e4f": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 'a2b69e71-e727-592b-a853-6384697b7d55', 'Session 2', 8, '0e8ad4fb-39b4-5191-8419-abc7d82f49f0', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_39792cc_case1932a48": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, '43ba5fe0-8ffc-552c-b689-789697e3be41', 'Session 1', 7, 'becc13d8-82ed-5ff2-a4cb-317230dcda54', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_39792cc_case3926212": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, '3c38f378-82d5-5c84-992b-e36307da4df1', 'Session 1', 7, 'ac7a6a1b-b049-5fc2-81a9-b3d853804114', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_39792cc_case6d91e90": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 'd18915ab-f740-5102-8c87-d862f4fc31f7', 'Session 1', 7, 'd0bb315e-4a6f-523b-9a43-863dedf0055a', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_39792cc_case6f3ce30": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, '1f904d7f-dc8d-5af3-b08e-b7779751afe5', 'Session 1', 7, 'f905c14f-d808-57f0-b3d0-c4042a6ef912', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_39792cc_case757ed69": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 'a8ac3dd1-eac2-55af-aed9-1a455264467a', 'Session 1', 7, '72e7b80c-cfed-5743-99aa-8d84289082bb', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_39792cc_case75aa224": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 'dd1d0bb3-faae-5ddc-930d-358198d39697', 'Session 1', 7, '8e1b1256-cba3-5622-8514-0c1156bfc778', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_39792cc_case78ee4ce": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, '01a47748-26dc-57e0-b8d3-2edf6f0dc878', 'Session 1', 7, '0e8ad4fb-39b4-5191-8419-abc7d82f49f0', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_39792cc_case96e5f83": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 'b3c7abdb-2bea-5d81-8888-5041f877713d', 'Session 1', 7, '6bfd26eb-0ebf-5bee-afff-57a64d0fa98b', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_39792cc_cased94cb7b": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, '87735dc8-5978-53b8-9dcb-57a3d0d7f895', 'Session 1', 7, '87a76d52-ab73-5205-a6b9-1e56d9344bfb', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_39792cc_casedcd72c4": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, '7857fbf1-3ccc-5dae-a434-6b3be0ca980e', 'Session 1', 7, '212fa903-a108-5e44-b451-ebd2eb24b82b', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_39792cc_casef6d7272": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 'f693b332-006c-5ef9-802d-0cab7f58e7b1', 'Session 1', 7, '0d0cae49-9f45-53e3-9c83-4735112e59d8', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceSessions_39792cc_casefdedeba": `INSERT INTO "agent_instance_sessions" ("id", "uuid", "name", "instance_id", "user_uuid", "type", "last_turn", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, '7785c9fd-77c0-508b-bddd-ae9045954662', 'Session 1', 7, '7632bf5a-a637-5049-a15e-044ae653cfb7', '', 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_44637be_case0b14efb":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '3', '2b364416-f581-5857-a8dc-9fd7560509b2', '0d0cae49-9f45-53e3-9c83-4735112e59d8', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_44637be_case1b63a5a":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '3', '6ea9917b-fb43-5a84-99ea-6bd5f6eae7b4', 'd0bb315e-4a6f-523b-9a43-863dedf0055a', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_44637be_case1e52fd8":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '3', '7d6feb1f-7d23-5e30-a086-6f023a4b4492', 'ac7a6a1b-b049-5fc2-81a9-b3d853804114', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_44637be_case2cc2abe":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '3', 'a6257f22-a7f0-5b83-9928-3d6901031ea5', 'f905c14f-d808-57f0-b3d0-c4042a6ef912', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_44637be_case2e3e0f9":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '3', 'c83277f0-8544-5251-a7d1-aead67784a90', '87a76d52-ab73-5205-a6b9-1e56d9344bfb', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_44637be_case3571a21":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '3', '7471e271-579e-5545-bce2-812c0b8b5450', '72e7b80c-cfed-5743-99aa-8d84289082bb', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_44637be_case52058be":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '3', 'a06eb6d7-7c36-53aa-88fe-d7a06cdc28bd', '8e1b1256-cba3-5622-8514-0c1156bfc778', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_44637be_case95d9922":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '3', '4e143365-30c7-574d-a9c8-a87b5db25190', '7632bf5a-a637-5049-a15e-044ae653cfb7', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_44637be_casec157956":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '3', '4106c0d9-c39f-5c6c-b129-74fd1919cf7f', '212fa903-a108-5e44-b451-ebd2eb24b82b', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_44637be_casec2b9e20":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '3', 'a2b69e71-e727-592b-a853-6384697b7d55', '0e8ad4fb-39b4-5191-8419-abc7d82f49f0', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_44637be_cased27d1e8":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '3', '03fa4329-2550-5e25-b6ad-292eac618eab', '6bfd26eb-0ebf-5bee-afff-57a64d0fa98b', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_44637be_casee9278bf":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '3', '440754a1-31fd-5193-bfd9-82ab64e9a1e2', 'becc13d8-82ed-5ff2-a4cb-317230dcda54', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_4eedc58_case0519305":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '1', '4e143365-30c7-574d-a9c8-a87b5db25190', '7632bf5a-a637-5049-a15e-044ae653cfb7', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_4eedc58_case1cfde6b":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '1', 'a6257f22-a7f0-5b83-9928-3d6901031ea5', 'f905c14f-d808-57f0-b3d0-c4042a6ef912', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_4eedc58_case20257e2":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '1', '440754a1-31fd-5193-bfd9-82ab64e9a1e2', 'becc13d8-82ed-5ff2-a4cb-317230dcda54', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_4eedc58_case7c02bce":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '1', '4106c0d9-c39f-5c6c-b129-74fd1919cf7f', '212fa903-a108-5e44-b451-ebd2eb24b82b', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_4eedc58_case83eabc4":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '1', 'a2b69e71-e727-592b-a853-6384697b7d55', '0e8ad4fb-39b4-5191-8419-abc7d82f49f0', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_4eedc58_case88b9724":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '1', '7471e271-579e-5545-bce2-812c0b8b5450', '72e7b80c-cfed-5743-99aa-8d84289082bb', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_4eedc58_case9b75963":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '1', 'a06eb6d7-7c36-53aa-88fe-d7a06cdc28bd', '8e1b1256-cba3-5622-8514-0c1156bfc778', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_4eedc58_caseaf02652":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '1', 'c83277f0-8544-5251-a7d1-aead67784a90', '87a76d52-ab73-5205-a6b9-1e56d9344bfb', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_4eedc58_caseb655b90":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '1', '6ea9917b-fb43-5a84-99ea-6bd5f6eae7b4', 'd0bb315e-4a6f-523b-9a43-863dedf0055a', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_4eedc58_casebd66ffc":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '1', '2b364416-f581-5857-a8dc-9fd7560509b2', '0d0cae49-9f45-53e3-9c83-4735112e59d8', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_4eedc58_caseef3c9f3":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '1', '7d6feb1f-7d23-5e30-a086-6f023a4b4492', 'ac7a6a1b-b049-5fc2-81a9-b3d853804114', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_4eedc58_casef69db5f":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '1', '03fa4329-2550-5e25-b6ad-292eac618eab', '6bfd26eb-0ebf-5bee-afff-57a64d0fa98b', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_54dfdb3_case017634e":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 7, 'finetuneJob', 'argo-task-1', '3c38f378-82d5-5c84-992b-e36307da4df1', 'ac7a6a1b-b049-5fc2-81a9-b3d853804114', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_54dfdb3_case1965e1b":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 7, 'finetuneJob', 'argo-task-1', 'b3c7abdb-2bea-5d81-8888-5041f877713d', '6bfd26eb-0ebf-5bee-afff-57a64d0fa98b', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_54dfdb3_case3a9e74d":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 7, 'finetuneJob', 'argo-task-1', '43ba5fe0-8ffc-552c-b689-789697e3be41', 'becc13d8-82ed-5ff2-a4cb-317230dcda54', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_54dfdb3_case45f82e6":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 7, 'finetuneJob', 'argo-task-1', '87735dc8-5978-53b8-9dcb-57a3d0d7f895', '87a76d52-ab73-5205-a6b9-1e56d9344bfb', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_54dfdb3_case5ea857f":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 7, 'finetuneJob', 'argo-task-1', 'd18915ab-f740-5102-8c87-d862f4fc31f7', 'd0bb315e-4a6f-523b-9a43-863dedf0055a', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_54dfdb3_case89819d3":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 7, 'finetuneJob', 'argo-task-1', '7857fbf1-3ccc-5dae-a434-6b3be0ca980e', '212fa903-a108-5e44-b451-ebd2eb24b82b', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_54dfdb3_case9dc5cb9":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 7, 'finetuneJob', 'argo-task-1', '1f904d7f-dc8d-5af3-b08e-b7779751afe5', 'f905c14f-d808-57f0-b3d0-c4042a6ef912', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_54dfdb3_casea5e6a65":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 7, 'finetuneJob', 'argo-task-1', 'a8ac3dd1-eac2-55af-aed9-1a455264467a', '72e7b80c-cfed-5743-99aa-8d84289082bb', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_54dfdb3_caseaea6d68":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 7, 'finetuneJob', 'argo-task-1', '01a47748-26dc-57e0-b8d3-2edf6f0dc878', '0e8ad4fb-39b4-5191-8419-abc7d82f49f0', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_54dfdb3_cased014235":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 7, 'finetuneJob', 'argo-task-1', 'f693b332-006c-5ef9-802d-0cab7f58e7b1', '0d0cae49-9f45-53e3-9c83-4735112e59d8', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_54dfdb3_casefd9380f":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 7, 'finetuneJob', 'argo-task-1', 'dd1d0bb3-faae-5ddc-930d-358198d39697', '8e1b1256-cba3-5622-8514-0c1156bfc778', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_54dfdb3_caseff2c8aa":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 7, 'finetuneJob', 'argo-task-1', '7785c9fd-77c0-508b-bddd-ae9045954662', '7632bf5a-a637-5049-a15e-044ae653cfb7', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_73b60f9_case06cc977":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 7, 'finetuneJob', 'argo-task-2', 'dd1d0bb3-faae-5ddc-930d-358198d39697', '8e1b1256-cba3-5622-8514-0c1156bfc778', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_73b60f9_case46f893f":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 7, 'finetuneJob', 'argo-task-2', '3c38f378-82d5-5c84-992b-e36307da4df1', 'ac7a6a1b-b049-5fc2-81a9-b3d853804114', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_73b60f9_case4f95662":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 7, 'finetuneJob', 'argo-task-2', '87735dc8-5978-53b8-9dcb-57a3d0d7f895', '87a76d52-ab73-5205-a6b9-1e56d9344bfb', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_73b60f9_case5c05615":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 7, 'finetuneJob', 'argo-task-2', '43ba5fe0-8ffc-552c-b689-789697e3be41', 'becc13d8-82ed-5ff2-a4cb-317230dcda54', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_73b60f9_case658e7d7":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 7, 'finetuneJob', 'argo-task-2', '1f904d7f-dc8d-5af3-b08e-b7779751afe5', 'f905c14f-d808-57f0-b3d0-c4042a6ef912', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_73b60f9_case6810ee6":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 7, 'finetuneJob', 'argo-task-2', '7857fbf1-3ccc-5dae-a434-6b3be0ca980e', '212fa903-a108-5e44-b451-ebd2eb24b82b', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_73b60f9_case7ccfffe":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 7, 'finetuneJob', 'argo-task-2', '01a47748-26dc-57e0-b8d3-2edf6f0dc878', '0e8ad4fb-39b4-5191-8419-abc7d82f49f0', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_73b60f9_casedfaacc4":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 7, 'finetuneJob', 'argo-task-2', '7785c9fd-77c0-508b-bddd-ae9045954662', '7632bf5a-a637-5049-a15e-044ae653cfb7', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_73b60f9_casee36c5fe":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 7, 'finetuneJob', 'argo-task-2', 'f693b332-006c-5ef9-802d-0cab7f58e7b1', '0d0cae49-9f45-53e3-9c83-4735112e59d8', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_73b60f9_casee59c2a0":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 7, 'finetuneJob', 'argo-task-2', 'b3c7abdb-2bea-5d81-8888-5041f877713d', '6bfd26eb-0ebf-5bee-afff-57a64d0fa98b', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_73b60f9_casef026681":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 7, 'finetuneJob', 'argo-task-2', 'd18915ab-f740-5102-8c87-d862f4fc31f7', 'd0bb315e-4a6f-523b-9a43-863dedf0055a', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_73b60f9_casefc3f306":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 7, 'finetuneJob', 'argo-task-2', 'a8ac3dd1-eac2-55af-aed9-1a455264467a', '72e7b80c-cfed-5743-99aa-8d84289082bb', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_7c56635_case123a67c":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '2', '7471e271-579e-5545-bce2-812c0b8b5450', '72e7b80c-cfed-5743-99aa-8d84289082bb', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_7c56635_case21dc1bf":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '2', '6ea9917b-fb43-5a84-99ea-6bd5f6eae7b4', 'd0bb315e-4a6f-523b-9a43-863dedf0055a', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_7c56635_case5398b5c":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '2', '03fa4329-2550-5e25-b6ad-292eac618eab', '6bfd26eb-0ebf-5bee-afff-57a64d0fa98b', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_7c56635_case8b94a8d":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '2', '2b364416-f581-5857-a8dc-9fd7560509b2', '0d0cae49-9f45-53e3-9c83-4735112e59d8', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_7c56635_case9579cc3":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '2', '7d6feb1f-7d23-5e30-a086-6f023a4b4492', 'ac7a6a1b-b049-5fc2-81a9-b3d853804114', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_7c56635_casea73e353":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '2', 'a06eb6d7-7c36-53aa-88fe-d7a06cdc28bd', '8e1b1256-cba3-5622-8514-0c1156bfc778', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_7c56635_casea79b554":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '2', '440754a1-31fd-5193-bfd9-82ab64e9a1e2', 'becc13d8-82ed-5ff2-a4cb-317230dcda54', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_7c56635_caseaf74fea":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '2', '4106c0d9-c39f-5c6c-b129-74fd1919cf7f', '212fa903-a108-5e44-b451-ebd2eb24b82b', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_7c56635_caseb640b3e":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '2', 'c83277f0-8544-5251-a7d1-aead67784a90', '87a76d52-ab73-5205-a6b9-1e56d9344bfb', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_7c56635_casedd2bca1":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '2', 'a6257f22-a7f0-5b83-9928-3d6901031ea5', 'f905c14f-d808-57f0-b3d0-c4042a6ef912', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_7c56635_casef3fef90":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '2', 'a2b69e71-e727-592b-a853-6384697b7d55', '0e8ad4fb-39b4-5191-8419-abc7d82f49f0', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstanceTasks_7c56635_casef43a9cf":    `INSERT INTO "agent_instance_tasks" ("id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at") VALUES (DEFAULT, 8, 'inference', '2', '4e143365-30c7-574d-a9c8-a87b5db25190', '7632bf5a-a637-5049-a15e-044ae653cfb7', DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "created_at", "updated_at"`,
+		"insertAgentInstances_7602efe_case136f4eb":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, '7632bf5a-a637-5049-a15e-044ae653cfb7', 'code', 'instance-2', DEFAULT, FALSE, FALSE, 'Instance 2', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_7602efe_case276ae10":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, '0e8ad4fb-39b4-5191-8419-abc7d82f49f0', 'code', 'instance-2', DEFAULT, FALSE, FALSE, 'Instance 2', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_7602efe_case50c70a0":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, '87a76d52-ab73-5205-a6b9-1e56d9344bfb', 'code', 'instance-2', DEFAULT, FALSE, FALSE, 'Instance 2', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_7602efe_case68fd328":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, 'ac7a6a1b-b049-5fc2-81a9-b3d853804114', 'code', 'instance-2', DEFAULT, FALSE, FALSE, 'Instance 2', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_7602efe_case693e2cf":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, 'f905c14f-d808-57f0-b3d0-c4042a6ef912', 'code', 'instance-2', DEFAULT, FALSE, FALSE, 'Instance 2', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_7602efe_case7fd09df":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, 'd0bb315e-4a6f-523b-9a43-863dedf0055a', 'code', 'instance-2', DEFAULT, FALSE, FALSE, 'Instance 2', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_7602efe_case96533f8":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, '72e7b80c-cfed-5743-99aa-8d84289082bb', 'code', 'instance-2', DEFAULT, FALSE, FALSE, 'Instance 2', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_7602efe_casea487631":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, '8e1b1256-cba3-5622-8514-0c1156bfc778', 'code', 'instance-2', DEFAULT, FALSE, FALSE, 'Instance 2', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_7602efe_casece7a3f2":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, '0d0cae49-9f45-53e3-9c83-4735112e59d8', 'code', 'instance-2', DEFAULT, FALSE, FALSE, 'Instance 2', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_7602efe_casee6d6717":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, '6bfd26eb-0ebf-5bee-afff-57a64d0fa98b', 'code', 'instance-2', DEFAULT, FALSE, FALSE, 'Instance 2', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_7602efe_casefb7f5c2":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, '212fa903-a108-5e44-b451-ebd2eb24b82b', 'code', 'instance-2', DEFAULT, FALSE, FALSE, 'Instance 2', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_7602efe_casefc2dfdd":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, 'becc13d8-82ed-5ff2-a4cb-317230dcda54', 'code', 'instance-2', DEFAULT, FALSE, FALSE, 'Instance 2', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_8b5c442_case2413b60":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, '0d0cae49-9f45-53e3-9c83-4735112e59d8', 'langflow', 'instance-1', DEFAULT, FALSE, FALSE, 'Instance 1', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_8b5c442_case2bf4938":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, 'd0bb315e-4a6f-523b-9a43-863dedf0055a', 'langflow', 'instance-1', DEFAULT, FALSE, FALSE, 'Instance 1', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_8b5c442_case426f0c3":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, 'f905c14f-d808-57f0-b3d0-c4042a6ef912', 'langflow', 'instance-1', DEFAULT, FALSE, FALSE, 'Instance 1', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_8b5c442_case4e935c1":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, 'ac7a6a1b-b049-5fc2-81a9-b3d853804114', 'langflow', 'instance-1', DEFAULT, FALSE, FALSE, 'Instance 1', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_8b5c442_case566a49d":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, '212fa903-a108-5e44-b451-ebd2eb24b82b', 'langflow', 'instance-1', DEFAULT, FALSE, FALSE, 'Instance 1', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_8b5c442_case70dc7c7":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, '72e7b80c-cfed-5743-99aa-8d84289082bb', 'langflow', 'instance-1', DEFAULT, FALSE, FALSE, 'Instance 1', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_8b5c442_case98570c3":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, '6bfd26eb-0ebf-5bee-afff-57a64d0fa98b', 'langflow', 'instance-1', DEFAULT, FALSE, FALSE, 'Instance 1', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_8b5c442_casea64a82c":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, 'becc13d8-82ed-5ff2-a4cb-317230dcda54', 'langflow', 'instance-1', DEFAULT, FALSE, FALSE, 'Instance 1', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_8b5c442_caseb915ff6":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, '87a76d52-ab73-5205-a6b9-1e56d9344bfb', 'langflow', 'instance-1', DEFAULT, FALSE, FALSE, 'Instance 1', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_8b5c442_casee922e29":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, '8e1b1256-cba3-5622-8514-0c1156bfc778', 'langflow', 'instance-1', DEFAULT, FALSE, FALSE, 'Instance 1', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_8b5c442_casef27ea60":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, '0e8ad4fb-39b4-5191-8419-abc7d82f49f0', 'langflow', 'instance-1', DEFAULT, FALSE, FALSE, 'Instance 1', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentInstances_8b5c442_casef479a75":        `INSERT INTO "agent_instances" ("id", "template_id", "user_uuid", "type", "content_id", "publication_state", "draft_public", "public", "name", "description", "built_in", "metadata", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at") VALUES (DEFAULT, 123, '7632bf5a-a637-5049-a15e-044ae653cfb7', 'langflow', 'instance-1', DEFAULT, FALSE, FALSE, 'Instance 1', DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "sandbox_provider", "created_at", "updated_at"`,
+		"insertAgentUserPreferences_31d93d4_case050e0fd":  `INSERT INTO "agent_user_preferences" AS "agent_user_preference" ("id", "user_uuid", "entity_type", "entity_id", "action", "value", "created_at", "updated_at") VALUES (DEFAULT, '7632bf5a-a637-5049-a15e-044ae653cfb7', 'agent_task', '2', 'pin', DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (user_uuid, action, entity_type, entity_id) DO UPDATE SET value = EXCLUDED.value RETURNING "id", "value", "created_at", "updated_at"`,
+		"insertArgoWorkflows_65bda04_case204344d":         `INSERT INTO "argo_workflows" AS "argo_workflow" ("id", "username", "user_uuid", "task_name", "task_id", "task_type", "cluster_id", "namespace", "repo_ids", "repo_type", "task_desc", "status", "reason", "image", "datasets", "resource_id", "resource_name", "status_update_at", "submit_time", "start_time", "end_time", "result_url", "download_url", "failures_url", "cluster_node", "queue_name", "dag_tasks", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware") VALUES (DEFAULT, 'user1', 'd0bb315e-4a6f-523b-9a43-863dedf0055a', 'Finetune Task 1', 'argo-task-1', 'finetune', 'cluster-1', 'ns-1', '["model-1"]', 'model', '', 'Running', '', 'image-1', '["dataset-1"]', DEFAULT, '', DEFAULT, '{{timestamp}}', '{{timestamp}}', DEFAULT, '', '', '', '', '', '', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (task_id) DO NOTHING RETURNING "id", "resource_id", "status_update_at", "end_time", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware"`,
+		"insertArgoWorkflows_65bda04_case3e9fb54":         `INSERT INTO "argo_workflows" AS "argo_workflow" ("id", "username", "user_uuid", "task_name", "task_id", "task_type", "cluster_id", "namespace", "repo_ids", "repo_type", "task_desc", "status", "reason", "image", "datasets", "resource_id", "resource_name", "status_update_at", "submit_time", "start_time", "end_time", "result_url", "download_url", "failures_url", "cluster_node", "queue_name", "dag_tasks", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware") VALUES (DEFAULT, 'user1', 'f905c14f-d808-57f0-b3d0-c4042a6ef912', 'Finetune Task 1', 'argo-task-1', 'finetune', 'cluster-1', 'ns-1', '["model-1"]', 'model', '', 'Running', '', 'image-1', '["dataset-1"]', DEFAULT, '', DEFAULT, '{{timestamp}}', '{{timestamp}}', DEFAULT, '', '', '', '', '', '', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (task_id) DO NOTHING RETURNING "id", "resource_id", "status_update_at", "end_time", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware"`,
+		"insertArgoWorkflows_65bda04_case480c843":         `INSERT INTO "argo_workflows" AS "argo_workflow" ("id", "username", "user_uuid", "task_name", "task_id", "task_type", "cluster_id", "namespace", "repo_ids", "repo_type", "task_desc", "status", "reason", "image", "datasets", "resource_id", "resource_name", "status_update_at", "submit_time", "start_time", "end_time", "result_url", "download_url", "failures_url", "cluster_node", "queue_name", "dag_tasks", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware") VALUES (DEFAULT, 'user1', '8e1b1256-cba3-5622-8514-0c1156bfc778', 'Finetune Task 1', 'argo-task-1', 'finetune', 'cluster-1', 'ns-1', '["model-1"]', 'model', '', 'Running', '', 'image-1', '["dataset-1"]', DEFAULT, '', DEFAULT, '{{timestamp}}', '{{timestamp}}', DEFAULT, '', '', '', '', '', '', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (task_id) DO NOTHING RETURNING "id", "resource_id", "status_update_at", "end_time", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware"`,
+		"insertArgoWorkflows_65bda04_case6996e8b":         `INSERT INTO "argo_workflows" AS "argo_workflow" ("id", "username", "user_uuid", "task_name", "task_id", "task_type", "cluster_id", "namespace", "repo_ids", "repo_type", "task_desc", "status", "reason", "image", "datasets", "resource_id", "resource_name", "status_update_at", "submit_time", "start_time", "end_time", "result_url", "download_url", "failures_url", "cluster_node", "queue_name", "dag_tasks", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware") VALUES (DEFAULT, 'user1', 'becc13d8-82ed-5ff2-a4cb-317230dcda54', 'Finetune Task 1', 'argo-task-1', 'finetune', 'cluster-1', 'ns-1', '["model-1"]', 'model', '', 'Running', '', 'image-1', '["dataset-1"]', DEFAULT, '', DEFAULT, '{{timestamp}}', '{{timestamp}}', DEFAULT, '', '', '', '', '', '', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (task_id) DO NOTHING RETURNING "id", "resource_id", "status_update_at", "end_time", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware"`,
+		"insertArgoWorkflows_65bda04_case7366b3e":         `INSERT INTO "argo_workflows" AS "argo_workflow" ("id", "username", "user_uuid", "task_name", "task_id", "task_type", "cluster_id", "namespace", "repo_ids", "repo_type", "task_desc", "status", "reason", "image", "datasets", "resource_id", "resource_name", "status_update_at", "submit_time", "start_time", "end_time", "result_url", "download_url", "failures_url", "cluster_node", "queue_name", "dag_tasks", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware") VALUES (DEFAULT, 'user1', '0d0cae49-9f45-53e3-9c83-4735112e59d8', 'Finetune Task 1', 'argo-task-1', 'finetune', 'cluster-1', 'ns-1', '["model-1"]', 'model', '', 'Running', '', 'image-1', '["dataset-1"]', DEFAULT, '', DEFAULT, '{{timestamp}}', '{{timestamp}}', DEFAULT, '', '', '', '', '', '', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (task_id) DO NOTHING RETURNING "id", "resource_id", "status_update_at", "end_time", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware"`,
+		"insertArgoWorkflows_65bda04_case79a4b32":         `INSERT INTO "argo_workflows" AS "argo_workflow" ("id", "username", "user_uuid", "task_name", "task_id", "task_type", "cluster_id", "namespace", "repo_ids", "repo_type", "task_desc", "status", "reason", "image", "datasets", "resource_id", "resource_name", "status_update_at", "submit_time", "start_time", "end_time", "result_url", "download_url", "failures_url", "cluster_node", "queue_name", "dag_tasks", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware") VALUES (DEFAULT, 'user1', 'ac7a6a1b-b049-5fc2-81a9-b3d853804114', 'Finetune Task 1', 'argo-task-1', 'finetune', 'cluster-1', 'ns-1', '["model-1"]', 'model', '', 'Running', '', 'image-1', '["dataset-1"]', DEFAULT, '', DEFAULT, '{{timestamp}}', '{{timestamp}}', DEFAULT, '', '', '', '', '', '', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (task_id) DO NOTHING RETURNING "id", "resource_id", "status_update_at", "end_time", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware"`,
+		"insertArgoWorkflows_65bda04_case93d60fc":         `INSERT INTO "argo_workflows" AS "argo_workflow" ("id", "username", "user_uuid", "task_name", "task_id", "task_type", "cluster_id", "namespace", "repo_ids", "repo_type", "task_desc", "status", "reason", "image", "datasets", "resource_id", "resource_name", "status_update_at", "submit_time", "start_time", "end_time", "result_url", "download_url", "failures_url", "cluster_node", "queue_name", "dag_tasks", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware") VALUES (DEFAULT, 'user1', '6bfd26eb-0ebf-5bee-afff-57a64d0fa98b', 'Finetune Task 1', 'argo-task-1', 'finetune', 'cluster-1', 'ns-1', '["model-1"]', 'model', '', 'Running', '', 'image-1', '["dataset-1"]', DEFAULT, '', DEFAULT, '{{timestamp}}', '{{timestamp}}', DEFAULT, '', '', '', '', '', '', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (task_id) DO NOTHING RETURNING "id", "resource_id", "status_update_at", "end_time", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware"`,
+		"insertArgoWorkflows_65bda04_casebd27d1f":         `INSERT INTO "argo_workflows" AS "argo_workflow" ("id", "username", "user_uuid", "task_name", "task_id", "task_type", "cluster_id", "namespace", "repo_ids", "repo_type", "task_desc", "status", "reason", "image", "datasets", "resource_id", "resource_name", "status_update_at", "submit_time", "start_time", "end_time", "result_url", "download_url", "failures_url", "cluster_node", "queue_name", "dag_tasks", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware") VALUES (DEFAULT, 'user1', '87a76d52-ab73-5205-a6b9-1e56d9344bfb', 'Finetune Task 1', 'argo-task-1', 'finetune', 'cluster-1', 'ns-1', '["model-1"]', 'model', '', 'Running', '', 'image-1', '["dataset-1"]', DEFAULT, '', DEFAULT, '{{timestamp}}', '{{timestamp}}', DEFAULT, '', '', '', '', '', '', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (task_id) DO NOTHING RETURNING "id", "resource_id", "status_update_at", "end_time", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware"`,
+		"insertArgoWorkflows_65bda04_casedb11fd6":         `INSERT INTO "argo_workflows" AS "argo_workflow" ("id", "username", "user_uuid", "task_name", "task_id", "task_type", "cluster_id", "namespace", "repo_ids", "repo_type", "task_desc", "status", "reason", "image", "datasets", "resource_id", "resource_name", "status_update_at", "submit_time", "start_time", "end_time", "result_url", "download_url", "failures_url", "cluster_node", "queue_name", "dag_tasks", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware") VALUES (DEFAULT, 'user1', '7632bf5a-a637-5049-a15e-044ae653cfb7', 'Finetune Task 1', 'argo-task-1', 'finetune', 'cluster-1', 'ns-1', '["model-1"]', 'model', '', 'Running', '', 'image-1', '["dataset-1"]', DEFAULT, '', DEFAULT, '{{timestamp}}', '{{timestamp}}', DEFAULT, '', '', '', '', '', '', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (task_id) DO NOTHING RETURNING "id", "resource_id", "status_update_at", "end_time", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware"`,
+		"insertArgoWorkflows_65bda04_casee205f3f":         `INSERT INTO "argo_workflows" AS "argo_workflow" ("id", "username", "user_uuid", "task_name", "task_id", "task_type", "cluster_id", "namespace", "repo_ids", "repo_type", "task_desc", "status", "reason", "image", "datasets", "resource_id", "resource_name", "status_update_at", "submit_time", "start_time", "end_time", "result_url", "download_url", "failures_url", "cluster_node", "queue_name", "dag_tasks", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware") VALUES (DEFAULT, 'user1', '212fa903-a108-5e44-b451-ebd2eb24b82b', 'Finetune Task 1', 'argo-task-1', 'finetune', 'cluster-1', 'ns-1', '["model-1"]', 'model', '', 'Running', '', 'image-1', '["dataset-1"]', DEFAULT, '', DEFAULT, '{{timestamp}}', '{{timestamp}}', DEFAULT, '', '', '', '', '', '', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (task_id) DO NOTHING RETURNING "id", "resource_id", "status_update_at", "end_time", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware"`,
+		"insertArgoWorkflows_65bda04_casef725e84":         `INSERT INTO "argo_workflows" AS "argo_workflow" ("id", "username", "user_uuid", "task_name", "task_id", "task_type", "cluster_id", "namespace", "repo_ids", "repo_type", "task_desc", "status", "reason", "image", "datasets", "resource_id", "resource_name", "status_update_at", "submit_time", "start_time", "end_time", "result_url", "download_url", "failures_url", "cluster_node", "queue_name", "dag_tasks", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware") VALUES (DEFAULT, 'user1', '72e7b80c-cfed-5743-99aa-8d84289082bb', 'Finetune Task 1', 'argo-task-1', 'finetune', 'cluster-1', 'ns-1', '["model-1"]', 'model', '', 'Running', '', 'image-1', '["dataset-1"]', DEFAULT, '', DEFAULT, '{{timestamp}}', '{{timestamp}}', DEFAULT, '', '', '', '', '', '', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (task_id) DO NOTHING RETURNING "id", "resource_id", "status_update_at", "end_time", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware"`,
+		"insertArgoWorkflows_65bda04_casefd97087":         `INSERT INTO "argo_workflows" AS "argo_workflow" ("id", "username", "user_uuid", "task_name", "task_id", "task_type", "cluster_id", "namespace", "repo_ids", "repo_type", "task_desc", "status", "reason", "image", "datasets", "resource_id", "resource_name", "status_update_at", "submit_time", "start_time", "end_time", "result_url", "download_url", "failures_url", "cluster_node", "queue_name", "dag_tasks", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware") VALUES (DEFAULT, 'user1', '0e8ad4fb-39b4-5191-8419-abc7d82f49f0', 'Finetune Task 1', 'argo-task-1', 'finetune', 'cluster-1', 'ns-1', '["model-1"]', 'model', '', 'Running', '', 'image-1', '["dataset-1"]', DEFAULT, '', DEFAULT, '{{timestamp}}', '{{timestamp}}', DEFAULT, '', '', '', '', '', '', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (task_id) DO NOTHING RETURNING "id", "resource_id", "status_update_at", "end_time", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware"`,
+		"insertArgoWorkflows_b500088_case1890b31":         `INSERT INTO "argo_workflows" AS "argo_workflow" ("id", "username", "user_uuid", "task_name", "task_id", "task_type", "cluster_id", "namespace", "repo_ids", "repo_type", "task_desc", "status", "reason", "image", "datasets", "resource_id", "resource_name", "status_update_at", "submit_time", "start_time", "end_time", "result_url", "download_url", "failures_url", "cluster_node", "queue_name", "dag_tasks", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware") VALUES (DEFAULT, 'user1', '87a76d52-ab73-5205-a6b9-1e56d9344bfb', 'Finetune Task 2', 'argo-task-2', 'finetune', 'cluster-1', 'ns-1', '["model-2"]', 'model', '', 'Succeeded', '', 'image-1', '["dataset-2"]', DEFAULT, '', DEFAULT, '{{timestamp}}', '{{timestamp}}', '{{timestamp}}', '', '', '', '', '', '', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (task_id) DO NOTHING RETURNING "id", "resource_id", "status_update_at", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware"`,
+		"insertArgoWorkflows_b500088_case3146e65":         `INSERT INTO "argo_workflows" AS "argo_workflow" ("id", "username", "user_uuid", "task_name", "task_id", "task_type", "cluster_id", "namespace", "repo_ids", "repo_type", "task_desc", "status", "reason", "image", "datasets", "resource_id", "resource_name", "status_update_at", "submit_time", "start_time", "end_time", "result_url", "download_url", "failures_url", "cluster_node", "queue_name", "dag_tasks", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware") VALUES (DEFAULT, 'user1', 'ac7a6a1b-b049-5fc2-81a9-b3d853804114', 'Finetune Task 2', 'argo-task-2', 'finetune', 'cluster-1', 'ns-1', '["model-2"]', 'model', '', 'Succeeded', '', 'image-1', '["dataset-2"]', DEFAULT, '', DEFAULT, '{{timestamp}}', '{{timestamp}}', '{{timestamp}}', '', '', '', '', '', '', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (task_id) DO NOTHING RETURNING "id", "resource_id", "status_update_at", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware"`,
+		"insertArgoWorkflows_b500088_case477a1a4":         `INSERT INTO "argo_workflows" AS "argo_workflow" ("id", "username", "user_uuid", "task_name", "task_id", "task_type", "cluster_id", "namespace", "repo_ids", "repo_type", "task_desc", "status", "reason", "image", "datasets", "resource_id", "resource_name", "status_update_at", "submit_time", "start_time", "end_time", "result_url", "download_url", "failures_url", "cluster_node", "queue_name", "dag_tasks", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware") VALUES (DEFAULT, 'user1', '6bfd26eb-0ebf-5bee-afff-57a64d0fa98b', 'Finetune Task 2', 'argo-task-2', 'finetune', 'cluster-1', 'ns-1', '["model-2"]', 'model', '', 'Succeeded', '', 'image-1', '["dataset-2"]', DEFAULT, '', DEFAULT, '{{timestamp}}', '{{timestamp}}', '{{timestamp}}', '', '', '', '', '', '', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (task_id) DO NOTHING RETURNING "id", "resource_id", "status_update_at", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware"`,
+		"insertArgoWorkflows_b500088_case5d57c61":         `INSERT INTO "argo_workflows" AS "argo_workflow" ("id", "username", "user_uuid", "task_name", "task_id", "task_type", "cluster_id", "namespace", "repo_ids", "repo_type", "task_desc", "status", "reason", "image", "datasets", "resource_id", "resource_name", "status_update_at", "submit_time", "start_time", "end_time", "result_url", "download_url", "failures_url", "cluster_node", "queue_name", "dag_tasks", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware") VALUES (DEFAULT, 'user1', 'becc13d8-82ed-5ff2-a4cb-317230dcda54', 'Finetune Task 2', 'argo-task-2', 'finetune', 'cluster-1', 'ns-1', '["model-2"]', 'model', '', 'Succeeded', '', 'image-1', '["dataset-2"]', DEFAULT, '', DEFAULT, '{{timestamp}}', '{{timestamp}}', '{{timestamp}}', '', '', '', '', '', '', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (task_id) DO NOTHING RETURNING "id", "resource_id", "status_update_at", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware"`,
+		"insertArgoWorkflows_b500088_case62641a5":         `INSERT INTO "argo_workflows" AS "argo_workflow" ("id", "username", "user_uuid", "task_name", "task_id", "task_type", "cluster_id", "namespace", "repo_ids", "repo_type", "task_desc", "status", "reason", "image", "datasets", "resource_id", "resource_name", "status_update_at", "submit_time", "start_time", "end_time", "result_url", "download_url", "failures_url", "cluster_node", "queue_name", "dag_tasks", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware") VALUES (DEFAULT, 'user1', '7632bf5a-a637-5049-a15e-044ae653cfb7', 'Finetune Task 2', 'argo-task-2', 'finetune', 'cluster-1', 'ns-1', '["model-2"]', 'model', '', 'Succeeded', '', 'image-1', '["dataset-2"]', DEFAULT, '', DEFAULT, '{{timestamp}}', '{{timestamp}}', '{{timestamp}}', '', '', '', '', '', '', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (task_id) DO NOTHING RETURNING "id", "resource_id", "status_update_at", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware"`,
+		"insertArgoWorkflows_b500088_case6d5b0be":         `INSERT INTO "argo_workflows" AS "argo_workflow" ("id", "username", "user_uuid", "task_name", "task_id", "task_type", "cluster_id", "namespace", "repo_ids", "repo_type", "task_desc", "status", "reason", "image", "datasets", "resource_id", "resource_name", "status_update_at", "submit_time", "start_time", "end_time", "result_url", "download_url", "failures_url", "cluster_node", "queue_name", "dag_tasks", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware") VALUES (DEFAULT, 'user1', '0e8ad4fb-39b4-5191-8419-abc7d82f49f0', 'Finetune Task 2', 'argo-task-2', 'finetune', 'cluster-1', 'ns-1', '["model-2"]', 'model', '', 'Succeeded', '', 'image-1', '["dataset-2"]', DEFAULT, '', DEFAULT, '{{timestamp}}', '{{timestamp}}', '{{timestamp}}', '', '', '', '', '', '', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (task_id) DO NOTHING RETURNING "id", "resource_id", "status_update_at", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware"`,
+		"insertArgoWorkflows_b500088_case742ee56":         `INSERT INTO "argo_workflows" AS "argo_workflow" ("id", "username", "user_uuid", "task_name", "task_id", "task_type", "cluster_id", "namespace", "repo_ids", "repo_type", "task_desc", "status", "reason", "image", "datasets", "resource_id", "resource_name", "status_update_at", "submit_time", "start_time", "end_time", "result_url", "download_url", "failures_url", "cluster_node", "queue_name", "dag_tasks", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware") VALUES (DEFAULT, 'user1', '0d0cae49-9f45-53e3-9c83-4735112e59d8', 'Finetune Task 2', 'argo-task-2', 'finetune', 'cluster-1', 'ns-1', '["model-2"]', 'model', '', 'Succeeded', '', 'image-1', '["dataset-2"]', DEFAULT, '', DEFAULT, '{{timestamp}}', '{{timestamp}}', '{{timestamp}}', '', '', '', '', '', '', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (task_id) DO NOTHING RETURNING "id", "resource_id", "status_update_at", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware"`,
+		"insertArgoWorkflows_b500088_case9d22512":         `INSERT INTO "argo_workflows" AS "argo_workflow" ("id", "username", "user_uuid", "task_name", "task_id", "task_type", "cluster_id", "namespace", "repo_ids", "repo_type", "task_desc", "status", "reason", "image", "datasets", "resource_id", "resource_name", "status_update_at", "submit_time", "start_time", "end_time", "result_url", "download_url", "failures_url", "cluster_node", "queue_name", "dag_tasks", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware") VALUES (DEFAULT, 'user1', 'f905c14f-d808-57f0-b3d0-c4042a6ef912', 'Finetune Task 2', 'argo-task-2', 'finetune', 'cluster-1', 'ns-1', '["model-2"]', 'model', '', 'Succeeded', '', 'image-1', '["dataset-2"]', DEFAULT, '', DEFAULT, '{{timestamp}}', '{{timestamp}}', '{{timestamp}}', '', '', '', '', '', '', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (task_id) DO NOTHING RETURNING "id", "resource_id", "status_update_at", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware"`,
+		"insertArgoWorkflows_b500088_caseaee40cd":         `INSERT INTO "argo_workflows" AS "argo_workflow" ("id", "username", "user_uuid", "task_name", "task_id", "task_type", "cluster_id", "namespace", "repo_ids", "repo_type", "task_desc", "status", "reason", "image", "datasets", "resource_id", "resource_name", "status_update_at", "submit_time", "start_time", "end_time", "result_url", "download_url", "failures_url", "cluster_node", "queue_name", "dag_tasks", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware") VALUES (DEFAULT, 'user1', '72e7b80c-cfed-5743-99aa-8d84289082bb', 'Finetune Task 2', 'argo-task-2', 'finetune', 'cluster-1', 'ns-1', '["model-2"]', 'model', '', 'Succeeded', '', 'image-1', '["dataset-2"]', DEFAULT, '', DEFAULT, '{{timestamp}}', '{{timestamp}}', '{{timestamp}}', '', '', '', '', '', '', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (task_id) DO NOTHING RETURNING "id", "resource_id", "status_update_at", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware"`,
+		"insertArgoWorkflows_b500088_caseba60930":         `INSERT INTO "argo_workflows" AS "argo_workflow" ("id", "username", "user_uuid", "task_name", "task_id", "task_type", "cluster_id", "namespace", "repo_ids", "repo_type", "task_desc", "status", "reason", "image", "datasets", "resource_id", "resource_name", "status_update_at", "submit_time", "start_time", "end_time", "result_url", "download_url", "failures_url", "cluster_node", "queue_name", "dag_tasks", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware") VALUES (DEFAULT, 'user1', 'd0bb315e-4a6f-523b-9a43-863dedf0055a', 'Finetune Task 2', 'argo-task-2', 'finetune', 'cluster-1', 'ns-1', '["model-2"]', 'model', '', 'Succeeded', '', 'image-1', '["dataset-2"]', DEFAULT, '', DEFAULT, '{{timestamp}}', '{{timestamp}}', '{{timestamp}}', '', '', '', '', '', '', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (task_id) DO NOTHING RETURNING "id", "resource_id", "status_update_at", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware"`,
+		"insertArgoWorkflows_b500088_casec7b3cfb":         `INSERT INTO "argo_workflows" AS "argo_workflow" ("id", "username", "user_uuid", "task_name", "task_id", "task_type", "cluster_id", "namespace", "repo_ids", "repo_type", "task_desc", "status", "reason", "image", "datasets", "resource_id", "resource_name", "status_update_at", "submit_time", "start_time", "end_time", "result_url", "download_url", "failures_url", "cluster_node", "queue_name", "dag_tasks", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware") VALUES (DEFAULT, 'user1', '212fa903-a108-5e44-b451-ebd2eb24b82b', 'Finetune Task 2', 'argo-task-2', 'finetune', 'cluster-1', 'ns-1', '["model-2"]', 'model', '', 'Succeeded', '', 'image-1', '["dataset-2"]', DEFAULT, '', DEFAULT, '{{timestamp}}', '{{timestamp}}', '{{timestamp}}', '', '', '', '', '', '', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (task_id) DO NOTHING RETURNING "id", "resource_id", "status_update_at", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware"`,
+		"insertArgoWorkflows_b500088_caseca2c207":         `INSERT INTO "argo_workflows" AS "argo_workflow" ("id", "username", "user_uuid", "task_name", "task_id", "task_type", "cluster_id", "namespace", "repo_ids", "repo_type", "task_desc", "status", "reason", "image", "datasets", "resource_id", "resource_name", "status_update_at", "submit_time", "start_time", "end_time", "result_url", "download_url", "failures_url", "cluster_node", "queue_name", "dag_tasks", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware") VALUES (DEFAULT, 'user1', '8e1b1256-cba3-5622-8514-0c1156bfc778', 'Finetune Task 2', 'argo-task-2', 'finetune', 'cluster-1', 'ns-1', '["model-2"]', 'model', '', 'Succeeded', '', 'image-1', '["dataset-2"]', DEFAULT, '', DEFAULT, '{{timestamp}}', '{{timestamp}}', '{{timestamp}}', '', '', '', '', '', '', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (task_id) DO NOTHING RETURNING "id", "resource_id", "status_update_at", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware"`,
+		"insertDeploys_ae1f5c6_case078d7b4":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 20, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Inference Task 1', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, 'd0bb315e-4a6f-523b-9a43-863dedf0055a', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_ae1f5c6_case2508ad7":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 20, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Inference Task 1', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '7632bf5a-a637-5049-a15e-044ae653cfb7', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_ae1f5c6_case2aac7ac":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 20, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Inference Task 1', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '8e1b1256-cba3-5622-8514-0c1156bfc778', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_ae1f5c6_case3bf5cda":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 20, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Inference Task 1', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '72e7b80c-cfed-5743-99aa-8d84289082bb', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_ae1f5c6_case580084f":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 20, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Inference Task 1', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, 'f905c14f-d808-57f0-b3d0-c4042a6ef912', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_ae1f5c6_case94425cf":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 20, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Inference Task 1', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '0d0cae49-9f45-53e3-9c83-4735112e59d8', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_ae1f5c6_case98babfe":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 20, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Inference Task 1', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '0e8ad4fb-39b4-5191-8419-abc7d82f49f0', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_ae1f5c6_casec23c5e7":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 20, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Inference Task 1', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, 'ac7a6a1b-b049-5fc2-81a9-b3d853804114', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_ae1f5c6_casec2fce33":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 20, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Inference Task 1', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, 'becc13d8-82ed-5ff2-a4cb-317230dcda54', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_ae1f5c6_casec6343da":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 20, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Inference Task 1', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '87a76d52-ab73-5205-a6b9-1e56d9344bfb', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_ae1f5c6_casef13cdf2":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 20, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Inference Task 1', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '212fa903-a108-5e44-b451-ebd2eb24b82b', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_ae1f5c6_casefc23f30":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 20, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Inference Task 1', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '6bfd26eb-0ebf-5bee-afff-57a64d0fa98b', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_b2b0a51_case1442211":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 26, 'path2', 'main', DEFAULT, DEFAULT, 'template2', 'hardware2', DEFAULT, 'Inference Task 2', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '0e8ad4fb-39b4-5191-8419-abc7d82f49f0', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_b2b0a51_case17d94bf":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 26, 'path2', 'main', DEFAULT, DEFAULT, 'template2', 'hardware2', DEFAULT, 'Inference Task 2', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '0d0cae49-9f45-53e3-9c83-4735112e59d8', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_b2b0a51_case40ee843":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 26, 'path2', 'main', DEFAULT, DEFAULT, 'template2', 'hardware2', DEFAULT, 'Inference Task 2', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '7632bf5a-a637-5049-a15e-044ae653cfb7', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_b2b0a51_case56ee857":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 26, 'path2', 'main', DEFAULT, DEFAULT, 'template2', 'hardware2', DEFAULT, 'Inference Task 2', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '87a76d52-ab73-5205-a6b9-1e56d9344bfb', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_b2b0a51_case6f85720":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 26, 'path2', 'main', DEFAULT, DEFAULT, 'template2', 'hardware2', DEFAULT, 'Inference Task 2', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, 'd0bb315e-4a6f-523b-9a43-863dedf0055a', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_b2b0a51_case79b819b":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 26, 'path2', 'main', DEFAULT, DEFAULT, 'template2', 'hardware2', DEFAULT, 'Inference Task 2', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '6bfd26eb-0ebf-5bee-afff-57a64d0fa98b', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_b2b0a51_case964e689":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 26, 'path2', 'main', DEFAULT, DEFAULT, 'template2', 'hardware2', DEFAULT, 'Inference Task 2', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, 'ac7a6a1b-b049-5fc2-81a9-b3d853804114', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_b2b0a51_case9e6d9ce":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 26, 'path2', 'main', DEFAULT, DEFAULT, 'template2', 'hardware2', DEFAULT, 'Inference Task 2', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '212fa903-a108-5e44-b451-ebd2eb24b82b', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_b2b0a51_caseae0d1ae":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 26, 'path2', 'main', DEFAULT, DEFAULT, 'template2', 'hardware2', DEFAULT, 'Inference Task 2', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '8e1b1256-cba3-5622-8514-0c1156bfc778', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_b2b0a51_caseb151e09":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 26, 'path2', 'main', DEFAULT, DEFAULT, 'template2', 'hardware2', DEFAULT, 'Inference Task 2', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, 'f905c14f-d808-57f0-b3d0-c4042a6ef912', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_b2b0a51_cased7392bc":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 26, 'path2', 'main', DEFAULT, DEFAULT, 'template2', 'hardware2', DEFAULT, 'Inference Task 2', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '72e7b80c-cfed-5743-99aa-8d84289082bb', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_b2b0a51_casef0aff60":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 26, 'path2', 'main', DEFAULT, DEFAULT, 'template2', 'hardware2', DEFAULT, 'Inference Task 2', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, 'becc13d8-82ed-5ff2-a4cb-317230dcda54', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_d9c045d_case046b616":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 27, 'path-deleted', 'main', DEFAULT, DEFAULT, 'template-deleted', 'hardware-deleted', DEFAULT, 'Deleted Inference Task', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '0e8ad4fb-39b4-5191-8419-abc7d82f49f0', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_d9c045d_case25c25b1":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 27, 'path-deleted', 'main', DEFAULT, DEFAULT, 'template-deleted', 'hardware-deleted', DEFAULT, 'Deleted Inference Task', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, 'd0bb315e-4a6f-523b-9a43-863dedf0055a', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_d9c045d_case3bd6713":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 27, 'path-deleted', 'main', DEFAULT, DEFAULT, 'template-deleted', 'hardware-deleted', DEFAULT, 'Deleted Inference Task', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, 'becc13d8-82ed-5ff2-a4cb-317230dcda54', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_d9c045d_case40d1cb9":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 27, 'path-deleted', 'main', DEFAULT, DEFAULT, 'template-deleted', 'hardware-deleted', DEFAULT, 'Deleted Inference Task', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '0d0cae49-9f45-53e3-9c83-4735112e59d8', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_d9c045d_case41e9dfa":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 27, 'path-deleted', 'main', DEFAULT, DEFAULT, 'template-deleted', 'hardware-deleted', DEFAULT, 'Deleted Inference Task', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '212fa903-a108-5e44-b451-ebd2eb24b82b', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_d9c045d_case555ee90":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 27, 'path-deleted', 'main', DEFAULT, DEFAULT, 'template-deleted', 'hardware-deleted', DEFAULT, 'Deleted Inference Task', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '87a76d52-ab73-5205-a6b9-1e56d9344bfb', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_d9c045d_case7cf333f":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 27, 'path-deleted', 'main', DEFAULT, DEFAULT, 'template-deleted', 'hardware-deleted', DEFAULT, 'Deleted Inference Task', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, 'f905c14f-d808-57f0-b3d0-c4042a6ef912', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_d9c045d_case80c6249":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 27, 'path-deleted', 'main', DEFAULT, DEFAULT, 'template-deleted', 'hardware-deleted', DEFAULT, 'Deleted Inference Task', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '72e7b80c-cfed-5743-99aa-8d84289082bb', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_d9c045d_case97b3ce2":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 27, 'path-deleted', 'main', DEFAULT, DEFAULT, 'template-deleted', 'hardware-deleted', DEFAULT, 'Deleted Inference Task', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '6bfd26eb-0ebf-5bee-afff-57a64d0fa98b', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_d9c045d_caseb19bbb2":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 27, 'path-deleted', 'main', DEFAULT, DEFAULT, 'template-deleted', 'hardware-deleted', DEFAULT, 'Deleted Inference Task', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '7632bf5a-a637-5049-a15e-044ae653cfb7', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_d9c045d_casec3b0acc":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 27, 'path-deleted', 'main', DEFAULT, DEFAULT, 'template-deleted', 'hardware-deleted', DEFAULT, 'Deleted Inference Task', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '8e1b1256-cba3-5622-8514-0c1156bfc778', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertDeploys_d9c045d_cased9fe0ab":               `INSERT INTO "deploys" ("id", "space_id", "status", "git_path", "git_branch", "env", "secret", "template", "hardware", "image_id", "deploy_name", "user_id", "model_id", "repo_id", "runtime_framework", "container_port", "annotation", "min_replica", "max_replica", "svc_name", "endpoint", "cluster_id", "secure_level", "type", "task", "user_uuid", "sku", "order_detail_id", "engine_args", "variables", "message", "reason", "cluster_node", "queue_name", "owner_namespace", "instances", "node_affinity", "tolerations", "pd", "volume_mounts", "readiness_probe", "timeout", "status_update_at", "created_at", "updated_at") VALUES (DEFAULT, 0, 27, 'path-deleted', 'main', DEFAULT, DEFAULT, 'template-deleted', 'hardware-deleted', DEFAULT, 'Deleted Inference Task', 4, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, 'ac7a6a1b-b049-5fc2-81a9-b3d853804114', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"`,
+		"insertNamespaces_589e714_case2a7d35d":            `INSERT INTO "namespaces" ("id", "path", "user_id", "namespace_type", "mirrored", "deleted_at", "uuid", "created_at", "updated_at") VALUES (DEFAULT, 'd0bb315e-4a6f-523b-9a43-863dedf0055a', 4, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "uuid", "created_at", "updated_at"`,
+		"insertNamespaces_589e714_case65db911":            `INSERT INTO "namespaces" ("id", "path", "user_id", "namespace_type", "mirrored", "deleted_at", "uuid", "created_at", "updated_at") VALUES (DEFAULT, '87a76d52-ab73-5205-a6b9-1e56d9344bfb', 4, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "uuid", "created_at", "updated_at"`,
+		"insertNamespaces_589e714_case7c8196d":            `INSERT INTO "namespaces" ("id", "path", "user_id", "namespace_type", "mirrored", "deleted_at", "uuid", "created_at", "updated_at") VALUES (DEFAULT, 'f905c14f-d808-57f0-b3d0-c4042a6ef912', 4, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "uuid", "created_at", "updated_at"`,
+		"insertNamespaces_589e714_case92963b9":            `INSERT INTO "namespaces" ("id", "path", "user_id", "namespace_type", "mirrored", "deleted_at", "uuid", "created_at", "updated_at") VALUES (DEFAULT, 'ac7a6a1b-b049-5fc2-81a9-b3d853804114', 4, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "uuid", "created_at", "updated_at"`,
+		"insertNamespaces_589e714_case9dc0f09":            `INSERT INTO "namespaces" ("id", "path", "user_id", "namespace_type", "mirrored", "deleted_at", "uuid", "created_at", "updated_at") VALUES (DEFAULT, '212fa903-a108-5e44-b451-ebd2eb24b82b', 4, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "uuid", "created_at", "updated_at"`,
+		"insertNamespaces_589e714_casea6b4216":            `INSERT INTO "namespaces" ("id", "path", "user_id", "namespace_type", "mirrored", "deleted_at", "uuid", "created_at", "updated_at") VALUES (DEFAULT, '6bfd26eb-0ebf-5bee-afff-57a64d0fa98b', 4, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "uuid", "created_at", "updated_at"`,
+		"insertNamespaces_589e714_casebd8532d":            `INSERT INTO "namespaces" ("id", "path", "user_id", "namespace_type", "mirrored", "deleted_at", "uuid", "created_at", "updated_at") VALUES (DEFAULT, '72e7b80c-cfed-5743-99aa-8d84289082bb', 4, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "uuid", "created_at", "updated_at"`,
+		"insertNamespaces_589e714_casec5d24b2":            `INSERT INTO "namespaces" ("id", "path", "user_id", "namespace_type", "mirrored", "deleted_at", "uuid", "created_at", "updated_at") VALUES (DEFAULT, '0d0cae49-9f45-53e3-9c83-4735112e59d8', 4, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "uuid", "created_at", "updated_at"`,
+		"insertNamespaces_589e714_casec61ccbd":            `INSERT INTO "namespaces" ("id", "path", "user_id", "namespace_type", "mirrored", "deleted_at", "uuid", "created_at", "updated_at") VALUES (DEFAULT, '0e8ad4fb-39b4-5191-8419-abc7d82f49f0', 4, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "uuid", "created_at", "updated_at"`,
+		"insertNamespaces_589e714_casece6798b":            `INSERT INTO "namespaces" ("id", "path", "user_id", "namespace_type", "mirrored", "deleted_at", "uuid", "created_at", "updated_at") VALUES (DEFAULT, 'becc13d8-82ed-5ff2-a4cb-317230dcda54', 4, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "uuid", "created_at", "updated_at"`,
+		"insertNamespaces_589e714_caseceeb3bc":            `INSERT INTO "namespaces" ("id", "path", "user_id", "namespace_type", "mirrored", "deleted_at", "uuid", "created_at", "updated_at") VALUES (DEFAULT, '7632bf5a-a637-5049-a15e-044ae653cfb7', 4, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "uuid", "created_at", "updated_at"`,
+		"insertNamespaces_589e714_casef9d60b7":            `INSERT INTO "namespaces" ("id", "path", "user_id", "namespace_type", "mirrored", "deleted_at", "uuid", "created_at", "updated_at") VALUES (DEFAULT, '8e1b1256-cba3-5622-8514-0c1156bfc778', 4, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "uuid", "created_at", "updated_at"`,
+		"insertNamespaces_a500d06_case0096302":            `INSERT INTO "namespaces" ("id", "path", "user_id", "namespace_type", "mirrored", "deleted_at", "uuid", "created_at", "updated_at") VALUES (DEFAULT, '6f6c3532-52f5-502f-8f2a-81f1afdcd2c3', 5, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "uuid", "created_at", "updated_at"`,
+		"insertNamespaces_a500d06_case05084ea":            `INSERT INTO "namespaces" ("id", "path", "user_id", "namespace_type", "mirrored", "deleted_at", "uuid", "created_at", "updated_at") VALUES (DEFAULT, 'de59fdf1-e55e-512a-9621-82e2ac5511e6', 5, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "uuid", "created_at", "updated_at"`,
+		"insertNamespaces_a500d06_case10f6d6a":            `INSERT INTO "namespaces" ("id", "path", "user_id", "namespace_type", "mirrored", "deleted_at", "uuid", "created_at", "updated_at") VALUES (DEFAULT, '1fc8bba9-d6ec-5909-9d07-637d42d18b03', 5, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "uuid", "created_at", "updated_at"`,
+		"insertNamespaces_a500d06_case1e4e546":            `INSERT INTO "namespaces" ("id", "path", "user_id", "namespace_type", "mirrored", "deleted_at", "uuid", "created_at", "updated_at") VALUES (DEFAULT, '5584c046-4d94-5dc9-b8a3-2aa344e9881f', 5, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "uuid", "created_at", "updated_at"`,
+		"insertNamespaces_a500d06_case271fefc":            `INSERT INTO "namespaces" ("id", "path", "user_id", "namespace_type", "mirrored", "deleted_at", "uuid", "created_at", "updated_at") VALUES (DEFAULT, '0d8f8e6a-892e-56d8-8a62-dc6a382d5ad4', 5, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "uuid", "created_at", "updated_at"`,
+		"insertNamespaces_a500d06_case29d00b8":            `INSERT INTO "namespaces" ("id", "path", "user_id", "namespace_type", "mirrored", "deleted_at", "uuid", "created_at", "updated_at") VALUES (DEFAULT, '42ca370f-0432-54fe-aea6-78220aa81c79', 5, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "uuid", "created_at", "updated_at"`,
+		"insertNamespaces_a500d06_case40855f5":            `INSERT INTO "namespaces" ("id", "path", "user_id", "namespace_type", "mirrored", "deleted_at", "uuid", "created_at", "updated_at") VALUES (DEFAULT, '4e46cd7b-cb2c-593a-b0fc-f1656b7a2860', 5, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "uuid", "created_at", "updated_at"`,
+		"insertNamespaces_a500d06_case5a2838a":            `INSERT INTO "namespaces" ("id", "path", "user_id", "namespace_type", "mirrored", "deleted_at", "uuid", "created_at", "updated_at") VALUES (DEFAULT, 'e86c334f-b15a-53e4-a97f-7486b84e7529', 5, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "uuid", "created_at", "updated_at"`,
+		"insertNamespaces_a500d06_case73f2bc5":            `INSERT INTO "namespaces" ("id", "path", "user_id", "namespace_type", "mirrored", "deleted_at", "uuid", "created_at", "updated_at") VALUES (DEFAULT, 'd3513fb4-f8c8-5f16-9f3e-da2a97ee1c83', 5, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "uuid", "created_at", "updated_at"`,
+		"insertNamespaces_a500d06_case8832a34":            `INSERT INTO "namespaces" ("id", "path", "user_id", "namespace_type", "mirrored", "deleted_at", "uuid", "created_at", "updated_at") VALUES (DEFAULT, 'fdd1f8d4-c997-5a17-bc57-fc9758c8b2a2', 5, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "uuid", "created_at", "updated_at"`,
+		"insertNamespaces_a500d06_cased8088b8":            `INSERT INTO "namespaces" ("id", "path", "user_id", "namespace_type", "mirrored", "deleted_at", "uuid", "created_at", "updated_at") VALUES (DEFAULT, 'a4062e36-1a47-5324-b802-4123ba64d688', 5, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "uuid", "created_at", "updated_at"`,
+		"insertNamespaces_a500d06_casef90321a":            `INSERT INTO "namespaces" ("id", "path", "user_id", "namespace_type", "mirrored", "deleted_at", "uuid", "created_at", "updated_at") VALUES (DEFAULT, 'dcdb8dcf-7260-51ce-b3c5-5db776f01d41', 5, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "deleted_at", "uuid", "created_at", "updated_at"`,
+		"insertUsers_118375b_case0fa9279":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'user1', 'user1@example.com', '', DEFAULT, 'f905c14f-d808-57f0-b3d0-c4042a6ef912', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_118375b_case1fc9b90":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'user1', 'user1@example.com', '', DEFAULT, 'becc13d8-82ed-5ff2-a4cb-317230dcda54', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_118375b_case214f60e":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'user1', 'user1@example.com', '', DEFAULT, '7632bf5a-a637-5049-a15e-044ae653cfb7', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_118375b_case4a240be":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'user1', 'user1@example.com', '', DEFAULT, '8e1b1256-cba3-5622-8514-0c1156bfc778', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_118375b_case505a194":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'user1', 'user1@example.com', '', DEFAULT, '72e7b80c-cfed-5743-99aa-8d84289082bb', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_118375b_casea696bc4":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'user1', 'user1@example.com', '', DEFAULT, '0e8ad4fb-39b4-5191-8419-abc7d82f49f0', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_118375b_casea6ebf4c":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'user1', 'user1@example.com', '', DEFAULT, 'd0bb315e-4a6f-523b-9a43-863dedf0055a', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_118375b_casec3d53c9":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'user1', 'user1@example.com', '', DEFAULT, 'ac7a6a1b-b049-5fc2-81a9-b3d853804114', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_118375b_casecfcb127":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'user1', 'user1@example.com', '', DEFAULT, '0d0cae49-9f45-53e3-9c83-4735112e59d8', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_118375b_cased14651c":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'user1', 'user1@example.com', '', DEFAULT, '87a76d52-ab73-5205-a6b9-1e56d9344bfb', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_118375b_caseda6d128":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'user1', 'user1@example.com', '', DEFAULT, '6bfd26eb-0ebf-5bee-afff-57a64d0fa98b', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_118375b_casee135eeb":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'user1', 'user1@example.com', '', DEFAULT, '212fa903-a108-5e44-b451-ebd2eb24b82b', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_ae3edea_case0c8c6df":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'user2', 'user2@example.com', '', DEFAULT, '0d8f8e6a-892e-56d8-8a62-dc6a382d5ad4', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_ae3edea_case0dfd79a":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'user2', 'user2@example.com', '', DEFAULT, 'dcdb8dcf-7260-51ce-b3c5-5db776f01d41', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_ae3edea_case16ecf51":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'user2', 'user2@example.com', '', DEFAULT, 'fdd1f8d4-c997-5a17-bc57-fc9758c8b2a2', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_ae3edea_case2c60a0e":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'user2', 'user2@example.com', '', DEFAULT, 'de59fdf1-e55e-512a-9621-82e2ac5511e6', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_ae3edea_case2e71606":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'user2', 'user2@example.com', '', DEFAULT, '5584c046-4d94-5dc9-b8a3-2aa344e9881f', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_ae3edea_case3e54edd":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'user2', 'user2@example.com', '', DEFAULT, '4e46cd7b-cb2c-593a-b0fc-f1656b7a2860', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_ae3edea_case52ff20d":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'user2', 'user2@example.com', '', DEFAULT, '42ca370f-0432-54fe-aea6-78220aa81c79', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_ae3edea_case9773494":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'user2', 'user2@example.com', '', DEFAULT, 'a4062e36-1a47-5324-b802-4123ba64d688', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_ae3edea_casea4a49a7":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'user2', 'user2@example.com', '', DEFAULT, '6f6c3532-52f5-502f-8f2a-81f1afdcd2c3', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_ae3edea_caseda44a8c":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'user2', 'user2@example.com', '', DEFAULT, '1fc8bba9-d6ec-5909-9d07-637d42d18b03', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_ae3edea_caseec5343b":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'user2', 'user2@example.com', '', DEFAULT, 'e86c334f-b15a-53e4-a97f-7486b84e7529', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"insertUsers_ae3edea_casef36bd70":                 `INSERT INTO "users" ("id", "git_id", "name", "username", "email", "password", "namespace_id", "uuid", "account_status", "status_id", "reg_provider", "gender", "role_mask", "phone", "phone_area", "phone_verified", "email_verified", "last_login_at", "avatar", "company_verified", "password_hash", "homepage", "bio", "can_change_user_name", "verify_status", "labels", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at") VALUES (DEFAULT, 0, '', 'user2', 'user2@example.com', '', DEFAULT, 'd3513fb4-f8c8-5f16-9f3e-da2a97ee1c83', DEFAULT, DEFAULT, '', '', '', '', '', FALSE, FALSE, '', '', FALSE, '', '', '', FALSE, DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING "id", "namespace_id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"`,
+		"selectStatement_0604b62_case945b0fe":             `SELECT ait.id, ait.task_id, d.deploy_name AS task_name, 'inference' AS task_type, CAST(d.status AS TEXT) AS status, ait.instance_id, ait.session_uuid, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, ait.updated_at, ait.created_at FROM agent_instance_tasks AS ait JOIN deploys AS d ON ait.task_id = CAST(d.id AS TEXT) LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = '212fa903-a108-5e44-b451-ebd2eb24b82b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_task' AND pin_pref.entity_id = CAST(ait.id AS TEXT) WHERE (ait.deleted_at IS NULL) AND (ait.user_uuid = '212fa903-a108-5e44-b451-ebd2eb24b82b') AND (ait.task_type = 'inference') AND (d.status != 27) AND (LOWER(d.deploy_name) LIKE '%finetune%')`,
+		"selectStatement_1c45cba_casef591a62":             `SELECT ait.id, ait.task_id, d.deploy_name AS task_name, 'inference' AS task_type, CAST(d.status AS TEXT) AS status, ait.instance_id, ait.session_uuid, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, ait.updated_at, ait.created_at FROM agent_instance_tasks AS ait JOIN deploys AS d ON ait.task_id = CAST(d.id AS TEXT) LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = '0e8ad4fb-39b4-5191-8419-abc7d82f49f0' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_task' AND pin_pref.entity_id = CAST(ait.id AS TEXT) WHERE (ait.deleted_at IS NULL) AND (ait.user_uuid = '0e8ad4fb-39b4-5191-8419-abc7d82f49f0') AND (ait.task_type = 'inference') AND (d.status != 27) AND (d.status IN (23))`,
+		"selectStatement_3923b50_case83d320e":             `SELECT ait.id, ait.task_id, d.deploy_name AS task_name, 'inference' AS task_type, CAST(d.status AS TEXT) AS status, ait.instance_id, ait.session_uuid, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, ait.updated_at, ait.created_at FROM agent_instance_tasks AS ait JOIN deploys AS d ON ait.task_id = CAST(d.id AS TEXT) LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = '6bfd26eb-0ebf-5bee-afff-57a64d0fa98b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_task' AND pin_pref.entity_id = CAST(ait.id AS TEXT) WHERE (ait.deleted_at IS NULL) AND (ait.user_uuid = '6bfd26eb-0ebf-5bee-afff-57a64d0fa98b') AND (ait.task_type = 'inference') AND (d.status != 27) AND (ait.instance_id = 7) AND (ait.session_uuid = 'b3c7abdb-2bea-5d81-8888-5041f877713d')`,
+		"selectStatement_5a56b52_case3c4c251":             `SELECT ait.id, ait.task_id, aw.task_name AS task_name, 'finetuneJob' AS task_type, CAST(aw.status AS TEXT) AS status, ait.instance_id, ait.session_uuid, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, ait.updated_at, ait.created_at FROM agent_instance_tasks AS ait JOIN argo_workflows AS aw ON ait.task_id = aw.task_id LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = '0e8ad4fb-39b4-5191-8419-abc7d82f49f0' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_task' AND pin_pref.entity_id = CAST(ait.id AS TEXT) WHERE (ait.deleted_at IS NULL) AND (ait.user_uuid = '0e8ad4fb-39b4-5191-8419-abc7d82f49f0') AND (ait.task_type = 'finetuneJob') AND (CAST(aw.status AS TEXT) IN ('Succeeded'))`,
+		"selectStatement_614756f_case8a1116e":             `SELECT ait.id, ait.task_id, aw.task_name AS task_name, 'finetuneJob' AS task_type, CAST(aw.status AS TEXT) AS status, ait.instance_id, ait.session_uuid, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, ait.updated_at, ait.created_at FROM agent_instance_tasks AS ait JOIN argo_workflows AS aw ON ait.task_id = aw.task_id LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = '6bfd26eb-0ebf-5bee-afff-57a64d0fa98b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_task' AND pin_pref.entity_id = CAST(ait.id AS TEXT) WHERE (ait.deleted_at IS NULL) AND (ait.user_uuid = '6bfd26eb-0ebf-5bee-afff-57a64d0fa98b') AND (ait.task_type = 'finetuneJob') AND (ait.instance_id = 7) AND (ait.session_uuid = 'b3c7abdb-2bea-5d81-8888-5041f877713d')`,
+		"selectStatement_6edaf45_case62f11ea":             `SELECT ait.id, ait.task_id, d.deploy_name AS task_name, 'inference' AS task_type, CAST(d.status AS TEXT) AS status, ait.instance_id, ait.session_uuid, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, ait.updated_at, ait.created_at FROM agent_instance_tasks AS ait JOIN deploys AS d ON ait.task_id = CAST(d.id AS TEXT) LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'ac7a6a1b-b049-5fc2-81a9-b3d853804114' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_task' AND pin_pref.entity_id = CAST(ait.id AS TEXT) WHERE (ait.deleted_at IS NULL) AND (ait.user_uuid = 'ac7a6a1b-b049-5fc2-81a9-b3d853804114') AND (ait.task_type = 'inference') AND (d.status != 27) AND (d.status IN (23, 20, 11, 10))`,
+		"selectStatement_73e4ea2_case0158ba3":             `SELECT ait.id, ait.task_id, d.deploy_name AS task_name, 'inference' AS task_type, CAST(d.status AS TEXT) AS status, ait.instance_id, ait.session_uuid, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, ait.updated_at, ait.created_at FROM agent_instance_tasks AS ait JOIN deploys AS d ON ait.task_id = CAST(d.id AS TEXT) LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = '87a76d52-ab73-5205-a6b9-1e56d9344bfb' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_task' AND pin_pref.entity_id = CAST(ait.id AS TEXT) WHERE (ait.deleted_at IS NULL) AND (ait.user_uuid = '87a76d52-ab73-5205-a6b9-1e56d9344bfb') AND (ait.task_type = 'inference') AND (d.status != 27) AND (ait.instance_id = 7)`,
+		"selectStatement_7d71e97_case89ba2f4":             `SELECT ait.id, ait.task_id, aw.task_name AS task_name, 'finetuneJob' AS task_type, CAST(aw.status AS TEXT) AS status, ait.instance_id, ait.session_uuid, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, ait.updated_at, ait.created_at FROM agent_instance_tasks AS ait JOIN argo_workflows AS aw ON ait.task_id = aw.task_id LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'ac7a6a1b-b049-5fc2-81a9-b3d853804114' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_task' AND pin_pref.entity_id = CAST(ait.id AS TEXT) WHERE (ait.deleted_at IS NULL) AND (ait.user_uuid = 'ac7a6a1b-b049-5fc2-81a9-b3d853804114') AND (ait.task_type = 'finetuneJob') AND (CAST(aw.status AS TEXT) IN ('Running'))`,
+		"selectStatement_811bbd1_case6de559d":             `SELECT ait.id, ait.task_id, aw.task_name AS task_name, 'finetuneJob' AS task_type, CAST(aw.status AS TEXT) AS status, ait.instance_id, ait.session_uuid, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, ait.updated_at, ait.created_at FROM agent_instance_tasks AS ait JOIN argo_workflows AS aw ON ait.task_id = aw.task_id LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = '87a76d52-ab73-5205-a6b9-1e56d9344bfb' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_task' AND pin_pref.entity_id = CAST(ait.id AS TEXT) WHERE (ait.deleted_at IS NULL) AND (ait.user_uuid = '87a76d52-ab73-5205-a6b9-1e56d9344bfb') AND (ait.task_type = 'finetuneJob') AND (ait.instance_id = 7)`,
+		"selectStatement_8cbda94_case7666881":             `SELECT ait.id, ait.task_id, aw.task_name AS task_name, 'finetuneJob' AS task_type, CAST(aw.status AS TEXT) AS status, ait.instance_id, ait.session_uuid, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, ait.updated_at, ait.created_at FROM agent_instance_tasks AS ait JOIN argo_workflows AS aw ON ait.task_id = aw.task_id LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = '0d0cae49-9f45-53e3-9c83-4735112e59d8' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_task' AND pin_pref.entity_id = CAST(ait.id AS TEXT) WHERE (ait.deleted_at IS NULL) AND (ait.user_uuid = '0d0cae49-9f45-53e3-9c83-4735112e59d8') AND (ait.task_type = 'finetuneJob') AND (CAST(aw.status AS TEXT) IN ('Failed', 'Error'))`,
+		"selectStatement_91d20da_casec661888":             `SELECT ait.id, ait.task_id, d.deploy_name AS task_name, 'inference' AS task_type, CAST(d.status AS TEXT) AS status, ait.instance_id, ait.session_uuid, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, ait.updated_at, ait.created_at FROM agent_instance_tasks AS ait JOIN deploys AS d ON ait.task_id = CAST(d.id AS TEXT) LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'e86c334f-b15a-53e4-a97f-7486b84e7529' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_task' AND pin_pref.entity_id = CAST(ait.id AS TEXT) WHERE (ait.deleted_at IS NULL) AND (ait.user_uuid = 'e86c334f-b15a-53e4-a97f-7486b84e7529') AND (ait.task_type = 'inference') AND (d.status != 27)`,
+		"selectStatement_c59459e_case423d325":             `SELECT ait.id, ait.task_id, d.deploy_name AS task_name, 'inference' AS task_type, CAST(d.status AS TEXT) AS status, ait.instance_id, ait.session_uuid, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, ait.updated_at, ait.created_at FROM agent_instance_tasks AS ait JOIN deploys AS d ON ait.task_id = CAST(d.id AS TEXT) LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'f905c14f-d808-57f0-b3d0-c4042a6ef912' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_task' AND pin_pref.entity_id = CAST(ait.id AS TEXT) WHERE (ait.deleted_at IS NULL) AND (ait.user_uuid = 'f905c14f-d808-57f0-b3d0-c4042a6ef912') AND (ait.task_type = 'inference') AND (d.status != 27)`,
+		"selectStatement_c59459e_case437552c":             `SELECT ait.id, ait.task_id, d.deploy_name AS task_name, 'inference' AS task_type, CAST(d.status AS TEXT) AS status, ait.instance_id, ait.session_uuid, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, ait.updated_at, ait.created_at FROM agent_instance_tasks AS ait JOIN deploys AS d ON ait.task_id = CAST(d.id AS TEXT) LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'd0bb315e-4a6f-523b-9a43-863dedf0055a' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_task' AND pin_pref.entity_id = CAST(ait.id AS TEXT) WHERE (ait.deleted_at IS NULL) AND (ait.user_uuid = 'd0bb315e-4a6f-523b-9a43-863dedf0055a') AND (ait.task_type = 'inference') AND (d.status != 27)`,
+		"selectStatement_c59459e_case4a3fdc8":             `SELECT ait.id, ait.task_id, d.deploy_name AS task_name, 'inference' AS task_type, CAST(d.status AS TEXT) AS status, ait.instance_id, ait.session_uuid, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, ait.updated_at, ait.created_at FROM agent_instance_tasks AS ait JOIN deploys AS d ON ait.task_id = CAST(d.id AS TEXT) LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = '7632bf5a-a637-5049-a15e-044ae653cfb7' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_task' AND pin_pref.entity_id = CAST(ait.id AS TEXT) WHERE (ait.deleted_at IS NULL) AND (ait.user_uuid = '7632bf5a-a637-5049-a15e-044ae653cfb7') AND (ait.task_type = 'inference') AND (d.status != 27)`,
+		"selectStatement_c59459e_casedae2301":             `SELECT ait.id, ait.task_id, d.deploy_name AS task_name, 'inference' AS task_type, CAST(d.status AS TEXT) AS status, ait.instance_id, ait.session_uuid, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, ait.updated_at, ait.created_at FROM agent_instance_tasks AS ait JOIN deploys AS d ON ait.task_id = CAST(d.id AS TEXT) LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = '8e1b1256-cba3-5622-8514-0c1156bfc778' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_task' AND pin_pref.entity_id = CAST(ait.id AS TEXT) WHERE (ait.deleted_at IS NULL) AND (ait.user_uuid = '8e1b1256-cba3-5622-8514-0c1156bfc778') AND (ait.task_type = 'inference') AND (d.status != 27)`,
+		"selectStatement_ca6d913_casefd317c9":             `SELECT ait.id, ait.task_id, aw.task_name AS task_name, 'finetuneJob' AS task_type, CAST(aw.status AS TEXT) AS status, ait.instance_id, ait.session_uuid, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, ait.updated_at, ait.created_at FROM agent_instance_tasks AS ait JOIN argo_workflows AS aw ON ait.task_id = aw.task_id LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = '212fa903-a108-5e44-b451-ebd2eb24b82b' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_task' AND pin_pref.entity_id = CAST(ait.id AS TEXT) WHERE (ait.deleted_at IS NULL) AND (ait.user_uuid = '212fa903-a108-5e44-b451-ebd2eb24b82b') AND (ait.task_type = 'finetuneJob') AND (LOWER(aw.task_name) LIKE '%finetune%')`,
+		"selectStatement_e67b57d_case3d6e151":             `SELECT ait.id, ait.task_id, d.deploy_name AS task_name, 'inference' AS task_type, CAST(d.status AS TEXT) AS status, ait.instance_id, ait.session_uuid, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, ait.updated_at, ait.created_at FROM agent_instance_tasks AS ait JOIN deploys AS d ON ait.task_id = CAST(d.id AS TEXT) LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = '0d0cae49-9f45-53e3-9c83-4735112e59d8' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_task' AND pin_pref.entity_id = CAST(ait.id AS TEXT) WHERE (ait.deleted_at IS NULL) AND (ait.user_uuid = '0d0cae49-9f45-53e3-9c83-4735112e59d8') AND (ait.task_type = 'inference') AND (d.status != 27) AND (d.status IN (12, 21, 24, 26, 27))`,
+		"selectStatement_e9c2be4_case71a8239":             `SELECT ait.id, ait.task_id, aw.task_name AS task_name, 'finetuneJob' AS task_type, CAST(aw.status AS TEXT) AS status, ait.instance_id, ait.session_uuid, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, ait.updated_at, ait.created_at FROM agent_instance_tasks AS ait JOIN argo_workflows AS aw ON ait.task_id = aw.task_id LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'e86c334f-b15a-53e4-a97f-7486b84e7529' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_task' AND pin_pref.entity_id = CAST(ait.id AS TEXT) WHERE (ait.deleted_at IS NULL) AND (ait.user_uuid = 'e86c334f-b15a-53e4-a97f-7486b84e7529') AND (ait.task_type = 'finetuneJob')`,
+		"selectStatement_f78fbec_case1e29d28":             `SELECT ait.id, ait.task_id, aw.task_name AS task_name, 'finetuneJob' AS task_type, CAST(aw.status AS TEXT) AS status, ait.instance_id, ait.session_uuid, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, ait.updated_at, ait.created_at FROM agent_instance_tasks AS ait JOIN argo_workflows AS aw ON ait.task_id = aw.task_id LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'd0bb315e-4a6f-523b-9a43-863dedf0055a' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_task' AND pin_pref.entity_id = CAST(ait.id AS TEXT) WHERE (ait.deleted_at IS NULL) AND (ait.user_uuid = 'd0bb315e-4a6f-523b-9a43-863dedf0055a') AND (ait.task_type = 'finetuneJob')`,
+		"selectStatement_f78fbec_case21ad6f0":             `SELECT ait.id, ait.task_id, aw.task_name AS task_name, 'finetuneJob' AS task_type, CAST(aw.status AS TEXT) AS status, ait.instance_id, ait.session_uuid, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, ait.updated_at, ait.created_at FROM agent_instance_tasks AS ait JOIN argo_workflows AS aw ON ait.task_id = aw.task_id LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'becc13d8-82ed-5ff2-a4cb-317230dcda54' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_task' AND pin_pref.entity_id = CAST(ait.id AS TEXT) WHERE (ait.deleted_at IS NULL) AND (ait.user_uuid = 'becc13d8-82ed-5ff2-a4cb-317230dcda54') AND (ait.task_type = 'finetuneJob')`,
+		"selectStatement_f78fbec_case68be2dd":             `SELECT ait.id, ait.task_id, aw.task_name AS task_name, 'finetuneJob' AS task_type, CAST(aw.status AS TEXT) AS status, ait.instance_id, ait.session_uuid, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, ait.updated_at, ait.created_at FROM agent_instance_tasks AS ait JOIN argo_workflows AS aw ON ait.task_id = aw.task_id LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = '7632bf5a-a637-5049-a15e-044ae653cfb7' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_task' AND pin_pref.entity_id = CAST(ait.id AS TEXT) WHERE (ait.deleted_at IS NULL) AND (ait.user_uuid = '7632bf5a-a637-5049-a15e-044ae653cfb7') AND (ait.task_type = 'finetuneJob')`,
+		"selectStatement_f78fbec_case6e8d169":             `SELECT ait.id, ait.task_id, aw.task_name AS task_name, 'finetuneJob' AS task_type, CAST(aw.status AS TEXT) AS status, ait.instance_id, ait.session_uuid, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, ait.updated_at, ait.created_at FROM agent_instance_tasks AS ait JOIN argo_workflows AS aw ON ait.task_id = aw.task_id LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = '8e1b1256-cba3-5622-8514-0c1156bfc778' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_task' AND pin_pref.entity_id = CAST(ait.id AS TEXT) WHERE (ait.deleted_at IS NULL) AND (ait.user_uuid = '8e1b1256-cba3-5622-8514-0c1156bfc778') AND (ait.task_type = 'finetuneJob')`,
+		"selectStatement_f78fbec_casebe4a411":             `SELECT ait.id, ait.task_id, aw.task_name AS task_name, 'finetuneJob' AS task_type, CAST(aw.status AS TEXT) AS status, ait.instance_id, ait.session_uuid, (pin_pref.id IS NOT NULL) AS is_pinned, pin_pref.created_at AS pinned_at, ait.updated_at, ait.created_at FROM agent_instance_tasks AS ait JOIN argo_workflows AS aw ON ait.task_id = aw.task_id LEFT JOIN agent_user_preferences pin_pref ON pin_pref.user_uuid = 'f905c14f-d808-57f0-b3d0-c4042a6ef912' AND pin_pref.action = 'pin' AND pin_pref.entity_type = 'agent_task' AND pin_pref.entity_id = CAST(ait.id AS TEXT) WHERE (ait.deleted_at IS NULL) AND (ait.user_uuid = 'f905c14f-d808-57f0-b3d0-c4042a6ef912') AND (ait.task_type = 'finetuneJob')`,
+	},
+	Columns: map[string][]string{
+		"usersFields_c38f2e8":                      {"id", "account_status", "status_id", "verify_status", "deleted_at", "login_frozen", "retain_data", "created_at", "updated_at"},
+		"namespacesFields_1b4b6f6":                 {"id", "deleted_at", "uuid", "created_at", "updated_at"},
+		"argoWorkflowsFields_58524c0":              {"id", "resource_id", "status_update_at", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware"},
+		"agentInstanceTasksFields_12b7896":         {"id", "instance_id", "task_type", "task_id", "session_uuid", "user_uuid", "deleted_at", "created_at", "updated_at"},
+		"statementFields_dc4fe67":                  {"id", "task_id", "task_name", "task_desc", "task_type", "status", "username", "instance_id", "instance_type", "instance_name", "session_uuid", "session_name", "created_at", "updated_at"},
+		"statementFields_ed113c6":                  {"id", "task_desc", "result_url", "repo_ids", "datasets", "submit_time", "start_time", "end_time", "cluster_id", "namespace", "repo_type", "reason", "image", "resource_id", "resource_name", "download_url", "failures_url"},
+		"deploysFields_742edec":                    {"id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"},
+		"statementFields_f93e74a":                  {"space_id", "git_path", "git_branch", "env", "template", "hardware", "image_id", "runtime_framework", "container_port", "min_replica", "max_replica", "svc_name", "cluster_id", "secure_level", "task", "sku", "order_detail_id", "engine_args", "variables", "reason", "updated_at"},
+		"argoWorkflowsFields_a141dce":              {"id", "resource_id", "status_update_at", "submit_time", "start_time", "end_time", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware"},
+		"argoWorkflowsFields_728da6a":              {"id", "resource_id", "status_update_at", "end_time", "deleted_at", "repo_revisions", "dataset_revisions", "framework_config", "hardware"},
+		"deploysFields_37cd377":                    {"id", "env", "secret", "image_id", "runtime_framework", "annotation", "task", "variables", "message", "reason", "node_affinity", "pd", "volume_mounts", "readiness_probe", "status_update_at", "created_at", "updated_at"},
+		"statementFields_851120d":                  {"id", "task_id", "task_name", "task_type", "status", "instance_id", "session_uuid", "is_pinned", "pinned_at", "updated_at", "created_at"},
+		"agentInstancesFields_0f65c9f_publication": {"id", "publication_state", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "created_at", "updated_at"},
+		"agentInstancesFields_45c5bdc_publication": {"id", "publication_state", "name", "description", "deleted_at", "kind", "source", "relay_agent_id", "deletion_started_at", "effective_mode", "storage_policy", "blueprint", "blueprint_sha256", "created_at", "updated_at"},
+	},
+	Tests: map[string]map[string]string{
+		"TestAgentInstanceTaskStore_Create": {
+			"default": `[
+{"sql":"INSERT INTO \"agent_instances\" (\"id\", \"template_id\", \"user_uuid\", \"type\", \"content_id\", \"publication_state\", \"draft_public\", \"public\", \"name\", \"description\", \"built_in\", \"metadata\", \"deleted_at\", \"kind\", \"source\", \"relay_agent_id\", \"deletion_started_at\", \"effective_mode\", \"storage_policy\", \"blueprint\", \"blueprint_sha256\", \"sandbox_provider\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 123, 'b8765c5c-a85b-5daa-87a4-7cfb5af49ea9', 'langflow', 'instance-123', DEFAULT, FALSE, FALSE, DEFAULT, DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"publication_state\", \"name\", \"description\", \"deleted_at\", \"kind\", \"source\", \"relay_agent_id\", \"deletion_started_at\", \"effective_mode\", \"storage_policy\", \"blueprint\", \"blueprint_sha256\", \"sandbox_provider\", \"created_at\", \"updated_at\"","rows":[[9,"deployed",null,null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-04T17:18:39.108808Z"},{"time":"2026-11-04T17:18:39.108808Z"}]],"columns_ref":"agentInstancesFields_45c5bdc_publication"},
+{"sql":"INSERT INTO \"agent_instance_tasks\" (\"id\", \"instance_id\", \"task_type\", \"task_id\", \"session_uuid\", \"user_uuid\", \"deleted_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 9, 'finetuneJob', 'task-123', '28596266-9028-55cf-9386-94d74c0885c3', 'b8765c5c-a85b-5daa-87a4-7cfb5af49ea9', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"created_at\", \"updated_at\"","columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-04T17:18:39.108808Z"},{"time":"2026-11-04T17:18:39.108808Z"}]]}
+]`,
+		},
+		"TestAgentInstanceTaskStore_Create_DifferentTaskType": {
+			"default": `[
+{"sql":"INSERT INTO \"agent_instances\" (\"id\", \"template_id\", \"user_uuid\", \"type\", \"content_id\", \"publication_state\", \"draft_public\", \"public\", \"name\", \"description\", \"built_in\", \"metadata\", \"deleted_at\", \"kind\", \"source\", \"relay_agent_id\", \"deletion_started_at\", \"effective_mode\", \"storage_policy\", \"blueprint\", \"blueprint_sha256\", \"sandbox_provider\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 123, 'da4fe7d5-2c09-5b38-b55c-bc87804c660c', 'langflow', 'instance-456', DEFAULT, FALSE, FALSE, DEFAULT, DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"publication_state\", \"name\", \"description\", \"deleted_at\", \"kind\", \"source\", \"relay_agent_id\", \"deletion_started_at\", \"effective_mode\", \"storage_policy\", \"blueprint\", \"blueprint_sha256\", \"sandbox_provider\", \"created_at\", \"updated_at\"","rows":[[10,"deployed",null,null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-04T17:18:39.145442Z"},{"time":"2026-11-04T17:18:39.145442Z"}]],"columns_ref":"agentInstancesFields_45c5bdc_publication"},
+{"sql":"INSERT INTO \"agent_instance_tasks\" (\"id\", \"instance_id\", \"task_type\", \"task_id\", \"session_uuid\", \"user_uuid\", \"deleted_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 10, 'finetuneJob', 'task-same-id', '29949f71-b905-5b04-a7c2-1bf52d974b55', 'da4fe7d5-2c09-5b38-b55c-bc87804c660c', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"created_at\", \"updated_at\"","columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-04T17:18:39.145442Z"},{"time":"2026-11-04T17:18:39.145442Z"}]]},
+{"sql":"INSERT INTO \"agent_instance_tasks\" (\"id\", \"instance_id\", \"task_type\", \"task_id\", \"session_uuid\", \"user_uuid\", \"deleted_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 10, 'inference', 'task-same-id', '29949f71-b905-5b04-a7c2-1bf52d974b55', 'da4fe7d5-2c09-5b38-b55c-bc87804c660c', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"created_at\", \"updated_at\"","columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-04T17:18:39.145442Z"},{"time":"2026-11-04T17:18:39.145442Z"}]]}
+]`,
+		},
+		"TestAgentInstanceTaskStore_Create_Duplicate": {
+			"default": `[
+{"sql":"INSERT INTO \"agent_instances\" (\"id\", \"template_id\", \"user_uuid\", \"type\", \"content_id\", \"publication_state\", \"draft_public\", \"public\", \"name\", \"description\", \"built_in\", \"metadata\", \"deleted_at\", \"kind\", \"source\", \"relay_agent_id\", \"deletion_started_at\", \"effective_mode\", \"storage_policy\", \"blueprint\", \"blueprint_sha256\", \"sandbox_provider\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 123, '028759c8-786f-5cb4-9e18-2fd913269706', 'langflow', 'instance-789', DEFAULT, FALSE, FALSE, DEFAULT, DEFAULT, FALSE, 'null', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"publication_state\", \"name\", \"description\", \"deleted_at\", \"kind\", \"source\", \"relay_agent_id\", \"deletion_started_at\", \"effective_mode\", \"storage_policy\", \"blueprint\", \"blueprint_sha256\", \"sandbox_provider\", \"created_at\", \"updated_at\"","rows":[[7,"deployed",null,null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-04T17:38:12.443619Z"},{"time":"2026-11-04T17:38:12.443619Z"}]],"columns_ref":"agentInstancesFields_45c5bdc_publication"},
+{"sql":"INSERT INTO \"agent_instance_tasks\" (\"id\", \"instance_id\", \"task_type\", \"task_id\", \"session_uuid\", \"user_uuid\", \"deleted_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 7, 'finetuneJob', 'task-duplicate', 'c80d0935-a928-5bb5-8b02-3473888d6269', '028759c8-786f-5cb4-9e18-2fd913269706', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"created_at\", \"updated_at\"","columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-04T17:38:12.443619Z"},{"time":"2026-11-04T17:38:12.443619Z"}]]},
+{"sql":"INSERT INTO \"agent_instance_tasks\" (\"id\", \"instance_id\", \"task_type\", \"task_id\", \"session_uuid\", \"user_uuid\", \"deleted_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 7, 'finetuneJob', 'task-duplicate', 'c3957032-e08e-569c-be00-315c4c7c24a0', '028759c8-786f-5cb4-9e18-2fd913269706', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"created_at\", \"updated_at\"","error":"ERROR: duplicate key value violates unique constraint \"unique_agent_instance_task_instance_type_task\" (SQLSTATE=23505)"}
+]`,
+		},
+		"TestAgentInstanceTaskStore_GetTaskByID/get_finetune_job_task_detail": {
+			"default": `[
+{"tx":"begin"},
+{"rows":[[9,"active",null,"none",null,false,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertUsers_dbfdeaa_casecdd02de","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '04d816b5-180a-5962-aeac-a151317859c5', 9, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[8,null,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 8 WHERE (id = 9 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_case71a31fa","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_case4fa6d26"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:58:17.711223+00:00"},{"kind":"timestamp","value":"2026-11-05 12:58:17.711223+00:00"},{"kind":"timestamp","value":"2026-11-05 13:58:17.711223+00:00"}],"rows":[[3,null,{"time":"2026-11-05T13:58:17.706964Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_02a36f0_case547edd0","columns_ref":"argoWorkflowsFields_58524c0"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[6,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertAgentInstanceTasks_2eb77c0_case02b19e3"},
+{"rows":[[6,9,"finetuneJob","test-argo-task","71d05379-09f4-5e01-a513-19e2f8bf4125","04d816b5-180a-5962-aeac-a151317859c5",null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"selectAgentInstanceTasks_f979ef7_casee1ba2e2","columns_ref":"agentInstanceTasksFields_12b7896"},
+{"rows":[[6,"test-argo-task","Test Finetune Task","Test task description","finetuneJob","Succeeded","testuser",9,"langflow","Test Instance","71d05379-09f4-5e01-a513-19e2f8bf4125","Test Session",{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"selectStatement_fb5d76d_case511df6a","columns_ref":"statementFields_dc4fe67"},
+{"rows":[[3,"Test task description","https://example.com/result",{"text":"[\"model-1\", \"model-2\"]"},{"text":"[\"dataset-1\"]"},{"time":"2026-11-05T11:58:17.711223Z"},{"time":"2026-11-05T12:58:17.711223Z"},{"time":"2026-11-05T13:58:17.711223Z"},"cluster-1","ns-1","model","","image-1",null,"","",""]],"sql_ref":"selectStatement_d70dd0c","columns_ref":"statementFields_ed113c6"}
+]`,
+			"ee": `[
+{"tx":"begin"},
+{"rows":[[30,"active",null,"none",null,false,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertUsers_dbfdeaa_casecdd02de","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '04d816b5-180a-5962-aeac-a151317859c5', 30, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[30,null,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 30 WHERE (id = 30 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_case71a31fa","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_case4fa6d26"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:59:41.842927+00:00"},{"kind":"timestamp","value":"2026-11-05 12:59:41.842927+00:00"},{"kind":"timestamp","value":"2026-11-05 13:59:41.842928+00:00"}],"rows":[[3,null,{"time":"2026-11-05T13:59:41.839708Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_02a36f0_case547edd0","columns_ref":"argoWorkflowsFields_58524c0"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[6,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstanceTasks_2eb77c0_case02b19e3"},
+{"rows":[[6,9,"finetuneJob","test-argo-task","71d05379-09f4-5e01-a513-19e2f8bf4125","04d816b5-180a-5962-aeac-a151317859c5",null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"selectAgentInstanceTasks_f979ef7_casee1ba2e2","columns_ref":"agentInstanceTasksFields_12b7896"},
+{"rows":[[6,"test-argo-task","Test Finetune Task","Test task description","finetuneJob","Succeeded","testuser",9,"langflow","Test Instance","71d05379-09f4-5e01-a513-19e2f8bf4125","Test Session",{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"selectStatement_fb5d76d_case511df6a","columns_ref":"statementFields_dc4fe67"},
+{"rows":[[3,"Test task description","https://example.com/result",{"text":"[\"model-1\", \"model-2\"]"},{"text":"[\"dataset-1\"]"},{"time":"2026-11-05T11:59:41.842927Z"},{"time":"2026-11-05T12:59:41.842927Z"},{"time":"2026-11-05T13:59:41.842928Z"},"cluster-1","ns-1","model","","image-1",null,"","",""]],"sql_ref":"selectStatement_d70dd0c","columns_ref":"statementFields_ed113c6"}
+]`,
+			"saas": `[
+{"tx":"begin"},
+{"rows":[[32,"active",null,"none",null,false,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertUsers_dbfdeaa_casecdd02de","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '04d816b5-180a-5962-aeac-a151317859c5', 32, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[32,null,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 32 WHERE (id = 32 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_case71a31fa","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_case4fa6d26"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:01:09.24945+00:00"},{"kind":"timestamp","value":"2026-11-05 13:01:09.249451+00:00"},{"kind":"timestamp","value":"2026-11-05 14:01:09.249451+00:00"}],"rows":[[3,null,{"time":"2026-11-05T14:01:09.245263Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_02a36f0_case547edd0","columns_ref":"argoWorkflowsFields_58524c0"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[6,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstanceTasks_2eb77c0_case02b19e3"},
+{"rows":[[6,9,"finetuneJob","test-argo-task","71d05379-09f4-5e01-a513-19e2f8bf4125","04d816b5-180a-5962-aeac-a151317859c5",null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"selectAgentInstanceTasks_f979ef7_casee1ba2e2","columns_ref":"agentInstanceTasksFields_12b7896"},
+{"rows":[[6,"test-argo-task","Test Finetune Task","Test task description","finetuneJob","Succeeded","testuser",9,"langflow","Test Instance","71d05379-09f4-5e01-a513-19e2f8bf4125","Test Session",{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"selectStatement_fb5d76d_case511df6a","columns_ref":"statementFields_dc4fe67"},
+{"rows":[[3,"Test task description","https://example.com/result",{"text":"[\"model-1\", \"model-2\"]"},{"text":"[\"dataset-1\"]"},{"time":"2026-11-05T12:01:09.24945Z"},{"time":"2026-11-05T13:01:09.249451Z"},{"time":"2026-11-05T14:01:09.249451Z"},"cluster-1","ns-1","model","","image-1",null,"","",""]],"sql_ref":"selectStatement_d70dd0c","columns_ref":"statementFields_ed113c6"}
+]`,
+		},
+		"TestAgentInstanceTaskStore_GetTaskByID/get_inference_task_detail": {
+			"default": `[
+{"tx":"begin"},
+{"rows":[[9,"active",null,"none",null,false,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertUsers_dbfdeaa_casec8be57f","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '6d069537-fec6-529b-aae4-a9579359a6d6', 9, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[8,null,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 8 WHERE (id = 9 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_case7db5177","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_casedc31a38"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 23, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Test Inference Task', 9, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '6d069537-fec6-529b-aae4-a9579359a6d6', '', 0, '', DEFAULT, 'Test inference message', DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[4,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"deploysFields_742edec"},
+{"sql":"INSERT INTO \"agent_instance_tasks\" (\"id\", \"instance_id\", \"task_type\", \"task_id\", \"session_uuid\", \"user_uuid\", \"deleted_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 9, 'inference', '4', '637976a1-bb8d-595d-aed1-f7d5e68f10ce', '6d069537-fec6-529b-aae4-a9579359a6d6', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"created_at\", \"updated_at\"","columns":["id","deleted_at","created_at","updated_at"],"rows":[[7,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]]},
+{"rows":[[7,9,"inference","4","637976a1-bb8d-595d-aed1-f7d5e68f10ce","6d069537-fec6-529b-aae4-a9579359a6d6",null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"selectAgentInstanceTasks_a748840_case257ff5d","columns_ref":"agentInstanceTasksFields_12b7896"},
+{"sql":"SELECT ait.id, ait.task_id, d.deploy_name AS task_name, COALESCE(d.message, d.variables, '') AS task_desc, 'inference' AS task_type, CAST(d.status AS TEXT) AS status, COALESCE(u.username, '') AS username, ait.instance_id, ai.type AS instance_type, ai.name AS instance_name, ait.session_uuid, COALESCE(ais.name, '') AS session_name, ait.created_at, ait.updated_at FROM agent_instance_tasks AS ait LEFT JOIN agent_instances AS ai ON ait.instance_id = ai.id LEFT JOIN agent_instance_sessions AS ais ON ait.session_uuid = ais.uuid LEFT JOIN users AS u ON ait.user_uuid = u.uuid JOIN deploys AS d ON ait.task_id = CAST(d.id AS TEXT) WHERE (d.id = 4) AND (ait.deleted_at IS NULL) AND (ait.user_uuid = '6d069537-fec6-529b-aae4-a9579359a6d6') AND (ait.id = 7) AND (d.status != 27)","rows":[[7,"4","Test Inference Task","Test inference message","inference","23","testuser",9,"langflow","Test Instance","637976a1-bb8d-595d-aed1-f7d5e68f10ce","Test Session",{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"statementFields_dc4fe67"},
+{"sql":"SELECT space_id, git_path, git_branch, env, template, hardware, image_id, runtime_framework, container_port, min_replica, max_replica, svc_name, cluster_id, secure_level, task, sku, order_detail_id, engine_args, variables, reason, updated_at FROM deploys WHERE (id = 4)","rows":[[0,"path1","main",null,"template1","hardware1",null,null,0,0,0,"","",0,null,"",0,"",null,null,{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"statementFields_f93e74a"}
+]`,
+			"ee": `[
+{"tx":"begin"},
+{"rows":[[30,"active",null,"none",null,false,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertUsers_dbfdeaa_casec8be57f","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '6d069537-fec6-529b-aae4-a9579359a6d6', 30, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[30,null,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 30 WHERE (id = 30 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_case7db5177","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_casedc31a38"},
+{"tx":"begin"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 23, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Test Inference Task', 30, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '6d069537-fec6-529b-aae4-a9579359a6d6', '', 0, '', DEFAULT, 'Test inference message', DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[20,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"columns_ref":"deploysFields_742edec"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_461d82c"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[7,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstanceTasks_7ade3a1_case08a0f5d"},
+{"rows":[[7,9,"inference","20","637976a1-bb8d-595d-aed1-f7d5e68f10ce","6d069537-fec6-529b-aae4-a9579359a6d6",null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"selectAgentInstanceTasks_a748840_case257ff5d","columns_ref":"agentInstanceTasksFields_12b7896"},
+{"rows":[[7,"20","Test Inference Task","Test inference message","inference","23","testuser",9,"langflow","Test Instance","637976a1-bb8d-595d-aed1-f7d5e68f10ce","Test Session",{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"selectStatement_3c21cc8_case3a50e2c","columns_ref":"statementFields_dc4fe67"},
+{"rows":[[0,"path1","main",null,"template1","hardware1",null,null,0,0,0,"","",0,null,"",0,"",null,null,{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"selectStatement_3f41ae1","columns_ref":"statementFields_f93e74a"}
+]`,
+			"saas": `[
+{"tx":"begin"},
+{"rows":[[32,"active",null,"none",null,false,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertUsers_dbfdeaa_casec8be57f","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '6d069537-fec6-529b-aae4-a9579359a6d6', 32, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[32,null,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 32 WHERE (id = 32 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_case7db5177","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_casedc31a38"},
+{"tx":"begin"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 23, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Test Inference Task', 32, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '6d069537-fec6-529b-aae4-a9579359a6d6', '', 0, '', DEFAULT, 'Test inference message', DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[20,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"columns_ref":"deploysFields_742edec"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_144c283"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[7,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstanceTasks_7ade3a1_case08a0f5d"},
+{"rows":[[7,9,"inference","20","637976a1-bb8d-595d-aed1-f7d5e68f10ce","6d069537-fec6-529b-aae4-a9579359a6d6",null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"selectAgentInstanceTasks_a748840_case257ff5d","columns_ref":"agentInstanceTasksFields_12b7896"},
+{"rows":[[7,"20","Test Inference Task","Test inference message","inference","23","testuser",9,"langflow","Test Instance","637976a1-bb8d-595d-aed1-f7d5e68f10ce","Test Session",{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"selectStatement_3c21cc8_case3a50e2c","columns_ref":"statementFields_dc4fe67"},
+{"rows":[[0,"path1","main",null,"template1","hardware1",null,null,0,0,0,"","",0,null,"",0,"",null,null,{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"selectStatement_3f41ae1","columns_ref":"statementFields_f93e74a"}
+]`,
+		},
+		"TestAgentInstanceTaskStore_GetTaskByID/task_not_found": {
+			"default": `[
+{"tx":"begin"},
+{"rows":[[9,"active",null,"none",null,false,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertUsers_dbfdeaa_casebf849f1","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '97865506-bb7c-565f-bc9f-1270115ae42b', 9, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[8,null,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 8 WHERE (id = 9 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_case068736b","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_case835fd0e"},
+{"sql_ref":"selectAgentInstanceTasks_6ad29d9_case395dcb2","columns_ref":"agentInstanceTasksFields_12b7896"}
+]`,
+			"ee": `[
+{"tx":"begin"},
+{"rows":[[30,"active",null,"none",null,false,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertUsers_dbfdeaa_casebf849f1","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '97865506-bb7c-565f-bc9f-1270115ae42b', 30, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[30,null,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 30 WHERE (id = 30 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_case068736b","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_case835fd0e"},
+{"sql_ref":"selectAgentInstanceTasks_6ad29d9_case395dcb2","columns_ref":"agentInstanceTasksFields_12b7896"}
+]`,
+			"saas": `[
+{"tx":"begin"},
+{"rows":[[32,"active",null,"none",null,false,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertUsers_dbfdeaa_casebf849f1","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '97865506-bb7c-565f-bc9f-1270115ae42b', 32, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[32,null,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 32 WHERE (id = 32 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_case068736b","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_case835fd0e"},
+{"sql_ref":"selectAgentInstanceTasks_6ad29d9_case395dcb2","columns_ref":"agentInstanceTasksFields_12b7896"}
+]`,
+		},
+		"TestAgentInstanceTaskStore_GetTaskByID/user_cannot_access_other_user's_task": {
+			"default": `[
+{"tx":"begin"},
+{"rows":[[9,"active",null,"none",null,false,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertUsers_dbfdeaa_case5cf1bd1","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'bdaea86d-0dd9-55fe-8ae4-a7f20b3d690a', 9, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[8,null,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 8 WHERE (id = 9 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_caseba5bacd","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_case19f3b14"},
+{"tx":"begin"},
+{"rows":[[10,"active",null,"none",null,false,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertUsers_cf7acec_case6d483f6","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'd08ede4c-ec24-50c6-ae7d-9ae1543d19a4', 10, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[9,null,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 9 WHERE (id = 10 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[4,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"},null,null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_796a46d_casebef8298","columns_ref":"argoWorkflowsFields_a141dce"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[8,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertAgentInstanceTasks_ebd5221_case2bdeaad"},
+{"sql_ref":"selectAgentInstanceTasks_18b0f24_case818c456","columns_ref":"agentInstanceTasksFields_12b7896"}
+]`,
+			"ee": `[
+{"tx":"begin"},
+{"rows":[[30,"active",null,"none",null,false,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertUsers_dbfdeaa_case5cf1bd1","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'bdaea86d-0dd9-55fe-8ae4-a7f20b3d690a', 30, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[30,null,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 30 WHERE (id = 30 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_caseba5bacd","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_case19f3b14"},
+{"tx":"begin"},
+{"rows":[[31,"active",null,"none",null,false,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertUsers_cf7acec_case6d483f6","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'd08ede4c-ec24-50c6-ae7d-9ae1543d19a4', 31, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[31,null,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 31 WHERE (id = 31 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[4,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"},null,null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_796a46d_casebef8298","columns_ref":"argoWorkflowsFields_a141dce"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[8,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstanceTasks_ebd5221_case2bdeaad"},
+{"sql_ref":"selectAgentInstanceTasks_18b0f24_case818c456","columns_ref":"agentInstanceTasksFields_12b7896"}
+]`,
+			"saas": `[
+{"tx":"begin"},
+{"rows":[[32,"active",null,"none",null,false,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertUsers_dbfdeaa_case5cf1bd1","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'bdaea86d-0dd9-55fe-8ae4-a7f20b3d690a', 32, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[32,null,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 32 WHERE (id = 32 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_caseba5bacd","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_case19f3b14"},
+{"tx":"begin"},
+{"rows":[[33,"active",null,"none",null,false,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertUsers_cf7acec_case6d483f6","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'd08ede4c-ec24-50c6-ae7d-9ae1543d19a4', 33, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[33,null,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 33 WHERE (id = 33 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[4,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"},null,null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_796a46d_casebef8298","columns_ref":"argoWorkflowsFields_a141dce"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[8,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstanceTasks_ebd5221_case2bdeaad"},
+{"sql_ref":"selectAgentInstanceTasks_18b0f24_case818c456","columns_ref":"agentInstanceTasksFields_12b7896"}
+]`,
+		},
+		"TestAgentInstanceTaskStore_GetTaskByID/get_finetune_job_task_detail_with_failed_status": {
+			"default": `[
+{"tx":"begin"},
+{"rows":[[9,"active",null,"none",null,false,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertUsers_dbfdeaa_casefb9e8cf","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'c7b7d301-f993-50b3-9e25-01bfac53ff2e', 9, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[8,null,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 8 WHERE (id = 9 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_case3554572","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_case1238f88"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:58:17.718022+00:00"},{"kind":"timestamp","value":"2026-11-05 12:58:17.718022+00:00"},{"kind":"timestamp","value":"2026-11-05 13:58:17.718023+00:00"}],"rows":[[5,null,{"time":"2026-11-05T13:58:17.706964Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_9496622_casee7aa034","columns_ref":"argoWorkflowsFields_58524c0"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[9,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertAgentInstanceTasks_e05b768_case3528c9d"},
+{"rows":[[9,9,"finetuneJob","failed-argo-task","70404a94-be94-5539-8352-3bed79e268bd","c7b7d301-f993-50b3-9e25-01bfac53ff2e",null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"selectAgentInstanceTasks_0509b75_casec100840","columns_ref":"agentInstanceTasksFields_12b7896"},
+{"rows":[[9,"failed-argo-task","Failed Finetune Task","Failed task description","finetuneJob","Failed","testuser",9,"langflow","Test Instance","70404a94-be94-5539-8352-3bed79e268bd","Test Session",{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"selectStatement_6ef44e8_case26952cd","columns_ref":"statementFields_dc4fe67"},
+{"rows":[[5,"Failed task description","",{"text":"[\"model-1\"]"},{"text":"[\"dataset-1\"]"},{"time":"2026-11-05T11:58:17.718022Z"},{"time":"2026-11-05T12:58:17.718022Z"},{"time":"2026-11-05T13:58:17.718023Z"},"cluster-1","ns-1","model","Task failed due to error","image-1",null,"","",""]],"sql_ref":"selectStatement_a895952","columns_ref":"statementFields_ed113c6"}
+]`,
+			"ee": `[
+{"tx":"begin"},
+{"rows":[[30,"active",null,"none",null,false,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertUsers_dbfdeaa_casefb9e8cf","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'c7b7d301-f993-50b3-9e25-01bfac53ff2e', 30, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[30,null,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 30 WHERE (id = 30 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_case3554572","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_case1238f88"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:59:41.848901+00:00"},{"kind":"timestamp","value":"2026-11-05 12:59:41.848901+00:00"},{"kind":"timestamp","value":"2026-11-05 13:59:41.848901+00:00"}],"rows":[[5,null,{"time":"2026-11-05T13:59:41.839708Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_9496622_casee7aa034","columns_ref":"argoWorkflowsFields_58524c0"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[9,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstanceTasks_e05b768_case3528c9d"},
+{"rows":[[9,9,"finetuneJob","failed-argo-task","70404a94-be94-5539-8352-3bed79e268bd","c7b7d301-f993-50b3-9e25-01bfac53ff2e",null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"selectAgentInstanceTasks_0509b75_casec100840","columns_ref":"agentInstanceTasksFields_12b7896"},
+{"rows":[[9,"failed-argo-task","Failed Finetune Task","Failed task description","finetuneJob","Failed","testuser",9,"langflow","Test Instance","70404a94-be94-5539-8352-3bed79e268bd","Test Session",{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"selectStatement_6ef44e8_case26952cd","columns_ref":"statementFields_dc4fe67"},
+{"rows":[[5,"Failed task description","",{"text":"[\"model-1\"]"},{"text":"[\"dataset-1\"]"},{"time":"2026-11-05T11:59:41.848901Z"},{"time":"2026-11-05T12:59:41.848901Z"},{"time":"2026-11-05T13:59:41.848901Z"},"cluster-1","ns-1","model","Task failed due to error","image-1",null,"","",""]],"sql_ref":"selectStatement_a895952","columns_ref":"statementFields_ed113c6"}
+]`,
+			"saas": `[
+{"tx":"begin"},
+{"rows":[[32,"active",null,"none",null,false,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertUsers_dbfdeaa_casefb9e8cf","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'c7b7d301-f993-50b3-9e25-01bfac53ff2e', 32, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[32,null,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 32 WHERE (id = 32 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_case3554572","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_case1238f88"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:01:09.256789+00:00"},{"kind":"timestamp","value":"2026-11-05 13:01:09.256789+00:00"},{"kind":"timestamp","value":"2026-11-05 14:01:09.256789+00:00"}],"rows":[[5,null,{"time":"2026-11-05T14:01:09.245263Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_9496622_casee7aa034","columns_ref":"argoWorkflowsFields_58524c0"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[9,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstanceTasks_e05b768_case3528c9d"},
+{"rows":[[9,9,"finetuneJob","failed-argo-task","70404a94-be94-5539-8352-3bed79e268bd","c7b7d301-f993-50b3-9e25-01bfac53ff2e",null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"selectAgentInstanceTasks_0509b75_casec100840","columns_ref":"agentInstanceTasksFields_12b7896"},
+{"rows":[[9,"failed-argo-task","Failed Finetune Task","Failed task description","finetuneJob","Failed","testuser",9,"langflow","Test Instance","70404a94-be94-5539-8352-3bed79e268bd","Test Session",{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"selectStatement_6ef44e8_case26952cd","columns_ref":"statementFields_dc4fe67"},
+{"rows":[[5,"Failed task description","",{"text":"[\"model-1\"]"},{"text":"[\"dataset-1\"]"},{"time":"2026-11-05T12:01:09.256789Z"},{"time":"2026-11-05T13:01:09.256789Z"},{"time":"2026-11-05T14:01:09.256789Z"},"cluster-1","ns-1","model","Task failed due to error","image-1",null,"","",""]],"sql_ref":"selectStatement_a895952","columns_ref":"statementFields_ed113c6"}
+]`,
+		},
+		"TestAgentInstanceTaskStore_GetTaskByID/get_inference_task_detail_with_different_statuses/Building": {
+			"default": `[
+{"tx":"begin"},
+{"rows":[[9,"active",null,"none",null,false,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertUsers_dbfdeaa_case7190940","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '522813e8-9034-59a0-b553-b900fd79eb6a', 9, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[8,null,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 8 WHERE (id = 9 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_case8ceb12d","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_case805bee1"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 11, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Test Inference Task Building', 9, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '522813e8-9034-59a0-b553-b900fd79eb6a', '', 0, '', DEFAULT, 'Test message for Building', DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[5,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"deploysFields_742edec"},
+{"sql":"INSERT INTO \"agent_instance_tasks\" (\"id\", \"instance_id\", \"task_type\", \"task_id\", \"session_uuid\", \"user_uuid\", \"deleted_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 9, 'inference', '5', '5db12ae1-f409-56de-84bc-cc6b7bb171cc', '522813e8-9034-59a0-b553-b900fd79eb6a', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"created_at\", \"updated_at\"","columns":["id","deleted_at","created_at","updated_at"],"rows":[[10,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]]},
+{"rows":[[10,9,"inference","5","5db12ae1-f409-56de-84bc-cc6b7bb171cc","522813e8-9034-59a0-b553-b900fd79eb6a",null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"selectAgentInstanceTasks_4cc7ad0_casea4fec6c","columns_ref":"agentInstanceTasksFields_12b7896"},
+{"sql":"SELECT ait.id, ait.task_id, d.deploy_name AS task_name, COALESCE(d.message, d.variables, '') AS task_desc, 'inference' AS task_type, CAST(d.status AS TEXT) AS status, COALESCE(u.username, '') AS username, ait.instance_id, ai.type AS instance_type, ai.name AS instance_name, ait.session_uuid, COALESCE(ais.name, '') AS session_name, ait.created_at, ait.updated_at FROM agent_instance_tasks AS ait LEFT JOIN agent_instances AS ai ON ait.instance_id = ai.id LEFT JOIN agent_instance_sessions AS ais ON ait.session_uuid = ais.uuid LEFT JOIN users AS u ON ait.user_uuid = u.uuid JOIN deploys AS d ON ait.task_id = CAST(d.id AS TEXT) WHERE (d.id = 5) AND (ait.deleted_at IS NULL) AND (ait.user_uuid = '522813e8-9034-59a0-b553-b900fd79eb6a') AND (ait.id = 10) AND (d.status != 27)","rows":[[10,"5","Test Inference Task Building","Test message for Building","inference","11","testuser",9,"langflow","Test Instance","5db12ae1-f409-56de-84bc-cc6b7bb171cc","Test Session",{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"statementFields_dc4fe67"},
+{"sql":"SELECT space_id, git_path, git_branch, env, template, hardware, image_id, runtime_framework, container_port, min_replica, max_replica, svc_name, cluster_id, secure_level, task, sku, order_detail_id, engine_args, variables, reason, updated_at FROM deploys WHERE (id = 5)","rows":[[0,"path1","main",null,"template1","hardware1",null,null,0,0,0,"","",0,null,"",0,"",null,null,{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"statementFields_f93e74a"}
+]`,
+			"ee": `[
+{"tx":"begin"},
+{"rows":[[30,"active",null,"none",null,false,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertUsers_dbfdeaa_case7190940","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '522813e8-9034-59a0-b553-b900fd79eb6a', 30, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[30,null,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 30 WHERE (id = 30 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_case8ceb12d","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_case805bee1"},
+{"tx":"begin"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 11, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Test Inference Task Building', 30, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '522813e8-9034-59a0-b553-b900fd79eb6a', '', 0, '', DEFAULT, 'Test message for Building', DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[21,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"columns_ref":"deploysFields_742edec"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_461d82c"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[10,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstanceTasks_188926a_case0f6f980"},
+{"rows":[[10,9,"inference","21","5db12ae1-f409-56de-84bc-cc6b7bb171cc","522813e8-9034-59a0-b553-b900fd79eb6a",null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"selectAgentInstanceTasks_4cc7ad0_casea4fec6c","columns_ref":"agentInstanceTasksFields_12b7896"},
+{"rows":[[10,"21","Test Inference Task Building","Test message for Building","inference","11","testuser",9,"langflow","Test Instance","5db12ae1-f409-56de-84bc-cc6b7bb171cc","Test Session",{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"selectStatement_99271bf_caseadb1aa5","columns_ref":"statementFields_dc4fe67"},
+{"rows":[[0,"path1","main",null,"template1","hardware1",null,null,0,0,0,"","",0,null,"",0,"",null,null,{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"selectStatement_e06833c","columns_ref":"statementFields_f93e74a"}
+]`,
+			"saas": `[
+{"tx":"begin"},
+{"rows":[[32,"active",null,"none",null,false,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertUsers_dbfdeaa_case7190940","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '522813e8-9034-59a0-b553-b900fd79eb6a', 32, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[32,null,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 32 WHERE (id = 32 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_case8ceb12d","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_case805bee1"},
+{"tx":"begin"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 11, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Test Inference Task Building', 32, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '522813e8-9034-59a0-b553-b900fd79eb6a', '', 0, '', DEFAULT, 'Test message for Building', DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[21,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"columns_ref":"deploysFields_742edec"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_144c283"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[10,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstanceTasks_188926a_case0f6f980"},
+{"rows":[[10,9,"inference","21","5db12ae1-f409-56de-84bc-cc6b7bb171cc","522813e8-9034-59a0-b553-b900fd79eb6a",null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"selectAgentInstanceTasks_4cc7ad0_casea4fec6c","columns_ref":"agentInstanceTasksFields_12b7896"},
+{"rows":[[10,"21","Test Inference Task Building","Test message for Building","inference","11","testuser",9,"langflow","Test Instance","5db12ae1-f409-56de-84bc-cc6b7bb171cc","Test Session",{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"selectStatement_99271bf_caseadb1aa5","columns_ref":"statementFields_dc4fe67"},
+{"rows":[[0,"path1","main",null,"template1","hardware1",null,null,0,0,0,"","",0,null,"",0,"",null,null,{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"selectStatement_e06833c","columns_ref":"statementFields_f93e74a"}
+]`,
+		},
+		"TestAgentInstanceTaskStore_GetTaskByID/get_inference_task_detail_with_different_statuses/BuildInQueue": {
+			"default": `[
+{"tx":"begin"},
+{"rows":[[9,"active",null,"none",null,false,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertUsers_dbfdeaa_case799137c","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '79cd1b63-94b8-5a00-8d4a-bd3d460a6853', 9, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[8,null,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 8 WHERE (id = 9 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_case18297eb","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_casecb84b0c"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 10, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Test Inference Task BuildInQueue', 9, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '79cd1b63-94b8-5a00-8d4a-bd3d460a6853', '', 0, '', DEFAULT, 'Test message for BuildInQueue', DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[6,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"deploysFields_742edec"},
+{"sql":"INSERT INTO \"agent_instance_tasks\" (\"id\", \"instance_id\", \"task_type\", \"task_id\", \"session_uuid\", \"user_uuid\", \"deleted_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 9, 'inference', '6', '310e9c94-f026-5a47-b9d8-21e8bb1c5d88', '79cd1b63-94b8-5a00-8d4a-bd3d460a6853', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"created_at\", \"updated_at\"","columns":["id","deleted_at","created_at","updated_at"],"rows":[[11,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]]},
+{"rows":[[11,9,"inference","6","310e9c94-f026-5a47-b9d8-21e8bb1c5d88","79cd1b63-94b8-5a00-8d4a-bd3d460a6853",null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"selectAgentInstanceTasks_e0675ad_case17c9d99","columns_ref":"agentInstanceTasksFields_12b7896"},
+{"sql":"SELECT ait.id, ait.task_id, d.deploy_name AS task_name, COALESCE(d.message, d.variables, '') AS task_desc, 'inference' AS task_type, CAST(d.status AS TEXT) AS status, COALESCE(u.username, '') AS username, ait.instance_id, ai.type AS instance_type, ai.name AS instance_name, ait.session_uuid, COALESCE(ais.name, '') AS session_name, ait.created_at, ait.updated_at FROM agent_instance_tasks AS ait LEFT JOIN agent_instances AS ai ON ait.instance_id = ai.id LEFT JOIN agent_instance_sessions AS ais ON ait.session_uuid = ais.uuid LEFT JOIN users AS u ON ait.user_uuid = u.uuid JOIN deploys AS d ON ait.task_id = CAST(d.id AS TEXT) WHERE (d.id = 6) AND (ait.deleted_at IS NULL) AND (ait.user_uuid = '79cd1b63-94b8-5a00-8d4a-bd3d460a6853') AND (ait.id = 11) AND (d.status != 27)","rows":[[11,"6","Test Inference Task BuildInQueue","Test message for BuildInQueue","inference","10","testuser",9,"langflow","Test Instance","310e9c94-f026-5a47-b9d8-21e8bb1c5d88","Test Session",{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"statementFields_dc4fe67"},
+{"sql":"SELECT space_id, git_path, git_branch, env, template, hardware, image_id, runtime_framework, container_port, min_replica, max_replica, svc_name, cluster_id, secure_level, task, sku, order_detail_id, engine_args, variables, reason, updated_at FROM deploys WHERE (id = 6)","rows":[[0,"path1","main",null,"template1","hardware1",null,null,0,0,0,"","",0,null,"",0,"",null,null,{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"statementFields_f93e74a"}
+]`,
+			"ee": `[
+{"tx":"begin"},
+{"rows":[[30,"active",null,"none",null,false,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertUsers_dbfdeaa_case799137c","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '79cd1b63-94b8-5a00-8d4a-bd3d460a6853', 30, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[30,null,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 30 WHERE (id = 30 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_case18297eb","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_casecb84b0c"},
+{"tx":"begin"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 10, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Test Inference Task BuildInQueue', 30, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '79cd1b63-94b8-5a00-8d4a-bd3d460a6853', '', 0, '', DEFAULT, 'Test message for BuildInQueue', DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[22,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"columns_ref":"deploysFields_742edec"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_461d82c"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[11,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstanceTasks_cf82e06_case6591a08"},
+{"rows":[[11,9,"inference","22","310e9c94-f026-5a47-b9d8-21e8bb1c5d88","79cd1b63-94b8-5a00-8d4a-bd3d460a6853",null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"selectAgentInstanceTasks_e0675ad_case17c9d99","columns_ref":"agentInstanceTasksFields_12b7896"},
+{"rows":[[11,"22","Test Inference Task BuildInQueue","Test message for BuildInQueue","inference","10","testuser",9,"langflow","Test Instance","310e9c94-f026-5a47-b9d8-21e8bb1c5d88","Test Session",{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"selectStatement_7d91938_caseec0c324","columns_ref":"statementFields_dc4fe67"},
+{"rows":[[0,"path1","main",null,"template1","hardware1",null,null,0,0,0,"","",0,null,"",0,"",null,null,{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"selectStatement_8c593a6","columns_ref":"statementFields_f93e74a"}
+]`,
+			"saas": `[
+{"tx":"begin"},
+{"rows":[[32,"active",null,"none",null,false,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertUsers_dbfdeaa_case799137c","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '79cd1b63-94b8-5a00-8d4a-bd3d460a6853', 32, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[32,null,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 32 WHERE (id = 32 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_case18297eb","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_casecb84b0c"},
+{"tx":"begin"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 10, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Test Inference Task BuildInQueue', 32, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '79cd1b63-94b8-5a00-8d4a-bd3d460a6853', '', 0, '', DEFAULT, 'Test message for BuildInQueue', DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[22,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"columns_ref":"deploysFields_742edec"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_144c283"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[11,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstanceTasks_cf82e06_case6591a08"},
+{"rows":[[11,9,"inference","22","310e9c94-f026-5a47-b9d8-21e8bb1c5d88","79cd1b63-94b8-5a00-8d4a-bd3d460a6853",null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"selectAgentInstanceTasks_e0675ad_case17c9d99","columns_ref":"agentInstanceTasksFields_12b7896"},
+{"rows":[[11,"22","Test Inference Task BuildInQueue","Test message for BuildInQueue","inference","10","testuser",9,"langflow","Test Instance","310e9c94-f026-5a47-b9d8-21e8bb1c5d88","Test Session",{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"selectStatement_7d91938_caseec0c324","columns_ref":"statementFields_dc4fe67"},
+{"rows":[[0,"path1","main",null,"template1","hardware1",null,null,0,0,0,"","",0,null,"",0,"",null,null,{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"selectStatement_8c593a6","columns_ref":"statementFields_f93e74a"}
+]`,
+		},
+		"TestAgentInstanceTaskStore_GetTaskByID/get_inference_task_detail_with_different_statuses/Startup": {
+			"default": `[
+{"tx":"begin"},
+{"rows":[[9,"active",null,"none",null,false,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertUsers_dbfdeaa_case595a75f","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '0ca6c7fd-3f7d-5e2e-8eed-0a7b272dfcb7', 9, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[8,null,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 8 WHERE (id = 9 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_casecca85e9","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_case723f8f8"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 22, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Test Inference Task Startup', 9, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '0ca6c7fd-3f7d-5e2e-8eed-0a7b272dfcb7', '', 0, '', DEFAULT, 'Test message for Startup', DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[7,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"deploysFields_742edec"},
+{"sql":"INSERT INTO \"agent_instance_tasks\" (\"id\", \"instance_id\", \"task_type\", \"task_id\", \"session_uuid\", \"user_uuid\", \"deleted_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 9, 'inference', '7', '5d391cf1-9381-5d7e-b4cc-e67b38bc9450', '0ca6c7fd-3f7d-5e2e-8eed-0a7b272dfcb7', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"created_at\", \"updated_at\"","columns":["id","deleted_at","created_at","updated_at"],"rows":[[12,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]]},
+{"rows":[[12,9,"inference","7","5d391cf1-9381-5d7e-b4cc-e67b38bc9450","0ca6c7fd-3f7d-5e2e-8eed-0a7b272dfcb7",null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"selectAgentInstanceTasks_242a662_case5da41c3","columns_ref":"agentInstanceTasksFields_12b7896"},
+{"sql":"SELECT ait.id, ait.task_id, d.deploy_name AS task_name, COALESCE(d.message, d.variables, '') AS task_desc, 'inference' AS task_type, CAST(d.status AS TEXT) AS status, COALESCE(u.username, '') AS username, ait.instance_id, ai.type AS instance_type, ai.name AS instance_name, ait.session_uuid, COALESCE(ais.name, '') AS session_name, ait.created_at, ait.updated_at FROM agent_instance_tasks AS ait LEFT JOIN agent_instances AS ai ON ait.instance_id = ai.id LEFT JOIN agent_instance_sessions AS ais ON ait.session_uuid = ais.uuid LEFT JOIN users AS u ON ait.user_uuid = u.uuid JOIN deploys AS d ON ait.task_id = CAST(d.id AS TEXT) WHERE (d.id = 7) AND (ait.deleted_at IS NULL) AND (ait.user_uuid = '0ca6c7fd-3f7d-5e2e-8eed-0a7b272dfcb7') AND (ait.id = 12) AND (d.status != 27)","rows":[[12,"7","Test Inference Task Startup","Test message for Startup","inference","22","testuser",9,"langflow","Test Instance","5d391cf1-9381-5d7e-b4cc-e67b38bc9450","Test Session",{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"statementFields_dc4fe67"},
+{"sql":"SELECT space_id, git_path, git_branch, env, template, hardware, image_id, runtime_framework, container_port, min_replica, max_replica, svc_name, cluster_id, secure_level, task, sku, order_detail_id, engine_args, variables, reason, updated_at FROM deploys WHERE (id = 7)","rows":[[0,"path1","main",null,"template1","hardware1",null,null,0,0,0,"","",0,null,"",0,"",null,null,{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"statementFields_f93e74a"}
+]`,
+			"ee": `[
+{"tx":"begin"},
+{"rows":[[30,"active",null,"none",null,false,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertUsers_dbfdeaa_case595a75f","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '0ca6c7fd-3f7d-5e2e-8eed-0a7b272dfcb7', 30, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[30,null,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 30 WHERE (id = 30 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_casecca85e9","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_case723f8f8"},
+{"tx":"begin"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 22, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Test Inference Task Startup', 30, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '0ca6c7fd-3f7d-5e2e-8eed-0a7b272dfcb7', '', 0, '', DEFAULT, 'Test message for Startup', DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[23,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"columns_ref":"deploysFields_742edec"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_461d82c"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[12,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstanceTasks_c6ab99f_case69fa664"},
+{"rows":[[12,9,"inference","23","5d391cf1-9381-5d7e-b4cc-e67b38bc9450","0ca6c7fd-3f7d-5e2e-8eed-0a7b272dfcb7",null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"selectAgentInstanceTasks_242a662_case5da41c3","columns_ref":"agentInstanceTasksFields_12b7896"},
+{"rows":[[12,"23","Test Inference Task Startup","Test message for Startup","inference","22","testuser",9,"langflow","Test Instance","5d391cf1-9381-5d7e-b4cc-e67b38bc9450","Test Session",{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"selectStatement_1c4b5d4_case922a71c","columns_ref":"statementFields_dc4fe67"},
+{"rows":[[0,"path1","main",null,"template1","hardware1",null,null,0,0,0,"","",0,null,"",0,"",null,null,{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"selectStatement_6ca7273","columns_ref":"statementFields_f93e74a"}
+]`,
+			"saas": `[
+{"tx":"begin"},
+{"rows":[[32,"active",null,"none",null,false,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertUsers_dbfdeaa_case595a75f","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '0ca6c7fd-3f7d-5e2e-8eed-0a7b272dfcb7', 32, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[32,null,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 32 WHERE (id = 32 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_casecca85e9","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_case723f8f8"},
+{"tx":"begin"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 22, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Test Inference Task Startup', 32, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '0ca6c7fd-3f7d-5e2e-8eed-0a7b272dfcb7', '', 0, '', DEFAULT, 'Test message for Startup', DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[23,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"columns_ref":"deploysFields_742edec"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_144c283"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[12,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstanceTasks_c6ab99f_case69fa664"},
+{"rows":[[12,9,"inference","23","5d391cf1-9381-5d7e-b4cc-e67b38bc9450","0ca6c7fd-3f7d-5e2e-8eed-0a7b272dfcb7",null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"selectAgentInstanceTasks_242a662_case5da41c3","columns_ref":"agentInstanceTasksFields_12b7896"},
+{"rows":[[12,"23","Test Inference Task Startup","Test message for Startup","inference","22","testuser",9,"langflow","Test Instance","5d391cf1-9381-5d7e-b4cc-e67b38bc9450","Test Session",{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"selectStatement_1c4b5d4_case922a71c","columns_ref":"statementFields_dc4fe67"},
+{"rows":[[0,"path1","main",null,"template1","hardware1",null,null,0,0,0,"","",0,null,"",0,"",null,null,{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"selectStatement_6ca7273","columns_ref":"statementFields_f93e74a"}
+]`,
+		},
+		"TestAgentInstanceTaskStore_GetTaskByID/get_inference_task_detail_with_different_statuses/BuildFailed": {
+			"default": `[
+{"tx":"begin"},
+{"rows":[[9,"active",null,"none",null,false,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertUsers_dbfdeaa_case65f6274","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '66de8d92-1bb0-50c9-9437-1bfa726a8511', 9, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[8,null,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 8 WHERE (id = 9 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_case10d42f1","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_case4ecee65"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 12, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Test Inference Task BuildFailed', 9, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '66de8d92-1bb0-50c9-9437-1bfa726a8511', '', 0, '', DEFAULT, 'Test message for BuildFailed', DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[8,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"deploysFields_742edec"},
+{"sql":"INSERT INTO \"agent_instance_tasks\" (\"id\", \"instance_id\", \"task_type\", \"task_id\", \"session_uuid\", \"user_uuid\", \"deleted_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 9, 'inference', '8', '52da19c0-0338-534c-98f4-4d655e8ee71e', '66de8d92-1bb0-50c9-9437-1bfa726a8511', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"created_at\", \"updated_at\"","columns":["id","deleted_at","created_at","updated_at"],"rows":[[13,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]]},
+{"rows":[[13,9,"inference","8","52da19c0-0338-534c-98f4-4d655e8ee71e","66de8d92-1bb0-50c9-9437-1bfa726a8511",null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"selectAgentInstanceTasks_1bf8946_case36df254","columns_ref":"agentInstanceTasksFields_12b7896"},
+{"sql":"SELECT ait.id, ait.task_id, d.deploy_name AS task_name, COALESCE(d.message, d.variables, '') AS task_desc, 'inference' AS task_type, CAST(d.status AS TEXT) AS status, COALESCE(u.username, '') AS username, ait.instance_id, ai.type AS instance_type, ai.name AS instance_name, ait.session_uuid, COALESCE(ais.name, '') AS session_name, ait.created_at, ait.updated_at FROM agent_instance_tasks AS ait LEFT JOIN agent_instances AS ai ON ait.instance_id = ai.id LEFT JOIN agent_instance_sessions AS ais ON ait.session_uuid = ais.uuid LEFT JOIN users AS u ON ait.user_uuid = u.uuid JOIN deploys AS d ON ait.task_id = CAST(d.id AS TEXT) WHERE (d.id = 8) AND (ait.deleted_at IS NULL) AND (ait.user_uuid = '66de8d92-1bb0-50c9-9437-1bfa726a8511') AND (ait.id = 13) AND (d.status != 27)","rows":[[13,"8","Test Inference Task BuildFailed","Test message for BuildFailed","inference","12","testuser",9,"langflow","Test Instance","52da19c0-0338-534c-98f4-4d655e8ee71e","Test Session",{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"statementFields_dc4fe67"},
+{"sql":"SELECT space_id, git_path, git_branch, env, template, hardware, image_id, runtime_framework, container_port, min_replica, max_replica, svc_name, cluster_id, secure_level, task, sku, order_detail_id, engine_args, variables, reason, updated_at FROM deploys WHERE (id = 8)","rows":[[0,"path1","main",null,"template1","hardware1",null,null,0,0,0,"","",0,null,"",0,"",null,null,{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"statementFields_f93e74a"}
+]`,
+			"ee": `[
+{"tx":"begin"},
+{"rows":[[30,"active",null,"none",null,false,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertUsers_dbfdeaa_case65f6274","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '66de8d92-1bb0-50c9-9437-1bfa726a8511', 30, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[30,null,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 30 WHERE (id = 30 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_case10d42f1","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_case4ecee65"},
+{"tx":"begin"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 12, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Test Inference Task BuildFailed', 30, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '66de8d92-1bb0-50c9-9437-1bfa726a8511', '', 0, '', DEFAULT, 'Test message for BuildFailed', DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[24,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"columns_ref":"deploysFields_742edec"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_461d82c"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[13,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstanceTasks_3e5ce1d_case94148f1"},
+{"rows":[[13,9,"inference","24","52da19c0-0338-534c-98f4-4d655e8ee71e","66de8d92-1bb0-50c9-9437-1bfa726a8511",null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"selectAgentInstanceTasks_1bf8946_case36df254","columns_ref":"agentInstanceTasksFields_12b7896"},
+{"rows":[[13,"24","Test Inference Task BuildFailed","Test message for BuildFailed","inference","12","testuser",9,"langflow","Test Instance","52da19c0-0338-534c-98f4-4d655e8ee71e","Test Session",{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"selectStatement_16cc542_case60b0ac9","columns_ref":"statementFields_dc4fe67"},
+{"rows":[[0,"path1","main",null,"template1","hardware1",null,null,0,0,0,"","",0,null,"",0,"",null,null,{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"selectStatement_698cbaf","columns_ref":"statementFields_f93e74a"}
+]`,
+			"saas": `[
+{"tx":"begin"},
+{"rows":[[32,"active",null,"none",null,false,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertUsers_dbfdeaa_case65f6274","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '66de8d92-1bb0-50c9-9437-1bfa726a8511', 32, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[32,null,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 32 WHERE (id = 32 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_case10d42f1","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_case4ecee65"},
+{"tx":"begin"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 12, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Test Inference Task BuildFailed', 32, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '66de8d92-1bb0-50c9-9437-1bfa726a8511', '', 0, '', DEFAULT, 'Test message for BuildFailed', DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[24,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"columns_ref":"deploysFields_742edec"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_144c283"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[13,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstanceTasks_3e5ce1d_case94148f1"},
+{"rows":[[13,9,"inference","24","52da19c0-0338-534c-98f4-4d655e8ee71e","66de8d92-1bb0-50c9-9437-1bfa726a8511",null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"selectAgentInstanceTasks_1bf8946_case36df254","columns_ref":"agentInstanceTasksFields_12b7896"},
+{"rows":[[13,"24","Test Inference Task BuildFailed","Test message for BuildFailed","inference","12","testuser",9,"langflow","Test Instance","52da19c0-0338-534c-98f4-4d655e8ee71e","Test Session",{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"selectStatement_16cc542_case60b0ac9","columns_ref":"statementFields_dc4fe67"},
+{"rows":[[0,"path1","main",null,"template1","hardware1",null,null,0,0,0,"","",0,null,"",0,"",null,null,{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"selectStatement_698cbaf","columns_ref":"statementFields_f93e74a"}
+]`,
+		},
+		"TestAgentInstanceTaskStore_GetTaskByID/get_inference_task_detail_with_different_statuses/DeployFailed": {
+			"default": `[
+{"tx":"begin"},
+{"rows":[[9,"active",null,"none",null,false,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertUsers_dbfdeaa_case0502ce8","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '051815c7-f220-5343-8bec-2a28d51a3f0e', 9, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[8,null,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 8 WHERE (id = 9 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_casedb57910","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_case7c29b6d"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 21, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Test Inference Task DeployFailed', 9, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '051815c7-f220-5343-8bec-2a28d51a3f0e', '', 0, '', DEFAULT, 'Test message for DeployFailed', DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[9,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"deploysFields_742edec"},
+{"sql":"INSERT INTO \"agent_instance_tasks\" (\"id\", \"instance_id\", \"task_type\", \"task_id\", \"session_uuid\", \"user_uuid\", \"deleted_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 9, 'inference', '9', '2c613300-6194-5175-b521-52014cbb4333', '051815c7-f220-5343-8bec-2a28d51a3f0e', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"created_at\", \"updated_at\"","columns":["id","deleted_at","created_at","updated_at"],"rows":[[14,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]]},
+{"rows":[[14,9,"inference","9","2c613300-6194-5175-b521-52014cbb4333","051815c7-f220-5343-8bec-2a28d51a3f0e",null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"selectAgentInstanceTasks_2380301_case0097b28","columns_ref":"agentInstanceTasksFields_12b7896"},
+{"sql":"SELECT ait.id, ait.task_id, d.deploy_name AS task_name, COALESCE(d.message, d.variables, '') AS task_desc, 'inference' AS task_type, CAST(d.status AS TEXT) AS status, COALESCE(u.username, '') AS username, ait.instance_id, ai.type AS instance_type, ai.name AS instance_name, ait.session_uuid, COALESCE(ais.name, '') AS session_name, ait.created_at, ait.updated_at FROM agent_instance_tasks AS ait LEFT JOIN agent_instances AS ai ON ait.instance_id = ai.id LEFT JOIN agent_instance_sessions AS ais ON ait.session_uuid = ais.uuid LEFT JOIN users AS u ON ait.user_uuid = u.uuid JOIN deploys AS d ON ait.task_id = CAST(d.id AS TEXT) WHERE (d.id = 9) AND (ait.deleted_at IS NULL) AND (ait.user_uuid = '051815c7-f220-5343-8bec-2a28d51a3f0e') AND (ait.id = 14) AND (d.status != 27)","rows":[[14,"9","Test Inference Task DeployFailed","Test message for DeployFailed","inference","21","testuser",9,"langflow","Test Instance","2c613300-6194-5175-b521-52014cbb4333","Test Session",{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"statementFields_dc4fe67"},
+{"sql":"SELECT space_id, git_path, git_branch, env, template, hardware, image_id, runtime_framework, container_port, min_replica, max_replica, svc_name, cluster_id, secure_level, task, sku, order_detail_id, engine_args, variables, reason, updated_at FROM deploys WHERE (id = 9)","rows":[[0,"path1","main",null,"template1","hardware1",null,null,0,0,0,"","",0,null,"",0,"",null,null,{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"statementFields_f93e74a"}
+]`,
+			"ee": `[
+{"tx":"begin"},
+{"rows":[[30,"active",null,"none",null,false,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertUsers_dbfdeaa_case0502ce8","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '051815c7-f220-5343-8bec-2a28d51a3f0e', 30, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[30,null,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 30 WHERE (id = 30 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_casedb57910","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_case7c29b6d"},
+{"tx":"begin"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 21, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Test Inference Task DeployFailed', 30, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '051815c7-f220-5343-8bec-2a28d51a3f0e', '', 0, '', DEFAULT, 'Test message for DeployFailed', DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[25,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"columns_ref":"deploysFields_742edec"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_461d82c"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[14,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstanceTasks_8118cb3_case2959c66"},
+{"rows":[[14,9,"inference","25","2c613300-6194-5175-b521-52014cbb4333","051815c7-f220-5343-8bec-2a28d51a3f0e",null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"selectAgentInstanceTasks_2380301_case0097b28","columns_ref":"agentInstanceTasksFields_12b7896"},
+{"rows":[[14,"25","Test Inference Task DeployFailed","Test message for DeployFailed","inference","21","testuser",9,"langflow","Test Instance","2c613300-6194-5175-b521-52014cbb4333","Test Session",{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"selectStatement_94462b6_casef258811","columns_ref":"statementFields_dc4fe67"},
+{"rows":[[0,"path1","main",null,"template1","hardware1",null,null,0,0,0,"","",0,null,"",0,"",null,null,{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"selectStatement_2e4646c","columns_ref":"statementFields_f93e74a"}
+]`,
+			"saas": `[
+{"tx":"begin"},
+{"rows":[[32,"active",null,"none",null,false,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertUsers_dbfdeaa_case0502ce8","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '051815c7-f220-5343-8bec-2a28d51a3f0e', 32, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[32,null,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 32 WHERE (id = 32 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_casedb57910","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_case7c29b6d"},
+{"tx":"begin"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 21, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Test Inference Task DeployFailed', 32, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '051815c7-f220-5343-8bec-2a28d51a3f0e', '', 0, '', DEFAULT, 'Test message for DeployFailed', DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[25,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"columns_ref":"deploysFields_742edec"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_144c283"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[14,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstanceTasks_8118cb3_case2959c66"},
+{"rows":[[14,9,"inference","25","2c613300-6194-5175-b521-52014cbb4333","051815c7-f220-5343-8bec-2a28d51a3f0e",null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"selectAgentInstanceTasks_2380301_case0097b28","columns_ref":"agentInstanceTasksFields_12b7896"},
+{"rows":[[14,"25","Test Inference Task DeployFailed","Test message for DeployFailed","inference","21","testuser",9,"langflow","Test Instance","2c613300-6194-5175-b521-52014cbb4333","Test Session",{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"selectStatement_94462b6_casef258811","columns_ref":"statementFields_dc4fe67"},
+{"rows":[[0,"path1","main",null,"template1","hardware1",null,null,0,0,0,"","",0,null,"",0,"",null,null,{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"selectStatement_2e4646c","columns_ref":"statementFields_f93e74a"}
+]`,
+		},
+		"TestAgentInstanceTaskStore_GetTaskByID/get_inference_task_detail_with_different_statuses/RunTimeError": {
+			"default": `[
+{"tx":"begin"},
+{"rows":[[9,"active",null,"none",null,false,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertUsers_dbfdeaa_casebababd4","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '37156f61-292a-546c-9eaf-9169a2f90e85', 9, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[8,null,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 8 WHERE (id = 9 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_case6708b0e","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_casec059de7"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 24, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Test Inference Task RunTimeError', 9, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '37156f61-292a-546c-9eaf-9169a2f90e85', '', 0, '', DEFAULT, 'Test message for RunTimeError', DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[10,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"deploysFields_742edec"},
+{"sql":"INSERT INTO \"agent_instance_tasks\" (\"id\", \"instance_id\", \"task_type\", \"task_id\", \"session_uuid\", \"user_uuid\", \"deleted_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 9, 'inference', '10', '6a4d9946-6ab9-539f-903a-a62d40f3d3fb', '37156f61-292a-546c-9eaf-9169a2f90e85', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"created_at\", \"updated_at\"","columns":["id","deleted_at","created_at","updated_at"],"rows":[[15,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]]},
+{"rows":[[15,9,"inference","10","6a4d9946-6ab9-539f-903a-a62d40f3d3fb","37156f61-292a-546c-9eaf-9169a2f90e85",null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"selectAgentInstanceTasks_2e25713_casee233d0a","columns_ref":"agentInstanceTasksFields_12b7896"},
+{"sql":"SELECT ait.id, ait.task_id, d.deploy_name AS task_name, COALESCE(d.message, d.variables, '') AS task_desc, 'inference' AS task_type, CAST(d.status AS TEXT) AS status, COALESCE(u.username, '') AS username, ait.instance_id, ai.type AS instance_type, ai.name AS instance_name, ait.session_uuid, COALESCE(ais.name, '') AS session_name, ait.created_at, ait.updated_at FROM agent_instance_tasks AS ait LEFT JOIN agent_instances AS ai ON ait.instance_id = ai.id LEFT JOIN agent_instance_sessions AS ais ON ait.session_uuid = ais.uuid LEFT JOIN users AS u ON ait.user_uuid = u.uuid JOIN deploys AS d ON ait.task_id = CAST(d.id AS TEXT) WHERE (d.id = 10) AND (ait.deleted_at IS NULL) AND (ait.user_uuid = '37156f61-292a-546c-9eaf-9169a2f90e85') AND (ait.id = 15) AND (d.status != 27)","rows":[[15,"10","Test Inference Task RunTimeError","Test message for RunTimeError","inference","24","testuser",9,"langflow","Test Instance","6a4d9946-6ab9-539f-903a-a62d40f3d3fb","Test Session",{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"statementFields_dc4fe67"},
+{"sql":"SELECT space_id, git_path, git_branch, env, template, hardware, image_id, runtime_framework, container_port, min_replica, max_replica, svc_name, cluster_id, secure_level, task, sku, order_detail_id, engine_args, variables, reason, updated_at FROM deploys WHERE (id = 10)","rows":[[0,"path1","main",null,"template1","hardware1",null,null,0,0,0,"","",0,null,"",0,"",null,null,{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"statementFields_f93e74a"}
+]`,
+			"ee": `[
+{"tx":"begin"},
+{"rows":[[30,"active",null,"none",null,false,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertUsers_dbfdeaa_casebababd4","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '37156f61-292a-546c-9eaf-9169a2f90e85', 30, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[30,null,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 30 WHERE (id = 30 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_case6708b0e","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_casec059de7"},
+{"tx":"begin"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 24, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Test Inference Task RunTimeError', 30, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '37156f61-292a-546c-9eaf-9169a2f90e85', '', 0, '', DEFAULT, 'Test message for RunTimeError', DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[26,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"columns_ref":"deploysFields_742edec"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_461d82c"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[15,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstanceTasks_1193732_casee25cd26"},
+{"rows":[[15,9,"inference","26","6a4d9946-6ab9-539f-903a-a62d40f3d3fb","37156f61-292a-546c-9eaf-9169a2f90e85",null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"selectAgentInstanceTasks_2e25713_casee233d0a","columns_ref":"agentInstanceTasksFields_12b7896"},
+{"rows":[[15,"26","Test Inference Task RunTimeError","Test message for RunTimeError","inference","24","testuser",9,"langflow","Test Instance","6a4d9946-6ab9-539f-903a-a62d40f3d3fb","Test Session",{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"selectStatement_314ee30_case90bfb71","columns_ref":"statementFields_dc4fe67"},
+{"rows":[[0,"path1","main",null,"template1","hardware1",null,null,0,0,0,"","",0,null,"",0,"",null,null,{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"selectStatement_935081c","columns_ref":"statementFields_f93e74a"}
+]`,
+			"saas": `[
+{"tx":"begin"},
+{"rows":[[32,"active",null,"none",null,false,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertUsers_dbfdeaa_casebababd4","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '37156f61-292a-546c-9eaf-9169a2f90e85', 32, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[32,null,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 32 WHERE (id = 32 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_case6708b0e","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_casec059de7"},
+{"tx":"begin"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 24, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Test Inference Task RunTimeError', 32, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '37156f61-292a-546c-9eaf-9169a2f90e85', '', 0, '', DEFAULT, 'Test message for RunTimeError', DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[26,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"columns_ref":"deploysFields_742edec"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_144c283"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[15,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstanceTasks_1193732_casee25cd26"},
+{"rows":[[15,9,"inference","26","6a4d9946-6ab9-539f-903a-a62d40f3d3fb","37156f61-292a-546c-9eaf-9169a2f90e85",null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"selectAgentInstanceTasks_2e25713_casee233d0a","columns_ref":"agentInstanceTasksFields_12b7896"},
+{"rows":[[15,"26","Test Inference Task RunTimeError","Test message for RunTimeError","inference","24","testuser",9,"langflow","Test Instance","6a4d9946-6ab9-539f-903a-a62d40f3d3fb","Test Session",{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"selectStatement_314ee30_case90bfb71","columns_ref":"statementFields_dc4fe67"},
+{"rows":[[0,"path1","main",null,"template1","hardware1",null,null,0,0,0,"","",0,null,"",0,"",null,null,{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"selectStatement_935081c","columns_ref":"statementFields_f93e74a"}
+]`,
+		},
+		"TestAgentInstanceTaskStore_GetTaskByID/get_task_detail_with_missing_source_data": {
+			"default": `[
+{"tx":"begin"},
+{"rows":[[9,"active",null,"none",null,false,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertUsers_dbfdeaa_case02cc59e","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '20c0299c-48fe-50f7-bcad-5102379ea7e9', 9, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[8,null,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 8 WHERE (id = 9 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_casefe0772e","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_caseb373d4a"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[16,null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"insertAgentInstanceTasks_8d0531b_case94f2f33"},
+{"rows":[[16,9,"finetuneJob","non-existent-task","cc8690a2-090a-52f1-816a-1ee37abcab64","20c0299c-48fe-50f7-bcad-5102379ea7e9",null,{"time":"2026-11-05T13:58:17.706964Z"},{"time":"2026-11-05T13:58:17.706964Z"}]],"sql_ref":"selectAgentInstanceTasks_4381b71_case80200bd","columns_ref":"agentInstanceTasksFields_12b7896"},
+{"sql_ref":"selectStatement_c7b4979_case6076dea","columns_ref":"statementFields_dc4fe67"}
+]`,
+			"ee": `[
+{"tx":"begin"},
+{"rows":[[30,"active",null,"none",null,false,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertUsers_dbfdeaa_case02cc59e","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '20c0299c-48fe-50f7-bcad-5102379ea7e9', 30, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[30,null,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 30 WHERE (id = 30 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_casefe0772e","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_caseb373d4a"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[16,null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"insertAgentInstanceTasks_8d0531b_case94f2f33"},
+{"rows":[[16,9,"finetuneJob","non-existent-task","cc8690a2-090a-52f1-816a-1ee37abcab64","20c0299c-48fe-50f7-bcad-5102379ea7e9",null,{"time":"2026-11-05T13:59:41.839708Z"},{"time":"2026-11-05T13:59:41.839708Z"}]],"sql_ref":"selectAgentInstanceTasks_4381b71_case80200bd","columns_ref":"agentInstanceTasksFields_12b7896"},
+{"sql_ref":"selectStatement_c7b4979_case6076dea","columns_ref":"statementFields_dc4fe67"}
+]`,
+			"saas": `[
+{"tx":"begin"},
+{"rows":[[32,"active",null,"none",null,false,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertUsers_dbfdeaa_case02cc59e","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '20c0299c-48fe-50f7-bcad-5102379ea7e9', 32, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[32,null,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 32 WHERE (id = 32 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[9,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstances_6f6aa77_casefe0772e","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstanceSessions_6d40e6a_caseb373d4a"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[16,null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"insertAgentInstanceTasks_8d0531b_case94f2f33"},
+{"rows":[[16,9,"finetuneJob","non-existent-task","cc8690a2-090a-52f1-816a-1ee37abcab64","20c0299c-48fe-50f7-bcad-5102379ea7e9",null,{"time":"2026-11-05T14:01:09.245263Z"},{"time":"2026-11-05T14:01:09.245263Z"}]],"sql_ref":"selectAgentInstanceTasks_4381b71_case80200bd","columns_ref":"agentInstanceTasksFields_12b7896"},
+{"sql_ref":"selectStatement_c7b4979_case6076dea","columns_ref":"statementFields_dc4fe67"}
+]`,
+		},
+		"TestAgentInstanceTaskStore_ListTasks/list_all_tasks": {
+			"default": `[
+{"tx":"begin"},
+{"rows":[[1,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertUsers_118375b_casea6ebf4c","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'd0bb315e-4a6f-523b-9a43-863dedf0055a', 1, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[1,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 1 WHERE (id = 1 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertUsers_ae3edea_case0c8c6df","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '0d8f8e6a-892e-56d8-8a62-dc6a382d5ad4', 2, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[2,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 2 WHERE (id = 2 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstances_8b5c442_case2bf4938","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstances_7602efe_case7fd09df","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_case6d91e90"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_caseb3a36f9"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:34.165345+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:34.165345+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_case204344d","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:34.166056+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:34.166056+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:34.166056+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_caseba60930","columns_ref":"argoWorkflowsFields_58524c0"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 20, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Inference Task 1', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, 'd0bb315e-4a6f-523b-9a43-863dedf0055a', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 26, 'path2', 'main', DEFAULT, DEFAULT, 'template2', 'hardware2', DEFAULT, 'Inference Task 2', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, 'd0bb315e-4a6f-523b-9a43-863dedf0055a', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_case5ea857f"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_casef026681"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_caseb655b90"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_case21dc1bf"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 27, 'path-deleted', 'main', DEFAULT, DEFAULT, 'template-deleted', 'hardware-deleted', DEFAULT, 'Deleted Inference Task', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, 'd0bb315e-4a6f-523b-9a43-863dedf0055a', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_case1b63a5a"},
+{"group":"list-tasks-1","sql_ref":"selectStatement_f78fbec_case1e29d28","columns_ref":"statementFields_851120d","rows":[[1,"argo-task-1","Finetune Task 1","finetuneJob","Running",7,"d18915ab-f740-5102-8c87-d862f4fc31f7",false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}],[2,"argo-task-2","Finetune Task 2","finetuneJob","Succeeded",7,"d18915ab-f740-5102-8c87-d862f4fc31f7",false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]]},
+{"group":"list-tasks-1","sql_ref":"selectStatement_c59459e_case437552c","columns_ref":"statementFields_851120d","rows":[[3,"1","Inference Task 1","inference","20",8,"6ea9917b-fb43-5a84-99ea-6bd5f6eae7b4",false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}],[4,"2","Inference Task 2","inference","26",8,"6ea9917b-fb43-5a84-99ea-6bd5f6eae7b4",false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]]}
+]`,
+			"ee": `[
+{"tx":"begin"},
+{"rows":[[4,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertUsers_118375b_casea6ebf4c","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[5,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertNamespaces_589e714_case2a7d35d","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 5 WHERE (id = 4 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[5,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertUsers_ae3edea_case0c8c6df","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[6,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertNamespaces_a500d06_case271fefc","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 6 WHERE (id = 5 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstances_8b5c442_case2bf4938","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstances_7602efe_case7fd09df","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_case6d91e90"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_caseb3a36f9"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:43.712106+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:43.712106+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_case204344d","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:43.712971+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:43.712971+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:43.712971+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_caseba60930","columns_ref":"argoWorkflowsFields_58524c0"},
+{"tx":"begin"},
+{"rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_ae1f5c6_case078d7b4","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_b2b0a51_case6f85720","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_case5ea857f"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_casef026681"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_caseb655b90"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_case21dc1bf"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_d9c045d_case25c25b1","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_case1b63a5a"},
+{"group":"list-tasks-1","sql_ref":"selectStatement_f78fbec_case1e29d28","columns_ref":"statementFields_851120d","rows":[[1,"argo-task-1","Finetune Task 1","finetuneJob","Running",7,"d18915ab-f740-5102-8c87-d862f4fc31f7",false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}],[2,"argo-task-2","Finetune Task 2","finetuneJob","Succeeded",7,"d18915ab-f740-5102-8c87-d862f4fc31f7",false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]]},
+{"group":"list-tasks-1","sql_ref":"selectStatement_c59459e_case437552c","columns_ref":"statementFields_851120d","rows":[[3,"1","Inference Task 1","inference","20",8,"6ea9917b-fb43-5a84-99ea-6bd5f6eae7b4",false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}],[4,"2","Inference Task 2","inference","26",8,"6ea9917b-fb43-5a84-99ea-6bd5f6eae7b4",false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]]}
+]`,
+			"saas": `[
+{"tx":"begin"},
+{"rows":[[4,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertUsers_118375b_casea6ebf4c","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[5,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertNamespaces_589e714_case2a7d35d","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 5 WHERE (id = 4 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[5,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertUsers_ae3edea_case0c8c6df","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[6,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertNamespaces_a500d06_case271fefc","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 6 WHERE (id = 5 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstances_8b5c442_case2bf4938","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstances_7602efe_case7fd09df","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_case6d91e90"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_caseb3a36f9"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:54.992426+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:54.992426+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_case204344d","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:54.992919+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:54.992919+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:54.992919+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_caseba60930","columns_ref":"argoWorkflowsFields_58524c0"},
+{"tx":"begin"},
+{"rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_ae1f5c6_case078d7b4","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_b2b0a51_case6f85720","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_case5ea857f"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_casef026681"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_caseb655b90"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_case21dc1bf"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_d9c045d_case25c25b1","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_case1b63a5a"},
+{"group":"list-tasks-1","sql_ref":"selectStatement_f78fbec_case1e29d28","columns_ref":"statementFields_851120d","rows":[[1,"argo-task-1","Finetune Task 1","finetuneJob","Running",7,"d18915ab-f740-5102-8c87-d862f4fc31f7",false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}],[2,"argo-task-2","Finetune Task 2","finetuneJob","Succeeded",7,"d18915ab-f740-5102-8c87-d862f4fc31f7",false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]]},
+{"group":"list-tasks-1","sql_ref":"selectStatement_c59459e_case437552c","columns_ref":"statementFields_851120d","rows":[[3,"1","Inference Task 1","inference","20",8,"6ea9917b-fb43-5a84-99ea-6bd5f6eae7b4",false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}],[4,"2","Inference Task 2","inference","26",8,"6ea9917b-fb43-5a84-99ea-6bd5f6eae7b4",false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]]}
+]`,
+		},
+		"TestAgentInstanceTaskStore_ListTasks/filter_by_task_type": {
+			"default": `[
+{"tx":"begin"},
+{"rows":[[1,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertUsers_118375b_case1fc9b90","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'becc13d8-82ed-5ff2-a4cb-317230dcda54', 1, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[1,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 1 WHERE (id = 1 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertUsers_ae3edea_case2e71606","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '5584c046-4d94-5dc9-b8a3-2aa344e9881f', 2, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[2,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 2 WHERE (id = 2 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstances_8b5c442_casea64a82c","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstances_7602efe_casefc2dfdd","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_case1932a48"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_casec8d84f0"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:34.165345+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:34.165345+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_case6996e8b","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:34.166056+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:34.166056+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:34.166056+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_case5d57c61","columns_ref":"argoWorkflowsFields_58524c0"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 20, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Inference Task 1', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, 'becc13d8-82ed-5ff2-a4cb-317230dcda54', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 26, 'path2', 'main', DEFAULT, DEFAULT, 'template2', 'hardware2', DEFAULT, 'Inference Task 2', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, 'becc13d8-82ed-5ff2-a4cb-317230dcda54', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_case3a9e74d"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_case5c05615"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_case20257e2"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_casea79b554"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 27, 'path-deleted', 'main', DEFAULT, DEFAULT, 'template-deleted', 'hardware-deleted', DEFAULT, 'Deleted Inference Task', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, 'becc13d8-82ed-5ff2-a4cb-317230dcda54', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_casee9278bf"},
+{"group":"list-tasks-2","sql_ref":"selectStatement_f78fbec_case21ad6f0","columns_ref":"statementFields_851120d","rows":[[1,"argo-task-1","Finetune Task 1","finetuneJob","Running",7,"43ba5fe0-8ffc-552c-b689-789697e3be41",false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}],[2,"argo-task-2","Finetune Task 2","finetuneJob","Succeeded",7,"43ba5fe0-8ffc-552c-b689-789697e3be41",false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]]}
+]`,
+			"ee": `[
+{"tx":"begin"},
+{"rows":[[4,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertUsers_118375b_case1fc9b90","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[5,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertNamespaces_589e714_casece6798b","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 5 WHERE (id = 4 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[5,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertUsers_ae3edea_case2e71606","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[6,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertNamespaces_a500d06_case1e4e546","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 6 WHERE (id = 5 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstances_8b5c442_casea64a82c","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstances_7602efe_casefc2dfdd","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_case1932a48"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_casec8d84f0"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:43.712106+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:43.712106+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_case6996e8b","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:43.712971+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:43.712971+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:43.712971+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_case5d57c61","columns_ref":"argoWorkflowsFields_58524c0"},
+{"tx":"begin"},
+{"rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_ae1f5c6_casec2fce33","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_b2b0a51_casef0aff60","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_case3a9e74d"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_case5c05615"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_case20257e2"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_casea79b554"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_d9c045d_case3bd6713","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_casee9278bf"},
+{"group":"list-tasks-2","sql_ref":"selectStatement_f78fbec_case21ad6f0","columns_ref":"statementFields_851120d","rows":[[1,"argo-task-1","Finetune Task 1","finetuneJob","Running",7,"43ba5fe0-8ffc-552c-b689-789697e3be41",false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}],[2,"argo-task-2","Finetune Task 2","finetuneJob","Succeeded",7,"43ba5fe0-8ffc-552c-b689-789697e3be41",false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]]}
+]`,
+			"saas": `[
+{"tx":"begin"},
+{"rows":[[4,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertUsers_118375b_case1fc9b90","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[5,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertNamespaces_589e714_casece6798b","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 5 WHERE (id = 4 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[5,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertUsers_ae3edea_case2e71606","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[6,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertNamespaces_a500d06_case1e4e546","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 6 WHERE (id = 5 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstances_8b5c442_casea64a82c","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstances_7602efe_casefc2dfdd","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_case1932a48"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_casec8d84f0"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:54.992426+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:54.992426+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_case6996e8b","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:54.992919+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:54.992919+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:54.992919+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_case5d57c61","columns_ref":"argoWorkflowsFields_58524c0"},
+{"tx":"begin"},
+{"rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_ae1f5c6_casec2fce33","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_b2b0a51_casef0aff60","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_case3a9e74d"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_case5c05615"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_case20257e2"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_casea79b554"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_d9c045d_case3bd6713","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_casee9278bf"},
+{"group":"list-tasks-2","sql_ref":"selectStatement_f78fbec_case21ad6f0","columns_ref":"statementFields_851120d","rows":[[1,"argo-task-1","Finetune Task 1","finetuneJob","Running",7,"43ba5fe0-8ffc-552c-b689-789697e3be41",false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}],[2,"argo-task-2","Finetune Task 2","finetuneJob","Succeeded",7,"43ba5fe0-8ffc-552c-b689-789697e3be41",false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]]}
+]`,
+		},
+		"TestAgentInstanceTaskStore_ListTasks/filter_by_status_in_progress": {
+			"default": `[
+{"tx":"begin"},
+{"rows":[[1,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertUsers_118375b_casec3d53c9","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'ac7a6a1b-b049-5fc2-81a9-b3d853804114', 1, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[1,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 1 WHERE (id = 1 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertUsers_ae3edea_case52ff20d","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '42ca370f-0432-54fe-aea6-78220aa81c79', 2, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[2,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 2 WHERE (id = 2 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstances_8b5c442_case4e935c1","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstances_7602efe_case68fd328","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_case3926212"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_case3495db9"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:34.165345+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:34.165345+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_case79a4b32","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:34.166056+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:34.166056+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:34.166056+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_case3146e65","columns_ref":"argoWorkflowsFields_58524c0"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 20, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Inference Task 1', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, 'ac7a6a1b-b049-5fc2-81a9-b3d853804114', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 26, 'path2', 'main', DEFAULT, DEFAULT, 'template2', 'hardware2', DEFAULT, 'Inference Task 2', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, 'ac7a6a1b-b049-5fc2-81a9-b3d853804114', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_case017634e"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_case46f893f"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_caseef3c9f3"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_case9579cc3"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 27, 'path-deleted', 'main', DEFAULT, DEFAULT, 'template-deleted', 'hardware-deleted', DEFAULT, 'Deleted Inference Task', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, 'ac7a6a1b-b049-5fc2-81a9-b3d853804114', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_case1e52fd8"},
+{"rows":[[1,"argo-task-1","Finetune Task 1","finetuneJob","Running",7,"3c38f378-82d5-5c84-992b-e36307da4df1",false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"group":"list-tasks-3","sql_ref":"selectStatement_7d71e97_case89ba2f4","columns_ref":"statementFields_851120d"},
+{"rows":[[3,"1","Inference Task 1","inference","20",8,"7d6feb1f-7d23-5e30-a086-6f023a4b4492",false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"group":"list-tasks-3","sql_ref":"selectStatement_6edaf45_case62f11ea","columns_ref":"statementFields_851120d"}
+]`,
+			"ee": `[
+{"tx":"begin"},
+{"rows":[[4,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertUsers_118375b_casec3d53c9","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[5,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertNamespaces_589e714_case92963b9","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 5 WHERE (id = 4 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[5,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertUsers_ae3edea_case52ff20d","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[6,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertNamespaces_a500d06_case29d00b8","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 6 WHERE (id = 5 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstances_8b5c442_case4e935c1","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstances_7602efe_case68fd328","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_case3926212"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_case3495db9"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:43.712106+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:43.712106+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_case79a4b32","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:43.712971+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:43.712971+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:43.712971+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_case3146e65","columns_ref":"argoWorkflowsFields_58524c0"},
+{"tx":"begin"},
+{"rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_ae1f5c6_casec23c5e7","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_b2b0a51_case964e689","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_case017634e"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_case46f893f"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_caseef3c9f3"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_case9579cc3"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_d9c045d_cased9fe0ab","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_case1e52fd8"},
+{"rows":[[1,"argo-task-1","Finetune Task 1","finetuneJob","Running",7,"3c38f378-82d5-5c84-992b-e36307da4df1",false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"group":"list-tasks-3","sql_ref":"selectStatement_7d71e97_case89ba2f4","columns_ref":"statementFields_851120d"},
+{"rows":[[3,"1","Inference Task 1","inference","20",8,"7d6feb1f-7d23-5e30-a086-6f023a4b4492",false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"group":"list-tasks-3","sql_ref":"selectStatement_6edaf45_case62f11ea","columns_ref":"statementFields_851120d"}
+]`,
+			"saas": `[
+{"tx":"begin"},
+{"rows":[[4,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertUsers_118375b_casec3d53c9","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[5,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertNamespaces_589e714_case92963b9","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 5 WHERE (id = 4 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[5,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertUsers_ae3edea_case52ff20d","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[6,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertNamespaces_a500d06_case29d00b8","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 6 WHERE (id = 5 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstances_8b5c442_case4e935c1","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstances_7602efe_case68fd328","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_case3926212"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_case3495db9"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:54.992426+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:54.992426+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_case79a4b32","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:54.992919+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:54.992919+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:54.992919+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_case3146e65","columns_ref":"argoWorkflowsFields_58524c0"},
+{"tx":"begin"},
+{"rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_ae1f5c6_casec23c5e7","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_b2b0a51_case964e689","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_case017634e"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_case46f893f"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_caseef3c9f3"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_case9579cc3"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_d9c045d_cased9fe0ab","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_case1e52fd8"},
+{"rows":[[1,"argo-task-1","Finetune Task 1","finetuneJob","Running",7,"3c38f378-82d5-5c84-992b-e36307da4df1",false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"group":"list-tasks-3","sql_ref":"selectStatement_7d71e97_case89ba2f4","columns_ref":"statementFields_851120d"},
+{"rows":[[3,"1","Inference Task 1","inference","20",8,"7d6feb1f-7d23-5e30-a086-6f023a4b4492",false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"group":"list-tasks-3","sql_ref":"selectStatement_6edaf45_case62f11ea","columns_ref":"statementFields_851120d"}
+]`,
+		},
+		"TestAgentInstanceTaskStore_ListTasks/filter_by_status_completed": {
+			"default": `[
+{"tx":"begin"},
+{"rows":[[1,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertUsers_118375b_casea696bc4","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '0e8ad4fb-39b4-5191-8419-abc7d82f49f0', 1, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[1,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 1 WHERE (id = 1 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertUsers_ae3edea_case3e54edd","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '4e46cd7b-cb2c-593a-b0fc-f1656b7a2860', 2, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[2,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 2 WHERE (id = 2 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstances_8b5c442_casef27ea60","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstances_7602efe_case276ae10","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_case78ee4ce"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_casef303e4f"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:34.165345+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:34.165345+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_casefd97087","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:34.166056+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:34.166056+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:34.166056+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_case6d5b0be","columns_ref":"argoWorkflowsFields_58524c0"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 20, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Inference Task 1', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '0e8ad4fb-39b4-5191-8419-abc7d82f49f0', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 26, 'path2', 'main', DEFAULT, DEFAULT, 'template2', 'hardware2', DEFAULT, 'Inference Task 2', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '0e8ad4fb-39b4-5191-8419-abc7d82f49f0', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_caseaea6d68"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_case7ccfffe"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_case83eabc4"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_casef3fef90"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 27, 'path-deleted', 'main', DEFAULT, DEFAULT, 'template-deleted', 'hardware-deleted', DEFAULT, 'Deleted Inference Task', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '0e8ad4fb-39b4-5191-8419-abc7d82f49f0', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_casec2b9e20"},
+{"rows":[[2,"argo-task-2","Finetune Task 2","finetuneJob","Succeeded",7,"01a47748-26dc-57e0-b8d3-2edf6f0dc878",false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"group":"list-tasks-4","sql_ref":"selectStatement_5a56b52_case3c4c251","columns_ref":"statementFields_851120d"},
+{"group":"list-tasks-4","sql_ref":"selectStatement_1c45cba_casef591a62","columns_ref":"statementFields_851120d"}
+]`,
+			"ee": `[
+{"tx":"begin"},
+{"rows":[[4,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertUsers_118375b_casea696bc4","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[5,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertNamespaces_589e714_casec61ccbd","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 5 WHERE (id = 4 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[5,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertUsers_ae3edea_case3e54edd","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[6,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertNamespaces_a500d06_case40855f5","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 6 WHERE (id = 5 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstances_8b5c442_casef27ea60","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstances_7602efe_case276ae10","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_case78ee4ce"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_casef303e4f"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:43.712106+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:43.712106+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_casefd97087","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:43.712971+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:43.712971+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:43.712971+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_case6d5b0be","columns_ref":"argoWorkflowsFields_58524c0"},
+{"tx":"begin"},
+{"rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_ae1f5c6_case98babfe","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_b2b0a51_case1442211","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_caseaea6d68"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_case7ccfffe"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_case83eabc4"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_casef3fef90"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_d9c045d_case046b616","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_casec2b9e20"},
+{"rows":[[2,"argo-task-2","Finetune Task 2","finetuneJob","Succeeded",7,"01a47748-26dc-57e0-b8d3-2edf6f0dc878",false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"group":"list-tasks-4","sql_ref":"selectStatement_5a56b52_case3c4c251","columns_ref":"statementFields_851120d"},
+{"group":"list-tasks-4","sql_ref":"selectStatement_1c45cba_casef591a62","columns_ref":"statementFields_851120d"}
+]`,
+			"saas": `[
+{"tx":"begin"},
+{"rows":[[4,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertUsers_118375b_casea696bc4","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[5,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertNamespaces_589e714_casec61ccbd","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 5 WHERE (id = 4 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[5,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertUsers_ae3edea_case3e54edd","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[6,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertNamespaces_a500d06_case40855f5","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 6 WHERE (id = 5 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstances_8b5c442_casef27ea60","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstances_7602efe_case276ae10","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_case78ee4ce"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_casef303e4f"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:54.992426+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:54.992426+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_casefd97087","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:54.992919+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:54.992919+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:54.992919+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_case6d5b0be","columns_ref":"argoWorkflowsFields_58524c0"},
+{"tx":"begin"},
+{"rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_ae1f5c6_case98babfe","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_b2b0a51_case1442211","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_caseaea6d68"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_case7ccfffe"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_case83eabc4"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_casef3fef90"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_d9c045d_case046b616","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_casec2b9e20"},
+{"rows":[[2,"argo-task-2","Finetune Task 2","finetuneJob","Succeeded",7,"01a47748-26dc-57e0-b8d3-2edf6f0dc878",false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"group":"list-tasks-4","sql_ref":"selectStatement_5a56b52_case3c4c251","columns_ref":"statementFields_851120d"},
+{"group":"list-tasks-4","sql_ref":"selectStatement_1c45cba_casef591a62","columns_ref":"statementFields_851120d"}
+]`,
+		},
+		"TestAgentInstanceTaskStore_ListTasks/filter_by_instance_id": {
+			"default": `[
+{"tx":"begin"},
+{"rows":[[1,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertUsers_118375b_cased14651c","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '87a76d52-ab73-5205-a6b9-1e56d9344bfb', 1, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[1,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 1 WHERE (id = 1 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertUsers_ae3edea_casef36bd70","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'd3513fb4-f8c8-5f16-9f3e-da2a97ee1c83', 2, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[2,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 2 WHERE (id = 2 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstances_8b5c442_caseb915ff6","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstances_7602efe_case50c70a0","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_cased94cb7b"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_case852949b"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:34.165345+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:34.165345+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_casebd27d1f","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:34.166056+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:34.166056+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:34.166056+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_case1890b31","columns_ref":"argoWorkflowsFields_58524c0"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 20, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Inference Task 1', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '87a76d52-ab73-5205-a6b9-1e56d9344bfb', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 26, 'path2', 'main', DEFAULT, DEFAULT, 'template2', 'hardware2', DEFAULT, 'Inference Task 2', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '87a76d52-ab73-5205-a6b9-1e56d9344bfb', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_case45f82e6"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_case4f95662"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_caseaf02652"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_caseb640b3e"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 27, 'path-deleted', 'main', DEFAULT, DEFAULT, 'template-deleted', 'hardware-deleted', DEFAULT, 'Deleted Inference Task', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '87a76d52-ab73-5205-a6b9-1e56d9344bfb', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_case2e3e0f9"},
+{"group":"list-tasks-5","sql_ref":"selectStatement_811bbd1_case6de559d","columns_ref":"statementFields_851120d","rows":[[1,"argo-task-1","Finetune Task 1","finetuneJob","Running",7,"87735dc8-5978-53b8-9dcb-57a3d0d7f895",false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}],[2,"argo-task-2","Finetune Task 2","finetuneJob","Succeeded",7,"87735dc8-5978-53b8-9dcb-57a3d0d7f895",false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]]},
+{"group":"list-tasks-5","sql_ref":"selectStatement_73e4ea2_case0158ba3","columns_ref":"statementFields_851120d"}
+]`,
+			"ee": `[
+{"tx":"begin"},
+{"rows":[[4,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertUsers_118375b_cased14651c","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[5,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertNamespaces_589e714_case65db911","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 5 WHERE (id = 4 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[5,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertUsers_ae3edea_casef36bd70","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[6,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertNamespaces_a500d06_case73f2bc5","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 6 WHERE (id = 5 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstances_8b5c442_caseb915ff6","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstances_7602efe_case50c70a0","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_cased94cb7b"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_case852949b"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:43.712106+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:43.712106+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_casebd27d1f","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:43.712971+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:43.712971+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:43.712971+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_case1890b31","columns_ref":"argoWorkflowsFields_58524c0"},
+{"tx":"begin"},
+{"rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_ae1f5c6_casec6343da","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_b2b0a51_case56ee857","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_case45f82e6"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_case4f95662"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_caseaf02652"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_caseb640b3e"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_d9c045d_case555ee90","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_case2e3e0f9"},
+{"group":"list-tasks-5","sql_ref":"selectStatement_811bbd1_case6de559d","columns_ref":"statementFields_851120d","rows":[[1,"argo-task-1","Finetune Task 1","finetuneJob","Running",7,"87735dc8-5978-53b8-9dcb-57a3d0d7f895",false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}],[2,"argo-task-2","Finetune Task 2","finetuneJob","Succeeded",7,"87735dc8-5978-53b8-9dcb-57a3d0d7f895",false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]]},
+{"group":"list-tasks-5","sql_ref":"selectStatement_73e4ea2_case0158ba3","columns_ref":"statementFields_851120d"}
+]`,
+			"saas": `[
+{"tx":"begin"},
+{"rows":[[4,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertUsers_118375b_cased14651c","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[5,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertNamespaces_589e714_case65db911","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 5 WHERE (id = 4 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[5,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertUsers_ae3edea_casef36bd70","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[6,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertNamespaces_a500d06_case73f2bc5","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 6 WHERE (id = 5 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstances_8b5c442_caseb915ff6","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstances_7602efe_case50c70a0","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_cased94cb7b"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_case852949b"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:54.992426+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:54.992426+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_casebd27d1f","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:54.992919+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:54.992919+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:54.992919+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_case1890b31","columns_ref":"argoWorkflowsFields_58524c0"},
+{"tx":"begin"},
+{"rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_ae1f5c6_casec6343da","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_b2b0a51_case56ee857","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_case45f82e6"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_case4f95662"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_caseaf02652"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_caseb640b3e"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_d9c045d_case555ee90","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_case2e3e0f9"},
+{"group":"list-tasks-5","sql_ref":"selectStatement_811bbd1_case6de559d","columns_ref":"statementFields_851120d","rows":[[1,"argo-task-1","Finetune Task 1","finetuneJob","Running",7,"87735dc8-5978-53b8-9dcb-57a3d0d7f895",false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}],[2,"argo-task-2","Finetune Task 2","finetuneJob","Succeeded",7,"87735dc8-5978-53b8-9dcb-57a3d0d7f895",false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]]},
+{"group":"list-tasks-5","sql_ref":"selectStatement_73e4ea2_case0158ba3","columns_ref":"statementFields_851120d"}
+]`,
+		},
+		"TestAgentInstanceTaskStore_ListTasks/filter_by_session_uuid": {
+			"default": `[
+{"tx":"begin"},
+{"rows":[[1,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertUsers_118375b_caseda6d128","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '6bfd26eb-0ebf-5bee-afff-57a64d0fa98b', 1, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[1,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 1 WHERE (id = 1 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertUsers_ae3edea_casea4a49a7","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '6f6c3532-52f5-502f-8f2a-81f1afdcd2c3', 2, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[2,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 2 WHERE (id = 2 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstances_8b5c442_case98570c3","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstances_7602efe_casee6d6717","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_case96e5f83"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_casea478e04"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:34.165345+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:34.165345+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_case93d60fc","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:34.166056+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:34.166056+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:34.166056+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_case477a1a4","columns_ref":"argoWorkflowsFields_58524c0"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 20, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Inference Task 1', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '6bfd26eb-0ebf-5bee-afff-57a64d0fa98b', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 26, 'path2', 'main', DEFAULT, DEFAULT, 'template2', 'hardware2', DEFAULT, 'Inference Task 2', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '6bfd26eb-0ebf-5bee-afff-57a64d0fa98b', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_case1965e1b"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_casee59c2a0"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_casef69db5f"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_case5398b5c"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 27, 'path-deleted', 'main', DEFAULT, DEFAULT, 'template-deleted', 'hardware-deleted', DEFAULT, 'Deleted Inference Task', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '6bfd26eb-0ebf-5bee-afff-57a64d0fa98b', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_cased27d1e8"},
+{"group":"list-tasks-6","sql_ref":"selectStatement_614756f_case8a1116e","columns_ref":"statementFields_851120d","rows":[[1,"argo-task-1","Finetune Task 1","finetuneJob","Running",7,"b3c7abdb-2bea-5d81-8888-5041f877713d",false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}],[2,"argo-task-2","Finetune Task 2","finetuneJob","Succeeded",7,"b3c7abdb-2bea-5d81-8888-5041f877713d",false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]]},
+{"group":"list-tasks-6","sql_ref":"selectStatement_3923b50_case83d320e","columns_ref":"statementFields_851120d"}
+]`,
+			"ee": `[
+{"tx":"begin"},
+{"rows":[[4,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertUsers_118375b_caseda6d128","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[5,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertNamespaces_589e714_casea6b4216","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 5 WHERE (id = 4 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[5,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertUsers_ae3edea_casea4a49a7","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[6,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertNamespaces_a500d06_case0096302","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 6 WHERE (id = 5 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstances_8b5c442_case98570c3","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstances_7602efe_casee6d6717","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_case96e5f83"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_casea478e04"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:43.712106+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:43.712106+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_case93d60fc","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:43.712971+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:43.712971+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:43.712971+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_case477a1a4","columns_ref":"argoWorkflowsFields_58524c0"},
+{"tx":"begin"},
+{"rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_ae1f5c6_casefc23f30","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_b2b0a51_case79b819b","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_case1965e1b"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_casee59c2a0"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_casef69db5f"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_case5398b5c"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_d9c045d_case97b3ce2","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_cased27d1e8"},
+{"group":"list-tasks-6","sql_ref":"selectStatement_614756f_case8a1116e","columns_ref":"statementFields_851120d","rows":[[1,"argo-task-1","Finetune Task 1","finetuneJob","Running",7,"b3c7abdb-2bea-5d81-8888-5041f877713d",false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}],[2,"argo-task-2","Finetune Task 2","finetuneJob","Succeeded",7,"b3c7abdb-2bea-5d81-8888-5041f877713d",false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]]},
+{"group":"list-tasks-6","sql_ref":"selectStatement_3923b50_case83d320e","columns_ref":"statementFields_851120d"}
+]`,
+			"saas": `[
+{"tx":"begin"},
+{"rows":[[4,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertUsers_118375b_caseda6d128","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[5,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertNamespaces_589e714_casea6b4216","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 5 WHERE (id = 4 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[5,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertUsers_ae3edea_casea4a49a7","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[6,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertNamespaces_a500d06_case0096302","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 6 WHERE (id = 5 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstances_8b5c442_case98570c3","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstances_7602efe_casee6d6717","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_case96e5f83"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_casea478e04"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:54.992426+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:54.992426+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_case93d60fc","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:54.992919+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:54.992919+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:54.992919+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_case477a1a4","columns_ref":"argoWorkflowsFields_58524c0"},
+{"tx":"begin"},
+{"rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_ae1f5c6_casefc23f30","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_b2b0a51_case79b819b","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_case1965e1b"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_casee59c2a0"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_casef69db5f"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_case5398b5c"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_d9c045d_case97b3ce2","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_cased27d1e8"},
+{"group":"list-tasks-6","sql_ref":"selectStatement_614756f_case8a1116e","columns_ref":"statementFields_851120d","rows":[[1,"argo-task-1","Finetune Task 1","finetuneJob","Running",7,"b3c7abdb-2bea-5d81-8888-5041f877713d",false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}],[2,"argo-task-2","Finetune Task 2","finetuneJob","Succeeded",7,"b3c7abdb-2bea-5d81-8888-5041f877713d",false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]]},
+{"group":"list-tasks-6","sql_ref":"selectStatement_3923b50_case83d320e","columns_ref":"statementFields_851120d"}
+]`,
+		},
+		"TestAgentInstanceTaskStore_ListTasks/search_by_task_name": {
+			"default": `[
+{"tx":"begin"},
+{"rows":[[1,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertUsers_118375b_casee135eeb","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '212fa903-a108-5e44-b451-ebd2eb24b82b', 1, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[1,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 1 WHERE (id = 1 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertUsers_ae3edea_case0dfd79a","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'dcdb8dcf-7260-51ce-b3c5-5db776f01d41', 2, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[2,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 2 WHERE (id = 2 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstances_8b5c442_case566a49d","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstances_7602efe_casefb7f5c2","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_casedcd72c4"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_case079b563"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:34.165345+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:34.165345+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_casee205f3f","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:34.166056+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:34.166056+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:34.166056+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_casec7b3cfb","columns_ref":"argoWorkflowsFields_58524c0"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 20, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Inference Task 1', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '212fa903-a108-5e44-b451-ebd2eb24b82b', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 26, 'path2', 'main', DEFAULT, DEFAULT, 'template2', 'hardware2', DEFAULT, 'Inference Task 2', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '212fa903-a108-5e44-b451-ebd2eb24b82b', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_case89819d3"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_case6810ee6"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_case7c02bce"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_caseaf74fea"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 27, 'path-deleted', 'main', DEFAULT, DEFAULT, 'template-deleted', 'hardware-deleted', DEFAULT, 'Deleted Inference Task', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '212fa903-a108-5e44-b451-ebd2eb24b82b', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_casec157956"},
+{"group":"list-tasks-7","sql_ref":"selectStatement_0604b62_case945b0fe","columns_ref":"statementFields_851120d"},
+{"group":"list-tasks-7","sql_ref":"selectStatement_ca6d913_casefd317c9","columns_ref":"statementFields_851120d","rows":[[1,"argo-task-1","Finetune Task 1","finetuneJob","Running",7,"7857fbf1-3ccc-5dae-a434-6b3be0ca980e",false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}],[2,"argo-task-2","Finetune Task 2","finetuneJob","Succeeded",7,"7857fbf1-3ccc-5dae-a434-6b3be0ca980e",false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]]}
+]`,
+			"ee": `[
+{"tx":"begin"},
+{"rows":[[4,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertUsers_118375b_casee135eeb","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[5,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertNamespaces_589e714_case9dc0f09","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 5 WHERE (id = 4 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[5,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertUsers_ae3edea_case0dfd79a","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[6,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertNamespaces_a500d06_casef90321a","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 6 WHERE (id = 5 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstances_8b5c442_case566a49d","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstances_7602efe_casefb7f5c2","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_casedcd72c4"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_case079b563"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:43.712106+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:43.712106+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_casee205f3f","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:43.712971+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:43.712971+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:43.712971+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_casec7b3cfb","columns_ref":"argoWorkflowsFields_58524c0"},
+{"tx":"begin"},
+{"rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_ae1f5c6_casef13cdf2","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_b2b0a51_case9e6d9ce","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_case89819d3"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_case6810ee6"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_case7c02bce"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_caseaf74fea"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_d9c045d_case41e9dfa","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_casec157956"},
+{"group":"list-tasks-7","sql_ref":"selectStatement_ca6d913_casefd317c9","columns_ref":"statementFields_851120d","rows":[[1,"argo-task-1","Finetune Task 1","finetuneJob","Running",7,"7857fbf1-3ccc-5dae-a434-6b3be0ca980e",false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}],[2,"argo-task-2","Finetune Task 2","finetuneJob","Succeeded",7,"7857fbf1-3ccc-5dae-a434-6b3be0ca980e",false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]]},
+{"group":"list-tasks-7","sql_ref":"selectStatement_0604b62_case945b0fe","columns_ref":"statementFields_851120d"}
+]`,
+			"saas": `[
+{"tx":"begin"},
+{"rows":[[4,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertUsers_118375b_casee135eeb","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[5,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertNamespaces_589e714_case9dc0f09","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 5 WHERE (id = 4 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[5,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertUsers_ae3edea_case0dfd79a","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[6,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertNamespaces_a500d06_casef90321a","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 6 WHERE (id = 5 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstances_8b5c442_case566a49d","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstances_7602efe_casefb7f5c2","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_casedcd72c4"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_case079b563"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:54.992426+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:54.992426+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_casee205f3f","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:54.992919+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:54.992919+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:54.992919+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_casec7b3cfb","columns_ref":"argoWorkflowsFields_58524c0"},
+{"tx":"begin"},
+{"rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_ae1f5c6_casef13cdf2","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_b2b0a51_case9e6d9ce","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_case89819d3"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_case6810ee6"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_case7c02bce"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_caseaf74fea"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_d9c045d_case41e9dfa","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_casec157956"},
+{"group":"list-tasks-7","sql_ref":"selectStatement_ca6d913_casefd317c9","columns_ref":"statementFields_851120d","rows":[[1,"argo-task-1","Finetune Task 1","finetuneJob","Running",7,"7857fbf1-3ccc-5dae-a434-6b3be0ca980e",false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}],[2,"argo-task-2","Finetune Task 2","finetuneJob","Succeeded",7,"7857fbf1-3ccc-5dae-a434-6b3be0ca980e",false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]]},
+{"group":"list-tasks-7","sql_ref":"selectStatement_0604b62_case945b0fe","columns_ref":"statementFields_851120d"}
+]`,
+		},
+		"TestAgentInstanceTaskStore_ListTasks/pagination": {
+			"default": `[
+{"tx":"begin"},
+{"rows":[[1,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertUsers_118375b_case0fa9279","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'f905c14f-d808-57f0-b3d0-c4042a6ef912', 1, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[1,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 1 WHERE (id = 1 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertUsers_ae3edea_case9773494","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'a4062e36-1a47-5324-b802-4123ba64d688', 2, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[2,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 2 WHERE (id = 2 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstances_8b5c442_case426f0c3","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstances_7602efe_case693e2cf","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_case6f3ce30"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_case4d8ab69"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:34.165345+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:34.165345+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_case3e9fb54","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:34.166056+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:34.166056+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:34.166056+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_case9d22512","columns_ref":"argoWorkflowsFields_58524c0"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 20, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Inference Task 1', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, 'f905c14f-d808-57f0-b3d0-c4042a6ef912', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 26, 'path2', 'main', DEFAULT, DEFAULT, 'template2', 'hardware2', DEFAULT, 'Inference Task 2', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, 'f905c14f-d808-57f0-b3d0-c4042a6ef912', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_case9dc5cb9"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_case658e7d7"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_case1cfde6b"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_casedd2bca1"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 27, 'path-deleted', 'main', DEFAULT, DEFAULT, 'template-deleted', 'hardware-deleted', DEFAULT, 'Deleted Inference Task', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, 'f905c14f-d808-57f0-b3d0-c4042a6ef912', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_case2cc2abe"},
+{"group":"list-tasks-8","sql_ref":"selectStatement_f78fbec_casebe4a411","columns_ref":"statementFields_851120d","rows":[[1,"argo-task-1","Finetune Task 1","finetuneJob","Running",7,"1f904d7f-dc8d-5af3-b08e-b7779751afe5",false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}],[2,"argo-task-2","Finetune Task 2","finetuneJob","Succeeded",7,"1f904d7f-dc8d-5af3-b08e-b7779751afe5",false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]]},
+{"group":"list-tasks-8","sql_ref":"selectStatement_c59459e_case423d325","columns_ref":"statementFields_851120d","rows":[[3,"1","Inference Task 1","inference","20",8,"a6257f22-a7f0-5b83-9928-3d6901031ea5",false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}],[4,"2","Inference Task 2","inference","26",8,"a6257f22-a7f0-5b83-9928-3d6901031ea5",false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]]},
+{"group":"list-tasks-9","sql_ref":"selectStatement_f78fbec_casebe4a411","columns_ref":"statementFields_851120d","rows":[[1,"argo-task-1","Finetune Task 1","finetuneJob","Running",7,"1f904d7f-dc8d-5af3-b08e-b7779751afe5",false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}],[2,"argo-task-2","Finetune Task 2","finetuneJob","Succeeded",7,"1f904d7f-dc8d-5af3-b08e-b7779751afe5",false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]]},
+{"group":"list-tasks-9","sql_ref":"selectStatement_c59459e_case423d325","columns_ref":"statementFields_851120d","rows":[[3,"1","Inference Task 1","inference","20",8,"a6257f22-a7f0-5b83-9928-3d6901031ea5",false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}],[4,"2","Inference Task 2","inference","26",8,"a6257f22-a7f0-5b83-9928-3d6901031ea5",false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]]}
+]`,
+			"ee": `[
+{"tx":"begin"},
+{"rows":[[4,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertUsers_118375b_case0fa9279","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[5,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertNamespaces_589e714_case7c8196d","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 5 WHERE (id = 4 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[5,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertUsers_ae3edea_case9773494","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[6,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertNamespaces_a500d06_cased8088b8","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 6 WHERE (id = 5 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstances_8b5c442_case426f0c3","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstances_7602efe_case693e2cf","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_case6f3ce30"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_case4d8ab69"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:43.712106+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:43.712106+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_case3e9fb54","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:43.712971+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:43.712971+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:43.712971+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_case9d22512","columns_ref":"argoWorkflowsFields_58524c0"},
+{"tx":"begin"},
+{"rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_ae1f5c6_case580084f","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_b2b0a51_caseb151e09","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_case9dc5cb9"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_case658e7d7"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_case1cfde6b"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_casedd2bca1"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_d9c045d_case7cf333f","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_case2cc2abe"},
+{"group":"list-tasks-8","sql_ref":"selectStatement_f78fbec_casebe4a411","columns_ref":"statementFields_851120d","rows":[[1,"argo-task-1","Finetune Task 1","finetuneJob","Running",7,"1f904d7f-dc8d-5af3-b08e-b7779751afe5",false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}],[2,"argo-task-2","Finetune Task 2","finetuneJob","Succeeded",7,"1f904d7f-dc8d-5af3-b08e-b7779751afe5",false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]]},
+{"group":"list-tasks-8","sql_ref":"selectStatement_c59459e_case423d325","columns_ref":"statementFields_851120d","rows":[[3,"1","Inference Task 1","inference","20",8,"a6257f22-a7f0-5b83-9928-3d6901031ea5",false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}],[4,"2","Inference Task 2","inference","26",8,"a6257f22-a7f0-5b83-9928-3d6901031ea5",false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]]},
+{"group":"list-tasks-9","sql_ref":"selectStatement_f78fbec_casebe4a411","columns_ref":"statementFields_851120d","rows":[[1,"argo-task-1","Finetune Task 1","finetuneJob","Running",7,"1f904d7f-dc8d-5af3-b08e-b7779751afe5",false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}],[2,"argo-task-2","Finetune Task 2","finetuneJob","Succeeded",7,"1f904d7f-dc8d-5af3-b08e-b7779751afe5",false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]]},
+{"group":"list-tasks-9","sql_ref":"selectStatement_c59459e_case423d325","columns_ref":"statementFields_851120d","rows":[[3,"1","Inference Task 1","inference","20",8,"a6257f22-a7f0-5b83-9928-3d6901031ea5",false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}],[4,"2","Inference Task 2","inference","26",8,"a6257f22-a7f0-5b83-9928-3d6901031ea5",false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]]}
+]`,
+			"saas": `[
+{"tx":"begin"},
+{"rows":[[4,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertUsers_118375b_case0fa9279","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[5,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertNamespaces_589e714_case7c8196d","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 5 WHERE (id = 4 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[5,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertUsers_ae3edea_case9773494","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[6,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertNamespaces_a500d06_cased8088b8","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 6 WHERE (id = 5 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstances_8b5c442_case426f0c3","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstances_7602efe_case693e2cf","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_case6f3ce30"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_case4d8ab69"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:54.992426+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:54.992426+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_case3e9fb54","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:54.992919+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:54.992919+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:54.992919+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_case9d22512","columns_ref":"argoWorkflowsFields_58524c0"},
+{"tx":"begin"},
+{"rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_ae1f5c6_case580084f","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_b2b0a51_caseb151e09","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_case9dc5cb9"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_case658e7d7"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_case1cfde6b"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_casedd2bca1"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_d9c045d_case7cf333f","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_case2cc2abe"},
+{"group":"list-tasks-8","sql_ref":"selectStatement_f78fbec_casebe4a411","columns_ref":"statementFields_851120d","rows":[[1,"argo-task-1","Finetune Task 1","finetuneJob","Running",7,"1f904d7f-dc8d-5af3-b08e-b7779751afe5",false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}],[2,"argo-task-2","Finetune Task 2","finetuneJob","Succeeded",7,"1f904d7f-dc8d-5af3-b08e-b7779751afe5",false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]]},
+{"group":"list-tasks-8","sql_ref":"selectStatement_c59459e_case423d325","columns_ref":"statementFields_851120d","rows":[[3,"1","Inference Task 1","inference","20",8,"a6257f22-a7f0-5b83-9928-3d6901031ea5",false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}],[4,"2","Inference Task 2","inference","26",8,"a6257f22-a7f0-5b83-9928-3d6901031ea5",false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]]},
+{"group":"list-tasks-9","sql_ref":"selectStatement_f78fbec_casebe4a411","columns_ref":"statementFields_851120d","rows":[[1,"argo-task-1","Finetune Task 1","finetuneJob","Running",7,"1f904d7f-dc8d-5af3-b08e-b7779751afe5",false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}],[2,"argo-task-2","Finetune Task 2","finetuneJob","Succeeded",7,"1f904d7f-dc8d-5af3-b08e-b7779751afe5",false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]]},
+{"group":"list-tasks-9","sql_ref":"selectStatement_c59459e_case423d325","columns_ref":"statementFields_851120d","rows":[[3,"1","Inference Task 1","inference","20",8,"a6257f22-a7f0-5b83-9928-3d6901031ea5",false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}],[4,"2","Inference Task 2","inference","26",8,"a6257f22-a7f0-5b83-9928-3d6901031ea5",false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]]}
+]`,
+		},
+		"TestAgentInstanceTaskStore_ListTasks/deleted_deploy_tasks_are_filtered_out": {
+			"default": `[
+{"tx":"begin"},
+{"rows":[[1,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertUsers_118375b_case4a240be","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '8e1b1256-cba3-5622-8514-0c1156bfc778', 1, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[1,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 1 WHERE (id = 1 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertUsers_ae3edea_case2c60a0e","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'de59fdf1-e55e-512a-9621-82e2ac5511e6', 2, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[2,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 2 WHERE (id = 2 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstances_8b5c442_casee922e29","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstances_7602efe_casea487631","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_case75aa224"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_case80606e2"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:34.165345+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:34.165345+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_case480c843","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:34.166056+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:34.166056+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:34.166056+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_caseca2c207","columns_ref":"argoWorkflowsFields_58524c0"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 20, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Inference Task 1', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '8e1b1256-cba3-5622-8514-0c1156bfc778', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 26, 'path2', 'main', DEFAULT, DEFAULT, 'template2', 'hardware2', DEFAULT, 'Inference Task 2', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '8e1b1256-cba3-5622-8514-0c1156bfc778', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_casefd9380f"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_case06cc977"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_case9b75963"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_casea73e353"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 27, 'path-deleted', 'main', DEFAULT, DEFAULT, 'template-deleted', 'hardware-deleted', DEFAULT, 'Deleted Inference Task', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '8e1b1256-cba3-5622-8514-0c1156bfc778', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_case52058be"},
+{"group":"list-tasks-10","sql_ref":"selectStatement_f78fbec_case6e8d169","columns_ref":"statementFields_851120d","rows":[[1,"argo-task-1","Finetune Task 1","finetuneJob","Running",7,"dd1d0bb3-faae-5ddc-930d-358198d39697",false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}],[2,"argo-task-2","Finetune Task 2","finetuneJob","Succeeded",7,"dd1d0bb3-faae-5ddc-930d-358198d39697",false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]]},
+{"group":"list-tasks-10","sql_ref":"selectStatement_c59459e_casedae2301","columns_ref":"statementFields_851120d","rows":[[3,"1","Inference Task 1","inference","20",8,"a06eb6d7-7c36-53aa-88fe-d7a06cdc28bd",false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}],[4,"2","Inference Task 2","inference","26",8,"a06eb6d7-7c36-53aa-88fe-d7a06cdc28bd",false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]]}
+]`,
+			"ee": `[
+{"tx":"begin"},
+{"rows":[[4,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertUsers_118375b_case4a240be","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[5,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertNamespaces_589e714_casef9d60b7","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 5 WHERE (id = 4 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[5,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertUsers_ae3edea_case2c60a0e","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[6,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertNamespaces_a500d06_case05084ea","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 6 WHERE (id = 5 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstances_8b5c442_casee922e29","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstances_7602efe_casea487631","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_case75aa224"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_case80606e2"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:43.712106+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:43.712106+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_case480c843","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:43.712971+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:43.712971+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:43.712971+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_caseca2c207","columns_ref":"argoWorkflowsFields_58524c0"},
+{"tx":"begin"},
+{"rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_ae1f5c6_case2aac7ac","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_b2b0a51_caseae0d1ae","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_casefd9380f"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_case06cc977"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_case9b75963"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_casea73e353"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_d9c045d_casec3b0acc","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_case52058be"},
+{"group":"list-tasks-10","sql_ref":"selectStatement_f78fbec_case6e8d169","columns_ref":"statementFields_851120d","rows":[[1,"argo-task-1","Finetune Task 1","finetuneJob","Running",7,"dd1d0bb3-faae-5ddc-930d-358198d39697",false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}],[2,"argo-task-2","Finetune Task 2","finetuneJob","Succeeded",7,"dd1d0bb3-faae-5ddc-930d-358198d39697",false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]]},
+{"group":"list-tasks-10","sql_ref":"selectStatement_c59459e_casedae2301","columns_ref":"statementFields_851120d","rows":[[3,"1","Inference Task 1","inference","20",8,"a06eb6d7-7c36-53aa-88fe-d7a06cdc28bd",false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}],[4,"2","Inference Task 2","inference","26",8,"a06eb6d7-7c36-53aa-88fe-d7a06cdc28bd",false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]]}
+]`,
+			"saas": `[
+{"tx":"begin"},
+{"rows":[[4,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertUsers_118375b_case4a240be","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[5,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertNamespaces_589e714_casef9d60b7","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 5 WHERE (id = 4 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[5,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertUsers_ae3edea_case2c60a0e","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[6,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertNamespaces_a500d06_case05084ea","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 6 WHERE (id = 5 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstances_8b5c442_casee922e29","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstances_7602efe_casea487631","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_case75aa224"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_case80606e2"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:54.992426+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:54.992426+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_case480c843","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:54.992919+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:54.992919+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:54.992919+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_caseca2c207","columns_ref":"argoWorkflowsFields_58524c0"},
+{"tx":"begin"},
+{"rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_ae1f5c6_case2aac7ac","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_b2b0a51_caseae0d1ae","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_casefd9380f"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_case06cc977"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_case9b75963"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_casea73e353"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_d9c045d_casec3b0acc","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_case52058be"},
+{"group":"list-tasks-10","sql_ref":"selectStatement_f78fbec_case6e8d169","columns_ref":"statementFields_851120d","rows":[[1,"argo-task-1","Finetune Task 1","finetuneJob","Running",7,"dd1d0bb3-faae-5ddc-930d-358198d39697",false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}],[2,"argo-task-2","Finetune Task 2","finetuneJob","Succeeded",7,"dd1d0bb3-faae-5ddc-930d-358198d39697",false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]]},
+{"group":"list-tasks-10","sql_ref":"selectStatement_c59459e_casedae2301","columns_ref":"statementFields_851120d","rows":[[3,"1","Inference Task 1","inference","20",8,"a06eb6d7-7c36-53aa-88fe-d7a06cdc28bd",false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}],[4,"2","Inference Task 2","inference","26",8,"a06eb6d7-7c36-53aa-88fe-d7a06cdc28bd",false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]]}
+]`,
+		},
+		"TestAgentInstanceTaskStore_ListTasks/pinned_tasks_appear_first": {
+			"default": `[
+{"tx":"begin"},
+{"rows":[[1,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertUsers_118375b_case214f60e","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '7632bf5a-a637-5049-a15e-044ae653cfb7', 1, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[1,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 1 WHERE (id = 1 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertUsers_ae3edea_case16ecf51","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'fdd1f8d4-c997-5a17-bc57-fc9758c8b2a2', 2, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[2,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 2 WHERE (id = 2 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstances_8b5c442_casef479a75","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstances_7602efe_case136f4eb","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_casefdedeba"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_casec1eb230"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:34.165345+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:34.165345+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_casedb11fd6","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:34.166056+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:34.166056+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:34.166056+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_case62641a5","columns_ref":"argoWorkflowsFields_58524c0"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 20, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Inference Task 1', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '7632bf5a-a637-5049-a15e-044ae653cfb7', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 26, 'path2', 'main', DEFAULT, DEFAULT, 'template2', 'hardware2', DEFAULT, 'Inference Task 2', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '7632bf5a-a637-5049-a15e-044ae653cfb7', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_caseff2c8aa"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_casedfaacc4"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_case0519305"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_casef43a9cf"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 27, 'path-deleted', 'main', DEFAULT, DEFAULT, 'template-deleted', 'hardware-deleted', DEFAULT, 'Deleted Inference Task', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '7632bf5a-a637-5049-a15e-044ae653cfb7', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_case95d9922"},
+{"columns":["id","value","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentUserPreferences_31d93d4_case050e0fd"},
+{"group":"list-tasks-11","sql_ref":"selectStatement_f78fbec_case68be2dd","columns_ref":"statementFields_851120d","rows":[[1,"argo-task-1","Finetune Task 1","finetuneJob","Running",7,"7785c9fd-77c0-508b-bddd-ae9045954662",false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}],[2,"argo-task-2","Finetune Task 2","finetuneJob","Succeeded",7,"7785c9fd-77c0-508b-bddd-ae9045954662",true,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]]},
+{"group":"list-tasks-11","sql_ref":"selectStatement_c59459e_case4a3fdc8","columns_ref":"statementFields_851120d","rows":[[3,"1","Inference Task 1","inference","20",8,"4e143365-30c7-574d-a9c8-a87b5db25190",false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}],[4,"2","Inference Task 2","inference","26",8,"4e143365-30c7-574d-a9c8-a87b5db25190",false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]]}
+]`,
+			"ee": `[
+{"tx":"begin"},
+{"rows":[[4,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertUsers_118375b_case214f60e","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[5,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertNamespaces_589e714_caseceeb3bc","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 5 WHERE (id = 4 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[5,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertUsers_ae3edea_case16ecf51","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[6,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertNamespaces_a500d06_case8832a34","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 6 WHERE (id = 5 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstances_8b5c442_casef479a75","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstances_7602efe_case136f4eb","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_casefdedeba"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_casec1eb230"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:43.712106+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:43.712106+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_casedb11fd6","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:43.712971+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:43.712971+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:43.712971+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_case62641a5","columns_ref":"argoWorkflowsFields_58524c0"},
+{"tx":"begin"},
+{"rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_ae1f5c6_case2508ad7","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_b2b0a51_case40ee843","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_caseff2c8aa"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_casedfaacc4"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_case0519305"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_casef43a9cf"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_d9c045d_caseb19bbb2","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_case95d9922"},
+{"columns":["id","value","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentUserPreferences_31d93d4_case050e0fd"},
+{"group":"list-tasks-11","sql_ref":"selectStatement_f78fbec_case68be2dd","columns_ref":"statementFields_851120d","rows":[[1,"argo-task-1","Finetune Task 1","finetuneJob","Running",7,"7785c9fd-77c0-508b-bddd-ae9045954662",false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}],[2,"argo-task-2","Finetune Task 2","finetuneJob","Succeeded",7,"7785c9fd-77c0-508b-bddd-ae9045954662",true,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]]},
+{"group":"list-tasks-11","sql_ref":"selectStatement_c59459e_case4a3fdc8","columns_ref":"statementFields_851120d","rows":[[3,"1","Inference Task 1","inference","20",8,"4e143365-30c7-574d-a9c8-a87b5db25190",false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}],[4,"2","Inference Task 2","inference","26",8,"4e143365-30c7-574d-a9c8-a87b5db25190",false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]]}
+]`,
+			"saas": `[
+{"tx":"begin"},
+{"rows":[[4,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertUsers_118375b_case214f60e","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[5,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertNamespaces_589e714_caseceeb3bc","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 5 WHERE (id = 4 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[5,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertUsers_ae3edea_case16ecf51","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[6,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertNamespaces_a500d06_case8832a34","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 6 WHERE (id = 5 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstances_8b5c442_casef479a75","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstances_7602efe_case136f4eb","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_casefdedeba"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_casec1eb230"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:54.992426+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:54.992426+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_casedb11fd6","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:54.992919+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:54.992919+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:54.992919+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_case62641a5","columns_ref":"argoWorkflowsFields_58524c0"},
+{"tx":"begin"},
+{"rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_ae1f5c6_case2508ad7","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_b2b0a51_case40ee843","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_caseff2c8aa"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_casedfaacc4"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_case0519305"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_casef43a9cf"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_d9c045d_caseb19bbb2","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_case95d9922"},
+{"columns":["id","value","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentUserPreferences_31d93d4_case050e0fd"},
+{"group":"list-tasks-11","sql_ref":"selectStatement_f78fbec_case68be2dd","columns_ref":"statementFields_851120d","rows":[[1,"argo-task-1","Finetune Task 1","finetuneJob","Running",7,"7785c9fd-77c0-508b-bddd-ae9045954662",false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}],[2,"argo-task-2","Finetune Task 2","finetuneJob","Succeeded",7,"7785c9fd-77c0-508b-bddd-ae9045954662",true,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]]},
+{"group":"list-tasks-11","sql_ref":"selectStatement_c59459e_case4a3fdc8","columns_ref":"statementFields_851120d","rows":[[3,"1","Inference Task 1","inference","20",8,"4e143365-30c7-574d-a9c8-a87b5db25190",false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}],[4,"2","Inference Task 2","inference","26",8,"4e143365-30c7-574d-a9c8-a87b5db25190",false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]]}
+]`,
+		},
+		"TestAgentInstanceTaskStore_ListTasks/filter_by_status_failed": {
+			"default": `[
+{"tx":"begin"},
+{"rows":[[1,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertUsers_118375b_casecfcb127","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '0d0cae49-9f45-53e3-9c83-4735112e59d8', 1, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[1,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 1 WHERE (id = 1 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertUsers_ae3edea_caseda44a8c","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '1fc8bba9-d6ec-5909-9d07-637d42d18b03', 2, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[2,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 2 WHERE (id = 2 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstances_8b5c442_case2413b60","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstances_7602efe_casece7a3f2","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_casef6d7272"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_case47fd8d0"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:34.165345+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:34.165345+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_case7366b3e","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:34.166056+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:34.166056+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:34.166056+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_case742ee56","columns_ref":"argoWorkflowsFields_58524c0"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 20, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Inference Task 1', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '0d0cae49-9f45-53e3-9c83-4735112e59d8', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 26, 'path2', 'main', DEFAULT, DEFAULT, 'template2', 'hardware2', DEFAULT, 'Inference Task 2', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '0d0cae49-9f45-53e3-9c83-4735112e59d8', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_cased014235"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_casee36c5fe"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_casebd66ffc"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_case8b94a8d"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 27, 'path-deleted', 'main', DEFAULT, DEFAULT, 'template-deleted', 'hardware-deleted', DEFAULT, 'Deleted Inference Task', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '0d0cae49-9f45-53e3-9c83-4735112e59d8', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_case0b14efb"},
+{"group":"list-tasks-12","sql_ref":"selectStatement_8cbda94_case7666881","columns_ref":"statementFields_851120d"},
+{"rows":[[4,"2","Inference Task 2","inference","26",8,"2b364416-f581-5857-a8dc-9fd7560509b2",false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"group":"list-tasks-12","sql_ref":"selectStatement_e67b57d_case3d6e151","columns_ref":"statementFields_851120d"}
+]`,
+			"ee": `[
+{"tx":"begin"},
+{"rows":[[4,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertUsers_118375b_casecfcb127","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[5,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertNamespaces_589e714_casec5d24b2","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 5 WHERE (id = 4 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[5,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertUsers_ae3edea_caseda44a8c","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[6,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertNamespaces_a500d06_case10f6d6a","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 6 WHERE (id = 5 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstances_8b5c442_case2413b60","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstances_7602efe_casece7a3f2","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_casef6d7272"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_case47fd8d0"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:43.712106+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:43.712106+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_case7366b3e","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:43.712971+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:43.712971+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:43.712971+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_case742ee56","columns_ref":"argoWorkflowsFields_58524c0"},
+{"tx":"begin"},
+{"rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_ae1f5c6_case94425cf","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_b2b0a51_case17d94bf","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_cased014235"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_casee36c5fe"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_casebd66ffc"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_case8b94a8d"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_d9c045d_case40d1cb9","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_case0b14efb"},
+{"group":"list-tasks-12","sql_ref":"selectStatement_8cbda94_case7666881","columns_ref":"statementFields_851120d"},
+{"rows":[[4,"2","Inference Task 2","inference","26",8,"2b364416-f581-5857-a8dc-9fd7560509b2",false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"group":"list-tasks-12","sql_ref":"selectStatement_e67b57d_case3d6e151","columns_ref":"statementFields_851120d"}
+]`,
+			"saas": `[
+{"tx":"begin"},
+{"rows":[[4,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertUsers_118375b_casecfcb127","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[5,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertNamespaces_589e714_casec5d24b2","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 5 WHERE (id = 4 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[5,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertUsers_ae3edea_caseda44a8c","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[6,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertNamespaces_a500d06_case10f6d6a","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 6 WHERE (id = 5 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstances_8b5c442_case2413b60","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstances_7602efe_casece7a3f2","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_casef6d7272"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_case47fd8d0"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:54.992426+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:54.992426+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_case7366b3e","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:54.992919+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:54.992919+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:54.992919+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_case742ee56","columns_ref":"argoWorkflowsFields_58524c0"},
+{"tx":"begin"},
+{"rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_ae1f5c6_case94425cf","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_b2b0a51_case17d94bf","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_cased014235"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_casee36c5fe"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_casebd66ffc"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_case8b94a8d"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_d9c045d_case40d1cb9","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_case0b14efb"},
+{"group":"list-tasks-12","sql_ref":"selectStatement_8cbda94_case7666881","columns_ref":"statementFields_851120d"},
+{"rows":[[4,"2","Inference Task 2","inference","26",8,"2b364416-f581-5857-a8dc-9fd7560509b2",false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"group":"list-tasks-12","sql_ref":"selectStatement_e67b57d_case3d6e151","columns_ref":"statementFields_851120d"}
+]`,
+		},
+		"TestAgentInstanceTaskStore_ListTasks/user_can_only_see_own_tasks": {
+			"default": `[
+{"tx":"begin"},
+{"rows":[[1,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertUsers_118375b_case505a194","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '72e7b80c-cfed-5743-99aa-8d84289082bb', 1, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[1,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 1 WHERE (id = 1 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertUsers_ae3edea_caseec5343b","columns_ref":"usersFields_c38f2e8"},
+{"sql":"INSERT INTO \"namespaces\" (\"id\", \"path\", \"user_id\", \"namespace_type\", \"mirrored\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'e86c334f-b15a-53e4-a97f-7486b84e7529', 2, 'user', FALSE, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"uuid\", \"created_at\", \"updated_at\"","rows":[[2,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 2 WHERE (id = 2 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstances_8b5c442_case70dc7c7","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstances_7602efe_case96533f8","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_case757ed69"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_caseb97b91c"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:34.165345+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:34.165345+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_casef725e84","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:34.166056+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:34.166056+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:34.166056+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_caseaee40cd","columns_ref":"argoWorkflowsFields_58524c0"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 20, 'path1', 'main', DEFAULT, DEFAULT, 'template1', 'hardware1', DEFAULT, 'Inference Task 1', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '72e7b80c-cfed-5743-99aa-8d84289082bb', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 26, 'path2', 'main', DEFAULT, DEFAULT, 'template2', 'hardware2', DEFAULT, 'Inference Task 2', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '72e7b80c-cfed-5743-99aa-8d84289082bb', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_casea5e6a65"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_casefc3f306"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_case88b9724"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_case123a67c"},
+{"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 27, 'path-deleted', 'main', DEFAULT, DEFAULT, 'template-deleted', 'hardware-deleted', DEFAULT, 'Deleted Inference Task', 1, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 1, DEFAULT, '72e7b80c-cfed-5743-99aa-8d84289082bb', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"columns_ref":"deploysFields_37cd377"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:34.160403Z"},{"time":"2026-11-05T14:25:34.160403Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_case3571a21"},
+{"group":"list-tasks-13","sql_ref":"selectStatement_91d20da_casec661888","columns_ref":"statementFields_851120d"},
+{"group":"list-tasks-13","sql_ref":"selectStatement_e9c2be4_case71a8239","columns_ref":"statementFields_851120d"}
+]`,
+			"ee": `[
+{"tx":"begin"},
+{"rows":[[4,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertUsers_118375b_case505a194","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[5,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertNamespaces_589e714_casebd8532d","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 5 WHERE (id = 4 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[5,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertUsers_ae3edea_caseec5343b","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[6,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertNamespaces_a500d06_case5a2838a","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 6 WHERE (id = 5 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstances_8b5c442_case70dc7c7","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstances_7602efe_case96533f8","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_case757ed69"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_caseb97b91c"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:43.712106+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:43.712106+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_casef725e84","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:43.712971+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:43.712971+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:43.712971+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_caseaee40cd","columns_ref":"argoWorkflowsFields_58524c0"},
+{"tx":"begin"},
+{"rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_ae1f5c6_case3bf5cda","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_b2b0a51_cased7392bc","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_casea5e6a65"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_casefc3f306"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_case88b9724"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_case123a67c"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertDeploys_d9c045d_case80c6249","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:43.650922Z"},{"time":"2026-11-05T14:25:43.650922Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_case3571a21"},
+{"group":"list-tasks-13","sql_ref":"selectStatement_e9c2be4_case71a8239","columns_ref":"statementFields_851120d"},
+{"group":"list-tasks-13","sql_ref":"selectStatement_91d20da_casec661888","columns_ref":"statementFields_851120d"}
+]`,
+			"saas": `[
+{"tx":"begin"},
+{"rows":[[4,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertUsers_118375b_case505a194","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[5,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertNamespaces_589e714_casebd8532d","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 5 WHERE (id = 4 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[5,"active",null,"none",null,false,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertUsers_ae3edea_caseec5343b","columns_ref":"usersFields_c38f2e8"},
+{"rows":[[6,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertNamespaces_a500d06_case5a2838a","columns_ref":"namespacesFields_1b4b6f6"},
+{"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 6 WHERE (id = 5 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
+{"tx":"commit"},
+{"rows":[[7,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstances_8b5c442_case70dc7c7","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"rows":[[8,"deployed",null,null,"runtime","platform",null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstances_7602efe_case96533f8","columns_ref":"agentInstancesFields_0f65c9f_publication"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceSessions_39792cc_case757ed69"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceSessions_1090ec9_caseb97b91c"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 12:25:54.992426+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:54.992426+00:00"}],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},null,null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_65bda04_casef725e84","columns_ref":"argoWorkflowsFields_728da6a"},
+{"bindings":[{"kind":"timestamp","value":"2026-11-05 11:25:54.992919+00:00"},{"kind":"timestamp","value":"2026-11-05 12:25:54.992919+00:00"},{"kind":"timestamp","value":"2026-11-05 13:25:54.992919+00:00"}],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},null,null,null,null,null]],"sql_ref":"insertArgoWorkflows_b500088_caseaee40cd","columns_ref":"argoWorkflowsFields_58524c0"},
+{"tx":"begin"},
+{"rows":[[1,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_ae1f5c6_case3bf5cda","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"tx":"begin"},
+{"rows":[[2,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_b2b0a51_cased7392bc","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[1,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_54dfdb3_casea5e6a65"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[2,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_73b60f9_casefc3f306"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[3,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_4eedc58_case88b9724"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[4,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_7c56635_case123a67c"},
+{"tx":"begin"},
+{"rows":[[3,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertDeploys_d9c045d_case80c6249","columns_ref":"deploysFields_37cd377"},
+{"columns":["login_frozen"],"rows":[[false]],"sql_ref":"selectUsers_164881a"},
+{"tx":"commit"},
+{"columns":["id","deleted_at","created_at","updated_at"],"rows":[[5,null,{"time":"2026-11-05T14:25:54.932346Z"},{"time":"2026-11-05T14:25:54.932346Z"}]],"sql_ref":"insertAgentInstanceTasks_44637be_case3571a21"},
+{"group":"list-tasks-13","sql_ref":"selectStatement_e9c2be4_case71a8239","columns_ref":"statementFields_851120d"},
+{"group":"list-tasks-13","sql_ref":"selectStatement_91d20da_casec661888","columns_ref":"statementFields_851120d"}
+]`,
+		},
+	},
+})

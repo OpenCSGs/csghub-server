@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -20,7 +21,8 @@ import (
 //
 // This is a TimescaleDB hypertable (Apache 2-licensed features only).
 type AIGatewayMetricEvent struct {
-	bun.BaseModel `bun:"table:aigateway_metrics_events,alias:ame"`
+	bun.BaseModel    `bun:"table:aigateway_metrics_events,alias:ame"`
+	UpstreamAttempts json.RawMessage `bun:"upstream_attempts,type:jsonb,nullzero" json:"-"`
 
 	// BucketTime is the minute-truncated timestamp of the request.  It is
 	// the natural time dimension for aggregation queries.

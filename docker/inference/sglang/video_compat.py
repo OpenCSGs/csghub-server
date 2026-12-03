@@ -7,13 +7,15 @@ also requires task and target. The middleware translates the LightX2V routes
 onto the SGLang ones inside the SGLang HTTP process.
 """
 
+import ipaddress
 import json
 import math
 import os
+import socket
 import sys
 import tempfile
 import time
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, urlsplit
 
 SUPPORTED_TASKS = {"t2va", "fl2va", "ref2va"}
 ASPECT_RATIOS = (
@@ -29,6 +31,8 @@ DEFAULT_ASPECT_RATIO = "16:9"
 DEFAULT_DURATION_SECONDS = 5
 UPLOAD_DIR = os.environ.get("SGLANG_VIDEO_COMPAT_UPLOAD_DIR", "/tmp/csghub-video-compat")
 UPLOAD_MAX_AGE_SECONDS = 24 * 60 * 60
+# Set by diffusion.sh for models that serve no task but ref2va.
+REFERENCE_ONLY_ENV = "SGLANG_VIDEO_REFERENCE_ONLY"
 CREATE_PATHS = {"/v1/tasks/video", "/v1/tasks/video/form"}
 DOWNLOAD_PREFIX = "/v1/files/download/"
 
@@ -109,6 +113,39 @@ def build_target(fields):
     return target
 
 
+def is_public_host(host):
+    try:
+        addresses = {info[4][0] for info in socket.getaddrinfo(host, None)}
+    except (OSError, UnicodeError):
+        return False
+    if not addresses:
+        return False
+    for address in addresses:
+        ip = ipaddress.ip_address(address.split("%")[0])
+        if getattr(ip, "ipv4_mapped", None):
+            ip = ip.ipv4_mapped
+        if not ip.is_global or ip.is_multicast:
+            return False
+    return True
+
+
+def remote_reference(fields):
+    """Return a caller's image reference, which must be public because the
+    engine fetches it from inside the cluster and also reads uri values as
+    paths on its own filesystem."""
+    reference = nonempty(fields.get("image_path")) or nonempty(fields.get("input_reference"))
+    if reference is None:
+        return None
+    try:
+        url = urlsplit(reference)
+        port = url.port
+    except ValueError:
+        raise ValueError("image_path must be a public http or https URL") from None
+    if url.scheme.lower() not in ("http", "https") or port not in (None, 80, 443) or not is_public_host(url.hostname or ""):
+        raise ValueError("image_path must be a public http or https URL")
+    return reference
+
+
 def lightx2v_to_sglang(fields, image_path=None):
     """Map a LightX2V create body onto a MiniMax-H3 /v1/videos body.
 
@@ -117,17 +154,22 @@ def lightx2v_to_sglang(fields, image_path=None):
     prompt = nonempty(fields.get("prompt"))
     if prompt is None:
         raise ValueError("prompt is required")
-    image_ref = image_path or nonempty(fields.get("image_path")) or nonempty(fields.get("input_reference"))
+    image_ref = image_path or remote_reference(fields)
     task = nonempty(fields.get("task"))
     if task not in SUPPORTED_TASKS:
-        task = "ref2va" if image_ref else "t2va"
+        if not image_ref:
+            task = "t2va"
+        elif os.environ.get(REFERENCE_ONLY_ENV) == "1":
+            task = "ref2va"
+        else:
+            raise ValueError("task is required with an image on this model, such as fl2va or ref2va")
     payload = {
         "prompt": prompt,
         "task": task,
         "target": build_target(fields),
     }
     if image_ref and task == "ref2va":
-        payload["input_reference"] = image_ref
+        payload["conditions"] = [{"type": "image", "role": "reference", "uri": image_ref}]
     seed = whole_number(fields.get("seed"))
     if seed is not None:
         payload["seed"] = seed

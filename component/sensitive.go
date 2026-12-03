@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"opencsg.com/csghub-server/builder/moderationpolicy"
 
 	"opencsg.com/csghub-server/builder/rpc"
 	"opencsg.com/csghub-server/common/config"
@@ -12,6 +13,7 @@ import (
 )
 
 type sensitiveComponentImpl struct {
+	cfg     *config.Config
 	checker rpc.ModerationSvcClient
 }
 
@@ -23,16 +25,19 @@ type SensitiveComponent interface {
 }
 
 func NewSensitiveComponent(cfg *config.Config) (SensitiveComponent, error) {
-	if !cfg.SensitiveCheck.Enable {
+	if !moderationpolicy.CanEnable(cfg) {
 		return &sensitiveComponentNoOpImpl{}, nil
 	}
 
-	c := &sensitiveComponentImpl{}
+	c := &sensitiveComponentImpl{cfg: cfg}
 	c.checker = rpc.NewModerationSvcHttpClient(fmt.Sprintf("%s:%d", cfg.Moderation.Host, cfg.Moderation.Port))
 	return c, nil
 }
 
 func (c sensitiveComponentImpl) CheckText(ctx context.Context, scenario types.SensitiveScenario, text string) (bool, error) {
+	if !moderationpolicy.Enabled(c.cfg) {
+		return true, nil
+	}
 	result, err := c.checker.PassTextCheck(ctx, scenario, text)
 	if err != nil {
 		return false, err
@@ -42,6 +47,9 @@ func (c sensitiveComponentImpl) CheckText(ctx context.Context, scenario types.Se
 }
 
 func (c sensitiveComponentImpl) CheckImage(ctx context.Context, scenario types.SensitiveScenario, ossBucketName, ossObjectName string) (bool, error) {
+	if !moderationpolicy.Enabled(c.cfg) {
+		return true, nil
+	}
 	result, err := c.checker.PassImageCheck(ctx, scenario, ossBucketName, ossObjectName)
 	if err != nil {
 		return false, err
@@ -50,6 +58,9 @@ func (c sensitiveComponentImpl) CheckImage(ctx context.Context, scenario types.S
 }
 
 func (c sensitiveComponentImpl) CheckImageURL(ctx context.Context, scenario types.SensitiveScenario, imageURL string) (bool, error) {
+	if !moderationpolicy.Enabled(c.cfg) {
+		return true, nil
+	}
 	result, err := c.checker.PassImageURLCheck(ctx, scenario, imageURL)
 	if err != nil {
 		return false, err
@@ -58,6 +69,9 @@ func (c sensitiveComponentImpl) CheckImageURL(ctx context.Context, scenario type
 }
 
 func (c sensitiveComponentImpl) CheckRequestV2(ctx context.Context, req types.SensitiveRequestV2) (bool, error) {
+	if !moderationpolicy.Enabled(c.cfg) {
+		return true, nil
+	}
 	fields := req.GetSensitiveFields()
 	for _, field := range fields {
 		if len(field.Value()) == 0 {

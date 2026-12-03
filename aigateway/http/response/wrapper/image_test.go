@@ -42,6 +42,20 @@ func TestImageGeneration_Write_Finalize(t *testing.T) {
 		require.JSONEq(t, string(responseData), w.Body.String())
 	})
 
+	t.Run("nil moderation component skips the image check", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(w)
+
+		imageGen := NewImageGeneration(ctx.Writer, adapter, nil, sensitiveDefaultImg, nil, "", "", "", nil, "")
+		imageGen.WriteHeader(http.StatusOK)
+		responseData := []byte(`{"created":1625625600,"data":[{"url":"https://example.com/image1.png"}]}`)
+		_, err := imageGen.Write(responseData)
+		require.NoError(t, err)
+		require.NoError(t, imageGen.Finalize())
+
+		require.JSONEq(t, string(responseData), w.Body.String())
+	})
+
 	t.Run("sensitive response", func(t *testing.T) {
 		mockModeration := mock_component.NewMockModeration(t)
 		mockModeration.EXPECT().CheckImage(mock.Anything, mock.Anything).Return(&rpc.CheckResult{IsSensitive: true, Reason: "sensitive content"}, nil)

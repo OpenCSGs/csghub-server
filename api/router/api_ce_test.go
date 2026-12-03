@@ -3,7 +3,9 @@
 package router
 
 import (
+	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -11,6 +13,7 @@ import (
 	"opencsg.com/csghub-server/api/handler"
 	"opencsg.com/csghub-server/api/middleware"
 	"opencsg.com/csghub-server/common/config"
+	"opencsg.com/csghub-server/component"
 )
 
 func TestCreateRepoRoutes_AdminIndustryScanNotRegistered_CE(t *testing.T) {
@@ -25,15 +28,17 @@ func TestCreateRepoRoutes_AdminIndustryScanNotRegistered_CE(t *testing.T) {
 	assertNoRoute(t, engine.Routes(), http.MethodPost, "/api/v1/admin/:repo_type/:namespace/:name/industry_tags/scan")
 }
 
-// TestAddOrgRoutes_CE verifies CE never enables hierarchy organization routes.
+// TestAddOrgRoutes_CE verifies CE never enables hierarchy or Key member lookup routes.
 func TestAddOrgRoutes_CE(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	config := &config.Config{}
 	config.Organization.EnableUnit = true
 	require.False(t, config.IsHierarchicalOrganization())
+	require.False(t, config.SupportsOrganizationKeyBinding())
 
 	engine := gin.New()
 	require.NoError(t, addOrgRoutes(engine.Group("/api/v1"), middleware.MiddlewareCollection{}, config))
+	addOrganizationKeyMemberRoutes(engine.Group("/api/v1"), middleware.MiddlewareCollection{}, nil)
 	assertNoRoute(t, engine.Routes(), http.MethodGet, "/api/v1/:repo_type/:namespace/:name/authorization/inheritance")
 	require.Empty(t, engine.Routes())
 }
@@ -57,4 +62,23 @@ func TestSystemConfigSelectorRoutesAbsent_CE(t *testing.T) {
 	assertNoRoute(t, engine.Routes(), http.MethodGet, "/api/v1/admin/system/system_config/models")
 	assertNoRoute(t, engine.Routes(), http.MethodGet, "/api/v1/admin/system/system_config/tags")
 	require.Empty(t, engine.Routes())
+}
+
+// TestAccountStatusRoutesAbsentCE ensures community builds do not expose account restrictions.
+func TestAccountStatusRoutesAbsentCE(t *testing.T) {
+	engine := gin.New()
+	createAdminAccountUserRoutes(engine.Group("/api/v1"), adminRouteTestMiddleware(), &handler.InternalServiceProxyHandler{}, true)
+	for _, action := range []string{"ban", "unban"} {
+		res := httptest.NewRecorder()
+		engine.ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/api/v1/admin/account/user/user-uuid/"+action, nil))
+		require.Equal(t, http.StatusNotFound, res.Code)
+	}
+}
+
+// TestResourceStopWorkerDisabledCE verifies command startup needs no enterprise worker dependencies.
+func TestResourceStopWorkerDisabledCE(t *testing.T) {
+	stop, err := component.StartResourceStopWorker(context.Background(), nil)
+	require.NoError(t, err)
+	require.NotNil(t, stop)
+	require.NotPanics(t, stop)
 }

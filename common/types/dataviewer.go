@@ -14,13 +14,14 @@ const (
 )
 
 type UpdateViewerReq struct {
-	Namespace   string         `json:"namespace"`
-	Name        string         `json:"name"`
-	Branch      string         `json:"branch"`
-	CurrentUser string         `json:"current_user"`
-	RepoType    RepositoryType `json:"repo_type"`
-	RepoID      int64          `json:"repo_id"`
-	Migrated    bool           `json:"migrated"`
+	PublicationSHA string         `json:"publication_sha,omitempty"`
+	Namespace      string         `json:"namespace"`
+	Name           string         `json:"name"`
+	Branch         string         `json:"branch"`
+	CurrentUser    string         `json:"current_user"`
+	RepoType       RepositoryType `json:"repo_type"`
+	RepoID         int64          `json:"repo_id"`
+	Migrated       bool           `json:"migrated"`
 }
 
 type WorkFlowInfo struct {

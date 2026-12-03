@@ -110,6 +110,7 @@ func (c *gitHTTPComponentImpl) InfoRefs(ctx context.Context, req types.InfoRefsR
 	}
 
 	reader, err := c.gitServer.InfoRefsResponse(ctx, gitserver.InfoRefsReq{
+		RepoID:      repo.ID,
 		Namespace:   req.Namespace,
 		Name:        req.Name,
 		Rpc:         req.Rpc,
@@ -141,6 +142,7 @@ func (c *gitHTTPComponentImpl) GitUploadPack(ctx context.Context, req types.GitU
 	}
 
 	err = c.gitServer.UploadPack(ctx, gitserver.UploadPackReq{
+		RepoID:      repo.ID,
 		Namespace:   req.Namespace,
 		Name:        req.Name,
 		Request:     req.Request,
@@ -156,7 +158,7 @@ func (c *gitHTTPComponentImpl) GitReceivePack(ctx context.Context, req types.Git
 	if req.ContentLength > c.config.Git.MaxUnLfsFileSize*10 {
 		return errorx.ErrContentLengthTooLarge
 	}
-	_, err := c.repoStore.FindByPath(ctx, req.RepoType, req.Namespace, req.Name)
+	repo, err := c.repoStore.FindByPath(ctx, req.RepoType, req.Namespace, req.Name)
 	if err != nil {
 		return fmt.Errorf("failed to find repo, error: %w", err)
 	}
@@ -174,6 +176,7 @@ func (c *gitHTTPComponentImpl) GitReceivePack(ctx context.Context, req types.Git
 		return errorx.ErrForbidden
 	}
 	err = c.gitServer.ReceivePack(ctx, gitserver.ReceivePackReq{
+		RepoID:      repo.ID,
 		Namespace:   req.Namespace,
 		Name:        req.Name,
 		Request:     req.Request,
@@ -193,13 +196,13 @@ func (c *gitHTTPComponentImpl) lfsBatchDownloadInfo(ctx context.Context, req typ
 	if err != nil {
 		return nil, err
 	}
-	exists := map[string]*database.LfsMetaObject{}
+	exists := make(map[string]bool, len(lfsFiles))
 	for _, f := range lfsFiles {
-		exists[f.Oid] = &f
+		exists[f.Oid] = repo.Migrated || f.Existing
 	}
 
 	for _, obj := range req.Objects {
-		if _, ok := exists[obj.Oid]; !ok {
+		if !exists[obj.Oid] {
 			objs = append(objs, &types.ObjectResponse{
 				Error: &types.ObjectError{
 					Code:    404,
@@ -252,15 +255,6 @@ func (c *gitHTTPComponentImpl) lfsBatchUploadInfo(ctx context.Context, req types
 	}
 
 	var objs []*types.ObjectResponse
-	lfsFiles, err := c.lfsMetaObjectStore.FindByRepoID(ctx, repo.ID)
-	if err != nil {
-		return nil, err
-	}
-	exists := map[string]*database.LfsMetaObject{}
-	for _, f := range lfsFiles {
-		exists[f.Oid] = &f
-	}
-
 	useMultipart := slices.Contains(req.Transfers, "multipart")
 	useXnet := false
 	transfer = "basic"
@@ -279,17 +273,6 @@ func (c *gitHTTPComponentImpl) lfsBatchUploadInfo(ctx context.Context, req types
 	}
 
 	for _, obj := range req.Objects {
-		// for existing lfs files, return pointer only and no action,
-		// this is the expeted format when file exists and doesn't
-		// need to be reuploaded. See:
-		// https://github.com/git-lfs/git-lfs/blob/main/docs/api/batch.md
-		// "If a client requests to upload an object that the server already has,the server should omit the actions property completely. The client will then assume the server already has it."
-		if _, ok := exists[obj.Oid]; ok {
-			objs = append(objs, &types.ObjectResponse{
-				Pointer: obj,
-			})
-			continue
-		}
 		if !obj.Valid() {
 			objs = append(objs, &types.ObjectResponse{
 				Pointer: obj,
@@ -309,13 +292,13 @@ func (c *gitHTTPComponentImpl) lfsBatchUploadInfo(ctx context.Context, req types
 		}
 
 		if useMultipart {
-			link, err := c.buildMultipartUploadLink(ctx, req, obj, header)
+			link, err := c.buildMultipartUploadLink(ctx, req.UploadID, lfsIncomingKey(repo, obj.Oid), obj, header)
 			if err != nil {
 				return nil, err
 			}
 			resp.Actions["upload"] = link
 		} else {
-			resp.Actions["upload"] = c.buildUploadLink(ctx, req, obj, header)
+			resp.Actions["upload"] = c.buildUploadLink(ctx, req, obj, lfsIncomingKey(repo, obj.Oid), header)
 		}
 
 		verifyHeader := make(map[string]any)
@@ -409,6 +392,9 @@ func (c *gitHTTPComponentImpl) LFSBatch(ctx context.Context, req types.BatchRequ
 
 // https://github.com/minio/minio-go/issues/1082
 func noSuchKey(err error) bool {
+	if err == nil {
+		return false
+	}
 	if os.IsNotExist(err) {
 		return true
 	}
@@ -438,75 +424,125 @@ func (c *gitHTTPComponentImpl) LfsUpload(ctx context.Context, body io.ReadCloser
 		return errors.New("invalid lfs oid")
 	}
 
-	objectKey := common.BuildLfsPath(repo.ID, pointer.Oid, repo.Migrated)
-	_, err = c.s3Client.StatObject(ctx, c.config.S3.Bucket, objectKey, minio.StatObjectOptions{})
-	minioExist := false
+	if err := c.storeLFSUpload(ctx, repo, pointer, body); err != nil {
+		return err
+	}
+	if !repo.Migrated {
+		return c.recordLFSUpload(ctx, repo.ID, pointer)
+	}
+	return nil
+}
+
+// Shared objects can be reused only after the caller supplies their actual bytes.
+func (c *gitHTTPComponentImpl) storeLFSUpload(ctx context.Context, repo *database.Repository, p types.Pointer, body io.Reader) error {
+	key := common.BuildLfsPath(repo.ID, p.Oid, repo.Migrated)
+	_, err := c.s3Client.StatObject(ctx, c.config.S3.Bucket, key, minio.StatObjectOptions{})
+	if noSuchKey(err) {
+		_, err = c.s3Client.UploadAndValidate(ctx, c.config.S3.Bucket, key, body, p.Size)
+		return err
+	}
 	if err != nil {
-		if !noSuchKey(err) {
-			return err
-		}
-	} else {
-		// object already exists on minio,
-		// we still need to read whole file and calculate sha256
-		// to verify user has the file
-		h := sha256.New()
-		size, err := io.Copy(h, body)
-		if err != nil {
-			return err
-		}
-
-		checksum := hex.EncodeToString(h.Sum(nil))
-		if size != pointer.Size || checksum != pointer.Oid {
-			return errors.New("invalid lfs size or oid")
-		}
-		minioExist = true
+		return err
 	}
-
-	if !minioExist {
-		_, err = c.s3Client.UploadAndValidate(
-			ctx,
-			c.config.S3.Bucket,
-			objectKey,
-			body,
-			req.Size,
-		)
-		if err != nil {
-			return err
-		}
+	h := sha256.New()
+	n, err := io.Copy(h, body)
+	if err != nil {
+		return err
 	}
+	if n != p.Size || hex.EncodeToString(h.Sum(nil)) != p.Oid {
+		return errors.New("invalid lfs size or oid")
+	}
+	return nil
+}
 
+func (c *gitHTTPComponentImpl) recordLFSUpload(ctx context.Context, repoID int64, p types.Pointer) error {
+	_, err := c.lfsMetaObjectStore.UpdateOrCreate(ctx, database.LfsMetaObject{
+		RepositoryID: repoID, Oid: p.Oid, Size: p.Size, Existing: true,
+	})
 	return err
 }
 
+// Direct S3 and multipart uploads must prove ownership independently for every
+// legacy repository before their bytes can be promoted to the shared key.
+func lfsIncomingKey(repo *database.Repository, oid string) string {
+	if repo.Migrated {
+		return common.BuildLfsPath(repo.ID, oid, true)
+	}
+	return fmt.Sprintf("lfs-incoming/%d/%s", repo.ID, oid)
+}
+
 func (c *gitHTTPComponentImpl) LfsVerify(ctx context.Context, req types.VerifyRequest, p types.Pointer) error {
+	if !p.Valid() {
+		return errors.New("invalid lfs pointer")
+	}
+	if err := c.lfsCheckAccess(ctx, types.BatchRequest{
+		Operation: types.LFSBatchUpload, RepoType: req.RepoType, Namespace: req.Namespace,
+		Name: req.Name, CurrentUser: req.CurrentUser,
+	}); err != nil {
+		return err
+	}
 	repo, err := c.repoStore.FindByPath(ctx, req.RepoType, req.Namespace, req.Name)
 	if err != nil {
-		return fmt.Errorf("failed to find repo, error: %w", err)
+		return fmt.Errorf("find LFS repository: %w", err)
 	}
+	if !repo.Migrated {
+		return c.verifyLegacyLFSUpload(ctx, repo, p)
+	}
+	if err := c.checkStoredLFSSize(ctx, repo, p); err != nil {
+		return err
+	}
+	return c.recordLFSUpload(ctx, repo.ID, p)
+}
 
-	objectKey := common.BuildLfsPath(repo.ID, p.Oid, repo.Migrated)
-	fileInfo, err := c.s3Client.StatObject(ctx, c.config.S3.Bucket, objectKey, minio.StatObjectOptions{
-		Checksum: true,
-	})
+func (c *gitHTTPComponentImpl) checkStoredLFSSize(ctx context.Context, repo *database.Repository, p types.Pointer) error {
+	key := common.BuildLfsPath(repo.ID, p.Oid, repo.Migrated)
+	info, err := c.s3Client.StatObject(ctx, c.config.S3.Bucket, key, minio.StatObjectOptions{})
 	if err != nil {
-		slog.Error("failed to stat object in s3", slog.Any("error", err))
-		return fmt.Errorf("failed to stat object in s3, error: %w", err)
+		return err
 	}
-
-	if fileInfo.Size != p.Size {
+	if info.Size != p.Size {
 		return types.ErrSizeMismatch
 	}
+	return nil
+}
 
-	_, err = c.lfsMetaObjectStore.UpdateOrCreate(ctx, database.LfsMetaObject{
-		Oid:          p.Oid,
-		Size:         p.Size,
-		RepositoryID: repo.ID,
-		Existing:     true,
-	})
-	if err != nil {
-		return fmt.Errorf("failed to update or create lfs meta object: %w", err)
+func (c *gitHTTPComponentImpl) verifyLegacyLFSUpload(ctx context.Context, repo *database.Repository, p types.Pointer) error {
+	key := lfsIncomingKey(repo, p.Oid)
+	info, err := c.s3Client.StatObject(ctx, c.config.S3.Bucket, key, minio.StatObjectOptions{})
+	if noSuchKey(err) {
+		// A proxied PUT already recorded this repository's proof of possession.
+		meta, lookupErr := c.lfsMetaObjectStore.FindByOID(ctx, repo.ID, p.Oid)
+		if lookupErr != nil && !errors.Is(lookupErr, sql.ErrNoRows) {
+			return lookupErr
+		}
+		if meta == nil || !meta.Existing {
+			return errorx.ErrLFSNotFound
+		}
+		if meta.Size != p.Size {
+			return types.ErrSizeMismatch
+		}
+		return c.checkStoredLFSSize(ctx, repo, p)
 	}
-
+	if err != nil {
+		return err
+	}
+	if info.Size != p.Size {
+		return types.ErrSizeMismatch
+	}
+	body, err := c.s3Client.GetObject(ctx, c.config.S3.Bucket, key, minio.GetObjectOptions{})
+	if err != nil {
+		return err
+	}
+	defer body.Close()
+	if err := c.storeLFSUpload(ctx, repo, p, body); err != nil {
+		return err
+	}
+	if err := c.recordLFSUpload(ctx, repo.ID, p); err != nil {
+		return err
+	}
+	if err := c.s3Client.RemoveObject(ctx, c.config.S3.Bucket, key, minio.RemoveObjectOptions{}); err != nil {
+		slog.WarnContext(ctx, "remove verified LFS upload", "key", key, "error", err)
+	}
 	return nil
 }
 
@@ -717,6 +753,20 @@ func (c *gitHTTPComponentImpl) VerifyLock(ctx context.Context, req types.VerifyL
 	return &res, nil
 }
 
+func requireLFSDownloadMeta(ctx context.Context, store database.LfsMetaObjectStore, repo *database.Repository, oid string) error {
+	meta, err := store.FindByOID(ctx, repo.ID, oid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errorx.ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("lookup repository LFS object: %w", err)
+	}
+	if meta == nil || (!repo.Migrated && !meta.Existing) {
+		return errorx.ErrNotFound
+	}
+	return nil
+}
+
 func (c *gitHTTPComponentImpl) LfsDownload(ctx context.Context, req types.DownloadRequest) (*url.URL, error) {
 	pointer := types.Pointer{Oid: req.Oid}
 	repo, err := c.repoStore.FindByPath(ctx, req.RepoType, req.Namespace, req.Name)
@@ -732,9 +782,11 @@ func (c *gitHTTPComponentImpl) LfsDownload(ctx context.Context, req types.Downlo
 		return nil, errors.New("you have no permission to access this repo")
 	}
 
-	_, err = c.lfsMetaObjectStore.FindByOID(ctx, repo.ID, pointer.Oid)
-	if err != nil {
-		return nil, fmt.Errorf("failed to find lfs meta object, error: %w", err)
+	if !pointer.Valid() {
+		return nil, errorx.ErrNotFound
+	}
+	if err := requireLFSDownloadMeta(ctx, c.lfsMetaObjectStore, repo, pointer.Oid); err != nil {
+		return nil, err
 	}
 	objectKey := common.BuildLfsPath(repo.ID, pointer.Oid, repo.Migrated)
 
@@ -762,7 +814,10 @@ func objectStoreUploadHeaders(header map[string]any) map[string]any {
 	return filtered
 }
 
-func (c *gitHTTPComponentImpl) buildUploadLink(ctx context.Context, req types.BatchRequest, pointer types.Pointer, header map[string]any) *types.Link {
+// buildUploadLink presigns a direct S3 upload for the incoming object key when
+// validation is skipped, and keeps platform credentials out of the presigned
+// request headers; the API endpoint fallback still receives the full headers.
+func (c *gitHTTPComponentImpl) buildUploadLink(ctx context.Context, req types.BatchRequest, pointer types.Pointer, objectKey string, header map[string]any) *types.Link {
 	link := &types.Link{
 		Href:   c.config.APIServer.PublicDomain + "/" + path.Join(fmt.Sprintf("%ss", req.RepoType), url.PathEscape(req.Namespace), url.PathEscape(req.Name+".git"), "info/lfs/objects", url.PathEscape(pointer.Oid), strconv.FormatInt(pointer.Size, 10)),
 		Header: header,
@@ -770,11 +825,8 @@ func (c *gitHTTPComponentImpl) buildUploadLink(ctx context.Context, req types.Ba
 	if !c.config.Git.SkipLfsFileValidation {
 		return link
 	}
-	repo, err := c.repoStore.FindByPath(ctx, req.RepoType, req.Namespace, req.Name)
-	if err != nil {
-		return &types.Link{Header: header}
-	}
-	encodedOid := base64.StdEncoding.EncodeToString([]byte(pointer.Oid))
+	digest, _ := hex.DecodeString(pointer.Oid)
+	encodedOid := base64.StdEncoding.EncodeToString(digest)
 	reqHeader := make(url.Values)
 	reqHeader.Add("X-Amz-Checksum-SHA256", encodedOid)
 	reqHeader.Add("X-Amz-Checksum-Algorithm", "SHA256")
@@ -782,7 +834,7 @@ func (c *gitHTTPComponentImpl) buildUploadLink(ctx context.Context, req types.Ba
 		ctx,
 		http.MethodPut,
 		c.config.S3.Bucket,
-		common.BuildLfsPath(repo.ID, pointer.Oid, repo.Migrated),
+		objectKey,
 		types.OssFileExpire,
 		reqHeader, nil)
 	if err != nil {
@@ -795,30 +847,26 @@ func (c *gitHTTPComponentImpl) buildVerifyLink(req types.BatchRequest) string {
 	return c.config.APIServer.PublicDomain + "/" + path.Join(fmt.Sprintf("%ss", req.RepoType), url.PathEscape(req.Namespace), url.PathEscape(req.Name+".git"), "info/lfs/verify")
 }
 
-func (c *gitHTTPComponentImpl) buildMultipartUploadLink(ctx context.Context, req types.BatchRequest, pointer types.Pointer, header map[string]any) (*types.Link, error) {
+func (c *gitHTTPComponentImpl) buildMultipartUploadLink(ctx context.Context, requestedID, objectKey string, pointer types.Pointer, header map[string]any) (*types.Link, error) {
 	var (
 		resp     types.Link
 		uploadID string
 	)
-	repo, err := c.repoStore.FindByPath(ctx, req.RepoType, req.Namespace, req.Name)
-	if err != nil {
-		return nil, fmt.Errorf("failed to find repo: %w", err)
-	}
-
+	var err error
 	chunSize := calculatePartSize(pointer.Size, c.config.Git.MinMultipartSize)
 
-	if req.UploadID == "" {
-		uploadID, err = c.s3Core.NewMultipartUpload(ctx, c.config.S3.Bucket, common.BuildLfsPath(repo.ID, pointer.Oid, repo.Migrated), minio.PutObjectOptions{
+	if requestedID == "" {
+		uploadID, err = c.s3Core.NewMultipartUpload(ctx, c.config.S3.Bucket, objectKey, minio.PutObjectOptions{
 			PartSize: uint64(chunSize),
 		})
 		if err != nil {
 			return nil, fmt.Errorf("failed to initialize multipart upload: %w", err)
 		}
 	} else {
-		uploadID = req.UploadID
+		uploadID = requestedID
 	}
 	partNumber := 1
-	resp.Href = c.generateSignedCompleteURL(common.BuildLfsPath(repo.ID, pointer.Oid, repo.Migrated), uploadID)
+	resp.Href = c.generateSignedCompleteURL(objectKey, uploadID)
 	resp.Header = make(map[string]any)
 	resp.Header["chunk_size"] = strconv.FormatInt(chunSize, 10)
 	header = objectStoreUploadHeaders(header)
@@ -835,7 +883,7 @@ func (c *gitHTTPComponentImpl) buildMultipartUploadLink(ctx context.Context, req
 			ctx,
 			http.MethodPut,
 			c.config.S3.Bucket,
-			common.BuildLfsPath(repo.ID, pointer.Oid, repo.Migrated),
+			objectKey,
 			types.OssFileExpire, reqHeader, nil)
 		if err != nil {
 			return nil, err

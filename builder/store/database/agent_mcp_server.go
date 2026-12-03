@@ -48,6 +48,7 @@ type AgentMCPServerAllView struct {
 	UserUUID    string         `json:"user_uuid"`
 	Protocol    string         `json:"protocol"`
 	URL         string         `json:"url"`
+	SvcName     string         `json:"svc_name"`
 	Headers     map[string]any `json:"headers"`
 	BuiltIn     bool           `json:"built_in"`
 	NeedInstall bool           `json:"need_install"`
@@ -89,6 +90,7 @@ type AgentMCPServerDetail struct {
 	Avatar      string         `json:"avatar"`
 	Protocol    string         `json:"protocol,omitempty"`
 	URL         string         `json:"url,omitempty"`
+	SvcName     string         `json:"-"` // internal inspection target; never exposed to clients
 	Headers     map[string]any `json:"headers,omitempty"`
 	Env         map[string]any `json:"env,omitempty"`
 	BuiltIn     bool           `json:"built_in"`
@@ -228,6 +230,7 @@ func (s *agentMCPServerStoreImpl) FindByID(ctx context.Context, userUUID string,
 			ColumnExpr("avatar").
 			ColumnExpr("protocol").
 			ColumnExpr("url").
+			ColumnExpr("svc_name").
 			ColumnExpr("headers").
 			ColumnExpr("NULL::jsonb AS env").
 			ColumnExpr("true AS built_in").

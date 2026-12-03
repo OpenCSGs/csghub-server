@@ -1,0 +1,26 @@
+{
+  "engine_name": "vision",
+  "enabled": 1,
+  "container_port": 8000,
+  "model_format": "safetensors",
+  "description": "Grounding DINO / OWLv2 / SAM self-hosted vision serving runtime",
+  "engine_images": [
+    {
+      "compute_type": "gpu",
+      "image": "opencsghq/vision:1.0.0",
+      "driver_version": "12.8",
+      "engine_version": "1.0.0"
+    }
+  ],
+  "supported_archs": [
+    "GroundingDinoForObjectDetection",
+    "Owlv2ForObjectDetection",
+    "SamModel"
+  ],
+  "supported_models": [
+    "grounding-dino-tiny",
+    "grounding-dino-base",
+    "owlv2-base-patch16-ensemble",
+    "sam-vit-base"
+  ]
+}
