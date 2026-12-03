@@ -172,6 +172,10 @@ func (c *Client) CreateBranch(ctx context.Context, req gitserver.CreateBranchReq
 		},
 	}
 
+	if req.CreateOnly {
+		createBranchReq.Updates[0].OldObjectId = []byte(strings.Repeat("0", len(req.CommitID)))
+	}
+
 	err = client.Send(createBranchReq)
 	if err != nil {
 		return errorx.CreateBranchFailed(err, errorx.Ctx().

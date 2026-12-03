@@ -5524,3 +5524,8 @@ func NewMockRepoComponent(t interface {
 
 	return mock
 }
+
+func (_m *MockRepoComponent) CreateBranch(ctx context.Context, req *types.CreateBranchReq) error {
+	ret := _m.Called(ctx, req)
+	return ret.Error(0)
+}
