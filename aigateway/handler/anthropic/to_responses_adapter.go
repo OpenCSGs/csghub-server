@@ -38,6 +38,10 @@ func (h *Handler) adaptToResponses(c *gin.Context, req *types.AnthropicMessagesR
 
 	// Create the response writer.
 	writer := newToResponsesResponseWriter(c.Writer, req.Stream, req.Model, p.ModelTarget.ModelName, logCapture)
+	// Some Responses upstreams ignore parallel_tool_calls=false, so the
+	// one-call limit requested via disable_parallel_tool_use is enforced
+	// on the converted response as well.
+	writer.singleToolUse = len(req.ToolChoice) > 0 && toolChoiceDisablesParallelToolUse(req.ToolChoice)
 	return &types.AdaptResult{Body: body, Writer: writer}, nil
 }
 
@@ -50,6 +54,9 @@ type toResponsesResponseWriter struct {
 	upstreamModel string
 	recorder      LLMLogRecorder
 	decoder       streamdecoder.Decoder
+	// singleToolUse limits the response to the first tool_use block when
+	// the client set disable_parallel_tool_use.
+	singleToolUse bool
 
 	// Non-stream buffering.
 	bodyBuf       []byte
@@ -311,6 +318,9 @@ func (w *toResponsesResponseWriter) Finalize() error {
 			"failed to convert upstream response")
 		return nil
 	}
+	if w.singleToolUse {
+		result.Content = keepFirstToolUse(result.Content)
+	}
 	// Recording keeps the total the upstream reported, not a value rebuilt
 	// from the clamped usage exposed to the client.
 	if resp.Usage != nil {
@@ -392,6 +402,11 @@ func (w *toResponsesResponseWriter) handleResponsesStreamEvent(eventType string,
 		case "message":
 			// Text block will be started by content_part.added / output_text.delta.
 		case "function_call":
+			if w.singleToolUse && len(w.toolCallStates) > 0 {
+				// Drop extra calls; their argument deltas are skipped
+				// because the item is not tracked.
+				return
+			}
 			state := &toResponsesToolCallState{
 				blockIdx: w.nextBlockIdx,
 				itemID:   event.Item.ID,

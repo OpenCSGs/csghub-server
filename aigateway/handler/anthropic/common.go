@@ -995,3 +995,20 @@ func toolChoiceDisablesParallelToolUse(raw json.RawMessage) bool {
 	}
 	return tc.DisableParallelToolUse
 }
+
+// keepFirstToolUse drops every tool_use block after the first one, for
+// upstreams that ignore parallel_tool_calls=false.
+func keepFirstToolUse(blocks []types.AnthropicContentBlock) []types.AnthropicContentBlock {
+	kept := blocks[:0]
+	seen := false
+	for _, b := range blocks {
+		if b.Type == "tool_use" {
+			if seen {
+				continue
+			}
+			seen = true
+		}
+		kept = append(kept, b)
+	}
+	return kept
+}
