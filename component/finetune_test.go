@@ -152,7 +152,7 @@ func TestEvaluationComponent_CreateFinetune(t *testing.T) {
 	repoComp.EXPECT().CheckAccountAndResource(ctx, types.CheckResourceAndAccountReq{UserName: "testuser", ClusterID: "cluster-1", OrderDetailID: 0, CurrentUser: "testuser"}, mock.Anything).Return(&types.CheckExclusiveResp{}, nil)
 
 	clusterStore.EXPECT().FindNodeByClusterID(ctx, "cluster-1").Return([]database.ClusterNode{
-		{Name: "node1"},
+		{Name: "node1", Schedulable: true},
 	}, nil)
 
 	req2.ResourceName = "1 GPU · 4 vCPU · 32Gi"
@@ -162,6 +162,7 @@ func TestEvaluationComponent_CreateFinetune(t *testing.T) {
 		TaskName: "test",
 	}, nil)
 
+	repoComp.EXPECT().CheckCurrentUserPermission(ctx, "testuser", "testuser", rebac.NamespaceCanWrite).Return(true, nil).Once()
 	e, err := c.CreateFinetuneJob(ctx, req)
 	require.NotNil(t, e)
 	require.Equal(t, "test", e.TaskName)
@@ -224,6 +225,7 @@ func TestFinetuneComponent_CreateFinetuneJob_UsesRequestedDatasetRevision(t *tes
 
 	repoComp.EXPECT().GetNamespaceBillingUUID(ctx, "testuser").Return("testuser", nil)
 
+	repoComp.EXPECT().CheckCurrentUserPermission(ctx, "testuser", "testuser", rebac.NamespaceCanWrite).Return(true, nil).Once()
 	e, err := c.CreateFinetuneJob(ctx, req)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "share mode is deprecated")

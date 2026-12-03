@@ -84,12 +84,13 @@ func Test_GenerateResources(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := GenerateResources(rtypes.ResourceGeneratorParams{
+			got, err := GenerateResources(rtypes.ResourceGeneratorParams{
 				Hardware:  tt.hardware,
 				Nodes:     tt.nodes,
 				DeployExt: tt.deployExt,
 				Config:    tt.config,
 			})
+			require.NoError(t, err)
 
 			require.Equal(t, tt.want.ResourceRequirements, got.ResourceRequirements)
 			require.Equal(t, tt.want.NodeSelector, got.NodeSelector)

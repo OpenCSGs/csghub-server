@@ -29,8 +29,9 @@
     },
     {
       "name": "cpu-offload-gb",
-      "value": "1",
-      "format": "--cpu-offload-gb %s"
+      "value": "0",
+      "format": "--cpu-offload-gb %s",
+      "omit_when_default": true
     },
     {
       "name": "dp-size",

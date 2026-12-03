@@ -130,6 +130,53 @@ func (_c *MockRepositoryFileCheckRuleStore_Delete_Call) RunAndReturn(run func(co
 	return _c
 }
 
+// DeleteByID provides a mock function with given fields: ctx, id
+func (_m *MockRepositoryFileCheckRuleStore) DeleteByID(ctx context.Context, id int64) error {
+	ret := _m.Called(ctx, id)
+
+	if len(ret) == 0 {
+		panic("no return value specified for DeleteByID")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(context.Context, int64) error); ok {
+		r0 = rf(ctx, id)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// MockRepositoryFileCheckRuleStore_DeleteByID_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'DeleteByID'
+type MockRepositoryFileCheckRuleStore_DeleteByID_Call struct {
+	*mock.Call
+}
+
+// DeleteByID is a helper method to define mock.On call
+//   - ctx context.Context
+//   - id int64
+func (_e *MockRepositoryFileCheckRuleStore_Expecter) DeleteByID(ctx interface{}, id interface{}) *MockRepositoryFileCheckRuleStore_DeleteByID_Call {
+	return &MockRepositoryFileCheckRuleStore_DeleteByID_Call{Call: _e.mock.On("DeleteByID", ctx, id)}
+}
+
+func (_c *MockRepositoryFileCheckRuleStore_DeleteByID_Call) Run(run func(ctx context.Context, id int64)) *MockRepositoryFileCheckRuleStore_DeleteByID_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(int64))
+	})
+	return _c
+}
+
+func (_c *MockRepositoryFileCheckRuleStore_DeleteByID_Call) Return(_a0 error) *MockRepositoryFileCheckRuleStore_DeleteByID_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MockRepositoryFileCheckRuleStore_DeleteByID_Call) RunAndReturn(run func(context.Context, int64) error) *MockRepositoryFileCheckRuleStore_DeleteByID_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // Exists provides a mock function with given fields: ctx, ruleType, pattern
 func (_m *MockRepositoryFileCheckRuleStore) Exists(ctx context.Context, ruleType string, pattern string) (bool, error) {
 	ret := _m.Called(ctx, ruleType, pattern)

@@ -140,7 +140,6 @@ func (h *LocalRunner) DeleteDataflowWorkflow(ctx context.Context, req *types.Dat
 	return nil
 }
 
-
 func (h *LocalRunner) BatchStatus(ctx context.Context, req *runnerTypes.BatchStatusRequest) (*runnerTypes.BatchStatusResponse, error) {
 	return &runnerTypes.BatchStatusResponse{}, nil
 }

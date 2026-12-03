@@ -59,14 +59,14 @@ func (c *repoFileComponentImpl) GenRepoFileRecordsBatch(ctx context.Context, rep
 			<-tokens
 			wg.Add(1)
 			go func(repo database.Repository) {
-			slog.InfoContext(ctx, "start to get files of repository", slog.Any("repoType", repoType), slog.String("path", repo.Path))
-			//get file paths of repo
-			err := c.createRepoFileRecords(ctx, repo)
-			if err != nil {
-				slog.ErrorContext(ctx, "fail to get all files of repository",
-					slog.String("path", repo.Path), slog.String("repo_type", string(repo.RepositoryType)),
-					slog.String("error", err.Error()))
-			}
+				slog.InfoContext(ctx, "start to get files of repository", slog.Any("repoType", repoType), slog.String("path", repo.Path))
+				//get file paths of repo
+				err := c.createRepoFileRecords(ctx, repo)
+				if err != nil {
+					slog.ErrorContext(ctx, "fail to get all files of repository",
+						slog.String("path", repo.Path), slog.String("repo_type", string(repo.RepositoryType)),
+						slog.String("error", err.Error()))
+				}
 				tokens <- struct{}{}
 				wg.Done()
 			}(repo)

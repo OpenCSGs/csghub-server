@@ -91,5 +91,11 @@
     },
     "error.USER-ERR-31": {
         "other": "API Key 數量已達上限，請刪除不再使用的 Key 後重試。"
+    },
+    "error.USER-ERR-32": {
+        "other": "Access Token 數量已達上限，請刪除不再使用的權杖後重試。"
+    },
+    "error.USER-ERR-33": {
+        "other": "已存在同名 Access Token。"
     }
 }

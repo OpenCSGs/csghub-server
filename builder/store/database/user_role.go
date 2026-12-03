@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/uptrace/bun"
@@ -34,6 +35,8 @@ type UserRoleStore interface {
 	ListAdminUsers(ctx context.Context, req types.AdminUserListRequest) ([]types.AdminUser, int, error)
 	// AssignAdminRole creates an active assignment once and records the authenticated operator.
 	AssignAdminRole(ctx context.Context, req types.AdminUserRoleRequest) error
+	// UpdateAdminRoles commits all assignment changes together under the management lock.
+	UpdateAdminRoles(ctx context.Context, changes types.AdminUserRoleChanges) error
 	// RemoveAdminRole revokes an active assignment without removing its audit history.
 	RemoveAdminRole(ctx context.Context, req types.AdminUserRoleRequest) error
 }
@@ -150,55 +153,78 @@ func globalAdminRoleGrantQuery(db bun.IDB) *bun.SelectQuery {
 }
 
 // AssignAdminRole uses the active-assignment unique index to make repeated grants idempotent.
+// Read committed observes any definition replacement committed by the previous lock holder.
 // A revoked assignment remains historical; a later grant creates a new row.
 func (s *userRoleStoreImpl) AssignAdminRole(ctx context.Context, req types.AdminUserRoleRequest) error {
-	return s.db.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+	return s.UpdateAdminRoles(ctx, types.AdminUserRoleChanges{
+		UserID: req.UserID, CurrentUser: req.CurrentUser, GlobalOnly: req.GlobalOnly,
+		Grant: []types.AdminRoleGrant{{RoleCode: req.RoleCode, UUID: req.RoleUUID}},
+	})
+}
+
+// RemoveAdminRole revokes an assignment without removing its audit history.
+func (s *userRoleStoreImpl) RemoveAdminRole(ctx context.Context, req types.AdminUserRoleRequest) error {
+	return s.UpdateAdminRoles(ctx, types.AdminUserRoleChanges{
+		UserID: req.UserID, CurrentUser: req.CurrentUser, GlobalOnly: req.GlobalOnly,
+		Revoke: []string{req.RoleCode},
+	})
+}
+
+// UpdateAdminRoles applies grants before revocations so a replacement can retain management access.
+// Any failed check or write rolls back the entire edit, including previously applied grants.
+func (s *userRoleStoreImpl) UpdateAdminRoles(ctx context.Context, changes types.AdminUserRoleChanges) error {
+	return s.db.Core.RunInTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, func(ctx context.Context, tx bun.Tx) error {
 		if err := lockAdminRoleRevocation(ctx, tx); err != nil {
 			return err
 		}
-		operatorID, err := adminRoleOperator(ctx, tx, req, true)
+		req := types.AdminUserRoleRequest{UserID: changes.UserID, CurrentUser: changes.CurrentUser, GlobalOnly: changes.GlobalOnly}
+		operatorID, err := adminRoleOperator(ctx, tx, req, len(changes.Grant) > 0)
 		if err != nil {
 			return err
 		}
-		role := &UserRole{UserID: req.UserID, RoleCode: req.RoleCode, OperatorUserID: &operatorID}
-		_, err = tx.NewInsert().Model(role).
-			On("CONFLICT (user_id, role_code) WHERE deleted_at IS NULL DO NOTHING").Exec(ctx)
-		if err != nil {
-			return fmt.Errorf("assign administrator role %q to user %d: %w", req.RoleCode, req.UserID, err)
+		for _, grant := range changes.Grant {
+			req.RoleCode, req.RoleUUID = grant.RoleCode, grant.UUID
+			if err := validateSelectedAdminRole(ctx, tx, req); err != nil {
+				return err
+			}
+			role := &UserRole{UserID: req.UserID, RoleCode: grant.RoleCode, OperatorUserID: &operatorID}
+			if _, err := tx.NewInsert().Model(role).
+				On("CONFLICT (user_id, role_code) WHERE deleted_at IS NULL DO NOTHING").Exec(ctx); err != nil {
+				return fmt.Errorf("assign administrator role %q to user %d: %w", grant.RoleCode, req.UserID, err)
+			}
+		}
+		for _, code := range changes.Revoke {
+			req.RoleCode = code
+			if err := revokeAdminRole(ctx, tx, req, operatorID); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
 }
 
-// RemoveAdminRole retains an account administrator while revoking an active assignment and recording the operator.
-// Read-committed snapshots observe revocations committed by the previous PostgreSQL lock holder.
-func (s *userRoleStoreImpl) RemoveAdminRole(ctx context.Context, req types.AdminUserRoleRequest) error {
-	return s.db.Core.RunInTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, func(ctx context.Context, tx bun.Tx) error {
-		if err := lockAdminRoleRevocation(ctx, tx); err != nil {
-			return err
-		}
-		operatorID, err := adminRoleOperator(ctx, tx, req, false)
-		if err != nil {
-			return err
-		}
-		if err := ensureAccountAdminRemains(ctx, tx, req); err != nil {
-			return err
-		}
-		_, err = tx.NewUpdate().Model((*UserRole)(nil)).
-			Set("deleted_at = CURRENT_TIMESTAMP").Set("operator_user_id = ?", operatorID).
-			Where("user_id = ? AND role_code = ?", req.UserID, req.RoleCode).
-			Where("deleted_at IS NULL").Exec(ctx)
-		if err != nil {
-			return fmt.Errorf("remove administrator role %q from user %d: %w", req.RoleCode, req.UserID, err)
-		}
-		return nil
-	})
+// revokeAdminRole validates a removal against the current transaction, then records its operator.
+func revokeAdminRole(ctx context.Context, tx bun.Tx, req types.AdminUserRoleRequest, operatorID int64) error {
+	if err := validateRevokedAdminRole(ctx, tx, req); err != nil {
+		return err
+	}
+	if err := ensureAccountAdminRemains(ctx, tx, req); err != nil {
+		return err
+	}
+	_, err := tx.NewUpdate().Model((*UserRole)(nil)).
+		Set("deleted_at = CURRENT_TIMESTAMP").Set("operator_user_id = ?", operatorID).
+		Where("user_id = ? AND role_code = ?", req.UserID, req.RoleCode).
+		Where("deleted_at IS NULL").Exec(ctx)
+	if err != nil {
+		return fmt.Errorf("remove administrator role %q from user %d: %w", req.RoleCode, req.UserID, err)
+	}
+	return nil
 }
 
 // adminRoleRevocationLockKey identifies the shared administrator revocation and user deletion lock ("CSGADMIN").
 const adminRoleRevocationLockKey int64 = 0x43534741444D494E
 
-// lockAdminRoleRevocation serializes role revocations and user deletions across service instances until the transaction ends.
+// lockAdminRoleRevocation serializes role changes, account restrictions, and user deletions across service instances until the transaction ends.
 func lockAdminRoleRevocation(ctx context.Context, tx bun.Tx) error {
 	_, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(?)", adminRoleRevocationLockKey)
 	if err != nil {
@@ -207,9 +233,9 @@ func lockAdminRoleRevocation(ctx context.Context, tx bun.Tx) error {
 	return nil
 }
 
-// accountAdminAssignmentsQuery selects active assignments granting administrator management by actual permissions.
-func accountAdminAssignmentsQuery(tx bun.Tx, candidates []string) *bun.SelectQuery {
-	return tx.NewSelect().Model((*UserRole)(nil)).ColumnExpr("1").
+// activeAdminAssignmentsQuery selects active administrator assignments by stored grants.
+func activeAdminAssignmentsQuery(db bun.IDB, candidates []string) *bun.SelectQuery {
+	return db.NewSelect().Model((*UserRole)(nil)).
 		Join("JOIN users AS u ON u.id = ur.user_id").
 		Join("JOIN roles AS ar ON ar.role_code = ur.role_code").
 		Join("JOIN admin_role_permissions AS arp ON arp.role_code = ar.role_code").
@@ -218,19 +244,29 @@ func accountAdminAssignmentsQuery(tx bun.Tx, candidates []string) *bun.SelectQue
 		Where("arp.permission_code IN (?)", bun.In(candidates))
 }
 
-// ensureAccountAdminRemains permits absent or unrelated assignments and checks all remaining users and roles.
-// GlobalOnly counts only global grants, matching the caller's administrator management policy.
-// The caller must hold the revocation lock so concurrent removals cannot both pass this check.
-func ensureAccountAdminRemains(ctx context.Context, tx bun.Tx, req types.AdminUserRoleRequest) error {
-	required := types.AdminAccountAdmin
-	if req.GlobalOnly {
+// availableAccountManagerAssignments selects users who can sign in and assign administrator roles.
+// CE and global-only requests require the global grant.
+func availableAccountManagerAssignments(db bun.IDB, globalOnly bool) *bun.SelectQuery {
+	required := types.AdminAccountAdminSetUser
+	if globalOnly || !config.SupportsMultipleAdminRoles() {
 		required = types.AdminPermissionAll
 	}
 	candidates, err := adminPermissionCandidates(required)
 	if err != nil {
-		return err
+		return db.NewSelect().Err(err)
 	}
-	affected, err := accountAdminAssignmentsQuery(tx, candidates).
+	query := activeAdminAssignmentsQuery(db, candidates)
+	if config.SupportsMultipleAdminRoles() {
+		query.Where("u.account_status = ?", types.AccountStatusActive)
+	}
+	return query
+}
+
+// ensureAccountAdminRemains permits absent or unrelated assignments and checks all remaining users and roles.
+// GlobalOnly counts only global grants, matching the caller's administrator management policy.
+// The caller must hold the revocation lock so concurrent removals cannot both pass this check.
+func ensureAccountAdminRemains(ctx context.Context, tx bun.Tx, req types.AdminUserRoleRequest) error {
+	affected, err := availableAccountManagerAssignments(tx, req.GlobalOnly).ColumnExpr("1").
 		Where("ur.user_id = ? AND ur.role_code = ?", req.UserID, req.RoleCode).Exists(ctx)
 	if err != nil {
 		return fmt.Errorf("check revoked administrator management grant: %w", err)
@@ -238,10 +274,30 @@ func ensureAccountAdminRemains(ctx context.Context, tx bun.Tx, req types.AdminUs
 	if !affected {
 		return nil
 	}
-	remaining, err := accountAdminAssignmentsQuery(tx, candidates).
+	remaining, err := availableAccountManagerAssignments(tx, req.GlobalOnly).ColumnExpr("1").
 		Where("NOT (ur.user_id = ? AND ur.role_code = ?)", req.UserID, req.RoleCode).Exists(ctx)
 	if err != nil {
 		return fmt.Errorf("check remaining administrator management grants: %w", err)
+	}
+	if !remaining {
+		return errorx.ErrLastAccountAdmin
+	}
+	return nil
+}
+
+// ensureOtherAccountManager protects the last eligible user before a ban or deletion.
+// Callers hold the revocation lock, and all roles of the affected user are excluded together.
+func ensureOtherAccountManager(ctx context.Context, tx bun.Tx, userID int64) error {
+	isManager, err := availableAccountManagerAssignments(tx, false).ColumnExpr("1").Where("ur.user_id = ?", userID).Exists(ctx)
+	if err != nil {
+		return fmt.Errorf("check user's administrator management grants: %w", err)
+	}
+	if !isManager {
+		return nil
+	}
+	remaining, err := availableAccountManagerAssignments(tx, false).ColumnExpr("1").Where("ur.user_id <> ?", userID).Exists(ctx)
+	if err != nil {
+		return fmt.Errorf("check other administrator management grants: %w", err)
 	}
 	if !remaining {
 		return errorx.ErrLastAccountAdmin
@@ -261,23 +317,8 @@ func protectAdministratorFromUserDeletion(ctx context.Context, tx bun.Tx, userID
 		Where("id = ?", userID).For("UPDATE").Scan(ctx, &lockedID); err != nil {
 		return fmt.Errorf("lock user for administrator deletion protection: %w", err)
 	}
-	required := config.PlatformAdminPermissions([]types.AdminPermission{types.AdminAccountAdmin})
-	candidates, err := adminPermissionCandidates(required...)
-	if err != nil {
+	if err := ensureOtherAccountManager(ctx, tx, userID); err != nil {
 		return err
-	}
-	affected, err := accountAdminAssignmentsQuery(tx, candidates).Where("ur.user_id = ?", userID).Exists(ctx)
-	if err != nil {
-		return fmt.Errorf("check deleted user's administrator management grants: %w", err)
-	}
-	if affected {
-		remaining, err := accountAdminAssignmentsQuery(tx, candidates).Where("ur.user_id <> ?", userID).Exists(ctx)
-		if err != nil {
-			return fmt.Errorf("check administrator management grants after user deletion: %w", err)
-		}
-		if !remaining {
-			return errorx.ErrLastAccountAdmin
-		}
 	}
 	administrator, err := tx.NewSelect().Model((*UserRole)(nil)).ColumnExpr("1").
 		Join("JOIN users AS u ON u.id = ur.user_id").
@@ -293,7 +334,7 @@ func protectAdministratorFromUserDeletion(ctx context.Context, tx bun.Tx, userID
 	return nil
 }
 
-// adminRoleOperator validates mutation references and any global-grant requirement in the transaction before writes.
+// adminRoleOperator validates the target account and resolves the operator once per transaction.
 func adminRoleOperator(ctx context.Context, tx bun.Tx, req types.AdminUserRoleRequest, granting bool) (int64, error) {
 	target := tx.NewSelect().Model((*User)(nil)).ColumnExpr("1").Where("id = ?", req.UserID)
 	if granting {
@@ -314,20 +355,57 @@ func adminRoleOperator(ctx context.Context, tx bun.Tx, req types.AdminUserRoleRe
 	if err != nil {
 		return 0, fmt.Errorf("resolve administrator role operator: %w", err)
 	}
+	return operatorID, nil
+}
+
+// validateRevokedAdminRole restricts removals to administrator roles available in the edition.
+func validateRevokedAdminRole(ctx context.Context, tx bun.Tx, req types.AdminUserRoleRequest) error {
 	role := tx.NewSelect().Model((*Role)(nil)).ColumnExpr("1").
 		Where("ar.role_code = ?", req.RoleCode).Where("ar.is_admin = ?", true)
 	if req.GlobalOnly {
 		role.Where("EXISTS (?)", globalAdminRoleGrantQuery(tx))
 	}
-	exists, err = role.Exists(ctx)
+	exists, err := role.Exists(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("find administrator role %q: %w", req.RoleCode, err)
+		return fmt.Errorf("find administrator role %q: %w", req.RoleCode, err)
 	}
 	if !exists {
 		if req.GlobalOnly {
-			return 0, errorx.ErrForbidden
+			return errorx.ErrForbidden
 		}
-		return 0, fmt.Errorf("administrator role %q: %w", req.RoleCode, errorx.ErrNotFound)
+		return fmt.Errorf("administrator role %q: %w", req.RoleCode, errorx.ErrNotFound)
 	}
-	return operatorID, nil
+	return nil
+}
+
+// validateSelectedAdminRole checks the selected instance and its current edition eligibility under the assignment lock.
+func validateSelectedAdminRole(ctx context.Context, tx bun.Tx, req types.AdminUserRoleRequest) error {
+	role := tx.NewSelect().Model((*Role)(nil)).Where("ar.role_code = ?", req.RoleCode)
+	var selected struct {
+		UUID     string
+		Eligible bool
+	}
+	role.Column("uuid")
+	if req.GlobalOnly {
+		role.ColumnExpr("ar.is_admin AND EXISTS (?) AS eligible", globalAdminRoleGrantQuery(tx))
+	} else {
+		role.ColumnExpr("ar.is_admin AS eligible")
+	}
+	err := role.Scan(ctx, &selected)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errorx.ErrAdminRoleSelectionExpired
+	}
+	if err != nil {
+		return fmt.Errorf("read selected administrator role %q: %w", req.RoleCode, err)
+	}
+	if req.RoleUUID == "" || !strings.EqualFold(selected.UUID, req.RoleUUID) {
+		return errorx.ErrAdminRoleSelectionExpired
+	}
+	if selected.Eligible {
+		return nil
+	}
+	if req.GlobalOnly {
+		return errorx.ErrForbidden
+	}
+	return errorx.ErrNotFound
 }

@@ -121,6 +121,25 @@ func TestRepositoryPackageSyncer_SyncRepoBranch(t *testing.T) {
 	})
 }
 
+func TestPublishedPackageUsesReceiptSHA(t *testing.T) {
+	ctx := context.Background()
+	config := testRepositoryPackageConfig()
+	git := mockgitserver.NewMockGitServer(t)
+	store := mocks3.NewMockClient(t)
+	syncer := newRepositoryPackageSyncer(config, nil, git, store, nil)
+	pub := types.PublishedPackage{RepoID: 9, Branch: "main", CommitSHA: "published"}
+	key := repositoryPackageCommitObjectKey(types.SkillRepo, pub.RepoID, pub.CommitSHA)
+	store.EXPECT().StatObject(ctx, config.S3.Bucket, key, minio.StatObjectOptions{}).Return(minio.ObjectInfo{}, minio.ErrorResponse{Code: "NoSuchKey"}).Once()
+	git.EXPECT().GetArchive(ctx, gitserver.GetArchiveReq{
+		ExpectedRepoID: pub.RepoID, Namespace: "renamed", Name: "repo", RepoType: types.SkillRepo, Revision: pub.CommitSHA,
+	}).Return([]byte("zip"), nil).Once()
+	store.EXPECT().PutObject(ctx, config.S3.Bucket, key, mock.Anything, int64(3), mock.Anything).Return(minio.UploadInfo{}, nil).Once()
+	require.NoError(t, syncer.SyncPublishedCommit(ctx, types.SkillRepo, "renamed/repo", pub))
+
+	store.EXPECT().StatObject(ctx, config.S3.Bucket, key, minio.StatObjectOptions{}).Return(minio.ObjectInfo{}, nil).Once()
+	require.NoError(t, syncer.SyncPublishedCommit(ctx, types.SkillRepo, "renamed/repo", pub))
+}
+
 func TestRepositoryPackageSyncer_WriteArchive(t *testing.T) {
 	t.Run("skips code repo upload when repository-managed template is missing", func(t *testing.T) {
 		ctx := context.Background()

@@ -60,9 +60,10 @@ var cmdLaunch = &cobra.Command{
 			return fmt.Errorf("failed to init database, error: %w", err)
 		}
 
-		if cfg.SensitiveCheck.Enable {
-			slog.Info("init sensitive checker")
-			checker.Init(cfg)
+		policyCtx, stopPolicy := context.WithCancel(cmd.Context())
+		defer stopPolicy()
+		if err := checker.StartPolicy(policyCtx, cfg); err != nil {
+			return fmt.Errorf("initialize moderation policy: %w", err)
 		}
 
 		slog.Info("init event publisher")
@@ -112,7 +113,7 @@ var cmdLaunch = &cobra.Command{
 			return fmt.Errorf("unable to create temporal client, error: %w", err)
 		}
 
-		if cfg.SensitiveCheck.Enable {
+		if cfg.SensitiveCheck.Enable || checker.SupportsLivePolicy {
 			slog.Info("register moderation temporal workflow")
 			moderationworkflow.RegisterWorker(cfg, temporalClient)
 		}

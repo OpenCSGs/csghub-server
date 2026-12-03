@@ -104,7 +104,7 @@ func (h *OpenAIHandlerImpl) recordResponsesUsageWithTrace(c *gin.Context, counte
 			}
 			cancel()
 		}
-		if h.config != nil && h.config.AIGateway.EnableLLMLog && recorder != nil && h.llmLogPublisher != nil {
+		if h.config != nil && h.config.AIGateway.EnableLLMLog && recorder != nil && h.llmLogPublisher != nil && !modelTarget.Model.ServedByEdgeNode() {
 			record, recordErr := recorder.Record(tokenUsage)
 			if recordErr != nil {
 				slog.ErrorContext(baseCtx, "failed to build responses llmlog training record",

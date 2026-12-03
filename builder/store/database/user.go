@@ -22,7 +22,11 @@ import (
 // UserStore persists users and loads active roles in user queries.
 // Pass UserWithAdminPermissions when the caller needs administrator membership or grants.
 type UserStore interface {
+	// ChangeAccountStatus atomically records account transitions and revokes bound organization API keys on ban.
+	ChangeAccountStatus(ctx context.Context, req types.ChangeUserAccountStatusReq) (*types.UserAccountStatusResult, error)
 	Index(ctx context.Context, options ...types.UserQueryOption) ([]User, error)
+	// SearchAdminCandidates matches administrator role recipients by username or nickname.
+	SearchAdminCandidates(ctx context.Context, req types.AdminCandidateSearch) ([]types.UserChoice, int, error)
 	IndexWithSearch(ctx context.Context, req types.UserListReq, options ...types.UserQueryOption) ([]User, int, error)
 	// SearchByKeywordExcludingIDs searches users by name, username, or email while excluding the supplied user IDs.
 	SearchByKeywordExcludingIDs(ctx context.Context, search string, excludedIDs []int64, limit int, options ...types.UserQueryOption) ([]User, error)
@@ -30,12 +34,18 @@ type UserStore interface {
 	FindByEmail(ctx context.Context, email string, options ...types.UserQueryOption) (User, error)
 	// Update write the user data back to db. odlUserName should not be empty if username changed
 	Update(ctx context.Context, user *User, oldUserName string) error
+	// UpdateProfile writes changed profile fields and checks the exact old name for explicit renames.
+	UpdateProfile(ctx context.Context, userID int64, oldUsername string, changes map[string]string) error
+	// UpdateLastLogin updates only login timestamps for an active user.
+	UpdateLastLogin(ctx context.Context, userID int64, loggedInAt time.Time) error
 	ChangeUserName(ctx context.Context, username string, newUsername string) error
 	Create(ctx context.Context, user *User, namespace *Namespace) error
 	IsExist(ctx context.Context, username string) (bool, error)
 	IsExistByUUID(ctx context.Context, uuid string) (bool, error)
 	FindByGitAccessToken(ctx context.Context, token string, options ...types.UserQueryOption) (*User, error)
 	FindByUUID(ctx context.Context, uuid string, options ...types.UserQueryOption) (*User, error)
+	// CheckAccountIdentity checks current account state using this Store's database.
+	CheckAccountIdentity(ctx context.Context, uuid string) error
 	DeleteUserAndRelations(ctx context.Context, input User, req types.CloseAccountReq) error
 	CountUsers(ctx context.Context) (int, error)
 	UpdateVerifyStatus(ctx context.Context, uuid string, status types.VerifyStatus) error
@@ -65,6 +75,7 @@ type UserStoreImpl struct {
 	db                          *DB
 	transactionCleanup          TransactionCleanup
 	repositoryDeletionJobClient RepositoryDeletionJobClient
+	resourceStopJobs            ResourceStopJobClient
 }
 
 // TransactionCleanup removes edition-specific user relationships inside an existing transaction.
@@ -273,6 +284,7 @@ func (s *UserStoreImpl) ensureUserIsNotLastOrganizationAdmin(ctx context.Context
 	return nil
 }
 
+// User stores an account's profile, authoritative account state, and relationships.
 type User struct {
 	ID       int64  `bun:",pk,autoincrement" json:"id"`
 	GitID    int64  `bun:",notnull" json:"git_id"`
@@ -282,11 +294,19 @@ type User struct {
 	//git password
 	Password     string        `bun:",notnull" json:"-"`
 	AccessTokens []AccessToken `bun:"rel:has-many,join:id=user_id"`
-	Namespaces   []Namespace   `bun:"rel:has-many,join:id=user_id" json:"namespace"`
+	// NamespaceID binds the personal namespace; zero is reserved for incomplete legacy writes.
+	NamespaceID int64 `bun:",notnull,default:0" json:"-"`
+	// Namespace is the personal relation; Namespaces retains the legacy creator-based collection.
+	Namespace  *Namespace  `bun:"rel:belongs-to,join:namespace_id=id" json:"-"`
+	Namespaces []Namespace `bun:"rel:has-many,join:id=user_id" json:"namespace"`
 	// RoleAssignments contains active role memberships loaded with the user.
 	RoleAssignments []UserRole `bun:"rel:has-many,join:id=user_id" json:"-"`
 	// TODO:add unique index after migration
 	UUID string `bun:"," json:"uuid"`
+	// AccountStatus is authoritative; status history is retained for auditing only.
+	AccountStatus types.AccountStatus `bun:",notnull,default:'active'" json:"account_status"`
+	// StatusID identifies the effective restriction record and is nil for active accounts.
+	StatusID *int64 `bun:",nullzero" json:"status_id,omitempty"`
 	// user registered from default login page, from casdoor, etc. Possible values:
 	//
 	// - "default"
@@ -327,6 +347,148 @@ type User struct {
 	times
 }
 
+// UserStatus records an account restriction and its revocation for auditing.
+// Authentication uses User.AccountStatus rather than deriving it from this history.
+type UserStatus struct {
+	bun.BaseModel `bun:"table:user_status,alias:user_status"`
+	ID            int64                `bun:",pk,autoincrement" json:"id"`
+	UserUUID      string               `bun:",notnull" json:"user_uuid"`
+	Type          types.UserStatusType `bun:",notnull" json:"type"`
+	Status        bool                 `bun:",notnull" json:"status"`
+	Reason        string               `bun:",notnull" json:"reason"`
+	OperatorUUID  string               `bun:",notnull" json:"operator_uuid"`
+	CreatedAt     time.Time            `bun:",notnull,default:current_timestamp" json:"created_at"`
+	RevokedAt     *time.Time           `bun:",nullzero" json:"revoked_at,omitempty"`
+	RevokeReason  string               `bun:",nullzero" json:"revoke_reason,omitempty"`
+	RevokedByUUID string               `bun:",nullzero" json:"revoked_by_uuid,omitempty"`
+}
+
+// CheckAccountStatus evaluates persisted account state independently of product editions.
+// Authentication callers decide whether their edition enforces this restriction.
+func (u *User) CheckAccountStatus() error {
+	if u == nil {
+		return errorx.ErrUserNotFound
+	}
+	if u.AccountStatus == types.AccountStatusBanned {
+		return errorx.ErrAccountBanned
+	}
+	return nil
+}
+
+// CheckAccountIdentity loads current state through the database injected into this Store.
+// It does not cache authorization results or call the user service recursively.
+// UUID is the only account identifier; an empty UUID is rejected.
+func (s *UserStoreImpl) CheckAccountIdentity(ctx context.Context, uuid string) error {
+	if s.db == nil {
+		return fmt.Errorf("account status database is unavailable")
+	}
+	if uuid == "" {
+		return errorx.ErrUserNotFound
+	}
+	u := &User{}
+	if err := s.db.Core.NewSelect().Model(u).Column("account_status").Where("uuid = ?", uuid).Scan(ctx); err != nil {
+		return fmt.Errorf("load account status: %w", errorx.HandleDBError(err, nil))
+	}
+	return u.CheckAccountStatus()
+}
+
+// ChangeAccountStatus locks the user before reading history so concurrent transitions serialize.
+// Read Committed lets revocation see keys committed before the user lock was acquired.
+// Bound keys are revoked and resource shutdown is queued in the same transaction as the ban.
+func (s *UserStoreImpl) ChangeAccountStatus(ctx context.Context, req types.ChangeUserAccountStatusReq) (*types.UserAccountStatusResult, error) {
+	if req.UserUUID == "" || req.OperatorUUID == "" || (req.AccountStatus != types.AccountStatusActive && req.AccountStatus != types.AccountStatusBanned) {
+		return nil, fmt.Errorf("invalid account status transition")
+	}
+	var result *types.UserAccountStatusResult
+	err := s.db.Core.RunInTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, func(ctx context.Context, tx bun.Tx) error {
+		// Take the management lock before the user row, in the same order as role revocation and deletion.
+		if req.AccountStatus == types.AccountStatusBanned {
+			if err := lockAdminRoleRevocation(ctx, tx); err != nil {
+				return err
+			}
+		}
+		user := &User{}
+		if err := tx.NewSelect().Model(user).Column("id", "uuid", "account_status", "status_id").Where("uuid = ?", req.UserUUID).For("UPDATE").Scan(ctx); err != nil {
+			return errorx.HandleDBError(err, nil)
+		}
+		record, err := currentAccountBan(ctx, tx, user)
+		if err != nil {
+			return err
+		}
+		result = &types.UserAccountStatusResult{UUID: user.UUID, AccountStatus: user.AccountStatus, StatusID: user.StatusID}
+		if user.AccountStatus == req.AccountStatus {
+			return nil
+		}
+		if req.AccountStatus == types.AccountStatusBanned {
+			if err := ensureOtherAccountManager(ctx, tx, user.ID); err != nil {
+				return err
+			}
+			record = &UserStatus{UserUUID: user.UUID, Type: types.UserStatusTypeBan, Status: true, Reason: req.Reason, OperatorUUID: req.OperatorUUID}
+			if _, err := tx.NewInsert().Model(record).Returning("id").Exec(ctx); err != nil {
+				return fmt.Errorf("insert account ban: %w", err)
+			}
+			user.StatusID = &record.ID
+			if err := revokeBoundOrganizationAPIKeys(ctx, tx, user.ID, 0); err != nil {
+				return err
+			}
+		} else {
+			now := time.Now().UTC()
+			if err := assertAffectedOneRow(tx.NewUpdate().Model((*UserStatus)(nil)).
+				Set("status = false").Set("revoked_at = ?", now).Set("revoke_reason = ?", req.Reason).Set("revoked_by_uuid = ?", req.OperatorUUID).
+				Where("id = ? AND user_uuid = ? AND type = ? AND status = true", record.ID, user.UUID, types.UserStatusTypeBan).Exec(ctx)); err != nil {
+				return fmt.Errorf("revoke account ban: %w", err)
+			}
+			user.StatusID = nil
+		}
+		if err := assertAffectedOneRow(tx.NewUpdate().Model((*User)(nil)).Set("account_status = ?", req.AccountStatus).Set("status_id = ?", user.StatusID).
+			Where("id = ?", user.ID).Exec(ctx)); err != nil {
+			return fmt.Errorf("update account status: %w", err)
+		}
+		if req.AccountStatus == types.AccountStatusBanned && s.resourceStopJobs != nil {
+			if err := enqueueAccountResourceStops(ctx, tx, user.UUID, record.ID, s.resourceStopJobs); err != nil {
+				return fmt.Errorf("enqueue account resource stops: %w", err)
+			}
+		}
+		result.AccountStatus = req.AccountStatus
+		result.StatusID = &record.ID
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// currentAccountBan validates the audit link under the caller's user-row lock.
+// Corrupt or cross-user history is an integrity error, never an implicit unban.
+func currentAccountBan(ctx context.Context, tx bun.Tx, user *User) (*UserStatus, error) {
+	switch user.AccountStatus {
+	case types.AccountStatusActive:
+		if user.StatusID != nil {
+			return nil, fmt.Errorf("active account has a restriction pointer")
+		}
+		exists, err := tx.NewSelect().Model((*UserStatus)(nil)).Where("user_uuid = ? AND type = ? AND status = true", user.UUID, types.UserStatusTypeBan).Exists(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if exists {
+			return nil, fmt.Errorf("active account has an effective ban")
+		}
+		return nil, nil
+	case types.AccountStatusBanned:
+		if user.StatusID == nil {
+			return nil, fmt.Errorf("banned account has no restriction pointer")
+		}
+		record := &UserStatus{}
+		if err := tx.NewSelect().Model(record).Where("id = ? AND user_uuid = ? AND type = ? AND status = true", *user.StatusID, user.UUID, types.UserStatusTypeBan).Scan(ctx); err != nil {
+			return nil, fmt.Errorf("inconsistent account ban record: %w", err)
+		}
+		return record, nil
+	default:
+		return nil, fmt.Errorf("unsupported persisted account status %q", user.AccountStatus)
+	}
+}
+
 type Wrapper struct {
 	Users []User `json:"users"`
 	Err   error  `json:"error"`
@@ -360,7 +522,23 @@ func (u *User) HasAdminRole() bool {
 // HasSuperAdminPermission requires an active administrator role with a stored global grant.
 // A role's name alone never grants global administrator access.
 func (u *User) HasSuperAdminPermission() bool {
-	if !u.DeletedAt.IsZero() {
+	return u.HasAdminPermission(types.AdminPermissionAll)
+}
+
+// CanAdmin reports whether the loaded active roles grant super administrator permission.
+// It requires the global wildcard grant and uses the same rule as SuperAdmin responses.
+func (u *User) CanAdmin() bool {
+	return u.HasSuperAdminPermission()
+}
+
+// HasAdminPermission checks a requirement against preloaded role assignments and grants.
+// It uses the same wildcard candidates as AdminRoleStore.HasPermission.
+func (u *User) HasAdminPermission(required types.AdminPermission) bool {
+	if required == types.AdminPermissionAny {
+		return u.HasAdminRole()
+	}
+	candidates, err := adminPermissionCandidates(required)
+	if err != nil || !u.DeletedAt.IsZero() {
 		return false
 	}
 	for _, assignment := range u.RoleAssignments {
@@ -368,18 +546,12 @@ func (u *User) HasSuperAdminPermission() bool {
 			continue
 		}
 		for _, permission := range assignment.Role.Permissions {
-			if permission.PermissionCode == types.AdminPermissionAll {
+			if slices.Contains(candidates, string(permission.PermissionCode)) {
 				return true
 			}
 		}
 	}
 	return false
-}
-
-// CanAdmin reports whether the loaded active roles grant super administrator permission.
-// It requires the global wildcard grant and uses the same rule as SuperAdmin responses.
-func (u *User) CanAdmin() bool {
-	return u.HasSuperAdminPermission()
 }
 
 func (u *User) SetRoles(roles []string) {
@@ -400,6 +572,19 @@ func userQueryRelations(options ...types.UserQueryOption) func(*bun.SelectQuery)
 func (s *UserStoreImpl) Index(ctx context.Context, options ...types.UserQueryOption) (users []User, err error) {
 	err = s.db.Operator.Core.NewSelect().Model(&users).Apply(userQueryRelations(options...)).Scan(ctx)
 	return users, errorx.HandleDBError(err, nil)
+}
+
+// SearchAdminCandidates projects selector fields and orders by ID for stable pagination.
+func (s *UserStoreImpl) SearchAdminCandidates(ctx context.Context, req types.AdminCandidateSearch) ([]types.UserChoice, int, error) {
+	choices := make([]types.UserChoice, 0)
+	query := s.db.Operator.Core.NewSelect().Model((*User)(nil)).
+		Column("id", "uuid", "username", "avatar").ColumnExpr("name AS nickname")
+	if keyword := strings.TrimSpace(req.Search); keyword != "" {
+		pattern := "%" + escapeLikePattern(strings.ToLower(keyword)) + "%"
+		query.Where(`LOWER(username) LIKE ? ESCAPE '\' OR LOWER(name) LIKE ? ESCAPE '\'`, pattern, pattern)
+	}
+	total, err := query.Order("id ASC").Limit(req.Per).Offset((req.Page-1)*req.Per).ScanAndCount(ctx, &choices)
+	return choices, total, errorx.HandleDBError(err, nil)
 }
 
 // IndexWithSearch filters and paginates active users, batch-loading role relationships for the page.
@@ -458,7 +643,7 @@ func (s *UserStoreImpl) SearchByKeywordExcludingIDs(ctx context.Context, search 
 func (s *UserStoreImpl) FindByUsername(ctx context.Context, username string, options ...types.UserQueryOption) (user User, err error) {
 	user.Username = username
 	err = s.db.Operator.Core.NewSelect().
-		Model(&user).Relation("Namespaces").Apply(userQueryRelations(options...)).
+		Model(&user).Relation("Namespace").Relation("Namespaces").Apply(userQueryRelations(options...)).
 		Where("username = ?", username).
 		Scan(ctx)
 	return user, errorx.HandleDBError(err, map[string]interface{}{"username": username})
@@ -491,12 +676,14 @@ func (s *UserStoreImpl) FindByIDs(ctx context.Context, ids []int64, options ...t
 	return users, errorx.HandleDBError(err, nil)
 }
 
-// Update locks the user through its update before changing the namespace, matching deletion.
-// Both changes remain atomic if the namespace update fails.
+// Update persists profile changes without replacing account state or namespace bindings.
+// It locks the user before the namespace, matching deletion, and keeps both changes atomic.
+// Account transitions update account_status and status_id in their own transaction.
 func (s *UserStoreImpl) Update(ctx context.Context, user *User, oldUserName string) (err error) {
 	err = s.db.Operator.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		err = assertAffectedOneRow(tx.NewUpdate().
 			Model(user).
+			ExcludeColumn("account_status", "status_id", "namespace_id").
 			WherePK().
 			Exec(ctx),
 		)
@@ -507,7 +694,8 @@ func (s *UserStoreImpl) Update(ctx context.Context, user *User, oldUserName stri
 			if err = assertAffectedOneRow(tx.NewUpdate().Model((*Namespace)(nil)).
 				Set("path = ?", user.Username).
 				Set("updated_at = now()").
-				Where("path = ?", oldUserName).
+				Where("id = (SELECT namespace_id FROM users WHERE id = ?)", user.ID).
+				Where("user_id = ? AND namespace_type = ?", user.ID, UserNamespace).
 				Exec(ctx)); err != nil {
 				return fmt.Errorf("failed to change namespace from '%s' to '%s' in db, error:%w", oldUserName, user.Username, err)
 			}
@@ -515,6 +703,73 @@ func (s *UserStoreImpl) Update(ctx context.Context, user *User, oldUserName stri
 
 		return nil
 	})
+	return errorx.HandleDBError(err, nil)
+}
+
+// UpdateProfile limits writes to supplied profile fields on active users.
+// Explicit renames compare the exact old username and update only the user's active personal namespace atomically.
+func (s *UserStoreImpl) UpdateProfile(ctx context.Context, userID int64, oldUsername string, changes map[string]string) error {
+	if len(changes) == 0 {
+		return nil
+	}
+	fields := make([]string, 0, len(changes))
+	for field := range changes {
+		switch field {
+		case "username", "email", "avatar", "bio", "homepage", "name", "phone", "phone_area":
+			fields = append(fields, field)
+		default:
+			return fmt.Errorf("unsupported profile field %q", field)
+		}
+	}
+	slices.Sort(fields)
+	newUsername, rename := changes["username"]
+	if rename && (oldUsername == "" || newUsername == "" || newUsername == oldUsername) {
+		return errors.New("profile rename requires distinct nonempty old and new usernames")
+	}
+	err := s.db.Operator.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		query := tx.NewUpdate().Model((*User)(nil)).Where("id = ?", userID)
+		for _, field := range fields {
+			var value any = changes[field]
+			// Preserve the email model's nullzero semantics when explicitly clearing it.
+			if field == "email" && changes[field] == "" {
+				value = nil
+			}
+			query = query.Set("? = ?", bun.Ident(field), value)
+		}
+		query = query.Set("updated_at = now()")
+		if rename {
+			query = query.Where(`username COLLATE "C" = ? COLLATE "C"`, oldUsername).
+				Set("can_change_user_name = false")
+		}
+		if err := assertAffectedOneRow(query.Exec(ctx)); err != nil {
+			return fmt.Errorf("failed to update active user profile; reload before retrying: %w", err)
+		}
+		if !rename {
+			return nil
+		}
+		if err := assertAffectedOneRow(tx.NewUpdate().Model((*Namespace)(nil)).
+			Set("path = ?", newUsername).
+			Set("updated_at = now()").
+			Where("id = (SELECT namespace_id FROM users WHERE id = ?)", userID).
+			Where("user_id = ?", userID).
+			Where("namespace_type = ?", "user").
+			Exec(ctx)); err != nil {
+			return fmt.Errorf("failed to update active personal namespace: %w", err)
+		}
+		return nil
+	})
+	return errorx.HandleDBError(err, nil)
+}
+
+// UpdateLastLogin updates only timestamps so a login cannot overwrite a concurrent profile change.
+// The model's soft-delete scope excludes users deleted since the login lookup.
+func (s *UserStoreImpl) UpdateLastLogin(ctx context.Context, userID int64, loggedInAt time.Time) error {
+	err := assertAffectedOneRow(s.db.Operator.Core.NewUpdate().
+		Model((*User)(nil)).
+		Set("last_login_at = ?", loggedInAt.Format("2006-01-02 15:04:05")).
+		Set("updated_at = ?", loggedInAt).
+		Where("id = ?", userID).
+		Exec(ctx))
 	return errorx.HandleDBError(err, nil)
 }
 
@@ -535,7 +790,9 @@ func (s *UserStoreImpl) ChangeUserName(ctx context.Context, username string, new
 		if err = assertAffectedOneRow(tx.NewUpdate().Model((*Namespace)(nil)).
 			Set("path = ?", newUsername).
 			Set("updated_at = now()").
-			Where("path = ?", username).
+			Where("id = (SELECT namespace_id FROM users WHERE username = ? AND deleted_at IS NULL)", newUsername).
+			Where("user_id = (SELECT id FROM users WHERE username = ? AND deleted_at IS NULL)", newUsername).
+			Where("namespace_type = ?", UserNamespace).
 			Exec(ctx)); err != nil {
 			return fmt.Errorf("failed to change namespace from '%s' to '%s' in db, error:%w", username, newUsername, err)
 		}
@@ -544,8 +801,12 @@ func (s *UserStoreImpl) ChangeUserName(ctx context.Context, username string, new
 	return errorx.HandleDBError(err, nil)
 }
 
-// Create creates the user, namespace and permission event in one transaction.
+// Create commits the user, its namespace binding and the permission event together.
+// Zero is only an intermediate namespace ID inside this transaction.
 func (s *UserStoreImpl) Create(ctx context.Context, user *User, namespace *Namespace) (err error) {
+	if user == nil || namespace == nil || user.NamespaceID != 0 {
+		return fmt.Errorf("a new user and an unbound personal namespace are required")
+	}
 	err = s.db.Operator.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		if err = assertAffectedOneRow(tx.NewInsert().Model(user).Exec(ctx)); err != nil {
 			return err
@@ -566,8 +827,16 @@ func (s *UserStoreImpl) Create(ctx context.Context, user *User, namespace *Names
 		if err = assertAffectedOneRow(tx.NewInsert().Model(namespace).Exec(ctx)); err != nil {
 			return err
 		}
+		if err = assertAffectedOneRow(tx.NewUpdate().Model((*User)(nil)).
+			Set("namespace_id = ?", namespace.ID).Where("id = ? AND namespace_id = 0", user.ID).Exec(ctx)); err != nil {
+			return fmt.Errorf("link personal namespace: %w", err)
+		}
 		return s.enqueueUserCreationTx(ctx, tx, *user, *namespace)
 	})
+	if err == nil {
+		user.NamespaceID = namespace.ID
+		user.Namespace = namespace
+	}
 	return errorx.HandleDBError(err, nil)
 }
 
@@ -627,7 +896,7 @@ func (s *UserStoreImpl) IsExistByUUID(ctx context.Context, uuid string) (exists 
 	return exists, errorx.HandleDBError(err, nil)
 }
 
-// FindByGitAccessToken retrieves an active user and role relationships through an unexpired Git token.
+// FindByGitAccessToken retrieves an active user and roles through a current, non-deleted Git token.
 func (s *UserStoreImpl) FindByGitAccessToken(ctx context.Context, token string, options ...types.UserQueryOption) (*User, error) {
 	digest, err := CredentialLookupHash(token)
 	if err != nil {
@@ -638,7 +907,8 @@ func (s *UserStoreImpl) FindByGitAccessToken(ctx context.Context, token string, 
 		Model(&user).Apply(userQueryRelations(options...)).
 		Join(`JOIN access_tokens AS t ON t.user_id = "user".id`).
 		Where(`NOT "user".login_frozen`).
-		Where("(t.token_lookup_hash = ? OR (t.credential_version = 0 AND t.token = ?)) and t.is_active = true and (t.expired_at is null or t.expired_at > now()) and t.app = 'git'", digest, token).
+		Where("t.deleted_at IS NULL").
+		Where("(t.token_lookup_hash = ? OR (t.credential_version = 0 AND t.token = ?)) and t.is_active = true and (t.expired_at is null or t.expired_at > CURRENT_TIMESTAMP) and t.app = 'git'", digest, token).
 		Scan(ctx)
 
 	if err != nil {
@@ -651,8 +921,8 @@ func (s *UserStoreImpl) FindByGitAccessToken(ctx context.Context, token string, 
 func (s *UserStoreImpl) FindByUUID(ctx context.Context, uuid string, options ...types.UserQueryOption) (*User, error) {
 	var user User
 	err := s.db.Operator.Core.NewSelect().
-		Model(&user).Relation("Namespaces").Apply(userQueryRelations(options...)).
-		Where("uuid = ?", uuid).
+		Model(&user).Relation("Namespace").Relation("Namespaces").Apply(userQueryRelations(options...)).
+		Where(`"user".uuid = ?`, uuid).
 		Scan(ctx)
 	if err != nil {
 		return nil, errorx.HandleDBError(err, nil)
@@ -748,8 +1018,17 @@ func (s *UserStoreImpl) deleteUserAndRelations(ctx context.Context, input User, 
 			}
 		}
 
-		// Keep the user row until repository deletion jobs have snapshotted the
-		// stable user UUID used by Repository ReBAC.
+		// Match organization deletion's member-before-key lock order. The user
+		// ReBAC lock still prevents concurrent bound-key creation and membership writes.
+		if _, err := tx.NewDelete().Model(&Member{}).Where("user_id = ?", input.ID).ForceDelete().Exec(ctx); err != nil {
+			return fmt.Errorf("failed to delete user members for user ID %d: %v", input.ID, err)
+		}
+		if err := revokeBoundOrganizationAPIKeys(ctx, tx, input.ID, 0); err != nil {
+			return err
+		}
+
+		// Keep the user row until repository jobs and bound-key revocation have
+		// resolved its stable UUID.
 		if err = assertAffectedOneRow(tx.NewDelete().Model(&input).Where("id = ?", input.ID).ForceDelete().Exec(ctx)); err != nil {
 			return fmt.Errorf("failed to delete user %d: %v", input.ID, err)
 		}
@@ -765,17 +1044,13 @@ func (s *UserStoreImpl) deleteUserAndRelations(ctx context.Context, input User, 
 				return fmt.Errorf("failed to delete user discussions for user ID %d: %v", input.ID, err)
 			}
 		}
-		// Delete user's access token
-		tokens := tx.NewDelete().Model(&AccessToken{}).Where("user_id = ?", input.ID)
+		// Bound organization keys are revoked by the bound user's lifecycle.
+		tokens := tx.NewDelete().Model(&AccessToken{}).Where("user_id = ? AND bound_user_uuid IS NULL", input.ID)
 		if expiredOnly {
 			tokens.Where("NOT ("+organizationAPIKeyPredicate+")", types.AccessTokenAppAIGateway, OrgNamespace)
 		}
 		if _, err := tokens.ForceDelete().Exec(ctx); err != nil {
 			return fmt.Errorf("failed to delete user access tokens for user ID %d: %v", input.ID, err)
-		}
-		// Delete user's member
-		if _, err := tx.NewDelete().Model(&Member{}).Where("user_id = ?", input.ID).ForceDelete().Exec(ctx); err != nil {
-			return fmt.Errorf("failed to delete user members for user ID %d: %v", input.ID, err)
 		}
 		// Delete user's account_sync_quota
 		if _, err := tx.NewDelete().Model(&AccountSyncQuota{}).Where("user_id = ?", input.ID).ForceDelete().Exec(ctx); err != nil {
@@ -806,9 +1081,8 @@ func (s *UserStoreImpl) deleteUserAndRelations(ctx context.Context, input User, 
 func lockAndSoftDeleteUserRepositoryNamespace(ctx context.Context, tx bun.Tx, userID int64) error {
 	var namespace Namespace
 	query := tx.NewSelect().Model(&namespace).WhereAllWithDeleted().
+		Where("id = (SELECT namespace_id FROM users WHERE id = ?)", userID).
 		Where("user_id = ? AND namespace_type = ?", userID, UserNamespace).
-		OrderExpr("deleted_at IS NULL DESC").
-		Order("id ASC").
 		Limit(1)
 	if tx.Dialect().Name() == dialect.PG {
 		query.For("UPDATE")
@@ -884,8 +1158,8 @@ func (s *UserStoreImpl) FindByUUIDs(ctx context.Context, uuids []string, options
 	}
 
 	err := s.db.Operator.Core.NewSelect().
-		Model(&users).Relation("Namespaces").Apply(userQueryRelations(options...)).
-		Where("uuid IN (?)", bun.In(uuids)).
+		Model(&users).Relation("Namespace").Relation("Namespaces").Apply(userQueryRelations(options...)).
+		Where(`"user".uuid IN (?)`, bun.In(uuids)).
 		Scan(ctx)
 	if err != nil {
 		return nil, errorx.HandleDBError(err, nil)
@@ -962,14 +1236,18 @@ func (s *UserStoreImpl) SoftDeleteUserAndRelations(ctx context.Context, input Us
 			return fmt.Errorf("failed to delete user namespaces for user ID %d:  %v", input.ID, err)
 		}
 
-		// Delete user's access token
-		if _, err := tx.NewDelete().Model(&AccessToken{}).Where("user_id = ?", input.ID).Exec(ctx); err != nil {
-			return fmt.Errorf("failed to delete user access tokens for user ID %d: %v", input.ID, err)
-		}
-
-		// Delete user's member
+		// Acquire member rows before key rows, matching organization deletion.
+		// The retained user row remains available to resolve the binding UUID.
 		if _, err := tx.NewDelete().Model(&Member{}).Where("user_id = ?", input.ID).Exec(ctx); err != nil {
 			return fmt.Errorf("failed to delete user members for user ID %d: %v", input.ID, err)
+		}
+		if err := revokeBoundOrganizationAPIKeys(ctx, tx, input.ID, 0); err != nil {
+			return err
+		}
+
+		// Preserve organization keys whose binding belongs to a different member.
+		if _, err := tx.NewDelete().Model(&AccessToken{}).Where("user_id = ? AND bound_user_uuid IS NULL", input.ID).Exec(ctx); err != nil {
+			return fmt.Errorf("failed to delete user access tokens for user ID %d: %v", input.ID, err)
 		}
 
 		// Delete user's ssh keys
@@ -1342,4 +1620,11 @@ func (s *UserStoreImpl) enqueueUserCreationTx(ctx context.Context, tx bun.Tx, us
 		namespaceTuple(namespace, user.UUID),
 		{Subject: rebac.UserSubject(user.UUID), Relation: rebac.RelationOwner, Object: rebac.UserObject(user.UUID)},
 	}}))
+}
+
+// WithResourceStopJobs attaches the transactional shutdown producer during Store construction.
+func WithResourceStopJobs(store UserStore, jobs ResourceStopJobClient) UserStore {
+	concrete := store.(*UserStoreImpl)
+	concrete.resourceStopJobs = jobs
+	return concrete
 }

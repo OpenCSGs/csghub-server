@@ -258,6 +258,36 @@ func TestMeteringImpl_HandleMsgData_Success(t *testing.T) {
 	require.NotNil(t, result)
 }
 
+// TestMeteringImpl_HandleMsgData_CarriesRequestModel covers the metering half
+// of the Auto statistics chain: the requested model stored in the event extra
+// must reach the persisted metering record.
+func TestMeteringImpl_HandleMsgData_CarriesRequestModel(t *testing.T) {
+	mockMeterComp := mockacct.NewMockMeteringComponent(t)
+	mockAcctEvtComp := mockacct.NewMockAccountingEventComponent(t)
+	metering := &MeteringImpl{
+		meterComp:   mockMeterComp,
+		acctEvtComp: mockAcctEvtComp,
+	}
+
+	ctx := context.Background()
+	event := createTestMeteringEvent()
+	event.Extra = `{"request_model":"auto"}`
+	data, _ := json.Marshal(event)
+
+	mockMeterComp.EXPECT().GetMeteringByEventUUID(mock.Anything, mock.Anything).Return(nil, nil)
+	mockMeterComp.EXPECT().FindMeteringByCustomerIDAndRecordAtInMin(mock.Anything, mock.Anything, mock.Anything).Return(nil, nil)
+	mockAcctEvtComp.EXPECT().AddNewAccountingEvent(mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	mockMeterComp.EXPECT().SaveMeteringEventRecord(ctx, mock.Anything,
+		mock.MatchedBy(func(extra types.MeteringExtra) bool {
+			return extra.RequestModel == "auto"
+		})).Return(nil)
+
+	result, err := metering.handleMsgData(ctx, data)
+
+	require.NoError(t, err)
+	require.NotNil(t, result)
+}
+
 func TestMeteringImpl_HandleMsgData_ParseError(t *testing.T) {
 	mockMeterComp := mockacct.NewMockMeteringComponent(t)
 	mockAcctEvtComp := mockacct.NewMockAccountingEventComponent(t)

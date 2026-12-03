@@ -10,6 +10,7 @@ import (
 	"opencsg.com/csghub-server/multisync/handler"
 )
 
+// NewRouter wires sync proxy routes with account checks before forwarding Git and LFS requests.
 func NewRouter(config *config.Config) (*gin.Engine, error) {
 	r := gin.New()
 	r.Use(gin.Recovery())
@@ -24,7 +25,7 @@ func NewRouter(config *config.Config) (*gin.Engine, error) {
 	if err != nil {
 		return nil, fmt.Errorf("error creating rproxy handler:%w", err)
 	}
-	rGroup := r.Group("/:repo_type/:namespace/:name")
+	rGroup := r.Group("/:repo_type/:namespace/:name", middleware.MirrorTokenAccountCheck())
 	{
 		rGroup.POST("/git-upload-pack", mpHandler.Serve)
 		rGroup.POST("/git-receive-pack", mpHandler.Serve)

@@ -440,6 +440,11 @@ func (h *NotificationHandler) SendMessage(c *gin.Context) {
 		return
 	}
 
+	if !canPublishScenario(c, req.Scenario) {
+		httpbase.ForbiddenError(c, errorx.ErrForbidden)
+		return
+	}
+
 	scenarioMessage := types.ScenarioMessage{
 		Scenario:   req.Scenario,
 		Parameters: req.Parameters,

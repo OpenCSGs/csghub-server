@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -141,6 +142,19 @@ func NewHistoryArchiveStoreWithDSN(dsn string) (HistoryArchiveStore, error) {
 // store as NewHistoryArchiveStoreWithDSN and returns its close function for
 // short-lived callers such as migration commands.
 func NewHistoryArchiveStoreWithDSNAndClose(ctx context.Context, dsn string) (HistoryArchiveStore, func() error, error) {
+	return NewHistoryArchiveStoreWithDSNAndCloseAndStatementTimeout(ctx, dsn, 0)
+}
+
+// NewHistoryArchiveStoreWithDSNAndCloseAndStatementTimeout builds the dedicated
+// long-query store with a caller-chosen transaction-local statement timeout.
+// Backfill and the cutover/rollback preflights scan complete history tables, so
+// a deployment with large tables may need more than the default. A
+// non-positive timeout keeps defaultHistoryArchiveStatementTimeout.
+func NewHistoryArchiveStoreWithDSNAndCloseAndStatementTimeout(
+	ctx context.Context,
+	dsn string,
+	statementTimeout time.Duration,
+) (HistoryArchiveStore, func() error, error) {
 	db, err := NewDB(ctx, DBConfig{
 		Dialect: DialectPostgres,
 		DSN:     dsn,
@@ -151,9 +165,19 @@ func NewHistoryArchiveStoreWithDSNAndClose(ctx context.Context, dsn string) (His
 	store := &historyArchiveStoreImpl{
 		db:               db,
 		checkpointStore:  NewHistoryArchiveCheckpointStoreWithDB(db),
-		statementTimeout: defaultHistoryArchiveStatementTimeout,
+		statementTimeout: formatHistoryArchiveStatementTimeout(statementTimeout),
 	}
 	return store, db.Close, nil
+}
+
+// formatHistoryArchiveStatementTimeout renders an operator-supplied duration as
+// integer milliseconds. The value is interpolated into SET LOCAL
+// statement_timeout, so never pass the raw flag text through.
+func formatHistoryArchiveStatementTimeout(statementTimeout time.Duration) string {
+	if statementTimeout <= 0 {
+		return defaultHistoryArchiveStatementTimeout
+	}
+	return strconv.FormatInt(statementTimeout.Milliseconds(), 10)
 }
 
 func (s *historyArchiveStoreImpl) Backfill(ctx context.Context, batchSize int, tables []HistoryArchiveTable) ([]HistoryArchiveResult, error) {

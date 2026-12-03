@@ -223,6 +223,7 @@ type Model struct {
 	XnetMigrationStatus     XnetMigrationTaskStatus `json:"xnet_migration_status"`
 	XnetMigrationProgress   int                     `json:"xnet_migration_progress"`
 	ArchAllowed             bool                    `json:"arch_allowed"`
+	RepoSize                int64                   `json:"repo_size,omitempty"`
 	MultiSource
 }
 
@@ -503,6 +504,22 @@ type Quantization struct {
 	MiniGPUMemoryGB float32 `json:"mini_gpu_memory_gb"`
 }
 
+// Quantizations is the persisted quantizations list of a model. Legacy rows
+// may hold a non-array JSON value left by an older importer; decoding such a
+// row must not fail the whole query, so malformed values decode to an empty
+// list instead.
+type Quantizations []Quantization
+
+func (q *Quantizations) UnmarshalJSON(data []byte) error {
+	var items []Quantization
+	if err := json.Unmarshal(data, &items); err != nil {
+		*q = nil
+		return nil
+	}
+	*q = items
+	return nil
+}
+
 type ModelConfig struct {
 	Architectures     []string `json:"architectures"`
 	ModelType         string   `json:"model_type"`
@@ -591,10 +608,19 @@ type OptimizeEngineArgsReq struct {
 	EnablePD           bool   `json:"enable_pd"`
 }
 
+// OptimizeEngineArgs reason values returned when no engine args change.
+const (
+	OptimizeReasonNoChange       = "no_change"
+	OptimizeReasonUnsupportedGPU = "unsupported_gpu"
+	OptimizeReasonPDMode         = "pd_mode"
+)
+
 // OptimizeEngineArgsResp returns only the parameters whose optimized value
 // differs from the user's current input.
 type OptimizeEngineArgsResp struct {
 	EngineArgs map[string]string `json:"engine_args"`
+	// Reason is set only when EngineArgs is empty.
+	Reason string `json:"reason,omitempty"`
 }
 
 type EngineConfig struct {

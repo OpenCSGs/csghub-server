@@ -74,7 +74,7 @@ func TestPaddleXAdapter_SupportsFileType(t *testing.T) {
 func TestPaddleXAdapter_BuildUpstreamRequest(t *testing.T) {
 	a := NewPaddleXAdapter()
 
-	body, err := a.BuildUpstreamRequest(&UpstreamInput{
+	body, contentType, err := a.BuildUpstreamRequest(&UpstreamInput{
 		FileBytes:                 []byte("fake-image-bytes"),
 		FileType:                  FileTypeImage,
 		UseDocOrientationClassify: boolPtr(true),
@@ -82,6 +82,7 @@ func TestPaddleXAdapter_BuildUpstreamRequest(t *testing.T) {
 		Visualize:                 true,
 	})
 	require.NoError(t, err)
+	assert.Equal(t, "application/json", contentType)
 
 	var got map[string]any
 	require.NoError(t, json.Unmarshal(body, &got))
@@ -97,8 +98,25 @@ func TestPaddleXAdapter_BuildUpstreamRequest(t *testing.T) {
 
 func TestPaddleXAdapter_BuildUpstreamRequest_EmptyFile(t *testing.T) {
 	a := NewPaddleXAdapter()
-	_, err := a.BuildUpstreamRequest(&UpstreamInput{FileType: FileTypeImage})
+	_, _, err := a.BuildUpstreamRequest(&UpstreamInput{FileType: FileTypeImage})
 	require.Error(t, err)
+}
+
+func TestPaddleXAdapter_IgnoresLang(t *testing.T) {
+	a := NewPaddleXAdapter()
+	input := &UpstreamInput{
+		FileBytes: []byte("fake-image-bytes"),
+		FileType:  FileTypeImage,
+	}
+
+	withoutLang, _, err := a.BuildUpstreamRequest(input)
+	require.NoError(t, err)
+	input.Lang = "ch_sim,en"
+	withLang, _, err := a.BuildUpstreamRequest(input)
+	require.NoError(t, err)
+
+	// lang is ignored, not forwarded and not rejected.
+	assert.Equal(t, withoutLang, withLang)
 }
 
 const paddleXSuccessBody = `{

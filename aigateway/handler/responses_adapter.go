@@ -147,7 +147,8 @@ func responsesToChatRequestResolved(ctx context.Context, req *types.ResponsesReq
 			}
 		}
 	}
-	if len(req.Reasoning) > 0 {
+	decision := types.AutoRouteDecisionFromContext(ctx)
+	if len(req.Reasoning) > 0 && (decision == nil || decision.RewriteReasoning == nil) {
 		cfg := loadReasoningRequestConfig(upstreamMetadata)
 		if err := applyAdapterReasoningRequest(ctx, chatReq, cfg, req.Reasoning); err != nil {
 			return nil, nil, err
@@ -1192,12 +1193,18 @@ func chatResponseToResponsesWithToolAliases(data []byte, publicModel string, too
 	}
 	msg := chat.Choices[0].Message
 	if len(msg.ToolCalls) > 0 {
+		// A turn cut off by length/content_filter carries partial arguments;
+		// its terminal item must not be reported as a completed call.
+		toolCallStatus := "completed"
+		if resp.Status == "incomplete" {
+			toolCallStatus = "incomplete"
+		}
 		for _, call := range msg.ToolCalls {
 			identity := toolAliases.identity(call.Function.Name)
 			item := types.ResponsesOutputItem{
 				ID:        call.ID,
 				Type:      "function_call",
-				Status:    "completed",
+				Status:    toolCallStatus,
 				CallID:    call.ID,
 				Name:      identity.Name,
 				Arguments: call.Function.Arguments,

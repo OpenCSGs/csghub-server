@@ -90,7 +90,8 @@ func (d *deployer) updateUserResourceByOrder(ctx context.Context, deploy *databa
 	return nil
 }
 
-func (d *deployer) releaseUserResourceByOrder(ctx context.Context, dr types.DeployRequest) error {
+// ReleaseUserResourceByOrder is a no-op because CE does not manage order bindings.
+func (d *deployer) ReleaseUserResourceByOrder(ctx context.Context, dr types.DeployRequest) error {
 	return nil
 }
 
@@ -105,6 +106,14 @@ func checkNodeResource(node types.NodeResourceInfo, hardware *types.HardWare,
 			Available: false,
 			NodeName:  node.NodeName,
 			Reason:    types.UnAvailableTypeNodeOffline,
+		}
+	}
+
+	if node.Unschedulable {
+		return types.ResourceAvailableStatus{
+			Available: false,
+			NodeName:  node.NodeName,
+			Reason:    types.UnAvailableTypeNodeUnschedulable,
 		}
 	}
 

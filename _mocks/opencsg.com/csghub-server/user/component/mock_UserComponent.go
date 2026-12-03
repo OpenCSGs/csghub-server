@@ -195,27 +195,29 @@ func (_c *MockUserComponent_BuildSigninRedirect_Call) RunAndReturn(run func(cont
 	return _c
 }
 
-// CanAdmin provides a mock function with given fields: ctx, username
-func (_m *MockUserComponent) CanAdmin(ctx context.Context, username string) (bool, error) {
-	ret := _m.Called(ctx, username)
+// ChangeAccountStatus provides a mock function with given fields: _a0, _a1
+func (_m *MockUserComponent) ChangeAccountStatus(_a0 context.Context, _a1 types.ChangeUserAccountStatusReq) (*types.UserAccountStatusResult, error) {
+	ret := _m.Called(_a0, _a1)
 
 	if len(ret) == 0 {
-		panic("no return value specified for CanAdmin")
+		panic("no return value specified for ChangeAccountStatus")
 	}
 
-	var r0 bool
+	var r0 *types.UserAccountStatusResult
 	var r1 error
-	if rf, ok := ret.Get(0).(func(context.Context, string) (bool, error)); ok {
-		return rf(ctx, username)
+	if rf, ok := ret.Get(0).(func(context.Context, types.ChangeUserAccountStatusReq) (*types.UserAccountStatusResult, error)); ok {
+		return rf(_a0, _a1)
 	}
-	if rf, ok := ret.Get(0).(func(context.Context, string) bool); ok {
-		r0 = rf(ctx, username)
+	if rf, ok := ret.Get(0).(func(context.Context, types.ChangeUserAccountStatusReq) *types.UserAccountStatusResult); ok {
+		r0 = rf(_a0, _a1)
 	} else {
-		r0 = ret.Get(0).(bool)
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*types.UserAccountStatusResult)
+		}
 	}
 
-	if rf, ok := ret.Get(1).(func(context.Context, string) error); ok {
-		r1 = rf(ctx, username)
+	if rf, ok := ret.Get(1).(func(context.Context, types.ChangeUserAccountStatusReq) error); ok {
+		r1 = rf(_a0, _a1)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -223,31 +225,31 @@ func (_m *MockUserComponent) CanAdmin(ctx context.Context, username string) (boo
 	return r0, r1
 }
 
-// MockUserComponent_CanAdmin_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'CanAdmin'
-type MockUserComponent_CanAdmin_Call struct {
+// MockUserComponent_ChangeAccountStatus_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ChangeAccountStatus'
+type MockUserComponent_ChangeAccountStatus_Call struct {
 	*mock.Call
 }
 
-// CanAdmin is a helper method to define mock.On call
-//   - ctx context.Context
-//   - username string
-func (_e *MockUserComponent_Expecter) CanAdmin(ctx interface{}, username interface{}) *MockUserComponent_CanAdmin_Call {
-	return &MockUserComponent_CanAdmin_Call{Call: _e.mock.On("CanAdmin", ctx, username)}
+// ChangeAccountStatus is a helper method to define mock.On call
+//   - _a0 context.Context
+//   - _a1 types.ChangeUserAccountStatusReq
+func (_e *MockUserComponent_Expecter) ChangeAccountStatus(_a0 interface{}, _a1 interface{}) *MockUserComponent_ChangeAccountStatus_Call {
+	return &MockUserComponent_ChangeAccountStatus_Call{Call: _e.mock.On("ChangeAccountStatus", _a0, _a1)}
 }
 
-func (_c *MockUserComponent_CanAdmin_Call) Run(run func(ctx context.Context, username string)) *MockUserComponent_CanAdmin_Call {
+func (_c *MockUserComponent_ChangeAccountStatus_Call) Run(run func(_a0 context.Context, _a1 types.ChangeUserAccountStatusReq)) *MockUserComponent_ChangeAccountStatus_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(context.Context), args[1].(string))
+		run(args[0].(context.Context), args[1].(types.ChangeUserAccountStatusReq))
 	})
 	return _c
 }
 
-func (_c *MockUserComponent_CanAdmin_Call) Return(_a0 bool, _a1 error) *MockUserComponent_CanAdmin_Call {
+func (_c *MockUserComponent_ChangeAccountStatus_Call) Return(_a0 *types.UserAccountStatusResult, _a1 error) *MockUserComponent_ChangeAccountStatus_Call {
 	_c.Call.Return(_a0, _a1)
 	return _c
 }
 
-func (_c *MockUserComponent_CanAdmin_Call) RunAndReturn(run func(context.Context, string) (bool, error)) *MockUserComponent_CanAdmin_Call {
+func (_c *MockUserComponent_ChangeAccountStatus_Call) RunAndReturn(run func(context.Context, types.ChangeUserAccountStatusReq) (*types.UserAccountStatusResult, error)) *MockUserComponent_ChangeAccountStatus_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -813,74 +815,6 @@ func (_c *MockUserComponent_GetAdminUserUUIDs_Call) RunAndReturn(run func(contex
 	return _c
 }
 
-// GetEmails provides a mock function with given fields: ctx, visitorName, per, page
-func (_m *MockUserComponent) GetEmails(ctx context.Context, visitorName string, per int, page int) ([]string, int, error) {
-	ret := _m.Called(ctx, visitorName, per, page)
-
-	if len(ret) == 0 {
-		panic("no return value specified for GetEmails")
-	}
-
-	var r0 []string
-	var r1 int
-	var r2 error
-	if rf, ok := ret.Get(0).(func(context.Context, string, int, int) ([]string, int, error)); ok {
-		return rf(ctx, visitorName, per, page)
-	}
-	if rf, ok := ret.Get(0).(func(context.Context, string, int, int) []string); ok {
-		r0 = rf(ctx, visitorName, per, page)
-	} else {
-		if ret.Get(0) != nil {
-			r0 = ret.Get(0).([]string)
-		}
-	}
-
-	if rf, ok := ret.Get(1).(func(context.Context, string, int, int) int); ok {
-		r1 = rf(ctx, visitorName, per, page)
-	} else {
-		r1 = ret.Get(1).(int)
-	}
-
-	if rf, ok := ret.Get(2).(func(context.Context, string, int, int) error); ok {
-		r2 = rf(ctx, visitorName, per, page)
-	} else {
-		r2 = ret.Error(2)
-	}
-
-	return r0, r1, r2
-}
-
-// MockUserComponent_GetEmails_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetEmails'
-type MockUserComponent_GetEmails_Call struct {
-	*mock.Call
-}
-
-// GetEmails is a helper method to define mock.On call
-//   - ctx context.Context
-//   - visitorName string
-//   - per int
-//   - page int
-func (_e *MockUserComponent_Expecter) GetEmails(ctx interface{}, visitorName interface{}, per interface{}, page interface{}) *MockUserComponent_GetEmails_Call {
-	return &MockUserComponent_GetEmails_Call{Call: _e.mock.On("GetEmails", ctx, visitorName, per, page)}
-}
-
-func (_c *MockUserComponent_GetEmails_Call) Run(run func(ctx context.Context, visitorName string, per int, page int)) *MockUserComponent_GetEmails_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(context.Context), args[1].(string), args[2].(int), args[3].(int))
-	})
-	return _c
-}
-
-func (_c *MockUserComponent_GetEmails_Call) Return(_a0 []string, _a1 int, _a2 error) *MockUserComponent_GetEmails_Call {
-	_c.Call.Return(_a0, _a1, _a2)
-	return _c
-}
-
-func (_c *MockUserComponent_GetEmails_Call) RunAndReturn(run func(context.Context, string, int, int) ([]string, int, error)) *MockUserComponent_GetEmails_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
 // GetEmailsInternal provides a mock function with given fields: ctx, per, page
 func (_m *MockUserComponent) GetEmailsInternal(ctx context.Context, per int, page int) ([]string, int, error) {
 	ret := _m.Called(ctx, per, page)
@@ -1141,6 +1075,63 @@ func (_c *MockUserComponent_Index_Call) RunAndReturn(run func(context.Context, t
 	return _c
 }
 
+// IsAgentCustomUISigninTarget provides a mock function with given fields: ctx, contentID
+func (_m *MockUserComponent) IsAgentCustomUISigninTarget(ctx context.Context, contentID string) (bool, error) {
+	ret := _m.Called(ctx, contentID)
+
+	if len(ret) == 0 {
+		panic("no return value specified for IsAgentCustomUISigninTarget")
+	}
+
+	var r0 bool
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, string) (bool, error)); ok {
+		return rf(ctx, contentID)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, string) bool); ok {
+		r0 = rf(ctx, contentID)
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, string) error); ok {
+		r1 = rf(ctx, contentID)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockUserComponent_IsAgentCustomUISigninTarget_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'IsAgentCustomUISigninTarget'
+type MockUserComponent_IsAgentCustomUISigninTarget_Call struct {
+	*mock.Call
+}
+
+// IsAgentCustomUISigninTarget is a helper method to define mock.On call
+//   - ctx context.Context
+//   - contentID string
+func (_e *MockUserComponent_Expecter) IsAgentCustomUISigninTarget(ctx interface{}, contentID interface{}) *MockUserComponent_IsAgentCustomUISigninTarget_Call {
+	return &MockUserComponent_IsAgentCustomUISigninTarget_Call{Call: _e.mock.On("IsAgentCustomUISigninTarget", ctx, contentID)}
+}
+
+func (_c *MockUserComponent_IsAgentCustomUISigninTarget_Call) Run(run func(ctx context.Context, contentID string)) *MockUserComponent_IsAgentCustomUISigninTarget_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(string))
+	})
+	return _c
+}
+
+func (_c *MockUserComponent_IsAgentCustomUISigninTarget_Call) Return(_a0 bool, _a1 error) *MockUserComponent_IsAgentCustomUISigninTarget_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockUserComponent_IsAgentCustomUISigninTarget_Call) RunAndReturn(run func(context.Context, string) (bool, error)) *MockUserComponent_IsAgentCustomUISigninTarget_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // OAuthExchangeToken provides a mock function with given fields: ctx, req
 func (_m *MockUserComponent) OAuthExchangeToken(ctx context.Context, req *types.OAuthExchangeTokenReq) (*types.OAuthExchangeTokenResp, error) {
 	ret := _m.Called(ctx, req)
@@ -1244,6 +1235,72 @@ func (_c *MockUserComponent_ResetUserTags_Call) Return(_a0 error) *MockUserCompo
 }
 
 func (_c *MockUserComponent_ResetUserTags_Call) RunAndReturn(run func(context.Context, string, []int64) error) *MockUserComponent_ResetUserTags_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// SearchAdminCandidates provides a mock function with given fields: ctx, req
+func (_m *MockUserComponent) SearchAdminCandidates(ctx context.Context, req types.AdminCandidateSearch) ([]types.UserChoice, int, error) {
+	ret := _m.Called(ctx, req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for SearchAdminCandidates")
+	}
+
+	var r0 []types.UserChoice
+	var r1 int
+	var r2 error
+	if rf, ok := ret.Get(0).(func(context.Context, types.AdminCandidateSearch) ([]types.UserChoice, int, error)); ok {
+		return rf(ctx, req)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, types.AdminCandidateSearch) []types.UserChoice); ok {
+		r0 = rf(ctx, req)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]types.UserChoice)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, types.AdminCandidateSearch) int); ok {
+		r1 = rf(ctx, req)
+	} else {
+		r1 = ret.Get(1).(int)
+	}
+
+	if rf, ok := ret.Get(2).(func(context.Context, types.AdminCandidateSearch) error); ok {
+		r2 = rf(ctx, req)
+	} else {
+		r2 = ret.Error(2)
+	}
+
+	return r0, r1, r2
+}
+
+// MockUserComponent_SearchAdminCandidates_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'SearchAdminCandidates'
+type MockUserComponent_SearchAdminCandidates_Call struct {
+	*mock.Call
+}
+
+// SearchAdminCandidates is a helper method to define mock.On call
+//   - ctx context.Context
+//   - req types.AdminCandidateSearch
+func (_e *MockUserComponent_Expecter) SearchAdminCandidates(ctx interface{}, req interface{}) *MockUserComponent_SearchAdminCandidates_Call {
+	return &MockUserComponent_SearchAdminCandidates_Call{Call: _e.mock.On("SearchAdminCandidates", ctx, req)}
+}
+
+func (_c *MockUserComponent_SearchAdminCandidates_Call) Run(run func(ctx context.Context, req types.AdminCandidateSearch)) *MockUserComponent_SearchAdminCandidates_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(types.AdminCandidateSearch))
+	})
+	return _c
+}
+
+func (_c *MockUserComponent_SearchAdminCandidates_Call) Return(_a0 []types.UserChoice, _a1 int, _a2 error) *MockUserComponent_SearchAdminCandidates_Call {
+	_c.Call.Return(_a0, _a1, _a2)
+	return _c
+}
+
+func (_c *MockUserComponent_SearchAdminCandidates_Call) RunAndReturn(run func(context.Context, types.AdminCandidateSearch) ([]types.UserChoice, int, error)) *MockUserComponent_SearchAdminCandidates_Call {
 	_c.Call.Return(run)
 	return _c
 }

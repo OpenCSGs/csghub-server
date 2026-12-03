@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
+	"sync"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"opencsg.com/csghub-server/aigateway/httparchive"
@@ -54,22 +56,16 @@ func NewRouter(config *config.Config) (*gin.Engine, func(), error) {
 	})
 	r.Use(sessions.Sessions("opencsg_jwt_session", store))
 	r.Use(middleware.BuildJwtSession(config.JWT.SigningKey))
-	r.Use(middleware.Authenticator(config))
 
 	bldprometheus.InitMetrics()
-	r.GET("/metrics", gin.WrapH(promhttp.Handler()))
 
 	middlewareCollection := middleware.MiddlewareCollection{}
 	middlewareCollection.Auth.NeedLogin = middleware.MustLogin()
-	middlewareCollection.Auth.NeedAdmin = middleware.NeedAdmin(config)
 	middlewareCollection.Auth.PlatformAdmin = middleware.NewPlatformAdmin()
 	middlewareCollection.Auth.NeedPhoneVerified = middleware.NeedPhoneVerified(config)
 	middlewareCollection.Auth.NeedAccessToken = middleware.NeedAccessToken()
 	middlewareCollection.License.Check = middleware.CheckLicense(config)
 	middlewareCollection.Auth.MustUserOrgApiKey = middleware.MustUserOrgApiKey(config)
-	APIKeyMW := middlewareCollection.Auth.MustUserOrgApiKey
-
-	v1Group := r.Group("/v1")
 
 	openAIhandler, err := handler.NewOpenAIHandlerFromConfig(config)
 	if err != nil {
@@ -81,25 +77,13 @@ func NewRouter(config *config.Config) (*gin.Engine, func(), error) {
 		}
 	}()
 
-	// AnthropicHandlerImpl embeds OpenAIHandlerImpl and adds the
-	// Anthropic Messages protocol on top of the shared infrastructure.
-	anthropicHandler := handler.NewAnthropicHandler(openAIhandler)
-	rerankHandler := handler.NewRerankHandler(openAIhandler)
-	embeddingHandler := handler.NewEmbeddingHandler(openAIhandler)
-	ocrHandler := handler.NewOcrHandler(openAIhandler)
-	audioHandler := handler.NewAudioHandler(openAIhandler)
-	speechHandler := handler.NewSpeechHandler(openAIhandler)
-	imageHandler := handler.NewImageHandler(openAIhandler)
-	videoHandler := handler.NewVideoHandler(openAIhandler)
-	responsesHandler := handler.NewResponsesHandler(openAIhandler)
-	chatHandler := handler.NewChatHandler(openAIhandler)
-	jevHandler := handler.NewJevHandler(openAIhandler)
-	decisionsHandler := handler.NewDecisionsHandler(openAIhandler)
+	r.Use(openAIhandler.PinPolicy)
+
 	// Metrics middleware: manages request lifecycle metrics for inference
 	// routes.  Each route opts in by including metricsMw in its handler chain.
 	// Returns a no-op handler + cleanup when the metrics feature is not
 	// compiled in (ce build).
-	metricsMW, metricsCleanup := newMetricsMiddleware(config)
+	metricsMW, metricsCleanup := newMetricsMiddleware(config, openAIhandler.UpstreamLoadAtStart)
 	// quota limit middleware
 	quotaMW := gwmw.NewApiKeyQuotaMiddleware(config)
 
@@ -115,11 +99,125 @@ func NewRouter(config *config.Config) (*gin.Engine, func(), error) {
 	// unused join query per list request).
 	userTagsMW := gwmw.NewUserTagsMiddleware(gwmw.NewDBUserPriorityResolver())
 
+	groups := createAuthenticatedRoutes(r, config, openAIhandler, inferenceMiddlewares{
+		apiKey: middlewareCollection.Auth.MustUserOrgApiKey,
+		quota:  quotaMW, scope: scopeMW, userTags: userTagsMW, metrics: metricsMW,
+	})
+
+	// Only admin routes need localized error messages; customer-facing
+	// inference APIs skip i18n initialization entirely.
+	i18n.InitLocalizersFromEmbedFile()
+	groups.admin.Use(middleware.ModifyAcceptLanguageMiddleware(), middleware.LocalizedErrorMiddleware())
+	createAdminTokenPlanModelRoutes(groups.admin, middlewareCollection, openAIhandler, scopeMW)
+	createMarketRoutes(groups.apiV1, openAIhandler)
+
+	mcpProxy, err := handler.NewMCPProxyHandler(config)
+	if err != nil {
+		return nil, nil, fmt.Errorf("error creating mcp proxy handler :%w", err)
+	}
+	createMCPRoute(groups.v1, mcpProxy)
+
+	cleanup, err := extendRoutes(groups.v1, groups.apiV1, groups.admin, middlewareCollection, config)
+	if err != nil {
+		return nil, nil, fmt.Errorf("error creating extended routes :%w", err)
+	}
+	cleanup = combineCleanup(cleanup, metricsCleanup)
+	cleanup = combineCleanup(cleanup, func() {
+		_ = openAIhandler.Shutdown(context.Background())
+	})
+
+	cleanup = sync.OnceFunc(combineCleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		defer cancel()
+		if err := groups.realtime.Shutdown(ctx); err != nil {
+			slog.Error("realtime shutdown did not drain all sessions and metering publishes", "error", err)
+		}
+	}, cleanup, archiveCleanup))
+	routerInitialized = true
+	return r, cleanup, nil
+}
+
+// authenticatedRouteGroups holds the ordinary-auth groups and the realtime handler used during shutdown.
+type authenticatedRouteGroups struct {
+	v1       *gin.RouterGroup
+	apiV1    *gin.RouterGroup
+	admin    *gin.RouterGroup
+	realtime *handler.RealtimeHandlerImpl
+}
+
+// createAuthenticatedRoutes owns the authentication boundary shared by production and route tests.
+// Inference routes are registered before ordinary authentication, and all other groups are created after it.
+func createAuthenticatedRoutes(r *gin.Engine, config *config.Config, openAIhandler *handler.OpenAIHandlerImpl, mw inferenceMiddlewares) authenticatedRouteGroups {
+	auth := middleware.NewAuthenticator(config)
+	inference := r.Group("", auth(middleware.WithAPIKey))
+	realtime := createInferenceRoutes(inference, openAIhandler, mw)
+
+	r.Use(auth())
+	r.GET("/metrics", gin.WrapH(promhttp.Handler()))
+	v1Group := r.Group("/v1")
+	apiV1Group := r.Group("/api/v1")
+	return authenticatedRouteGroups{
+		v1:       v1Group,
+		apiV1:    apiV1Group,
+		admin:    apiV1Group.Group("/admin"),
+		realtime: realtime,
+	}
+}
+
+func combineCleanup(cleanups ...func()) func() {
+	return func() {
+		for _, cleanup := range cleanups {
+			if cleanup != nil {
+				cleanup()
+			}
+		}
+	}
+}
+
+func createMCPRoute(v1Group *gin.RouterGroup, mcpProxy handler.MCPProxyHandler) {
+	mcpGroup := v1Group.Group("mcp")
+	mcpGroup.GET("/resources", mcpProxy.Resources)
+
+	mcpGroup.Any("/:servicename/*any", mcpProxy.ProxyToApi(""))
+}
+
+// inferenceMiddlewares preserves the existing per-operation authorization and accounting chain.
+type inferenceMiddlewares struct {
+	apiKey   gin.HandlerFunc
+	quota    gin.HandlerFunc
+	scope    gin.HandlerFunc
+	userTags gin.HandlerFunc
+	metrics  gin.HandlerFunc
+}
+
+// createInferenceRoutes registers model discovery and API-key-only operations on the inference group.
+func createInferenceRoutes(inference *gin.RouterGroup, openAIhandler *handler.OpenAIHandlerImpl, mw inferenceMiddlewares) *handler.RealtimeHandlerImpl {
+	inference.Use(gwmw.AutoProfileHeaderGuard())
+	v1Group := inference.Group("/v1")
+	APIKeyMW, quotaMW, scopeMW := mw.apiKey, mw.quota, mw.scope
+	userTagsMW, metricsMW := mw.userTags, mw.metrics
+
+	// AnthropicHandlerImpl embeds OpenAIHandlerImpl and adds the
+	// Anthropic Messages protocol on top of the shared infrastructure.
+	anthropicHandler := handler.NewAnthropicHandler(openAIhandler)
+	rerankHandler := handler.NewRerankHandler(openAIhandler)
+	embeddingHandler := handler.NewEmbeddingHandler(openAIhandler)
+	ocrHandler := handler.NewOcrHandler(openAIhandler)
+	visionHandler := handler.NewVisionHandler(openAIhandler)
+	audioHandler := handler.NewAudioHandler(openAIhandler)
+	speechHandler := handler.NewSpeechHandler(openAIhandler)
+	imageHandler := handler.NewImageHandler(openAIhandler)
+	videoHandler := handler.NewVideoHandler(openAIhandler)
+	responsesHandler := handler.NewResponsesHandler(openAIhandler)
+	chatHandler := handler.NewChatHandler(openAIhandler)
+	jevHandler := handler.NewJevHandler(openAIhandler)
+	decisionsHandler := handler.NewDecisionsHandler(openAIhandler)
+	realtimeHandler := handler.NewRealtimeHandler(openAIhandler)
 	// text token routes
 	// Also mount the Anthropic Messages API under /anthropic/v1 to match the
 	// official Anthropic API path layout. Both /v1/messages and
 	// /anthropic/v1/messages are supported.
-	anthropicGroup := r.Group("/anthropic/v1")
+	anthropicGroup := inference.Group("/anthropic/v1")
 	anthropicGroup.POST("/messages", APIKeyMW, quotaMW, userTagsMW, metricsMW, anthropicHandler.Messages)
 
 	// The scope middleware feeds the API key model scope consumed by
@@ -134,6 +232,9 @@ func NewRouter(config *config.Config) (*gin.Engine, func(), error) {
 	v1Group.POST("/systemone", APIKeyMW, quotaMW, userTagsMW, metricsMW, jevHandler.SystemOne)
 	v1Group.POST("/decisions", APIKeyMW, quotaMW, userTagsMW, metricsMW, decisionsHandler.Decisions)
 	v1Group.POST("/messages", APIKeyMW, quotaMW, userTagsMW, metricsMW, anthropicHandler.Messages)
+	// Realtime (WebSocket, OpenAI Realtime protocol): the connection is
+	// hijacked in the handler after auth/quota/metrics have run.
+	v1Group.GET("/realtime", APIKeyMW, quotaMW, userTagsMW, metricsMW, realtimeHandler.Realtime)
 	v1Group.POST("/embeddings", APIKeyMW, quotaMW, userTagsMW, metricsMW, embeddingHandler.Embedding)
 	v1Group.POST("/rerank", APIKeyMW, quotaMW, userTagsMW, metricsMW, rerankHandler.Rerank)
 
@@ -158,48 +259,8 @@ func NewRouter(config *config.Config) (*gin.Engine, func(), error) {
 	v1Group.GET("/video/generations/:video_id", APIKeyMW, userTagsMW, metricsMW, videoHandler.GetVideo)
 	v1Group.GET("/video/generations/:video_id/content", APIKeyMW, userTagsMW, metricsMW, videoHandler.GetVideoContent)
 	v1Group.POST("/ocr", APIKeyMW, scopeMW, userTagsMW, metricsMW, ocrHandler.OCR)
+	v1Group.POST("/detections", APIKeyMW, scopeMW, userTagsMW, metricsMW, visionHandler.Detect)
+	v1Group.POST("/segmentations", APIKeyMW, scopeMW, userTagsMW, metricsMW, visionHandler.Segment)
 
-	apiV1Group := r.Group("/api/v1")
-	adminGroup := apiV1Group.Group("/admin")
-	// Only admin routes need localized error messages; customer-facing
-	// inference APIs skip i18n initialization entirely.
-	i18n.InitLocalizersFromEmbedFile()
-	adminGroup.Use(middleware.ModifyAcceptLanguageMiddleware(), middleware.LocalizedErrorMiddleware())
-	createAdminTokenPlanModelRoutes(adminGroup, middlewareCollection, openAIhandler, scopeMW)
-
-	mcpProxy, err := handler.NewMCPProxyHandler(config)
-	if err != nil {
-		return nil, nil, fmt.Errorf("error creating mcp proxy handler :%w", err)
-	}
-	createMCPRoute(v1Group, mcpProxy)
-
-	cleanup, err := extendRoutes(v1Group, apiV1Group, adminGroup, middlewareCollection, config)
-	if err != nil {
-		return nil, nil, fmt.Errorf("error creating extended routes :%w", err)
-	}
-	cleanup = combineCleanup(cleanup, metricsCleanup)
-	cleanup = combineCleanup(cleanup, func() {
-		_ = openAIhandler.Shutdown(context.Background())
-	})
-
-	cleanup = combineCleanup(cleanup, archiveCleanup)
-	routerInitialized = true
-	return r, cleanup, nil
-}
-
-func combineCleanup(cleanups ...func()) func() {
-	return func() {
-		for _, cleanup := range cleanups {
-			if cleanup != nil {
-				cleanup()
-			}
-		}
-	}
-}
-
-func createMCPRoute(v1Group *gin.RouterGroup, mcpProxy handler.MCPProxyHandler) {
-	mcpGroup := v1Group.Group("mcp")
-	mcpGroup.GET("/resources", mcpProxy.Resources)
-
-	mcpGroup.Any("/:servicename/*any", mcpProxy.ProxyToApi(""))
+	return realtimeHandler
 }

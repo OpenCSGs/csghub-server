@@ -12,10 +12,9 @@ import (
 )
 
 type importComponentImpl struct {
-	repoStore         database.RepoStore
-	userStore         database.UserStore
-	importer          importer.Importer
-	mirrorSourceStore database.MirrorSourceStore
+	repoStore database.RepoStore
+	userStore database.UserStore
+	importer  importer.Importer
 }
 
 // NewImportComponent returns the CE import component stub.
@@ -24,11 +23,11 @@ func NewImportComponent(config *config.Config) (ImportComponent, error) {
 	return c, nil
 }
 
-func (c *importComponentImpl) Import(ctx context.Context, req types.ImportReq) error {
-	return nil
+func (c *importComponentImpl) Import(ctx context.Context, req types.ImportReq) (*types.ImportResp, error) {
+	return nil, nil
 }
 
-func (c *importComponentImpl) ImportStatus(ctx context.Context, req types.ImportStatusReq) ([]types.ImportedRepository, error) {
+func (c *importComponentImpl) ImportStatus(ctx context.Context, req types.ImportStatusReq) (*types.ImportStatusResp, error) {
 	return nil, nil
 }
 

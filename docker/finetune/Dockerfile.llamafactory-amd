@@ -38,12 +38,34 @@ RUN pip install --no-cache-dir jupyterlab jupyter-server-proxy==4.4.0 \
 
 RUN pip install pip packaging wheel setuptools Cython --no-cache-dir
 
-RUN git clone --depth 1 https://github.com/hiyouga/LlamaFactory.git --branch v0.9.5 --single-branch /app && cd /app && \
-    pip install --no-cache-dir -e ".[metrics,deepspeed]"
+# LlamaFactory has no new releases; Qwen3.8 support requires pinning a commit on main.
+# Install transformers==5.8.0 explicitly: if the base ships a version between 4.55 and 5.1,
+# pip considers LF's lower bound satisfied and skips the upgrade, the build passes, and
+# loading Qwen3.8-27B fails with "qwen3_5 not recognized".
+ARG LF_COMMIT=f6355ab6a426eedb800742ecf61896f7bff95ebb
+RUN git init /app && cd /app && \
+    git remote add origin https://github.com/hiyouga/LlamaFactory.git && \
+    git fetch --depth 1 origin ${LF_COMMIT} && \
+    git checkout FETCH_HEAD && \
+    test "$(git rev-parse HEAD)" = "${LF_COMMIT}" && \
+    pip install --no-cache-dir -e ".[metrics,deepspeed]" "transformers==5.8.0"
 
+# Versions must be pinned: this command has no version specifiers and resolved to a different
+# torch on every rebuild (2.13.0 / 0.28.0 / 2.11.0 observed locally).
+# Note --index-url still points at rocm7.1 while the base is rocm7.2 (pre-existing mismatch;
+# changing the index needs AMD hardware to verify, out of scope here).
 RUN pip install --no-cache-dir --force-reinstall --no-deps \
-    torch torchvision torchaudio \
+    torch==2.13.0 torchvision==0.28.0 torchaudio==2.11.0 \
     --index-url https://download.pytorch.org/whl/rocm7.1
+
+# Build-time assertions for the sed targets start.sh depends on: the real path of hf_api.py
+# (dist-packages in the GPU image, the venv's site-packages in the AMD image) and the string
+# to delete. This assertion is the only way to verify the AMD path assumption (no AMD hardware).
+RUN HUB_API=$(python3 -c 'import os, huggingface_hub; print(os.path.join(os.path.dirname(huggingface_hub.__file__), "hf_api.py"))') && \
+    echo "hub api: $HUB_API" && \
+    test -f "$HUB_API" && \
+    grep -q 'and repo_type != constants.REPO_TYPE_MODEL' "$HUB_API"
+
 # Create a working directory
 WORKDIR /etc/csghub
 

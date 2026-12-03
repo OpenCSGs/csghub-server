@@ -33,15 +33,16 @@ type AccessTokenStore interface {
 	FindByUser(ctx context.Context, username, app string) ([]AccessToken, error)
 	GetByID(ctx context.Context, id int64) (*AccessToken, error)
 	IsExistByUUID(ctx context.Context, uuid string, tkName, app string) (exists bool, err error)
-	// UpdateAPIKey updates a gateway API key by id, only works for app=apikey
+	// UpdateTokenAndQuota persists a token and its quota in a single transaction.
 	UpdateTokenAndQuota(ctx context.Context, key *AccessToken, quota *AccountAccessTokenQuota) (*AccessToken, error)
 	// UpdateTokenAndQuotas updates a gateway API key and its multiple quota
 	// records in a single transaction.
 	UpdateTokenAndQuotas(ctx context.Context, key *AccessToken, quotas []*AccountAccessTokenQuota) (*AccessToken, error)
-	// DeleteByID deletes a  API key by id
+	// DeleteByID soft-deletes an API key by ID and succeeds if it is already revoked.
 	DeleteByID(ctx context.Context, id int64) error
-	// SetActiveByID enables or disables an API key by id without deleting it.
-	SetActiveByID(ctx context.Context, id int64, active bool) error
+	// SetActiveByID changes the active state, returns the persisted state and timestamp,
+	// and rejects enabling a revoked key.
+	SetActiveByID(ctx context.Context, id int64, active bool) (AccessTokenActiveState, error)
 	// FindByNsUUID finds gateway API keys by namespace uuid
 	FindByNsUUID(ctx context.Context, nsUUID string, app string) ([]AccessToken, error)
 	// FindBuiltinByNsUUID finds first builtin API key by namespace uuid
@@ -81,20 +82,34 @@ type AccessToken struct {
 	// namespace uuid for gateway api key
 	NsUUID    string                `bun:",nullzero" json:"ns_uuid"` // ns uuid
 	TokenType types.AccessTokenType `bun:",notnull,default:''" json:"token_type"`
+	// BoundUserUUID is independent of the creator and empty for unbound keys.
+	BoundUserUUID string `bun:",nullzero" json:"bound_user_uuid,omitempty"`
+	// BoundUser is loaded only for namespace lists; it is not the key creator.
+	BoundUser *User `bun:"rel:belongs-to,join:bound_user_uuid=uuid" json:"-"`
 	times
 
-	// CreationLimit is an optional, non-persisted namespace cap enforced atomically; nil leaves creation unrestricted.
+	// CreationLimit is an optional, non-persisted creation cap enforced atomically; nil leaves creation unrestricted.
 	CreationLimit *uint `bun:"-" json:"-"`
 }
 
-// Create enforces the optional namespace limit and encrypts the token and quota copies before atomic insertion.
-// Read Committed ensures the count sees creations committed while waiting for the namespace lock.
+// Create checks name and count restrictions before atomically inserting encrypted tokens and quotas.
+// Read Committed lets checks see writes committed while waiting for the relevant lock.
 func (s *accessTokenStoreImpl) Create(ctx context.Context, token *AccessToken, quotas []AccountAccessTokenQuota) error {
 	if err := token.prepareCredentialKind(ctx, s.db.Core); err != nil {
 		return err
 	}
 	err := s.db.Core.RunInTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, func(ctx context.Context, tx bun.Tx) error {
-		if err := checkAccessTokenCreationLimit(ctx, tx, token); err != nil {
+		if token.BoundUserUUID != "" {
+			if err := validateBoundAPIKeyMember(ctx, tx, token); err != nil {
+				return err
+			}
+		}
+		if token.CreationLimit != nil && token.Application == types.AccessTokenAppGit && token.NsUUID == "" {
+			if err := checkPersonalTokenCreation(ctx, tx, token); err != nil {
+				return err
+			}
+		}
+		if err := checkAccessTokenCreation(ctx, tx, token); err != nil {
 			return err
 		}
 		// Prepare ciphertext only after the creation limit admits this token.
@@ -126,38 +141,157 @@ func (s *accessTokenStoreImpl) Create(ctx context.Context, token *AccessToken, q
 
 		return nil
 	})
-	if errors.Is(err, errorx.ErrAPIKeyLimitReached) {
-		return errorx.ErrAPIKeyLimitReached
+	if errors.Is(err, errorx.ErrAPIKeyLimitReached) || errors.Is(err, errorx.ErrAPIKeyNameConflict) ||
+		errors.Is(err, errorx.ErrAccessTokenLimitReached) || errors.Is(err, errorx.ErrAccessTokenNameExists) ||
+		errors.Is(err, errorx.ErrReqParamInvalid) {
+		return err
 	}
 	return errorx.HandleDBError(err, nil)
 }
 
-// checkAccessTokenCreationLimit serializes custom key creation on the namespace row.
-// The lock is held through insertion and commit, including when no keys exist yet.
-// Disabled and expired keys count; soft-deleted and builtin keys do not.
-// Only keys in the requested namespace count, matching the namespace API key list.
-// The inner query stops at the limit instead of counting every matching key.
-func checkAccessTokenCreationLimit(ctx context.Context, tx bun.Tx, token *AccessToken) error {
-	if token.CreationLimit == nil || token.Application != types.AccessTokenAppAIGateway || token.NsUUID == "" || token.TokenType == types.AccessTokenTypeBuiltIn {
+// validateBoundAPIKeyMember serializes key creation with membership removal, account bans, and closure.
+func validateBoundAPIKeyMember(ctx context.Context, tx bun.Tx, token *AccessToken) error {
+	invalidMember := errorx.ReqParamInvalid(errors.New("bound user must be an active, unbanned direct member of the API key organization"), nil)
+	if token.Application != types.AccessTokenAppAIGateway || token.TokenType != types.AccessTokenTypeOwner || token.CredentialKind != "organization-api-key" {
+		return invalidMember
+	}
+
+	var user User
+	err := tx.NewSelect().Model(&user).Column("id").Where("uuid = ?", token.BoundUserUUID).Scan(ctx)
+	if errors.Is(err, sql.ErrNoRows) {
+		return invalidMember
+	}
+	if err != nil {
+		return fmt.Errorf("find bound API key user: %w", err)
+	}
+	if err := lockUserRebacTx(ctx, tx, user.ID); err != nil {
+		return err
+	}
+
+	// Key-share on the user conflicts with ChangeAccountStatus's FOR UPDATE lock.
+	// Lock the active namespace to also serialize with organization deletion.
+	var namespaceID int64
+	err = tx.NewSelect().Model((*Member)(nil)).ColumnExpr("n.id").
+		Join("JOIN users AS u ON u.id = member.user_id AND u.deleted_at IS NULL AND u.login_frozen IS NOT TRUE AND u.account_status = ?", types.AccountStatusActive).
+		Join("JOIN organizations AS o ON o.id = member.organization_id AND o.deleted_at IS NULL").
+		Join("JOIN namespaces AS n ON n.id = o.namespace_id AND n.deleted_at IS NULL").
+		Where("member.user_id = ? AND n.uuid = ? AND n.namespace_type = ?", user.ID, token.NsUUID, OrgNamespace).
+		Limit(1).For("KEY SHARE OF u FOR UPDATE OF n").Scan(ctx, &namespaceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return invalidMember
+	}
+	if err != nil {
+		return fmt.Errorf("check bound API key membership: %w", err)
+	}
+	return nil
+}
+
+// revokeBoundOrganizationAPIKeys permanently disables keys in one organization,
+// or across all organizations for account bans, closure, and deletion (organizationID == 0).
+// The caller holds the bound user's lock and commits this with the lifecycle change.
+func revokeBoundOrganizationAPIKeys(ctx context.Context, tx bun.Tx, userID, organizationID int64) error {
+	userUUID := tx.NewSelect().Model((*User)(nil)).Column("uuid").
+		WhereAllWithDeleted().Where("id = ?", userID)
+	query := boundAPIKeyRevocation(tx).Where("bound_user_uuid IN (?)", userUUID)
+	if organizationID != 0 {
+		namespace := tx.NewSelect().TableExpr("organizations AS o").
+			ColumnExpr("n.uuid").
+			Join("JOIN namespaces AS n ON n.id = o.namespace_id AND n.namespace_type = ?", OrgNamespace).
+			Where("o.id = ?", organizationID)
+		query.Where("ns_uuid IN (?)", namespace)
+	}
+	if _, err := query.Exec(ctx); err != nil {
+		return fmt.Errorf("revoke bound organization API keys: %w", err)
+	}
+	return nil
+}
+
+// revokeDeletedOrganizationAPIKeys revokes member-bound keys after deleting their namespaces.
+func revokeDeletedOrganizationAPIKeys(ctx context.Context, tx bun.Tx, namespaceIDs []int64) error {
+	if len(namespaceIDs) == 0 {
 		return nil
 	}
-	if *token.CreationLimit == 0 {
+	namespaces := tx.NewSelect().Model((*Namespace)(nil)).Column("uuid").WhereAllWithDeleted().
+		Where("id IN (?) AND namespace_type = ?", bun.In(namespaceIDs), OrgNamespace)
+	_, err := boundAPIKeyRevocation(tx).Where("ns_uuid IN (?)", namespaces).Exec(ctx)
+	return err
+}
+
+// boundAPIKeyRevocation permanently disables only keys with an explicit member association.
+func boundAPIKeyRevocation(tx bun.Tx) *bun.UpdateQuery {
+	return tx.NewUpdate().Model((*AccessToken)(nil)).
+		Set("is_active = FALSE").Set("deleted_at = CURRENT_TIMESTAMP").
+		Where("bound_user_uuid IS NOT NULL AND app = ?", types.AccessTokenAppAIGateway)
+}
+
+// checkAccessTokenCreation shares the namespace lock between name and capacity checks.
+func checkAccessTokenCreation(ctx context.Context, tx bun.Tx, token *AccessToken) error {
+	if token.Application != types.AccessTokenAppAIGateway || token.NsUUID == "" || token.TokenType == types.AccessTokenTypeBuiltIn {
+		return nil
+	}
+	organizationKey := token.CredentialKind == "organization-api-key"
+	limit := token.CreationLimit
+	// Membership validation has already locked the namespace for bound keys.
+	if token.BoundUserUUID == "" && (organizationKey || (limit != nil && *limit > 0)) {
+		if err := lockAPIKeyNamespace(ctx, tx, token.NsUUID); err != nil {
+			return err
+		}
+	}
+	if organizationKey {
+		if err := checkOrganizationAPIKeyName(ctx, tx, token, 0); err != nil {
+			return err
+		}
+	}
+	if limit == nil {
+		return nil
+	}
+	if *limit == 0 {
 		return errorx.ErrAPIKeyLimitReached
 	}
-	var ns Namespace
-	if err := tx.NewSelect().Model(&ns).Column("id").Where("uuid = ?", token.NsUUID).For("UPDATE").Scan(ctx); err != nil {
-		return fmt.Errorf("lock API key namespace: %w", err)
-	}
-	keys := tx.NewSelect().Model((*AccessToken)(nil)).ColumnExpr("1").
-		Where("app = ?", types.AccessTokenAppAIGateway).
-		Where("token_type != ?", types.AccessTokenTypeBuiltIn).
-		Where("ns_uuid = ?", token.NsUUID)
-	count, err := tx.NewSelect().TableExpr("(? LIMIT ?) AS limited_keys", keys, *token.CreationLimit).Count(ctx)
+	count, err := tx.NewSelect().TableExpr("(? LIMIT ?) AS limited_keys",
+		customAPIKeysInNamespace(tx, token.NsUUID).ColumnExpr("1"), *limit).Count(ctx)
 	if err != nil {
 		return fmt.Errorf("count namespace API keys: %w", err)
 	}
-	if uint(count) >= *token.CreationLimit {
+	if uint(count) >= *limit {
 		return errorx.ErrAPIKeyLimitReached
+	}
+	return nil
+}
+
+// lockAPIKeyNamespace serializes creates and renames even when no keys exist yet.
+// Take it before token row locks, matching organization deletion's lock order.
+func lockAPIKeyNamespace(ctx context.Context, tx bun.Tx, uuid string) error {
+	var ns Namespace
+	if err := tx.NewSelect().Model(&ns).Column("id").Where("uuid = ?", uuid).For("UPDATE").Scan(ctx); err != nil {
+		return fmt.Errorf("lock API key namespace: %w", err)
+	}
+	return nil
+}
+
+// customAPIKeysInNamespace includes disabled and expired keys and excludes revoked and builtin keys.
+func customAPIKeysInNamespace(tx bun.Tx, uuid string) *bun.SelectQuery {
+	return tx.NewSelect().Model((*AccessToken)(nil)).
+		Where("app = ?", types.AccessTokenAppAIGateway).
+		Where("token_type IS DISTINCT FROM ?", types.AccessTokenTypeBuiltIn).
+		Where("ns_uuid = ?", uuid)
+}
+
+// checkOrganizationAPIKeyName runs under the namespace lock. Unchanged names
+// can still be edited on pre-existing duplicate rows so callers can resolve them.
+func checkOrganizationAPIKeyName(ctx context.Context, tx bun.Tx, key *AccessToken, currentID int64) error {
+	query := customAPIKeysInNamespace(tx, key.NsUUID).ColumnExpr("1").Where("name = ?", key.Name)
+	if currentID != 0 {
+		renamed := tx.NewSelect().Model((*AccessToken)(nil)).ColumnExpr("1").
+			Where("id = ? AND name IS DISTINCT FROM ?", currentID, key.Name)
+		query.Where("id != ? AND EXISTS (?)", currentID, renamed)
+	}
+	exists, err := query.Exists(ctx)
+	if err != nil {
+		return fmt.Errorf("check organization API key name: %w", err)
+	}
+	if exists {
+		return errorx.ErrAPIKeyNameConflict
 	}
 	return nil
 }
@@ -253,27 +387,33 @@ func (s *accessTokenStoreImpl) FindByIDs(ctx context.Context, ids []int64) (map[
 
 func (s *accessTokenStoreImpl) Delete(ctx context.Context, username, tkName, app string) (err error) {
 	var token AccessToken
-	_, err = s.db.Operator.Core.
+	query := s.db.Operator.Core.
 		NewDelete().
 		Model(&token).
 		TableExpr("users AS u").
 		Where("access_token.user_id = u.id").
 		Where("u.username = ?", username).
-		Where("access_token.name = ? and app = ?", tkName, app).
-		ForceDelete().
-		Exec(ctx)
+		Where("access_token.name = ? and app = ?", tkName, app)
+	if app == string(types.AccessTokenAppGit) {
+		// A namespace token may use the same name as a personal token.
+		query.Where("COALESCE(access_token.ns_uuid, '') = ''")
+	}
+	_, err = query.ForceDelete().Exec(ctx)
 	return errorx.HandleDBError(err, nil)
 }
 
 func (s *accessTokenStoreImpl) IsExist(ctx context.Context, username, tkName, app string) (exists bool, err error) {
 	var token AccessToken
-	exists, err = s.db.Operator.Core.
+	query := s.db.Operator.Core.
 		NewSelect().
 		Model(&token).
 		Join("JOIN users AS u ON u.id = access_token.user_id").
 		Where("u.username = ?", username).
-		Where("access_token.name = ? and app = ?", tkName, app).
-		Exists(ctx)
+		Where("access_token.name = ? and app = ?", tkName, app)
+	if app == string(types.AccessTokenAppGit) {
+		query.Where("COALESCE(access_token.ns_uuid, '') = ''")
+	}
+	exists, err = query.Exists(ctx)
 	return exists, errorx.HandleDBError(err, nil)
 }
 
@@ -416,19 +556,14 @@ func (s *accessTokenStoreImpl) IsExistByUUID(ctx context.Context, uuid string, t
 	return exists, errorx.HandleDBError(err, nil)
 }
 
-// UpdateTokenAndQuota updates a access token by id, only works for app=apikey
+// UpdateTokenAndQuota persists a token and its quota in one transaction.
 func (s *accessTokenStoreImpl) UpdateTokenAndQuota(ctx context.Context, key *AccessToken, quota *AccountAccessTokenQuota) (*AccessToken, error) {
 	if err := key.prepareCredentialKind(ctx, s.db.Core); err != nil {
 		return nil, err
 	}
-	err := s.db.Core.RunInTx(ctx, &sql.TxOptions{}, func(ctx context.Context, tx bun.Tx) error {
-		if err := key.encryptCredentials(); err != nil {
+	err := s.db.Core.RunInTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, func(ctx context.Context, tx bun.Tx) error {
+		if err := updateAccessTokenRow(ctx, tx, key); err != nil {
 			return err
-		}
-		// Update access token
-		_, err := tx.NewUpdate().Model(key).WherePK().Exec(ctx)
-		if err != nil {
-			return fmt.Errorf("failed to update api key, err:%w", err)
 		}
 
 		// Update quota record
@@ -436,7 +571,7 @@ func (s *accessTokenStoreImpl) UpdateTokenAndQuota(ctx context.Context, key *Acc
 			if err := quota.encryptCredentials(); err != nil {
 				return err
 			}
-			_, err = tx.NewUpdate().Model(quota).WherePK().Exec(ctx)
+			_, err := tx.NewUpdate().Model(quota).WherePK().Exec(ctx)
 			if err != nil {
 				return fmt.Errorf("failed to update api key quota, err:%w", err)
 			}
@@ -445,7 +580,7 @@ func (s *accessTokenStoreImpl) UpdateTokenAndQuota(ctx context.Context, key *Acc
 		return nil
 	})
 
-	return key, errorx.HandleDBError(err, nil)
+	return key, accessTokenEditError(err)
 }
 
 // UpdateTokenAndQuotas updates an access token and multiple quota records in
@@ -454,14 +589,9 @@ func (s *accessTokenStoreImpl) UpdateTokenAndQuotas(ctx context.Context, key *Ac
 	if err := key.prepareCredentialKind(ctx, s.db.Core); err != nil {
 		return nil, err
 	}
-	err := s.db.Core.RunInTx(ctx, &sql.TxOptions{}, func(ctx context.Context, tx bun.Tx) error {
-		if err := key.encryptCredentials(); err != nil {
+	err := s.db.Core.RunInTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, func(ctx context.Context, tx bun.Tx) error {
+		if err := updateAccessTokenRow(ctx, tx, key); err != nil {
 			return err
-		}
-		// Update access token
-		_, err := tx.NewUpdate().Model(key).WherePK().Exec(ctx)
-		if err != nil {
-			return fmt.Errorf("failed to update api key, err:%w", err)
 		}
 
 		for _, quota := range quotas {
@@ -476,14 +606,14 @@ func (s *accessTokenStoreImpl) UpdateTokenAndQuotas(ctx context.Context, key *Ac
 					return fmt.Errorf("failed to create api key quota, err:%w", err)
 				}
 			} else {
-				_, err = tx.NewUpdate().Model(quota).WherePK().Exec(ctx)
+				_, err := tx.NewUpdate().Model(quota).WherePK().Exec(ctx)
 				if err != nil {
 					return fmt.Errorf("failed to update api key quota, err:%w", err)
 				}
 			}
 		}
 		var tokenQuotas []AccountAccessTokenQuota
-		err = tx.NewSelect().Model(&tokenQuotas).Where("token_id = ?", key.ID).Scan(ctx)
+		err := tx.NewSelect().Model(&tokenQuotas).Where("token_id = ?", key.ID).Scan(ctx)
 		if err == nil {
 			err = decryptQuotaCredentials(tokenQuotas)
 		}
@@ -507,10 +637,59 @@ func (s *accessTokenStoreImpl) UpdateTokenAndQuotas(ctx context.Context, key *Ac
 		return nil
 	})
 
-	return key, errorx.HandleDBError(err, nil)
+	return key, accessTokenEditError(err)
 }
 
-// DeleteByID soft deletes a access token by id
+// updateAccessTokenRow checks the current state before writing a token and its quotas.
+// Bun excludes soft-deleted rows. PostgreSQL rechecks the predicates after waiting
+// for a concurrent row update, so a losing edit never reaches the quota writes.
+func updateAccessTokenRow(ctx context.Context, tx bun.Tx, key *AccessToken) error {
+	gatewayKey := key.Application == types.AccessTokenAppAIGateway
+	if gatewayKey && key.CredentialKind == "organization-api-key" && key.NsUUID != "" && key.TokenType != types.AccessTokenTypeBuiltIn {
+		if err := lockAPIKeyNamespace(ctx, tx, key.NsUUID); err != nil {
+			return err
+		}
+		if err := checkOrganizationAPIKeyName(ctx, tx, key, key.ID); err != nil {
+			return err
+		}
+	}
+	if err := key.encryptCredentials(); err != nil {
+		return err
+	}
+	query := tx.NewUpdate().Model(key).WherePK()
+	if gatewayKey {
+		query.Where("is_active = TRUE")
+		if !key.UpdatedAt.IsZero() {
+			query.Where("updated_at = ?", key.UpdatedAt)
+		}
+	}
+	return checkAccessTokenWrite(query.Exec(ctx))
+}
+
+// accessTokenEditError preserves API errors for the handler's conflict response.
+func accessTokenEditError(err error) error {
+	if errors.Is(err, errorx.ErrAPIKeyNameConflict) || errors.Is(err, errorx.ErrAPIKeyEditConflict) {
+		return err
+	}
+	return errorx.HandleDBError(err, nil)
+}
+
+// checkAccessTokenWrite distinguishes a skipped row update from a successful write.
+func checkAccessTokenWrite(result sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return errorx.ErrAPIKeyEditConflict
+	}
+	return nil
+}
+
+// DeleteByID soft-deletes a live token and leaves an existing revocation intact.
 func (s *accessTokenStoreImpl) DeleteByID(ctx context.Context, id int64) error {
 	_, err := s.db.Operator.Core.
 		NewUpdate().
@@ -522,28 +701,49 @@ func (s *accessTokenStoreImpl) DeleteByID(ctx context.Context, id int64) error {
 	return errorx.HandleDBError(err, nil)
 }
 
+// AccessTokenActiveState holds the active flag and updated_at timestamp after a status update.
+type AccessTokenActiveState struct {
+	IsActive  bool
+	UpdatedAt time.Time
+}
+
 // SetActiveByID enables (active=true) or disables (active=false) an API key by
-// id. Disabled keys are kept but rejected by FindByToken, so they can be
-// re-enabled later; this is distinct from DeleteByID, which soft-deletes the row.
-func (s *accessTokenStoreImpl) SetActiveByID(ctx context.Context, id int64, active bool) error {
-	_, err := s.db.Operator.Core.
+// id and returns the persisted active state and updated_at timestamp.
+// A disable also succeeds after revocation. Enabling must match a live row.
+func (s *accessTokenStoreImpl) SetActiveByID(ctx context.Context, id int64, active bool) (AccessTokenActiveState, error) {
+	var state AccessTokenActiveState
+	err := s.db.Operator.Core.
 		NewUpdate().
 		Model(&AccessToken{}).
 		Set("is_active = ?", active).
+		Set("updated_at = CASE WHEN is_active IS DISTINCT FROM ? THEN clock_timestamp() ELSE updated_at END", active).
 		Where("id = ?", id).
-		Exec(ctx)
-	return errorx.HandleDBError(err, nil)
+		Returning("is_active, updated_at").
+		Scan(ctx, &state.IsActive, &state.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		if active {
+			return AccessTokenActiveState{}, errorx.ErrNotFound
+		}
+		return AccessTokenActiveState{IsActive: false}, nil
+	}
+	if err != nil {
+		return AccessTokenActiveState{}, errorx.HandleDBError(err, nil)
+	}
+	return state, nil
 }
 
-// FindAPIKeyByNsUUID finds gateway API keys by namespace uuid
+// FindByNsUUID lists namespace keys with bound member display fields in one query.
 func (s *accessTokenStoreImpl) FindByNsUUID(ctx context.Context, nsUUID string, app string) ([]AccessToken, error) {
 	var tokens []AccessToken
 	err := s.db.Operator.Core.
 		NewSelect().
 		Model(&tokens).
-		Where("app = ? and ns_uuid = ?", app, nsUUID).
-		Order("token_type ASC").
-		Order("id DESC").
+		Relation("BoundUser", func(q *bun.SelectQuery) *bun.SelectQuery {
+			return q.Column("uuid", "name", "username")
+		}).
+		Where("access_token.app = ? and access_token.ns_uuid = ?", app, nsUUID).
+		Order("access_token.token_type ASC").
+		Order("access_token.id DESC").
 		Scan(ctx)
 	if err == nil {
 		err = decryptAccessTokens(tokens)
@@ -584,15 +784,21 @@ func (s *accessTokenStoreImpl) UpdateToken(ctx context.Context, token *AccessTok
 		if err := token.encryptCredentials(); err != nil {
 			return err
 		}
-		_, err := tx.NewUpdate().Model(token).WherePK().Exec(ctx)
-		if err != nil {
+		query := tx.NewUpdate().Model(token).WherePK()
+		if token.Application == types.AccessTokenAppAIGateway {
+			query.Column("token", "token_lookup_hash", "credential_version", "credential_kind", "expired_at", "is_active", "updated_at")
+			if !token.UpdatedAt.IsZero() {
+				query.Where("updated_at = ?", token.UpdatedAt)
+			}
+		}
+		if err := checkAccessTokenWrite(query.Exec(ctx)); err != nil {
 			return fmt.Errorf("failed to update access token, err:%w", err)
 		}
 
 		// Sync the api_key on quota rows so they stay joined to the refreshed
 		// key value. token_id is the stable join key and never changes here.
 		var quotas []AccountAccessTokenQuota
-		err = tx.NewSelect().Model(&quotas).Where("token_id = ?", token.ID).Scan(ctx)
+		err := tx.NewSelect().Model(&quotas).Where("token_id = ?", token.ID).Scan(ctx)
 		if err == nil {
 			err = decryptQuotaCredentials(quotas)
 		}
@@ -618,7 +824,7 @@ func (s *accessTokenStoreImpl) UpdateToken(ctx context.Context, token *AccessTok
 
 		return nil
 	})
-	return errorx.HandleDBError(err, nil)
+	return accessTokenEditError(err)
 }
 
 // prepareCredentialKind persists the personal/organization distinction so later

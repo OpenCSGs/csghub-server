@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"opencsg.com/csghub-server/aigateway/component/adapter/text2video"
 	llmtrace "opencsg.com/csghub-server/aigateway/component/trace"
+	"opencsg.com/csghub-server/aigateway/httparchive"
 	"opencsg.com/csghub-server/aigateway/token"
 	"opencsg.com/csghub-server/aigateway/types"
 	"opencsg.com/csghub-server/api/httpbase"
@@ -95,13 +96,27 @@ func parseCreateVideoMultipartInput(c *gin.Context, input *createVideoInput) (*c
 	return input, nil, true
 }
 
+// maxVideoJSONBodyBytes bounds the JSON request body before it is parsed, so
+// oversized payloads (for example inline Seedance Base64 media) are rejected
+// instead of being buffered into memory. The Seedance adapter enforces its
+// own 64 MiB forwarded-payload cap; the margin keeps bodies near that cap
+// failing with the adapter's specific validation error.
+const maxVideoJSONBodyBytes int64 = (64 << 20) + (1 << 20)
+
 func parseCreateVideoJSONInput(c *gin.Context, input *createVideoInput) (*createVideoInput, error, bool) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxVideoJSONBodyBytes)
 	if err := c.ShouldBindJSON(&input.adapterReq); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			writeVideoAPIError(c, http.StatusRequestEntityTooLarge, types.ErrCodeInvalidRequest,
+				fmt.Sprintf("request body too large, limit is %d bytes", maxVideoJSONBodyBytes), types.ErrTypeInvalidRequest)
+			return nil, err, false
+		}
 		writeVideoAPIError(c, http.StatusBadRequest, types.ErrCodeInvalidRequest, err.Error(), types.ErrTypeInvalidRequest)
 		return nil, err, false
 	}
 	input.modelID = input.adapterReq.Model
-	if strings.TrimSpace(input.modelID) == "" || strings.TrimSpace(input.adapterReq.Prompt) == "" {
+	if strings.TrimSpace(input.modelID) == "" || (input.adapterReq.Seedance == nil && strings.TrimSpace(input.adapterReq.Prompt) == "") {
 		err := fmt.Errorf("model and prompt cannot be empty")
 		writeVideoAPIError(c, http.StatusBadRequest, types.ErrCodeInvalidRequest, "Model and prompt cannot be empty", types.ErrTypeInvalidRequest)
 		return nil, err, false
@@ -123,6 +138,10 @@ func validateCreateVideoAdapter(c *gin.Context, input *createVideoInput, adapter
 		writeVideoAPIError(c, http.StatusBadRequest, types.ErrCodeUnsupportedModel, fmt.Sprintf("model '%s' does not support video generation", input.modelID), types.ErrTypeInvalidRequest)
 		return false
 	}
+	if input.adapterReq.Seedance != nil && !caps.SupportsSeedanceOptions {
+		writeVideoAPIError(c, http.StatusBadRequest, types.ErrCodeInvalidRequest, "selected model does not support seedance options", types.ErrTypeInvalidRequest)
+		return false
+	}
 	if err := validateVideoAdapterCompatibility(input.adapterReq, input.isMultipart, input.hasMultipartInputReference, input.multipartAudioCount, caps); err != nil {
 		writeVideoAPIError(c, http.StatusBadRequest, types.ErrCodeInvalidRequest, err.Error(), types.ErrTypeInvalidRequest)
 		return false
@@ -134,9 +153,10 @@ func buildCreateVideoProviderRequest(c *gin.Context, ctx context.Context, input 
 	req := input.adapterReq
 	req.Model = modelTarget.ModelName
 	providerReq, err := adapter.BuildCreateRequest(ctx, modelTarget.Model, text2video.CreateRequestInput{
-		Request:     req,
-		Multipart:   input.form,
-		IsMultipart: input.isMultipart,
+		Request:          req,
+		Multipart:        input.form,
+		IsMultipart:      input.isMultipart,
+		UpstreamMetadata: modelTarget.Upstream.Metadata,
 	})
 	if err != nil {
 		finishModalGenerationTraceWithError(recorder, err, types.TraceErrUpstreamUnavailable)
@@ -148,7 +168,19 @@ func buildCreateVideoProviderRequest(c *gin.Context, ctx context.Context, input 
 		writeVideoAPIError(c, http.StatusInternalServerError, types.ErrCodeInternal, err.Error(), types.ErrTypeServer)
 		return nil, false
 	}
+	applyBilledVideoSpec(input, providerReq)
 	return providerReq, true
+}
+
+// applyBilledVideoSpec records the spec the provider generates, so metering
+// reads it even when the caller left size or seconds to the adapter's defaults.
+func applyBilledVideoSpec(input *createVideoInput, providerReq *text2video.ProviderRequest) {
+	if providerReq.BilledSize != "" {
+		input.adapterReq.Size = providerReq.BilledSize
+	}
+	if providerReq.BilledSeconds > 0 {
+		input.adapterReq.Seconds = providerReq.BilledSeconds
+	}
 }
 
 func proxyCreateVideoRequest(c *gin.Context, ctx context.Context, providerReq *text2video.ProviderRequest, modelTarget *resolvedModelTarget, recorder llmtrace.GenerationRecorder) (*videoProxyCapture, bool) {
@@ -165,7 +197,11 @@ func proxyCreateVideoRequest(c *gin.Context, ctx context.Context, providerReq *t
 	}
 
 	capture := newVideoProxyCapture()
-	rp.ServeHTTP(capture, applyVideoProviderRequest(c.Request, providerReq), providerReq.Path, modelTarget.Host)
+	outgoing := applyVideoProviderRequest(c.Request, providerReq)
+	if providerReq.ContainsInlineMedia {
+		outgoing = outgoing.WithContext(httparchive.WithoutCapture(outgoing.Context()))
+	}
+	rp.ServeHTTP(capture, outgoing, providerReq.Path, modelTarget.Host)
 	return capture, true
 }
 

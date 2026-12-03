@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 	"github.com/minio/sha256-simd"
@@ -77,6 +78,7 @@ func NewMinioCore(cfg *config.Config, options ...ClientOption) (Core, error) {
 }
 
 type MinioClient interface {
+	ComposeObject(context.Context, minio.CopyDestOptions, ...minio.CopySrcOptions) (minio.UploadInfo, error)
 	PresignedGetObject(ctx context.Context, bucketName, objectName string, expires time.Duration, reqParams url.Values) (*url.URL, error)
 	PutObject(ctx context.Context, bucketName, objectName string, reader io.Reader, objectSize int64,
 		opts minio.PutObjectOptions,
@@ -116,20 +118,26 @@ func uploadAndValidate(ctx context.Context, client MinioClient, bucketName, obje
 	reader = io.TeeReader(reader, h)
 	if strings.HasPrefix(objectName, "lfs/") {
 		rawName = strings.TrimPrefix(objectName, "lfs/")
-		tmpName = S3_TMP_DIR + rawName
+		tmpName = S3_TMP_DIR + uuid.NewString()
 		oid = strings.Join(strings.Split(rawName, "/"), "")
 	} else {
 		tmpName = objectName
 		oid = strings.Join(strings.Split(objectName, "/")[4:], "")
 	}
 
+	// Let the S3 client choose a larger part size when 5 MiB would exceed
+	// the 10,000-part limit for a validated multipart upload.
+	partSize := uint64(MINIO_PART_SIZE)
+	if objectSize > 10_000*int64(partSize) {
+		partSize = 0
+	}
 	// upload to tmp dir
 	info, err := client.PutObject(ctx, bucketName, tmpName, reader, objectSize, minio.PutObjectOptions{
 		ContentType:           "application/octet-stream",
 		SendContentMd5:        true,
 		ConcurrentStreamParts: true,
 		NumThreads:            MINIO_PUT_PARALLEL,
-		PartSize:              MINIO_PART_SIZE,
+		PartSize:              partSize,
 	})
 	span.AddEvent("put object to tmp bucket done")
 	if err != nil {
@@ -159,11 +167,10 @@ func uploadAndValidate(ctx context.Context, client MinioClient, bucketName, obje
 	}
 	span.AddEvent("validate checksum done")
 
-	return client.CopyObject(ctx, minio.CopyDestOptions{
-		Bucket: bucketName,
-		Object: objectName,
-	}, minio.CopySrcOptions{
-		Bucket: bucketName,
-		Object: tmpName,
-	})
+	dst := minio.CopyDestOptions{Bucket: bucketName, Object: objectName}
+	src := minio.CopySrcOptions{Bucket: bucketName, Object: tmpName}
+	if objectSize > 5<<30 {
+		return client.ComposeObject(ctx, dst, src)
+	}
+	return client.CopyObject(ctx, dst, src)
 }

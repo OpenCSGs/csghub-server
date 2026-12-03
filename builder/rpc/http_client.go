@@ -13,14 +13,14 @@ import (
 	"strings"
 	"time"
 
-	"opencsg.com/csghub-server/common/utils/trace"
-
 	"github.com/avast/retry-go/v4"
 	slogmulti "github.com/samber/slog-multi"
 	"go.opentelemetry.io/contrib/bridges/otelslog"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"opencsg.com/csghub-server/common/config"
+	"opencsg.com/csghub-server/common/errorx"
 	commonlog "opencsg.com/csghub-server/common/log"
+	"opencsg.com/csghub-server/common/utils/trace"
 )
 
 type HttpDoer interface {
@@ -120,6 +120,7 @@ func (c *HttpClient) SetTimeout(timeout time.Duration) {
 	c.hc.Timeout = timeout
 }
 
+// Get decodes a successful response and preserves remote HTTP authorization status on failure.
 func (c *HttpClient) Get(ctx context.Context, path string, outObj interface{}) error {
 	fullPath := fmt.Sprintf("%s%s", c.endpoint, path)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullPath, nil)
@@ -137,7 +138,7 @@ func (c *HttpClient) Get(ctx context.Context, path string, outObj interface{}) e
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to get response, path:%s, status:%d", path, resp.StatusCode)
+		return responseStatusError(resp, path)
 	}
 	err = json.NewDecoder(resp.Body).Decode(outObj)
 	if err != nil {
@@ -146,6 +147,7 @@ func (c *HttpClient) Get(ctx context.Context, path string, outObj interface{}) e
 	return nil
 }
 
+// Post sends JSON and preserves remote HTTP authorization status on failure.
 func (c *HttpClient) Post(ctx context.Context, path string, data interface{}, outObj interface{}) error {
 	fullPath := fmt.Sprintf("%s%s", c.endpoint, path)
 	var body io.Reader
@@ -176,7 +178,7 @@ func (c *HttpClient) Post(ctx context.Context, path string, data interface{}, ou
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to get response, path:%s, status:%d", path, resp.StatusCode)
+		return responseStatusError(resp, path)
 	}
 
 	if outObj != nil {
@@ -275,4 +277,40 @@ func (c *HttpClient) PostResponse(ctx context.Context, path string, data interfa
 	}
 
 	return c.Do(req)
+}
+
+// HTTPStatusError preserves a remote HTTP status without exposing response bodies or credentials.
+type HTTPStatusError struct {
+	StatusCode int
+	Path       string
+	cause      error
+}
+
+// Error retains the existing client error format for non-successful responses.
+func (e *HTTPStatusError) Error() string {
+	return fmt.Sprintf("failed to get response, path:%s, status:%d", e.Path, e.StatusCode)
+}
+
+// Unwrap preserves recognized business errors across service boundaries.
+func (e *HTTPStatusError) Unwrap() error { return e.cause }
+
+// responseStatusError preserves known business errors when both status and code match.
+func responseStatusError(resp *http.Response, path string) error {
+	err := &HTTPStatusError{StatusCode: resp.StatusCode, Path: commonlog.SafeURLString(path)}
+	var expected error
+	switch resp.StatusCode {
+	case http.StatusForbidden:
+		expected = errorx.ErrAccountBanned
+	case http.StatusBadRequest:
+		expected = errorx.ErrAccessTokenLimitReached
+	default:
+		return err
+	}
+	var body struct {
+		Code string `json:"code"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&body) == nil && body.Code == expected.Error() {
+		err.cause = expected
+	}
+	return err
 }

@@ -27,6 +27,12 @@
         "other": "Forbid changing repository visibility setting"
     },
     "error.SYS-ERR-9": {
-        "other": "Cannot perform this operation: at least one user must retain permission to manage administrators."
+        "other": "Cannot perform this operation: at least one user must be able to sign in and manage administrators."
+    },
+    "error.SYS-ERR-10": {
+        "other": "This role is still assigned to administrators. Remove their assignments before deleting it."
+    },
+    "error.SYS-ERR-11": {
+        "other": "The selected role was deleted. Please select a role again."
     }
 }

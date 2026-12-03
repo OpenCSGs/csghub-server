@@ -150,3 +150,20 @@ func GetXPUNumber(hardware types.HardWare) (int, error) {
 	xpuNum, err := strconv.Atoi(xpuNumStr)
 	return xpuNum, err
 }
+
+// DeploymentWorkflowID returns the stable Temporal identifier for a deployment lifecycle.
+func DeploymentWorkflowID(deployType int, gitPath string, id int64) string {
+	names := map[int]string{0: "space", 1: "model", 2: "finetune", 3: "serverless", 4: "evaluation", 5: "notebook", 7: "sandbox", 8: "sandbox-ephemeral"}
+	name, ok := names[deployType]
+	if !ok {
+		name = "unknown"
+	}
+	path := strings.ReplaceAll(gitPath, "/", "-")
+	if len(path) > 20 {
+		path = path[:20]
+	}
+	if path == "" {
+		return fmt.Sprintf("deploy-%s-%d", name, id)
+	}
+	return fmt.Sprintf("deploy-%s-%s-%d", name, path, id)
+}

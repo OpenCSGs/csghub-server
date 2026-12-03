@@ -1,5 +1,7 @@
 package types
 
+import "fmt"
+
 // Error represents an error that originates from the API, i.e. when a request is
 // made and the API returns a response with a HTTP status code. Other errors are
 // not wrapped by this SDK.
@@ -36,13 +38,17 @@ const (
 // the jev package aliases these constants for that reason. Values are wire
 // contract; change them only with a compatibility reason.
 const (
-	ErrCodeModelNotFound        = "model_not_found"
-	ErrCodeNotFound             = "not_found"
-	ErrCodeRoutingInputTooLarge = "routing_input_too_large"
-	ErrCodeModelUnavailable     = "model_unavailable"
-	ErrCodeInternal             = "internal_error"
-	ErrCodeInternalServer       = "internal_server_error"
-	ErrCodeInsufficientBalance  = "insufficient_balance"
+	ErrCodeModelNotFound               = "model_not_found"
+	ErrCodeNotFound                    = "not_found"
+	ErrCodeRoutingInputTooLarge        = "routing_input_too_large"
+	ErrCodeAutoProfileWeights          = "auto_profile_weights_conflict"
+	ErrCodeRoutingWeightsConflict      = "routing_weights_turn_conflict"
+	ErrCodeRoutingWeightsRequiresV2    = "routing_weights_requires_v2"
+	ErrCodeRoutingWeightsNotApplicable = "routing_weights_not_applicable"
+	ErrCodeModelUnavailable            = "model_unavailable"
+	ErrCodeInternal                    = "internal_error"
+	ErrCodeInternalServer              = "internal_server_error"
+	ErrCodeInsufficientBalance         = "insufficient_balance"
 	// Capacity-admission rejections propagate the AdmissionReason* values
 	// (queue_full, queue_timeout, queue_cancelled, capacity_exceeded) into
 	// the code field; AdmissionReason is their single definition point.
@@ -78,6 +84,9 @@ const (
 	ErrCodeClusterNotFound          = "cluster_not_found"
 	ErrCodeInvalidResponseID        = "invalid_response_id"
 	ErrCodeResponseIDForbidden      = "response_id_forbidden"
+	// ErrCodeRawResponseTooLarge reports that a vision response carrying the
+	// upstream raw JSON (raw_response=true) exceeds the gateway-side limit.
+	ErrCodeRawResponseTooLarge = "raw_response_too_large"
 	// ErrCodeInvalidRequest preserves paths that historically repeat the
 	// type name in the code field; new errors should use a specific code.
 	ErrCodeInvalidRequest = "invalid_request_error"
@@ -97,3 +106,15 @@ const (
 	MsgQueryEmpty       = "Query cannot be empty"
 	MsgDocumentsEmpty   = "Documents cannot be empty"
 )
+
+// RawResponseTooLargeError is returned by the vision response wrapper when the
+// upstream body exceeds the gateway-side raw_result limit and the client asked
+// for raw_response=true. It is a client error (400), not an upstream failure.
+type RawResponseTooLargeError struct {
+	Limit  int
+	Actual int
+}
+
+func (e *RawResponseTooLargeError) Error() string {
+	return fmt.Sprintf("raw response too large: limit=%d actual=%d", e.Limit, e.Actual)
+}

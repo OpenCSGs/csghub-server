@@ -6,16 +6,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"opencsg.com/csghub-server/builder/store/database"
-	"opencsg.com/csghub-server/common/tests"
+	"opencsg.com/csghub-server/common/testutil"
 	"opencsg.com/csghub-server/common/types"
 )
 
 func TestAccountStatementDailySummaryStore_UpsertSummary(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+	db := newFixtureStoreDB(t, sqlFixturesAccountStatementDailySummary)
+	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
 
 	store := database.NewAccountStatementDailySummaryStoreWithDB(db)
@@ -24,12 +23,12 @@ func TestAccountStatementDailySummaryStore_UpsertSummary(t *testing.T) {
 
 	// seed one day of raw statements for two users / skus, plus a next-day row
 	seed := []database.AccountStatement{
-		{EventUUID: uuid.New(), UserUUID: "user-a", SkuID: 1, Scene: types.SceneModelInference, CustomerID: "inst-1", Value: 10, Consumption: 1, CreatedAt: day.Add(1 * time.Hour)},
-		{EventUUID: uuid.New(), UserUUID: "user-a", SkuID: 1, Scene: types.SceneModelInference, CustomerID: "inst-1", Value: 20, Consumption: 2, CreatedAt: day.Add(2 * time.Hour)},
-		{EventUUID: uuid.New(), UserUUID: "user-a", SkuID: 2, Scene: types.SceneModelInference, CustomerID: "inst-1", Value: 5, Consumption: 0.5, CreatedAt: day.Add(3 * time.Hour)},
-		{EventUUID: uuid.New(), UserUUID: "user-b", SkuID: 1, Scene: types.SceneSpace, CustomerID: "inst-2", Value: 7, Consumption: 3, CreatedAt: day.Add(4 * time.Hour)},
+		{EventUUID: fixtureUUID(), UserUUID: "user-a", SkuID: 1, Scene: types.SceneModelInference, CustomerID: "inst-1", Value: 10, Consumption: 1, CreatedAt: day.Add(1 * time.Hour)},
+		{EventUUID: fixtureUUID(), UserUUID: "user-a", SkuID: 1, Scene: types.SceneModelInference, CustomerID: "inst-1", Value: 20, Consumption: 2, CreatedAt: day.Add(2 * time.Hour)},
+		{EventUUID: fixtureUUID(), UserUUID: "user-a", SkuID: 2, Scene: types.SceneModelInference, CustomerID: "inst-1", Value: 5, Consumption: 0.5, CreatedAt: day.Add(3 * time.Hour)},
+		{EventUUID: fixtureUUID(), UserUUID: "user-b", SkuID: 1, Scene: types.SceneSpace, CustomerID: "inst-2", Value: 7, Consumption: 3, CreatedAt: day.Add(4 * time.Hour)},
 		// next day row, must be excluded from the day summary
-		{EventUUID: uuid.New(), UserUUID: "user-a", SkuID: 1, Scene: types.SceneModelInference, CustomerID: "inst-1", Value: 100, Consumption: 100, CreatedAt: day.AddDate(0, 0, 1).Add(1 * time.Hour)},
+		{EventUUID: fixtureUUID(), UserUUID: "user-a", SkuID: 1, Scene: types.SceneModelInference, CustomerID: "inst-1", Value: 100, Consumption: 100, CreatedAt: day.AddDate(0, 0, 1).Add(1 * time.Hour)},
 	}
 	for _, s := range seed {
 		_, err := db.Core.NewInsert().Model(&s).Exec(ctx)
@@ -77,8 +76,8 @@ func TestAccountStatementDailySummaryStore_UpsertSummary(t *testing.T) {
 }
 
 func TestAccountStatementDailySummaryStore_UpsertSummary_NullDimensionsIdempotent(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+	db := newFixtureStoreDB(t, sqlFixturesAccountStatementDailySummary)
+	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
 
 	store := database.NewAccountStatementDailySummaryStoreWithDB(db)
@@ -92,7 +91,7 @@ func TestAccountStatementDailySummaryStore_UpsertSummary_NullDimensionsIdempoten
 		_, err := db.Core.ExecContext(ctx, `INSERT INTO account_statements
 		  (event_uuid, user_uuid, sku_id, scene, customer_id, value, consumption, created_at)
 		  VALUES (?, ?, NULL, ?, NULL, ?, ?, ?)`,
-			uuid.New(), "user-a", int(types.SceneModelInference), v, 1.0, day.Add(time.Hour))
+			fixtureUUID(), "user-a", int(types.SceneModelInference), v, 1.0, day.Add(time.Hour))
 		require.Nil(t, err)
 	}
 
@@ -120,8 +119,8 @@ func TestAccountStatementDailySummaryStore_UpsertSummary_NullDimensionsIdempoten
 }
 
 func TestAccountStatementDailySummaryStore_UpsertSummary_MixedNullAndZeroDimensions(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+	db := newFixtureStoreDB(t, sqlFixturesAccountStatementDailySummary)
+	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
 
 	store := database.NewAccountStatementDailySummaryStoreWithDB(db)
@@ -147,7 +146,7 @@ func TestAccountStatementDailySummaryStore_UpsertSummary_MixedNullAndZeroDimensi
 		_, err := db.Core.ExecContext(ctx, `INSERT INTO account_statements
 		  (event_uuid, user_uuid, sku_id, scene, customer_id, value, consumption, created_at)
 		  VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			uuid.New(), "user-a", r.skuID, int(types.SceneModelInference), r.customerID, r.value, 1.0, day.Add(time.Hour))
+			fixtureUUID(), "user-a", r.skuID, int(types.SceneModelInference), r.customerID, r.value, 1.0, day.Add(time.Hour))
 		require.Nil(t, err)
 	}
 
@@ -168,8 +167,8 @@ func TestAccountStatementDailySummaryStore_UpsertSummary_MixedNullAndZeroDimensi
 }
 
 func TestAccountStatementDailySummaryStore_UpsertSummary_ExcludesChargeScenes(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+	db := newFixtureStoreDB(t, sqlFixturesAccountStatementDailySummary)
+	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
 
 	store := database.NewAccountStatementDailySummaryStoreWithDB(db)
@@ -179,9 +178,9 @@ func TestAccountStatementDailySummaryStore_UpsertSummary_ExcludesChargeScenes(t 
 	// seed: one consumption row (negative value) + one recharge row (positive value)
 	// recharge scenes (ScenePortalCharge/SceneCashCharge) must be excluded from the rollup
 	seed := []database.AccountStatement{
-		{EventUUID: uuid.New(), UserUUID: "user-a", SkuID: 1, Scene: types.SceneModelInference, CustomerID: "inst-1", Value: -10, Consumption: 1, CreatedAt: day.Add(1 * time.Hour)},
-		{EventUUID: uuid.New(), UserUUID: "user-a", SkuID: 1, Scene: types.ScenePortalCharge, CustomerID: "", Value: 100, Consumption: 0, CreatedAt: day.Add(2 * time.Hour)},
-		{EventUUID: uuid.New(), UserUUID: "user-a", SkuID: 1, Scene: types.SceneCashCharge, CustomerID: "", Value: 50, Consumption: 0, CreatedAt: day.Add(3 * time.Hour)},
+		{EventUUID: fixtureUUID(), UserUUID: "user-a", SkuID: 1, Scene: types.SceneModelInference, CustomerID: "inst-1", Value: -10, Consumption: 1, CreatedAt: day.Add(1 * time.Hour)},
+		{EventUUID: fixtureUUID(), UserUUID: "user-a", SkuID: 1, Scene: types.ScenePortalCharge, CustomerID: "", Value: 100, Consumption: 0, CreatedAt: day.Add(2 * time.Hour)},
+		{EventUUID: fixtureUUID(), UserUUID: "user-a", SkuID: 1, Scene: types.SceneCashCharge, CustomerID: "", Value: 50, Consumption: 0, CreatedAt: day.Add(3 * time.Hour)},
 	}
 	for _, s := range seed {
 		_, err := db.Core.NewInsert().Model(&s).Exec(ctx)
@@ -202,8 +201,7 @@ func TestAccountStatementDailySummaryStore_UpsertSummary_ExcludesChargeScenes(t 
 }
 
 func TestAccountStatementDailySummaryStore_ListByUserAndSku(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+	db := newFixtureStoreDB(t, sqlFixturesAccountStatementDailySummary)
 	ctx := context.TODO()
 
 	store := database.NewAccountStatementDailySummaryStoreWithDB(db)
@@ -264,8 +262,7 @@ func TestAccountStatementDailySummaryStore_ListByUserAndSku(t *testing.T) {
 }
 
 func TestAccountStatementDailySummaryStore_ListByUserAndSku_FiltersAndPaging(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+	db := newFixtureStoreDB(t, sqlFixturesAccountStatementDailySummary)
 	ctx := context.TODO()
 
 	store := database.NewAccountStatementDailySummaryStoreWithDB(db)
@@ -332,8 +329,7 @@ func TestAccountStatementDailySummaryStore_ListByUserAndSku_FiltersAndPaging(t *
 }
 
 func TestAccountStatementDailySummaryStore_ListByUserAndSku_ExcludesApiScenes(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+	db := newFixtureStoreDB(t, sqlFixturesAccountStatementDailySummary)
 	ctx := context.TODO()
 
 	store := database.NewAccountStatementDailySummaryStoreWithDB(db)
@@ -366,8 +362,9 @@ func TestAccountStatementDailySummaryStore_ListByUserAndSku_ExcludesApiScenes(t 
 }
 
 func TestAccountStatementDailySummaryStore_UpsertSummaryAndCheckpoint(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
+	db := newFixtureStoreDB(t, sqlFixturesAccountStatementDailySummary)
+
 	ctx := context.TODO()
 
 	summaryStore := database.NewAccountStatementDailySummaryStoreWithDB(db)
@@ -377,8 +374,8 @@ func TestAccountStatementDailySummaryStore_UpsertSummaryAndCheckpoint(t *testing
 
 	// seed one day of raw statements
 	seed := []database.AccountStatement{
-		{EventUUID: uuid.New(), UserUUID: "user-a", SkuID: 1, Scene: types.SceneModelInference, CustomerID: "inst-1", Value: 10, Consumption: 1, CreatedAt: day.Add(1 * time.Hour)},
-		{EventUUID: uuid.New(), UserUUID: "user-a", SkuID: 1, Scene: types.SceneModelInference, CustomerID: "inst-1", Value: 20, Consumption: 2, CreatedAt: day.Add(2 * time.Hour)},
+		{EventUUID: phase4UUID(), UserUUID: "user-a", SkuID: 1, Scene: types.SceneModelInference, CustomerID: "inst-1", Value: 10, Consumption: 1, CreatedAt: day.Add(1 * time.Hour)},
+		{EventUUID: phase4UUID(), UserUUID: "user-a", SkuID: 1, Scene: types.SceneModelInference, CustomerID: "inst-1", Value: 20, Consumption: 2, CreatedAt: day.Add(2 * time.Hour)},
 	}
 	for _, s := range seed {
 		_, err := db.Core.NewInsert().Model(&s).Exec(ctx)
@@ -420,8 +417,7 @@ func TestAccountStatementDailySummaryStore_UpsertSummaryAndCheckpoint(t *testing
 }
 
 func TestCronCheckpointStore_GetSave(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+	db := newFixtureStoreDB(t, sqlFixturesAccountStatementDailySummary)
 	ctx := context.TODO()
 
 	store := database.NewCronCheckpointStoreWithDB(db)
@@ -453,3 +449,135 @@ func TestCronCheckpointStore_GetSave(t *testing.T) {
 	require.Nil(t, err)
 	require.Equal(t, 1, count) // no duplicate rows
 }
+
+// sqlFixturesAccountStatementDailySummary shares exact SQL and columns and decodes only the selected test.
+var sqlFixturesAccountStatementDailySummary = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitions{
+	Queries: map[string]string{
+		"selectAccountStatementDailySummaries_9a51b36": `SELECT "id", "user_uuid", "sku_id", "scene", "customer_id", "created_at", "total_value", "total_consumption", COUNT(*) OVER() AS total_count FROM (SELECT "account_statement_daily_summary"."user_uuid", "account_statement_daily_summary"."sku_id", "account_statement_daily_summary"."scene", "account_statement_daily_summary"."customer_id", MIN(min_id) AS id, MIN(min_created_at) AS created_at, SUM(total_value) AS total_value, SUM(total_consumption) AS total_consumption FROM "account_statement_daily_summaries" AS "account_statement_daily_summary" WHERE (scene NOT IN (15, 16)) AND (bill_date >= '2026-07-01' AND bill_date < '2026-08-01') GROUP BY "user_uuid", "sku_id", "scene", "customer_id") AS grouped LIMIT 10`,
+		"insertAccountStatementDailySummaries_52d0dd2": `INSERT INTO "account_statement_daily_summaries" ("id", "bill_date", "user_uuid", "sku_id", "scene", "customer_id", "total_value", "total_consumption", "total_count", "min_id", "min_created_at", "created_at", "updated_at") VALUES (DEFAULT, '2026-07-01 00:00:00+00:00', 'user-a', 1, 10, 'inst-1', 10, DEFAULT, 1, 10, '2026-07-01 00:00:00+00:00', DEFAULT, DEFAULT) RETURNING "id", "total_consumption", "created_at", "updated_at"`,
+		"insertStatement_17e55ad":                      `INSERT INTO account_statement_daily_summaries (bill_date, user_uuid, sku_id, scene, customer_id, total_value, total_consumption, total_count, min_id, min_created_at) SELECT '2026-07-13 00:00:00+00:00'::date AS bill_date, user_uuid, COALESCE(sku_id, 0) AS sku_id, scene, COALESCE(customer_id, '') AS customer_id, SUM(value) AS total_value, SUM(consumption) AS total_consumption, COUNT(*) AS total_count, MIN(id) AS min_id, MIN(created_at) AS min_created_at FROM account_statements WHERE created_at >= '2026-07-13 00:00:00+00:00' AND created_at < '2026-07-14 00:00:00+00:00' AND scene NOT IN (1, 3) GROUP BY user_uuid, COALESCE(sku_id, 0), scene, COALESCE(customer_id, '') ON CONFLICT (bill_date, user_uuid, sku_id, scene, customer_id) DO UPDATE SET total_value = EXCLUDED.total_value, total_consumption = EXCLUDED.total_consumption, total_count = EXCLUDED.total_count, min_id = EXCLUDED.min_id, min_created_at = EXCLUDED.min_created_at, updated_at = current_timestamp;`,
+		"selectAccountStatementDailySummaries_1837490": `SELECT "account_statement_daily_summary"."id", "account_statement_daily_summary"."bill_date", "account_statement_daily_summary"."user_uuid", "account_statement_daily_summary"."sku_id", "account_statement_daily_summary"."scene", "account_statement_daily_summary"."customer_id", "account_statement_daily_summary"."total_value", "account_statement_daily_summary"."total_consumption", "account_statement_daily_summary"."total_count", "account_statement_daily_summary"."min_id", "account_statement_daily_summary"."min_created_at", "account_statement_daily_summary"."created_at", "account_statement_daily_summary"."updated_at" FROM "account_statement_daily_summaries" AS "account_statement_daily_summary"`,
+		"selectAccountStatementDailySummaries_04e4110": `SELECT COUNT(*) FROM "account_statement_daily_summaries" AS "account_statement_daily_summary"`,
+		"selectCronCheckpoints_676856c":                `SELECT "cron_checkpoint"."job_name", "cron_checkpoint"."last_date", "cron_checkpoint"."created_at", "cron_checkpoint"."updated_at" FROM "cron_checkpoints" AS "cron_checkpoint" WHERE (job_name = 'some-job')`,
+		"selectCronCheckpoints_eab39c9":                `SELECT "cron_checkpoint"."job_name", "cron_checkpoint"."last_date", "cron_checkpoint"."created_at", "cron_checkpoint"."updated_at" FROM "cron_checkpoints" AS "cron_checkpoint" WHERE (job_name = 'statement_daily_summary')`,
+		"insertStatement_f651843":                      `INSERT INTO account_statement_daily_summaries (bill_date, user_uuid, sku_id, scene, customer_id, total_value, total_consumption, total_count, min_id, min_created_at) SELECT '{{timestamp}}'::date AS bill_date, user_uuid, COALESCE(sku_id, 0) AS sku_id, scene, COALESCE(customer_id, '') AS customer_id, SUM(value) AS total_value, SUM(consumption) AS total_consumption, COUNT(*) AS total_count, MIN(id) AS min_id, MIN(created_at) AS min_created_at FROM account_statements WHERE created_at >= '{{timestamp}}' AND created_at < '{{timestamp}}' AND scene NOT IN (1, 3) GROUP BY user_uuid, COALESCE(sku_id, 0), scene, COALESCE(customer_id, '') ON CONFLICT (bill_date, user_uuid, sku_id, scene, customer_id) DO UPDATE SET total_value = EXCLUDED.total_value, total_consumption = EXCLUDED.total_consumption, total_count = EXCLUDED.total_count, min_id = EXCLUDED.min_id, min_created_at = EXCLUDED.min_created_at, updated_at = current_timestamp;`,
+		"insertCronCheckpoints_aecd368":                `INSERT INTO "cron_checkpoints" AS "cron_checkpoint" ("job_name", "last_date", "created_at", "updated_at") VALUES ('statement_daily_summary', '{{timestamp}}', DEFAULT, DEFAULT) ON CONFLICT (job_name) DO UPDATE SET last_date = EXCLUDED.last_date, updated_at = current_timestamp RETURNING "created_at", "updated_at"`,
+	},
+	Columns: map[string][]string{
+		"accountStatementDailySummariesFields_50f7a31": {"id", "user_uuid", "sku_id", "scene", "customer_id", "created_at", "total_value", "total_consumption", "total_count"},
+		"accountStatementsFields_b01547d":              {"id", "op_uid", "quota", "sub_bill_id", "api_key", "token_id", "purpose", "purpose_desc", "data_type", "resolution", "duration", "voucher_no", "cost_amount", "cost_prompt_sku_id", "cost_completion_sku_id", "provider", "upstream_id", "balance_value_prev", "token_plan_period_id", "recorded_at_unix"},
+		"accountStatementDailySummariesFields_7bccd14": {"id", "bill_date", "user_uuid", "sku_id", "scene", "customer_id", "total_value", "total_consumption", "total_count", "min_id", "min_created_at", "created_at", "updated_at"},
+	},
+	Tests: map[string]map[string]string{
+		"TestAccountStatementDailySummaryStore_ListByUserAndSku": {
+			"default": `[
+{"sql":"INSERT INTO \"account_statement_daily_summaries\" (\"id\", \"bill_date\", \"user_uuid\", \"sku_id\", \"scene\", \"customer_id\", \"total_value\", \"total_consumption\", \"total_count\", \"min_id\", \"min_created_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '2026-07-01 00:00:00+00:00', 'user-a', 1, 10, 'inst-1', 10, 1, 1, 100, '2026-07-01 00:00:00+00:00', DEFAULT, DEFAULT) RETURNING \"id\", \"created_at\", \"updated_at\"","columns":["id","created_at","updated_at"],"rows":[[11,{"time":"2026-11-04T17:18:37.475941Z"},{"time":"2026-11-04T17:18:37.475941Z"}]]},
+{"sql":"INSERT INTO \"account_statement_daily_summaries\" (\"id\", \"bill_date\", \"user_uuid\", \"sku_id\", \"scene\", \"customer_id\", \"total_value\", \"total_consumption\", \"total_count\", \"min_id\", \"min_created_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '2026-07-15 00:00:00+00:00', 'user-a', 1, 10, 'inst-1', 20, 2, 1, 200, '2026-07-15 00:00:00+00:00', DEFAULT, DEFAULT) RETURNING \"id\", \"created_at\", \"updated_at\"","columns":["id","created_at","updated_at"],"rows":[[12,{"time":"2026-11-04T17:18:37.475941Z"},{"time":"2026-11-04T17:18:37.475941Z"}]]},
+{"sql":"INSERT INTO \"account_statement_daily_summaries\" (\"id\", \"bill_date\", \"user_uuid\", \"sku_id\", \"scene\", \"customer_id\", \"total_value\", \"total_consumption\", \"total_count\", \"min_id\", \"min_created_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '2026-08-01 00:00:00+00:00', 'user-a', 1, 10, 'inst-1', 999, 999, 1, 300, '2026-08-01 00:00:00+00:00', DEFAULT, DEFAULT) RETURNING \"id\", \"created_at\", \"updated_at\"","columns":["id","created_at","updated_at"],"rows":[[13,{"time":"2026-11-04T17:18:37.475941Z"},{"time":"2026-11-04T17:18:37.475941Z"}]]},
+{"sql":"INSERT INTO \"account_statement_daily_summaries\" (\"id\", \"bill_date\", \"user_uuid\", \"sku_id\", \"scene\", \"customer_id\", \"total_value\", \"total_consumption\", \"total_count\", \"min_id\", \"min_created_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '2026-07-01 00:00:00+00:00', 'user-b', 1, 11, 'inst-2', 5, 0.5, 1, 400, '2026-07-01 00:00:00+00:00', DEFAULT, DEFAULT) RETURNING \"id\", \"created_at\", \"updated_at\"","columns":["id","created_at","updated_at"],"rows":[[14,{"time":"2026-11-04T17:18:37.475941Z"},{"time":"2026-11-04T17:18:37.475941Z"}]]},
+{"sql_ref":"selectAccountStatementDailySummaries_9a51b36","columns_ref":"accountStatementDailySummariesFields_50f7a31","rows":[
+  [100,"user-a",1,10,"inst-1",{"time":"2026-07-01T00:00:00Z"},{"float":30},{"float":3},2],
+  [400,"user-b",1,11,"inst-2",{"time":"2026-07-01T00:00:00Z"},{"float":5},{"float":0.5},2]
+]},
+{"sql":"SELECT \"id\", \"user_uuid\", \"sku_id\", \"scene\", \"customer_id\", \"created_at\", \"total_value\", \"total_consumption\", COUNT(*) OVER() AS total_count FROM (SELECT \"account_statement_daily_summary\".\"user_uuid\", \"account_statement_daily_summary\".\"sku_id\", \"account_statement_daily_summary\".\"scene\", \"account_statement_daily_summary\".\"customer_id\", MIN(min_id) AS id, MIN(min_created_at) AS created_at, SUM(total_value) AS total_value, SUM(total_consumption) AS total_consumption FROM \"account_statement_daily_summaries\" AS \"account_statement_daily_summary\" WHERE (user_uuid = 'user-a') AND (scene NOT IN (15, 16)) AND (bill_date >= '2026-07-01' AND bill_date < '2026-08-01') GROUP BY \"user_uuid\", \"sku_id\", \"scene\", \"customer_id\") AS grouped LIMIT 10","rows":[[100,"user-a",1,10,"inst-1",{"time":"2026-07-01T00:00:00Z"},{"float":30},{"float":3},1]],"columns_ref":"accountStatementDailySummariesFields_50f7a31"}
+]`,
+		},
+		"TestAccountStatementDailySummaryStore_ListByUserAndSku_ExcludesApiScenes": {
+			"default": `[
+{"columns":["id","total_consumption","created_at","updated_at"],"rows":[[18,null,{"time":"2026-11-04T17:18:37.547581Z"},{"time":"2026-11-04T17:18:37.547581Z"}]],"sql_ref":"insertAccountStatementDailySummaries_52d0dd2"},
+{"sql":"INSERT INTO \"account_statement_daily_summaries\" (\"id\", \"bill_date\", \"user_uuid\", \"sku_id\", \"scene\", \"customer_id\", \"total_value\", \"total_consumption\", \"total_count\", \"min_id\", \"min_created_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '2026-07-01 00:00:00+00:00', 'user-a', 2, 15, 'inst-2', 20, DEFAULT, 1, 20, '2026-07-01 00:00:00+00:00', DEFAULT, DEFAULT) RETURNING \"id\", \"total_consumption\", \"created_at\", \"updated_at\"","columns":["id","total_consumption","created_at","updated_at"],"rows":[[19,null,{"time":"2026-11-04T17:18:37.547581Z"},{"time":"2026-11-04T17:18:37.547581Z"}]]},
+{"sql":"INSERT INTO \"account_statement_daily_summaries\" (\"id\", \"bill_date\", \"user_uuid\", \"sku_id\", \"scene\", \"customer_id\", \"total_value\", \"total_consumption\", \"total_count\", \"min_id\", \"min_created_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '2026-07-01 00:00:00+00:00', 'user-a', 3, 16, 'inst-3', 30, DEFAULT, 1, 30, '2026-07-01 00:00:00+00:00', DEFAULT, DEFAULT) RETURNING \"id\", \"total_consumption\", \"created_at\", \"updated_at\"","columns":["id","total_consumption","created_at","updated_at"],"rows":[[20,null,{"time":"2026-11-04T17:18:37.547581Z"},{"time":"2026-11-04T17:18:37.547581Z"}]]},
+{"rows":[[10,"user-a",1,10,"inst-1",{"time":"2026-07-01T00:00:00Z"},{"float":10},null,1]],"sql_ref":"selectAccountStatementDailySummaries_9a51b36","columns_ref":"accountStatementDailySummariesFields_50f7a31"}
+]`,
+		},
+		"TestAccountStatementDailySummaryStore_ListByUserAndSku_FiltersAndPaging": {
+			"default": `[
+{"columns":["id","total_consumption","created_at","updated_at"],"rows":[[15,null,{"time":"2026-11-04T17:18:37.510043Z"},{"time":"2026-11-04T17:18:37.510043Z"}]],"sql_ref":"insertAccountStatementDailySummaries_52d0dd2"},
+{"sql":"INSERT INTO \"account_statement_daily_summaries\" (\"id\", \"bill_date\", \"user_uuid\", \"sku_id\", \"scene\", \"customer_id\", \"total_value\", \"total_consumption\", \"total_count\", \"min_id\", \"min_created_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '2026-07-01 00:00:00+00:00', 'user-a', 1, 11, 'inst-2', 20, DEFAULT, 1, 20, '2026-07-01 00:00:00+00:00', DEFAULT, DEFAULT) RETURNING \"id\", \"total_consumption\", \"created_at\", \"updated_at\"","columns":["id","total_consumption","created_at","updated_at"],"rows":[[16,null,{"time":"2026-11-04T17:18:37.510043Z"},{"time":"2026-11-04T17:18:37.510043Z"}]]},
+{"sql":"INSERT INTO \"account_statement_daily_summaries\" (\"id\", \"bill_date\", \"user_uuid\", \"sku_id\", \"scene\", \"customer_id\", \"total_value\", \"total_consumption\", \"total_count\", \"min_id\", \"min_created_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '2026-07-01 00:00:00+00:00', 'user-a', 2, 10, 'inst-1', 30, DEFAULT, 1, 30, '2026-07-01 00:00:00+00:00', DEFAULT, DEFAULT) RETURNING \"id\", \"total_consumption\", \"created_at\", \"updated_at\"","columns":["id","total_consumption","created_at","updated_at"],"rows":[[17,null,{"time":"2026-11-04T17:18:37.510043Z"},{"time":"2026-11-04T17:18:37.510043Z"}]]},
+{"sql":"SELECT \"id\", \"user_uuid\", \"sku_id\", \"scene\", \"customer_id\", \"created_at\", \"total_value\", \"total_consumption\", COUNT(*) OVER() AS total_count FROM (SELECT \"account_statement_daily_summary\".\"user_uuid\", \"account_statement_daily_summary\".\"sku_id\", \"account_statement_daily_summary\".\"scene\", \"account_statement_daily_summary\".\"customer_id\", MIN(min_id) AS id, MIN(min_created_at) AS created_at, SUM(total_value) AS total_value, SUM(total_consumption) AS total_consumption FROM \"account_statement_daily_summaries\" AS \"account_statement_daily_summary\" WHERE (scene = 11) AND (scene NOT IN (15, 16)) AND (bill_date >= '2026-07-01' AND bill_date < '2026-08-01') GROUP BY \"user_uuid\", \"sku_id\", \"scene\", \"customer_id\") AS grouped LIMIT 10","rows":[[20,"user-a",1,11,"inst-2",{"time":"2026-07-01T00:00:00Z"},{"float":20},null,1]],"columns_ref":"accountStatementDailySummariesFields_50f7a31"},
+{"sql":"SELECT \"id\", \"user_uuid\", \"sku_id\", \"scene\", \"customer_id\", \"created_at\", \"total_value\", \"total_consumption\", COUNT(*) OVER() AS total_count FROM (SELECT \"account_statement_daily_summary\".\"user_uuid\", \"account_statement_daily_summary\".\"sku_id\", \"account_statement_daily_summary\".\"scene\", \"account_statement_daily_summary\".\"customer_id\", MIN(min_id) AS id, MIN(min_created_at) AS created_at, SUM(total_value) AS total_value, SUM(total_consumption) AS total_consumption FROM \"account_statement_daily_summaries\" AS \"account_statement_daily_summary\" WHERE (scene NOT IN (15, 16)) AND (customer_id = 'inst-2') AND (bill_date >= '2026-07-01' AND bill_date < '2026-08-01') GROUP BY \"user_uuid\", \"sku_id\", \"scene\", \"customer_id\") AS grouped LIMIT 10","rows":[[20,"user-a",1,11,"inst-2",{"time":"2026-07-01T00:00:00Z"},{"float":20},null,1]],"columns_ref":"accountStatementDailySummariesFields_50f7a31"},
+{"sql":"SELECT \"id\", \"user_uuid\", \"sku_id\", \"scene\", \"customer_id\", \"created_at\", \"total_value\", \"total_consumption\", COUNT(*) OVER() AS total_count FROM (SELECT \"account_statement_daily_summary\".\"user_uuid\", \"account_statement_daily_summary\".\"sku_id\", \"account_statement_daily_summary\".\"scene\", \"account_statement_daily_summary\".\"customer_id\", MIN(min_id) AS id, MIN(min_created_at) AS created_at, SUM(total_value) AS total_value, SUM(total_consumption) AS total_consumption FROM \"account_statement_daily_summaries\" AS \"account_statement_daily_summary\" WHERE (scene NOT IN (15, 16)) AND (bill_date >= '2026-07-01' AND bill_date < '2026-08-01') GROUP BY \"user_uuid\", \"sku_id\", \"scene\", \"customer_id\") AS grouped LIMIT 2","columns_ref":"accountStatementDailySummariesFields_50f7a31","rows":[
+  [10,"user-a",1,10,"inst-1",{"time":"2026-07-01T00:00:00Z"},{"float":10},null,3],
+  [20,"user-a",1,11,"inst-2",{"time":"2026-07-01T00:00:00Z"},{"float":20},null,3]
+]},
+{"sql":"SELECT \"id\", \"user_uuid\", \"sku_id\", \"scene\", \"customer_id\", \"created_at\", \"total_value\", \"total_consumption\", COUNT(*) OVER() AS total_count FROM (SELECT \"account_statement_daily_summary\".\"user_uuid\", \"account_statement_daily_summary\".\"sku_id\", \"account_statement_daily_summary\".\"scene\", \"account_statement_daily_summary\".\"customer_id\", MIN(min_id) AS id, MIN(min_created_at) AS created_at, SUM(total_value) AS total_value, SUM(total_consumption) AS total_consumption FROM \"account_statement_daily_summaries\" AS \"account_statement_daily_summary\" WHERE (scene NOT IN (15, 16)) AND (bill_date >= '2026-07-01' AND bill_date < '2026-08-01') GROUP BY \"user_uuid\", \"sku_id\", \"scene\", \"customer_id\") AS grouped LIMIT 2 OFFSET 2","rows":[[30,"user-a",2,10,"inst-1",{"time":"2026-07-01T00:00:00Z"},{"float":30},null,3]],"columns_ref":"accountStatementDailySummariesFields_50f7a31"}
+]`,
+		},
+		"TestAccountStatementDailySummaryStore_UpsertSummary": {
+			"default": `[
+{"sql":"INSERT INTO \"account_statements\" (\"id\", \"event_uuid\", \"user_uuid\", \"value\", \"scene\", \"op_uid\", \"created_at\", \"customer_id\", \"event_date\", \"price\", \"price_unit\", \"consumption\", \"value_type\", \"resource_id\", \"resource_name\", \"sku_id\", \"recorded_at\", \"sku_unit\", \"sku_unit_type\", \"sku_price_currency\", \"balance_type\", \"balance_value\", \"is_cancel\", \"event_value\", \"quota\", \"sub_bill_id\", \"discount\", \"regular_value\", \"prompt_token\", \"prompt_cached_token\", \"completion_token\", \"reasoning_token\", \"api_key\", \"token_id\", \"purpose\", \"purpose_desc\", \"data_type\", \"resolution\", \"duration\", \"voucher_no\", \"cost_amount\", \"cost_prompt_sku_id\", \"cost_completion_sku_id\", \"provider\", \"upstream_id\", \"request_model\", \"balance_value_prev\", \"token_plan_period_id\", \"recorded_at_unix\", \"discount_no\") VALUES (DEFAULT, 'f87b9791-aaa8-5d3b-8cc0-bf5afa71eb4c', 'user-a', 10, 10, DEFAULT, '2026-07-13 01:00:00+00:00', 'inst-1', '0001-01-01 00:00:00+00:00', 0, '', 1, 0, '', '', 1, '0001-01-01 00:00:00+00:00', 0, '', '', '', 0, FALSE, 0, DEFAULT, DEFAULT, 0, 0, 0, 0, 0, 0, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"op_uid\", \"quota\", \"sub_bill_id\", \"api_key\", \"token_id\", \"purpose\", \"purpose_desc\", \"data_type\", \"resolution\", \"duration\", \"voucher_no\", \"cost_amount\", \"cost_prompt_sku_id\", \"cost_completion_sku_id\", \"provider\", \"upstream_id\", \"request_model\", \"balance_value_prev\", \"token_plan_period_id\", \"recorded_at_unix\", \"discount_no\"","rows":[[4,null,null,null,"",0,null,null,"","",{"float":0},null,{"float":0},null,null,"",0,null,null,null]],"columns_ref":"accountStatementsFields_b01547d"},
+{"sql":"INSERT INTO \"account_statements\" (\"id\", \"event_uuid\", \"user_uuid\", \"value\", \"scene\", \"op_uid\", \"created_at\", \"customer_id\", \"event_date\", \"price\", \"price_unit\", \"consumption\", \"value_type\", \"resource_id\", \"resource_name\", \"sku_id\", \"recorded_at\", \"sku_unit\", \"sku_unit_type\", \"sku_price_currency\", \"balance_type\", \"balance_value\", \"is_cancel\", \"event_value\", \"quota\", \"sub_bill_id\", \"discount\", \"regular_value\", \"prompt_token\", \"prompt_cached_token\", \"completion_token\", \"reasoning_token\", \"api_key\", \"token_id\", \"purpose\", \"purpose_desc\", \"data_type\", \"resolution\", \"duration\", \"voucher_no\", \"cost_amount\", \"cost_prompt_sku_id\", \"cost_completion_sku_id\", \"provider\", \"upstream_id\", \"request_model\", \"balance_value_prev\", \"token_plan_period_id\", \"recorded_at_unix\", \"discount_no\") VALUES (DEFAULT, 'b86b5f3f-8635-5d40-ac88-c71f9e4f5692', 'user-a', 20, 10, DEFAULT, '2026-07-13 02:00:00+00:00', 'inst-1', '0001-01-01 00:00:00+00:00', 0, '', 2, 0, '', '', 1, '0001-01-01 00:00:00+00:00', 0, '', '', '', 0, FALSE, 0, DEFAULT, DEFAULT, 0, 0, 0, 0, 0, 0, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"op_uid\", \"quota\", \"sub_bill_id\", \"api_key\", \"token_id\", \"purpose\", \"purpose_desc\", \"data_type\", \"resolution\", \"duration\", \"voucher_no\", \"cost_amount\", \"cost_prompt_sku_id\", \"cost_completion_sku_id\", \"provider\", \"upstream_id\", \"request_model\", \"balance_value_prev\", \"token_plan_period_id\", \"recorded_at_unix\", \"discount_no\"","rows":[[5,null,null,null,"",0,null,null,"","",{"float":0},null,{"float":0},null,null,"",0,null,null,null]],"columns_ref":"accountStatementsFields_b01547d"},
+{"sql":"INSERT INTO \"account_statements\" (\"id\", \"event_uuid\", \"user_uuid\", \"value\", \"scene\", \"op_uid\", \"created_at\", \"customer_id\", \"event_date\", \"price\", \"price_unit\", \"consumption\", \"value_type\", \"resource_id\", \"resource_name\", \"sku_id\", \"recorded_at\", \"sku_unit\", \"sku_unit_type\", \"sku_price_currency\", \"balance_type\", \"balance_value\", \"is_cancel\", \"event_value\", \"quota\", \"sub_bill_id\", \"discount\", \"regular_value\", \"prompt_token\", \"prompt_cached_token\", \"completion_token\", \"reasoning_token\", \"api_key\", \"token_id\", \"purpose\", \"purpose_desc\", \"data_type\", \"resolution\", \"duration\", \"voucher_no\", \"cost_amount\", \"cost_prompt_sku_id\", \"cost_completion_sku_id\", \"provider\", \"upstream_id\", \"request_model\", \"balance_value_prev\", \"token_plan_period_id\", \"recorded_at_unix\", \"discount_no\") VALUES (DEFAULT, 'f3556636-47cf-5175-8be0-74d995acb36c', 'user-a', 5, 10, DEFAULT, '2026-07-13 03:00:00+00:00', 'inst-1', '0001-01-01 00:00:00+00:00', 0, '', 0.5, 0, '', '', 2, '0001-01-01 00:00:00+00:00', 0, '', '', '', 0, FALSE, 0, DEFAULT, DEFAULT, 0, 0, 0, 0, 0, 0, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"op_uid\", \"quota\", \"sub_bill_id\", \"api_key\", \"token_id\", \"purpose\", \"purpose_desc\", \"data_type\", \"resolution\", \"duration\", \"voucher_no\", \"cost_amount\", \"cost_prompt_sku_id\", \"cost_completion_sku_id\", \"provider\", \"upstream_id\", \"request_model\", \"balance_value_prev\", \"token_plan_period_id\", \"recorded_at_unix\", \"discount_no\"","rows":[[6,null,null,null,"",0,null,null,"","",{"float":0},null,{"float":0},null,null,"",0,null,null,null]],"columns_ref":"accountStatementsFields_b01547d"},
+{"sql":"INSERT INTO \"account_statements\" (\"id\", \"event_uuid\", \"user_uuid\", \"value\", \"scene\", \"op_uid\", \"created_at\", \"customer_id\", \"event_date\", \"price\", \"price_unit\", \"consumption\", \"value_type\", \"resource_id\", \"resource_name\", \"sku_id\", \"recorded_at\", \"sku_unit\", \"sku_unit_type\", \"sku_price_currency\", \"balance_type\", \"balance_value\", \"is_cancel\", \"event_value\", \"quota\", \"sub_bill_id\", \"discount\", \"regular_value\", \"prompt_token\", \"prompt_cached_token\", \"completion_token\", \"reasoning_token\", \"api_key\", \"token_id\", \"purpose\", \"purpose_desc\", \"data_type\", \"resolution\", \"duration\", \"voucher_no\", \"cost_amount\", \"cost_prompt_sku_id\", \"cost_completion_sku_id\", \"provider\", \"upstream_id\", \"request_model\", \"balance_value_prev\", \"token_plan_period_id\", \"recorded_at_unix\", \"discount_no\") VALUES (DEFAULT, '92d0205a-25b2-5482-9d69-c0566f2f115d', 'user-b', 7, 11, DEFAULT, '2026-07-13 04:00:00+00:00', 'inst-2', '0001-01-01 00:00:00+00:00', 0, '', 3, 0, '', '', 1, '0001-01-01 00:00:00+00:00', 0, '', '', '', 0, FALSE, 0, DEFAULT, DEFAULT, 0, 0, 0, 0, 0, 0, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"op_uid\", \"quota\", \"sub_bill_id\", \"api_key\", \"token_id\", \"purpose\", \"purpose_desc\", \"data_type\", \"resolution\", \"duration\", \"voucher_no\", \"cost_amount\", \"cost_prompt_sku_id\", \"cost_completion_sku_id\", \"provider\", \"upstream_id\", \"request_model\", \"balance_value_prev\", \"token_plan_period_id\", \"recorded_at_unix\", \"discount_no\"","rows":[[7,null,null,null,"",0,null,null,"","",{"float":0},null,{"float":0},null,null,"",0,null,null,null]],"columns_ref":"accountStatementsFields_b01547d"},
+{"sql":"INSERT INTO \"account_statements\" (\"id\", \"event_uuid\", \"user_uuid\", \"value\", \"scene\", \"op_uid\", \"created_at\", \"customer_id\", \"event_date\", \"price\", \"price_unit\", \"consumption\", \"value_type\", \"resource_id\", \"resource_name\", \"sku_id\", \"recorded_at\", \"sku_unit\", \"sku_unit_type\", \"sku_price_currency\", \"balance_type\", \"balance_value\", \"is_cancel\", \"event_value\", \"quota\", \"sub_bill_id\", \"discount\", \"regular_value\", \"prompt_token\", \"prompt_cached_token\", \"completion_token\", \"reasoning_token\", \"api_key\", \"token_id\", \"purpose\", \"purpose_desc\", \"data_type\", \"resolution\", \"duration\", \"voucher_no\", \"cost_amount\", \"cost_prompt_sku_id\", \"cost_completion_sku_id\", \"provider\", \"upstream_id\", \"request_model\", \"balance_value_prev\", \"token_plan_period_id\", \"recorded_at_unix\", \"discount_no\") VALUES (DEFAULT, '9e90d92f-7c6c-50e2-bdb2-57d4c994bb98', 'user-a', 100, 10, DEFAULT, '2026-07-14 01:00:00+00:00', 'inst-1', '0001-01-01 00:00:00+00:00', 0, '', 100, 0, '', '', 1, '0001-01-01 00:00:00+00:00', 0, '', '', '', 0, FALSE, 0, DEFAULT, DEFAULT, 0, 0, 0, 0, 0, 0, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"op_uid\", \"quota\", \"sub_bill_id\", \"api_key\", \"token_id\", \"purpose\", \"purpose_desc\", \"data_type\", \"resolution\", \"duration\", \"voucher_no\", \"cost_amount\", \"cost_prompt_sku_id\", \"cost_completion_sku_id\", \"provider\", \"upstream_id\", \"request_model\", \"balance_value_prev\", \"token_plan_period_id\", \"recorded_at_unix\", \"discount_no\"","rows":[[8,null,null,null,"",0,null,null,"","",{"float":0},null,{"float":0},null,null,"",0,null,null,null]],"columns_ref":"accountStatementsFields_b01547d"},
+{"affected":3,"sql_ref":"insertStatement_17e55ad"},
+{"sql_ref":"selectAccountStatementDailySummaries_1837490","columns_ref":"accountStatementDailySummariesFields_7bccd14","rows":[
+  [1,"2026-07-13","user-a",1,10,"inst-1",{"float":30},{"float":3},2,4,{"time":"2026-07-13T01:00:00Z"},{"time":"2026-11-04T17:18:37.325219Z"},{"time":"2026-11-04T17:18:37.325219Z"}],
+  [2,"2026-07-13","user-a",2,10,"inst-1",{"float":5},{"float":0.5},1,6,{"time":"2026-07-13T03:00:00Z"},{"time":"2026-11-04T17:18:37.325219Z"},{"time":"2026-11-04T17:18:37.325219Z"}],
+  [3,"2026-07-13","user-b",1,11,"inst-2",{"float":7},{"float":3},1,7,{"time":"2026-07-13T04:00:00Z"},{"time":"2026-11-04T17:18:37.325219Z"},{"time":"2026-11-04T17:18:37.325219Z"}]
+]},
+{"affected":3,"sql_ref":"insertStatement_17e55ad"},
+{"columns":["count"],"rows":[[3]],"sql_ref":"selectAccountStatementDailySummaries_04e4110"}
+]`,
+		},
+		"TestAccountStatementDailySummaryStore_UpsertSummary_ExcludesChargeScenes": {
+			"default": `[
+{"sql":"INSERT INTO \"account_statements\" (\"id\", \"event_uuid\", \"user_uuid\", \"value\", \"scene\", \"op_uid\", \"created_at\", \"customer_id\", \"event_date\", \"price\", \"price_unit\", \"consumption\", \"value_type\", \"resource_id\", \"resource_name\", \"sku_id\", \"recorded_at\", \"sku_unit\", \"sku_unit_type\", \"sku_price_currency\", \"balance_type\", \"balance_value\", \"is_cancel\", \"event_value\", \"quota\", \"sub_bill_id\", \"discount\", \"regular_value\", \"prompt_token\", \"prompt_cached_token\", \"completion_token\", \"reasoning_token\", \"api_key\", \"token_id\", \"purpose\", \"purpose_desc\", \"data_type\", \"resolution\", \"duration\", \"voucher_no\", \"cost_amount\", \"cost_prompt_sku_id\", \"cost_completion_sku_id\", \"provider\", \"upstream_id\", \"request_model\", \"balance_value_prev\", \"token_plan_period_id\", \"recorded_at_unix\", \"discount_no\") VALUES (DEFAULT, '29b22206-ca11-5994-8c97-9b527df54246', 'user-a', -10, 10, DEFAULT, '2026-07-13 01:00:00+00:00', 'inst-1', '0001-01-01 00:00:00+00:00', 0, '', 1, 0, '', '', 1, '0001-01-01 00:00:00+00:00', 0, '', '', '', 0, FALSE, 0, DEFAULT, DEFAULT, 0, 0, 0, 0, 0, 0, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"op_uid\", \"quota\", \"sub_bill_id\", \"api_key\", \"token_id\", \"purpose\", \"purpose_desc\", \"data_type\", \"resolution\", \"duration\", \"voucher_no\", \"cost_amount\", \"cost_prompt_sku_id\", \"cost_completion_sku_id\", \"provider\", \"upstream_id\", \"request_model\", \"balance_value_prev\", \"token_plan_period_id\", \"recorded_at_unix\", \"discount_no\"","rows":[[15,null,null,null,"",0,null,null,"","",{"float":0},null,{"float":0},null,null,"",0,null,null,null]],"columns_ref":"accountStatementsFields_b01547d"},
+{"sql":"INSERT INTO \"account_statements\" (\"id\", \"event_uuid\", \"user_uuid\", \"value\", \"scene\", \"op_uid\", \"created_at\", \"customer_id\", \"event_date\", \"price\", \"price_unit\", \"consumption\", \"value_type\", \"resource_id\", \"resource_name\", \"sku_id\", \"recorded_at\", \"sku_unit\", \"sku_unit_type\", \"sku_price_currency\", \"balance_type\", \"balance_value\", \"is_cancel\", \"event_value\", \"quota\", \"sub_bill_id\", \"discount\", \"regular_value\", \"prompt_token\", \"prompt_cached_token\", \"completion_token\", \"reasoning_token\", \"api_key\", \"token_id\", \"purpose\", \"purpose_desc\", \"data_type\", \"resolution\", \"duration\", \"voucher_no\", \"cost_amount\", \"cost_prompt_sku_id\", \"cost_completion_sku_id\", \"provider\", \"upstream_id\", \"request_model\", \"balance_value_prev\", \"token_plan_period_id\", \"recorded_at_unix\", \"discount_no\") VALUES (DEFAULT, 'e9ad40de-863a-5070-b8e2-a15cbbdb06e1', 'user-a', 100, 1, DEFAULT, '2026-07-13 02:00:00+00:00', '', '0001-01-01 00:00:00+00:00', 0, '', 0, 0, '', '', 1, '0001-01-01 00:00:00+00:00', 0, '', '', '', 0, FALSE, 0, DEFAULT, DEFAULT, 0, 0, 0, 0, 0, 0, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"op_uid\", \"quota\", \"sub_bill_id\", \"api_key\", \"token_id\", \"purpose\", \"purpose_desc\", \"data_type\", \"resolution\", \"duration\", \"voucher_no\", \"cost_amount\", \"cost_prompt_sku_id\", \"cost_completion_sku_id\", \"provider\", \"upstream_id\", \"request_model\", \"balance_value_prev\", \"token_plan_period_id\", \"recorded_at_unix\", \"discount_no\"","rows":[[16,null,null,null,"",0,null,null,"","",{"float":0},null,{"float":0},null,null,"",0,null,null,null]],"columns_ref":"accountStatementsFields_b01547d"},
+{"sql":"INSERT INTO \"account_statements\" (\"id\", \"event_uuid\", \"user_uuid\", \"value\", \"scene\", \"op_uid\", \"created_at\", \"customer_id\", \"event_date\", \"price\", \"price_unit\", \"consumption\", \"value_type\", \"resource_id\", \"resource_name\", \"sku_id\", \"recorded_at\", \"sku_unit\", \"sku_unit_type\", \"sku_price_currency\", \"balance_type\", \"balance_value\", \"is_cancel\", \"event_value\", \"quota\", \"sub_bill_id\", \"discount\", \"regular_value\", \"prompt_token\", \"prompt_cached_token\", \"completion_token\", \"reasoning_token\", \"api_key\", \"token_id\", \"purpose\", \"purpose_desc\", \"data_type\", \"resolution\", \"duration\", \"voucher_no\", \"cost_amount\", \"cost_prompt_sku_id\", \"cost_completion_sku_id\", \"provider\", \"upstream_id\", \"request_model\", \"balance_value_prev\", \"token_plan_period_id\", \"recorded_at_unix\", \"discount_no\") VALUES (DEFAULT, 'c3a08434-ee19-51d9-b24a-f6328d1f7c33', 'user-a', 50, 3, DEFAULT, '2026-07-13 03:00:00+00:00', '', '0001-01-01 00:00:00+00:00', 0, '', 0, 0, '', '', 1, '0001-01-01 00:00:00+00:00', 0, '', '', '', 0, FALSE, 0, DEFAULT, DEFAULT, 0, 0, 0, 0, 0, 0, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"op_uid\", \"quota\", \"sub_bill_id\", \"api_key\", \"token_id\", \"purpose\", \"purpose_desc\", \"data_type\", \"resolution\", \"duration\", \"voucher_no\", \"cost_amount\", \"cost_prompt_sku_id\", \"cost_completion_sku_id\", \"provider\", \"upstream_id\", \"request_model\", \"balance_value_prev\", \"token_plan_period_id\", \"recorded_at_unix\", \"discount_no\"","rows":[[17,null,null,null,"",0,null,null,"","",{"float":0},null,{"float":0},null,null,"",0,null,null,null]],"columns_ref":"accountStatementsFields_b01547d"},
+{"affected":1,"sql_ref":"insertStatement_17e55ad"},
+{"rows":[[10,"2026-07-13","user-a",1,10,"inst-1",{"float":-10},{"float":1},1,15,{"time":"2026-07-13T01:00:00Z"},{"time":"2026-11-04T17:18:37.438121Z"},{"time":"2026-11-04T17:18:37.438121Z"}]],"sql_ref":"selectAccountStatementDailySummaries_1837490","columns_ref":"accountStatementDailySummariesFields_7bccd14"}
+]`,
+		},
+		"TestAccountStatementDailySummaryStore_UpsertSummary_MixedNullAndZeroDimensions": {
+			"default": `[
+{"sql":"INSERT INTO account_statements (event_uuid, user_uuid, sku_id, scene, customer_id, value, consumption, created_at) VALUES ('b2d2a54d-7032-5f7e-ad92-1de225632b6c', 'user-a', NULL, 10, NULL, -10, 1, '2026-07-13 01:00:00+00:00')","affected":1},
+{"sql":"INSERT INTO account_statements (event_uuid, user_uuid, sku_id, scene, customer_id, value, consumption, created_at) VALUES ('c0e0020b-0877-5622-b5dc-deea6cbd3ae2', 'user-a', 0, 10, '', -20, 1, '2026-07-13 01:00:00+00:00')","affected":1},
+{"sql":"INSERT INTO account_statements (event_uuid, user_uuid, sku_id, scene, customer_id, value, consumption, created_at) VALUES ('1925615a-9227-5851-b484-297c1f3c434e', 'user-a', NULL, 10, '', -30, 1, '2026-07-13 01:00:00+00:00')","affected":1},
+{"sql":"INSERT INTO account_statements (event_uuid, user_uuid, sku_id, scene, customer_id, value, consumption, created_at) VALUES ('e1c65afd-3962-5527-9a82-39bb2c07fea4', 'user-a', 0, 10, NULL, -40, 1, '2026-07-13 01:00:00+00:00')","affected":1},
+{"affected":1,"sql_ref":"insertStatement_17e55ad"},
+{"columns":["count"],"rows":[[1]],"sql_ref":"selectAccountStatementDailySummaries_04e4110"},
+{"rows":[[9,"2026-07-13","user-a",0,10,"",{"float":-100},{"float":4},4,11,{"time":"2026-07-13T01:00:00Z"},{"time":"2026-11-04T17:18:37.401368Z"},{"time":"2026-11-04T17:18:37.401368Z"}]],"sql_ref":"selectAccountStatementDailySummaries_1837490","columns_ref":"accountStatementDailySummariesFields_7bccd14"}
+]`,
+		},
+		"TestAccountStatementDailySummaryStore_UpsertSummary_NullDimensionsIdempotent": {
+			"default": `[
+{"sql":"INSERT INTO account_statements (event_uuid, user_uuid, sku_id, scene, customer_id, value, consumption, created_at) VALUES ('9984e4ec-aedd-550a-96a1-4d23cec6a6e8', 'user-a', NULL, 10, NULL, -10, 1, '2026-07-13 01:00:00+00:00')","affected":1},
+{"sql":"INSERT INTO account_statements (event_uuid, user_uuid, sku_id, scene, customer_id, value, consumption, created_at) VALUES ('fc84fc7b-49de-548e-8a65-df0ef70ea63e', 'user-a', NULL, 10, NULL, -20, 1, '2026-07-13 01:00:00+00:00')","affected":1},
+{"affected":1,"sql_ref":"insertStatement_17e55ad"},
+{"affected":1,"sql_ref":"insertStatement_17e55ad"},
+{"columns":["count"],"rows":[[1]],"sql_ref":"selectAccountStatementDailySummaries_04e4110"},
+{"rows":[[7,"2026-07-13","user-a",0,10,"",{"float":-30},{"float":2},2,9,{"time":"2026-07-13T01:00:00Z"},{"time":"2026-11-04T17:18:37.361929Z"},{"time":"2026-11-04T17:18:37.361929Z"}]],"sql_ref":"selectAccountStatementDailySummaries_1837490","columns_ref":"accountStatementDailySummariesFields_7bccd14"}
+]`,
+		},
+		"TestCronCheckpointStore_GetSave": {
+			"default": `[
+{"columns":["job_name","last_date","created_at","updated_at"],"sql_ref":"selectCronCheckpoints_676856c"},
+{"sql":"INSERT INTO \"cron_checkpoints\" AS \"cron_checkpoint\" (\"job_name\", \"last_date\", \"created_at\", \"updated_at\") VALUES ('some-job', '2026-07-13 00:00:00+00:00', DEFAULT, DEFAULT) ON CONFLICT (job_name) DO UPDATE SET last_date = EXCLUDED.last_date, updated_at = current_timestamp RETURNING \"created_at\", \"updated_at\"","columns":["created_at","updated_at"],"rows":[[{"time":"2026-11-04T17:18:37.584877Z"},{"time":"2026-11-04T17:18:37.584877Z"}]]},
+{"columns":["job_name","last_date","created_at","updated_at"],"rows":[["some-job","2026-07-13",{"time":"2026-11-04T17:18:37.584877Z"},{"time":"2026-11-04T17:18:37.584877Z"}]],"sql_ref":"selectCronCheckpoints_676856c"},
+{"sql":"INSERT INTO \"cron_checkpoints\" AS \"cron_checkpoint\" (\"job_name\", \"last_date\", \"created_at\", \"updated_at\") VALUES ('some-job', '2026-07-14 00:00:00+00:00', DEFAULT, DEFAULT) ON CONFLICT (job_name) DO UPDATE SET last_date = EXCLUDED.last_date, updated_at = current_timestamp RETURNING \"created_at\", \"updated_at\"","columns":["created_at","updated_at"],"rows":[[{"time":"2026-11-04T17:18:37.584877Z"},{"time":"2026-11-04T17:18:37.584877Z"}]]},
+{"columns":["job_name","last_date","created_at","updated_at"],"rows":[["some-job","2026-07-14",{"time":"2026-11-04T17:18:37.584877Z"},{"time":"2026-11-04T17:18:37.584877Z"}]],"sql_ref":"selectCronCheckpoints_676856c"},
+{"sql":"SELECT COUNT(*) FROM \"cron_checkpoints\" AS \"cron_checkpoint\"","columns":["count"],"rows":[[1]]}
+]`,
+		},
+		"TestAccountStatementDailySummaryStore_UpsertSummaryAndCheckpoint": {
+			"default": `[
+{"sql":"INSERT INTO \"account_statements\" (\"id\", \"event_uuid\", \"user_uuid\", \"value\", \"scene\", \"op_uid\", \"created_at\", \"customer_id\", \"event_date\", \"price\", \"price_unit\", \"consumption\", \"value_type\", \"resource_id\", \"resource_name\", \"sku_id\", \"recorded_at\", \"sku_unit\", \"sku_unit_type\", \"sku_price_currency\", \"balance_type\", \"balance_value\", \"is_cancel\", \"event_value\", \"quota\", \"sub_bill_id\", \"discount\", \"regular_value\", \"prompt_token\", \"prompt_cached_token\", \"completion_token\", \"reasoning_token\", \"api_key\", \"token_id\", \"purpose\", \"purpose_desc\", \"data_type\", \"resolution\", \"duration\", \"voucher_no\", \"cost_amount\", \"cost_prompt_sku_id\", \"cost_completion_sku_id\", \"provider\", \"upstream_id\", \"request_model\", \"balance_value_prev\", \"token_plan_period_id\", \"recorded_at_unix\", \"discount_no\") VALUES (DEFAULT, 'eb6f1c73-c5fd-594d-a92c-7a5fc0d03f77', 'user-a', 10, 10, DEFAULT, '{{timestamp}}', 'inst-1', '0001-01-01 00:00:00+00:00', 0, '', 1, 0, '', '', 1, '0001-01-01 00:00:00+00:00', 0, '', '', '', 0, FALSE, 0, DEFAULT, DEFAULT, 0, 0, 0, 0, 0, 0, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"op_uid\", \"quota\", \"sub_bill_id\", \"api_key\", \"token_id\", \"purpose\", \"purpose_desc\", \"data_type\", \"resolution\", \"duration\", \"voucher_no\", \"cost_amount\", \"cost_prompt_sku_id\", \"cost_completion_sku_id\", \"provider\", \"upstream_id\", \"request_model\", \"balance_value_prev\", \"token_plan_period_id\", \"recorded_at_unix\", \"discount_no\"","rows":[[18,null,null,null,"",0,null,null,"","",{"float":0},null,{"float":0},null,null,"",0,null,null,null]],"columns_ref":"accountStatementsFields_b01547d"},
+{"sql":"INSERT INTO \"account_statements\" (\"id\", \"event_uuid\", \"user_uuid\", \"value\", \"scene\", \"op_uid\", \"created_at\", \"customer_id\", \"event_date\", \"price\", \"price_unit\", \"consumption\", \"value_type\", \"resource_id\", \"resource_name\", \"sku_id\", \"recorded_at\", \"sku_unit\", \"sku_unit_type\", \"sku_price_currency\", \"balance_type\", \"balance_value\", \"is_cancel\", \"event_value\", \"quota\", \"sub_bill_id\", \"discount\", \"regular_value\", \"prompt_token\", \"prompt_cached_token\", \"completion_token\", \"reasoning_token\", \"api_key\", \"token_id\", \"purpose\", \"purpose_desc\", \"data_type\", \"resolution\", \"duration\", \"voucher_no\", \"cost_amount\", \"cost_prompt_sku_id\", \"cost_completion_sku_id\", \"provider\", \"upstream_id\", \"request_model\", \"balance_value_prev\", \"token_plan_period_id\", \"recorded_at_unix\", \"discount_no\") VALUES (DEFAULT, '653aebe9-fd89-5aa4-a1f4-4ed696734246', 'user-a', 20, 10, DEFAULT, '{{timestamp}}', 'inst-1', '0001-01-01 00:00:00+00:00', 0, '', 2, 0, '', '', 1, '0001-01-01 00:00:00+00:00', 0, '', '', '', 0, FALSE, 0, DEFAULT, DEFAULT, 0, 0, 0, 0, 0, 0, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"op_uid\", \"quota\", \"sub_bill_id\", \"api_key\", \"token_id\", \"purpose\", \"purpose_desc\", \"data_type\", \"resolution\", \"duration\", \"voucher_no\", \"cost_amount\", \"cost_prompt_sku_id\", \"cost_completion_sku_id\", \"provider\", \"upstream_id\", \"request_model\", \"balance_value_prev\", \"token_plan_period_id\", \"recorded_at_unix\", \"discount_no\"","rows":[[19,null,null,null,"",0,null,null,"","",{"float":0},null,{"float":0},null,null,"",0,null,null,null]],"columns_ref":"accountStatementsFields_b01547d"},
+{"columns":["job_name","last_date","created_at","updated_at"],"sql_ref":"selectCronCheckpoints_eab39c9"},
+{"tx":"begin"},
+{"affected":1,"sql_ref":"insertStatement_f651843"},
+{"columns":["created_at","updated_at"],"rows":[[{"time":"2026-11-04T17:38:09.90494Z"},{"time":"2026-11-04T17:38:09.90494Z"}]],"sql_ref":"insertCronCheckpoints_aecd368"},
+{"tx":"commit"},
+{"columns":["job_name","last_date","created_at","updated_at"],"rows":[["statement_daily_summary","2026-07-13",{"time":"2026-11-04T17:38:09.90494Z"},{"time":"2026-11-04T17:38:09.90494Z"}]],"sql_ref":"selectCronCheckpoints_eab39c9"},
+{"rows":[[1,"2026-07-13","user-a",1,10,"inst-1",{"float":30},{"float":3},2,18,{"time":"2026-07-13T01:00:00Z"},{"time":"2026-11-04T17:38:09.90494Z"},{"time":"2026-11-04T17:38:09.90494Z"}]],"sql_ref":"selectAccountStatementDailySummaries_1837490","columns_ref":"accountStatementDailySummariesFields_7bccd14"},
+{"tx":"begin"},
+{"affected":1,"sql_ref":"insertStatement_f651843"},
+{"columns":["created_at","updated_at"],"rows":[[{"time":"2026-11-04T17:38:09.90494Z"},{"time":"2026-11-04T17:38:09.90494Z"}]],"sql_ref":"insertCronCheckpoints_aecd368"},
+{"tx":"commit"},
+{"columns":["count"],"rows":[[1]],"sql_ref":"selectAccountStatementDailySummaries_04e4110"}
+]`,
+		},
+	},
+})

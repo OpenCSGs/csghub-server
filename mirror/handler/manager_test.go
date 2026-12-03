@@ -15,28 +15,13 @@ import (
 	"opencsg.com/csghub-server/mirror/component"
 )
 
-func TestManagerHandlerDeprecatedWorkerEndpoints(t *testing.T) {
+// TestManagerHandlerSyncNowGone verifies that manual worker reruns remain retired.
+func TestManagerHandlerSyncNowGone(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	handler := &ManagerHandler{}
-
-	tests := []struct {
-		name string
-		run  func(*gin.Context)
-	}{
-		{name: "stop worker by id", run: handler.StopWorkerByID},
-		{name: "sync now", run: handler.SyncNow},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			w := httptest.NewRecorder()
-			c, _ := gin.CreateTestContext(w)
-
-			tt.run(c)
-
-			require.Equal(t, http.StatusGone, w.Code)
-		})
-	}
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	(&ManagerHandler{}).SyncNow(c)
+	require.Equal(t, http.StatusGone, w.Code)
 }
 
 // cancelTestManager isolates the cancellation contract without implementing unrelated manager methods.
@@ -66,7 +51,7 @@ func TestManagerHandlerCancelAdminContext(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			requestContext := types.WithAdminAuthorization(context.Background())
 			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
-			ctx.Request = httptest.NewRequest(http.MethodPost, "/lfs_sync/cancel", strings.NewReader(tc.body)).WithContext(requestContext)
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/api/v1/admin/asset/mirror/lfs_sync/cancel", strings.NewReader(tc.body)).WithContext(requestContext)
 			ctx.Request.Header.Set("Content-Type", "application/json")
 			httpbase.SetCurrentUser(ctx, "operator")
 			httpbase.SetCurrentUserUUID(ctx, "operator-uuid")

@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/blang/semver/v4"
 )
 
 // UpstreamSource identifies the origin of an upstream.
@@ -16,6 +18,9 @@ const (
 	UpstreamSourceExternal     UpstreamSource = "external"
 	UpstreamSourceCSGHubDeploy UpstreamSource = "csghub"
 	UpstreamSourceMixed        UpstreamSource = "mixed"
+	// UpstreamSourceLite marks an upstream served by a CSGLite node through
+	// the edge tunnel; source_id is the edge_serving_applications.id.
+	UpstreamSourceLite UpstreamSource = "lite"
 )
 
 // Resource ID format strings for external LLM (model ID) and CSGHub internal (path segment, repo path).
@@ -145,7 +150,7 @@ type ReasoningRequestConfig struct {
 }
 
 // UpstreamMetadata is the typed JSONB metadata for an upstream.
-// For external upstreams, only ResponsesChatAdapter may be set (by UI config).
+// External upstreams may set protocol or adapter capabilities in metadata.
 // For csghub deploy upstreams, InternalModelInfo (including Host) is written
 // by the deploy sync; ResponsesChatAdapter may be set by UI config.
 // HostOverride is retained for backward-compatible API output and legacy DB
@@ -157,6 +162,8 @@ type UpstreamMetadata struct {
 	// Protocol is an explicit upstream protocol declaration (chat/responses/messages/systemone).
 	// When set, it overrides URL-based protocol inference.
 	Protocol string `json:"protocol,omitempty"`
+	// SeedanceReferenceProfile declares the capability of an opaque Ark endpoint ID.
+	SeedanceReferenceProfile string `json:"seedance_reference_profile,omitempty"`
 }
 
 // upstreamMetadataAlias is used for infinite-loop-safe default unmarshaling.
@@ -219,10 +226,11 @@ func (m *UpstreamMetadata) UnmarshalJSON(data []byte) error {
 // This keeps API responses backward-compatible with UI clients that expect
 // the nested shape, even though the struct field is named ResponsesChatAdapter.
 type nestedMetadata struct {
-	InternalModelInfo *InternalModelInfo `json:"internal_model_info,omitempty"`
-	HostOverride      string             `json:"host_override,omitempty"`
-	Protocol          string             `json:"protocol,omitempty"`
-	Responses         *nestedResponses   `json:"responses,omitempty"`
+	InternalModelInfo        *InternalModelInfo `json:"internal_model_info,omitempty"`
+	HostOverride             string             `json:"host_override,omitempty"`
+	Protocol                 string             `json:"protocol,omitempty"`
+	Responses                *nestedResponses   `json:"responses,omitempty"`
+	SeedanceReferenceProfile string             `json:"seedance_reference_profile,omitempty"`
 }
 
 type nestedResponses struct {
@@ -239,9 +247,10 @@ func (m UpstreamMetadata) MarshalJSON() ([]byte, error) {
 		hostOverride = m.InternalModelInfo.Host
 	}
 	out := nestedMetadata{
-		InternalModelInfo: m.InternalModelInfo,
-		HostOverride:      hostOverride,
-		Protocol:          m.Protocol,
+		InternalModelInfo:        m.InternalModelInfo,
+		HostOverride:             hostOverride,
+		Protocol:                 m.Protocol,
+		SeedanceReferenceProfile: m.SeedanceReferenceProfile,
 	}
 	if m.ResponsesChatAdapter != nil {
 		out.Responses = &nestedResponses{ChatAdapter: m.ResponsesChatAdapter}
@@ -276,17 +285,30 @@ type RepositoryLite struct {
 	Tags        []RepoTag `json:"tags,omitempty"`
 }
 
+// UpstreamReasoningConfig describes the native controls supported by one upstream.
+// Levels are ordered from least to most intensive. Requests maps wire protocol
+// and effective level to the upstream's native request fields.
+type UpstreamReasoningConfig struct {
+	Levels        []string                             `json:"levels"`
+	Disable       bool                                 `json:"disable"`
+	Requests      map[string]map[string]map[string]any `json:"requests"`
+	invalidRaw    json.RawMessage
+	invalidReason string
+	extraFields   map[string]json.RawMessage
+}
+
 // UpstreamConfig describes one upstream endpoint for a logical LLM model.
-// Weight is reserved for future weighted routing and defaults to 1 when omitted.
+// Weight controls weighted routing and defaults to 1 when omitted.
 type UpstreamConfig struct {
-	ID                    int64          `json:"id,omitempty"`
-	Source                UpstreamSource `json:"source,omitempty"`
-	SourceID              int64          `json:"source_id,omitempty"`
-	URL                   string         `json:"url"`
-	Weight                int            `json:"weight,omitempty"`
-	Enabled               bool           `json:"enabled"`
-	HealthCheckEnabled    bool           `json:"health_check_enabled"`
-	CircuitBreakerEnabled bool           `json:"circuit_breaker_enabled"`
+	ReasoningConfig       *UpstreamReasoningConfig `json:"reasoning_config,omitempty"`
+	ID                    int64                    `json:"id,omitempty"`
+	Source                UpstreamSource           `json:"source,omitempty"`
+	SourceID              int64                    `json:"source_id,omitempty"`
+	URL                   string                   `json:"url"`
+	Weight                int                      `json:"weight,omitempty"`
+	Enabled               bool                     `json:"enabled"`
+	HealthCheckEnabled    bool                     `json:"health_check_enabled"`
+	CircuitBreakerEnabled bool                     `json:"circuit_breaker_enabled"`
 	// HealthState is populated for admin views from the health state table.
 	HealthState string `json:"health_state,omitempty"`
 	// CircuitState is populated for admin views from the circuit state table.
@@ -561,17 +583,80 @@ func InternalModelSyncTasks(task string) []string {
 	}
 }
 
-// EngineServesSystemOne reports whether a deploy engine implements the
+// EngineServesSystemOne reports whether an engine family can implement the
 // SystemOne (typed decisions) API. Only these engines can serve a deploy whose
 // task is typed-decisions; llama.cpp and amd-llama.cpp still need the decision
-// model task, which callers check separately.
+// model task, which callers check separately. vllm serves it from
+// MinVLLMSystemOneVersion on, so a caller that knows the image version must use
+// EngineVersionServesSystemOne instead.
+//
+// The match is exact on purpose: vendor builds register under their own engine
+// names (nvidia-vllm, amd-vllm, ascend-vllm) and have not been validated for
+// SystemOne. Do not widen this to a substring match — speculative_args.go's
+// engineFamily does that for a different capability, where those vendors are
+// supported.
 func EngineServesSystemOne(runtimeFramework string) bool {
 	switch InferenceEngine(strings.ToLower(strings.TrimSpace(runtimeFramework))) {
-	case Laya, LlamaCpp, AMDLlamaCpp:
+	case Laya, VLLM, LlamaCpp, AMDLlamaCpp:
 		return true
 	default:
 		return false
 	}
+}
+
+// MinVLLMSystemOneVersion is the first vllm release that serves the SystemOne
+// API. Older vllm images share the engine name but not the endpoint. Vendor
+// builds such as metax-vllm also register under the vllm engine name, so their
+// version string follows the same rule.
+const MinVLLMSystemOneVersion = "0.32.0"
+
+var minVLLMSystemOneVersion = semver.MustParse(MinVLLMSystemOneVersion)
+
+// EngineVersionServesSystemOne refines EngineServesSystemOne with the image
+// version, so a frame name alone cannot make an old image look capable. Only
+// vllm is version gated today; laya, llama.cpp, and amd-llama.cpp serve
+// SystemOne on every published version, so their version strings are not
+// parsed.
+func EngineVersionServesSystemOne(runtimeFramework, frameVersion string) bool {
+	if !EngineServesSystemOne(runtimeFramework) {
+		return false
+	}
+	if InferenceEngine(strings.ToLower(strings.TrimSpace(runtimeFramework))) != VLLM {
+		return true
+	}
+	v, ok := vllmVersion(frameVersion)
+	if !ok {
+		return false
+	}
+	return v.GE(minVLLMSystemOneVersion)
+}
+
+// EngineVersionComparable reports whether frameVersion can be ordered against
+// the engine's minimum SystemOne release. Engines that are not version gated
+// return true: their version never changes the answer. Callers that must tell
+// "too old" apart from "unparsable" check this first — the gateway protocol
+// lock keeps an image it cannot date locked, while EngineVersionServesSystemOne
+// alone would report both as unsupported.
+func EngineVersionComparable(runtimeFramework, frameVersion string) bool {
+	if !EngineServesSystemOne(runtimeFramework) {
+		return false
+	}
+	if InferenceEngine(strings.ToLower(strings.TrimSpace(runtimeFramework))) != VLLM {
+		return true
+	}
+	_, ok := vllmVersion(frameVersion)
+	return ok
+}
+
+// vllmVersion parses an image version for the vllm engine, dropping the
+// optional "v" prefix. It reports false for tags that are not versions, such as
+// "latest".
+func vllmVersion(frameVersion string) (semver.Version, bool) {
+	v, err := semver.Make(strings.TrimPrefix(strings.TrimSpace(frameVersion), "v"))
+	if err != nil {
+		return semver.Version{}, false
+	}
+	return v, true
 }
 
 // TaskLabels returns the capability labels of an internal model: the
@@ -642,6 +727,8 @@ func InferProtocolFromURLPath(rawURL string) (ApiFormat, bool) {
 		return ApiFormatMessages, true
 	case PathSegSystemOne:
 		return ApiFormatSystemOne, true
+	case PathSegRealtime:
+		return ApiFormatRealtime, true
 	case PathSegDecisions:
 		return ApiFormatDecisions, true
 	}
@@ -678,6 +765,8 @@ func InferResourcePathFromURL(rawURL string) (ApiFormat, bool) {
 		return ApiFormatMessages, true
 	case last == PathSegDecisions:
 		return ApiFormatDecisions, true
+	case last == PathSegRealtime:
+		return ApiFormatRealtime, true
 	case last == PathSegCompletions && len(parts) >= 2 && strings.EqualFold(parts[len(parts)-2], PathSegChat):
 		return ApiFormatChat, true
 	}
@@ -686,9 +775,16 @@ func InferResourcePathFromURL(rawURL string) (ApiFormat, bool) {
 
 // RoutingPolicy controls how a request selects one upstream from Upstreams.
 type RoutingPolicy struct {
-	Strategy      string `json:"strategy"`
-	SessionHeader string `json:"session_header,omitempty"`
-	HashReplicas  int    `json:"hash_replicas,omitempty"`
+	Strategy           string                    `json:"strategy"`
+	SessionHeader      string                    `json:"session_header,omitempty"`
+	HashReplicas       int                       `json:"hash_replicas,omitempty"`
+	WeightedRendezvous *WeightedRendezvousPolicy `json:"weighted_rendezvous,omitempty"`
+}
+
+// WeightedRendezvousPolicy holds optional controls for the WRH strategy.
+// An empty or "off" load mode keeps static WRH selection.
+type WeightedRendezvousPolicy struct {
+	LoadMode string `json:"load_mode,omitempty"`
 }
 
 // CapacityPolicy defines per-upstream capacity limits for admission control
@@ -825,9 +921,11 @@ type PromptPrefix struct {
 }
 
 type SearchLLMConfig struct {
-	Keyword string `json:"keyword"` // Search keyword
-	Types   []int  `json:"types"`   // Type flags to match (configs that include any of these flags are returned)
-	Enabled *bool  `json:"enabled"` // Enabled filter
+	// RoutableOnly excludes control records from non-management consumers.
+	RoutableOnly bool   `json:"-"`
+	Keyword      string `json:"keyword"` // Search keyword
+	Types        []int  `json:"types"`   // Type flags to match (configs that include any of these flags are returned)
+	Enabled      *bool  `json:"enabled"` // Enabled filter
 	// Source filters by the origin of the config's upstreams: "csghub" keeps
 	// configs whose upstreams are all CSGHub deploys, "external" keeps
 	// configs with no csghub-sourced upstream (including configs without
@@ -895,10 +993,24 @@ type GatewayWhitelistCaller struct {
 	// grants). Empty for non-api-key identities.
 	NamespaceUUID string
 	// UserUUID is the whitelist matching uuid for personal JWT/token
-	// identities (grants match the user's own namespace uuid plus the
-	// namespace uuids of the organizations the user belongs to, expanded
-	// inline in SQL). Empty for non-personal identities.
+	// identities (grants match the user's own namespace uuid). Empty for
+	// non-personal identities.
 	UserUUID string
+	// SelectedNamespaceType is the namespace kind a personal JWT/token caller
+	// explicitly picked ("user" or "organization") — e.g. the portal
+	// model-services namespace switcher. Together with SelectedNamespaceUUID
+	// it is validated once by the component: an organization selection is
+	// resolved against the caller's memberships and becomes a direct
+	// NamespaceUUID equality match, while a user selection keeps the
+	// own-namespace matching. Ignored for API-key and platform identities,
+	// which already carry a fixed namespace.
+	SelectedNamespaceType string
+	// SelectedNamespaceUUID is the organization namespace uuid the caller
+	// picked. Only honored for SelectedNamespaceType "organization": the
+	// component verifies the caller belongs to an organization whose
+	// namespace uuid matches, and fails closed to public-only visibility
+	// otherwise.
+	SelectedNamespaceUUID string
 	// UserPriority carries the caller's resolved upstream channel priority,
 	// derived once by the gateway user-tags middleware from the user's
 	// routing tags (low_priority / priority:<n>). nil means unrestricted:
@@ -1058,15 +1170,16 @@ type CreatePromptPrefixReq struct {
 
 // CreateUpstreamReq is the request to add a new upstream to an existing LLM config.
 type CreateUpstreamReq struct {
-	LLMConfigID           int64  `json:"llm_config_id" binding:"required"`
-	URL                   string `json:"url" binding:"required"`
-	Weight                int    `json:"weight,omitempty"`
-	Enabled               bool   `json:"enabled"`
-	ModelName             string `json:"model_name,omitempty"`
-	AuthHeader            string `json:"auth_header,omitempty"`
-	Provider              string `json:"provider,omitempty"`
-	HealthCheckEnabled    *bool  `json:"health_check_enabled"`
-	CircuitBreakerEnabled *bool  `json:"circuit_breaker_enabled"`
+	ReasoningConfig       *UpstreamReasoningConfig `json:"reasoning_config,omitempty"`
+	LLMConfigID           int64                    `json:"llm_config_id" binding:"required"`
+	URL                   string                   `json:"url" binding:"required"`
+	Weight                int                      `json:"weight,omitempty"`
+	Enabled               bool                     `json:"enabled"`
+	ModelName             string                   `json:"model_name,omitempty"`
+	AuthHeader            string                   `json:"auth_header,omitempty"`
+	Provider              string                   `json:"provider,omitempty"`
+	HealthCheckEnabled    *bool                    `json:"health_check_enabled"`
+	CircuitBreakerEnabled *bool                    `json:"circuit_breaker_enabled"`
 	// IsFullURL marks the URL as a complete endpoint URL used as-is; when false
 	// the URL is a base URL and the client protocol path is appended for the
 	// supported API formats.
@@ -1092,15 +1205,16 @@ type CreateUpstreamReq struct {
 // binds an explicit JSON null to the OMITTED state, so over HTTP the stored
 // policy can only be replaced or disabled (Enabled=false), never nulled.
 type UpdateUpstreamReq struct {
-	ID                    int64   `json:"id"`
-	URL                   *string `json:"url"`
-	Weight                *int    `json:"weight"`
-	Enabled               *bool   `json:"enabled"`
-	ModelName             *string `json:"model_name"`
-	AuthHeader            *string `json:"auth_header"`
-	Provider              *string `json:"provider"`
-	HealthCheckEnabled    *bool   `json:"health_check_enabled"`
-	CircuitBreakerEnabled *bool   `json:"circuit_breaker_enabled"`
+	ReasoningConfig       *UpstreamReasoningConfig `json:"reasoning_config"`
+	ID                    int64                    `json:"id"`
+	URL                   *string                  `json:"url"`
+	Weight                *int                     `json:"weight"`
+	Enabled               *bool                    `json:"enabled"`
+	ModelName             *string                  `json:"model_name"`
+	AuthHeader            *string                  `json:"auth_header"`
+	Provider              *string                  `json:"provider"`
+	HealthCheckEnabled    *bool                    `json:"health_check_enabled"`
+	CircuitBreakerEnabled *bool                    `json:"circuit_breaker_enabled"`
 	// IsFullURL/SupportedEndpoints follow the pointer contract above: nil =
 	// omitted (keep stored value), non-nil = replace.
 	IsFullURL          *bool                 `json:"is_full_url"`

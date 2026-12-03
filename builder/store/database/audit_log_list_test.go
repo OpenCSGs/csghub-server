@@ -8,13 +8,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"opencsg.com/csghub-server/builder/store/database"
-	"opencsg.com/csghub-server/common/tests"
+	"opencsg.com/csghub-server/common/testutil"
 	"opencsg.com/csghub-server/common/types"
 )
 
 func TestAuditLogStore_List(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
+	db := newFixtureStoreDB(t, sqlFixturesAuditLogList)
 	ctx := context.Background()
 
 	store := database.NewAuditLogStoreWithDB(db)
@@ -65,3 +64,22 @@ func TestAuditLogStore_List(t *testing.T) {
 	require.Equal(t, 0, total)
 	require.Len(t, logs, 0)
 }
+
+// sqlFixturesAuditLogList shares exact SQL and columns and decodes only the selected test.
+var sqlFixturesAuditLogList = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitions{
+	Columns: map[string][]string{
+		"auditLogsFields_18fe979": {"id", "table_name", "action", "operator_id", "before", "after", "user_name", "bearer_token", "ip_address", "auth_type", "resource_id", "created_at", "updated_at"},
+	},
+	Tests: map[string]map[string]string{
+		"TestAuditLogStore_List": {
+			"default": `[
+{"sql":"INSERT INTO \"audit_logs\" (\"id\", \"table_name\", \"action\", \"operator_id\", \"before\", \"after\", \"user_name\", \"bearer_token\", \"ip_address\", \"auth_type\", \"resource_id\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'models', 'update', 'u1', '{\"id\":1}', '{\"id\":1,\"name\":\"m1\"}', 'alice', 't1', DEFAULT, 'jwt', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"ip_address\", \"resource_id\", \"created_at\", \"updated_at\"","columns":["id","ip_address","resource_id","created_at","updated_at"],"rows":[[1,null,null,{"time":"2026-11-04T17:18:40.983672Z"},{"time":"2026-11-04T17:18:40.983672Z"}]]},
+{"sql":"INSERT INTO \"audit_logs\" (\"id\", \"table_name\", \"action\", \"operator_id\", \"before\", \"after\", \"user_name\", \"bearer_token\", \"ip_address\", \"auth_type\", \"resource_id\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'repositories', 'deletion', 'u2', '{\"id\":2}', 'null', 'bob', 't2', DEFAULT, 'apikey', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"ip_address\", \"resource_id\", \"created_at\", \"updated_at\"","columns":["id","ip_address","resource_id","created_at","updated_at"],"rows":[[2,null,null,{"time":"2026-11-04T17:18:40.983672Z"},{"time":"2026-11-04T17:18:40.983672Z"}]]},
+{"sql":"SELECT count(*) FROM \"audit_logs\" AS \"audit_log\" WHERE (lower(user_name) LIKE lower('%ali%')) AND (bearer_token = 't1') AND (action = 'update') AND (table_name = 'models') AND (auth_type = 'jwt')","columns":["count"],"rows":[[1]]},
+{"sql":"SELECT \"audit_log\".\"id\", \"audit_log\".\"table_name\", \"audit_log\".\"action\", \"audit_log\".\"operator_id\", \"audit_log\".\"before\", \"audit_log\".\"after\", \"audit_log\".\"user_name\", \"audit_log\".\"bearer_token\", \"audit_log\".\"ip_address\", \"audit_log\".\"auth_type\", \"audit_log\".\"resource_id\", \"audit_log\".\"created_at\", \"audit_log\".\"updated_at\" FROM \"audit_logs\" AS \"audit_log\" WHERE (lower(user_name) LIKE lower('%ali%')) AND (bearer_token = 't1') AND (action = 'update') AND (table_name = 'models') AND (auth_type = 'jwt') ORDER BY \"id\" DESC LIMIT 10","rows":[[1,"models","update","u1",{"text":"{\"id\": 1}"},{"text":"{\"id\": 1, \"name\": \"m1\"}"},"alice","t1",null,"jwt",null,{"time":"2026-11-04T17:18:40.983672Z"},{"time":"2026-11-04T17:18:40.983672Z"}]],"columns_ref":"auditLogsFields_18fe979"},
+{"sql":"SELECT count(*) FROM \"audit_logs\" AS \"audit_log\" WHERE (created_at >= '{{timestamp}}')","columns":["count"],"rows":[[0]]},
+{"sql":"SELECT \"audit_log\".\"id\", \"audit_log\".\"table_name\", \"audit_log\".\"action\", \"audit_log\".\"operator_id\", \"audit_log\".\"before\", \"audit_log\".\"after\", \"audit_log\".\"user_name\", \"audit_log\".\"bearer_token\", \"audit_log\".\"ip_address\", \"audit_log\".\"auth_type\", \"audit_log\".\"resource_id\", \"audit_log\".\"created_at\", \"audit_log\".\"updated_at\" FROM \"audit_logs\" AS \"audit_log\" WHERE (created_at >= '{{timestamp}}') ORDER BY \"id\" DESC LIMIT 10","columns_ref":"auditLogsFields_18fe979"}
+]`,
+		},
+	},
+})

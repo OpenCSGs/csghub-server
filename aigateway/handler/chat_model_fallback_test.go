@@ -461,3 +461,71 @@ func TestRecordAutoRouteFallbackIsANoOpForADirectRequest(t *testing.T) {
 		recordAutoRouteFallback(context.Background(), &types.AutoRouteCandidate{ModelID: "second-model"})
 	})
 }
+
+func TestChatReasoningFallbackAfterUpstream503(t *testing.T) {
+	for _, crossModel := range []bool{true, false} {
+		name := "adapted responses"
+		if crossModel {
+			name = "next ranked model"
+		}
+		t.Run(name, func(t *testing.T) {
+			tester, c, _ := setupTest(t)
+			tester.mocks.openAIComp.ExpectedCalls = nil
+			tester.mocks.openAIComp.EXPECT().AcquireCapacityAdmission(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/failed":
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = w.Write([]byte(`{"error":{"message":"unavailable"}}`))
+				case "/v1/chat/completions":
+					_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"fallback succeeded"}}]}`))
+				default:
+					t.Errorf("unexpected upstream path %s", r.URL.Path)
+					w.WriteHeader(http.StatusBadGateway)
+				}
+			}))
+			defer server.Close()
+			primary := chatModelFallbackTarget("first-model", server.URL+"/failed")
+			primary.Upstream.ID = 1
+			healthy := commontypes.UpstreamConfig{ID: 3, Enabled: true, Weight: 1, ModelName: "healthy-model", URL: server.URL + "/v1/chat/completions", IsFullURL: true, SupportedEndpoints: map[commontypes.ApiFormat]string{"chat": server.URL + "/v1/chat/completions"}}
+			clientProtocol := types.ProtocolResponses
+			p := autoRoutePlan()
+			if crossModel {
+				clientProtocol = types.ProtocolChat
+				p = autoRoutePlan(types.AutoRouteCandidate{ModelID: "second-model", Rank: 2})
+				second := chatModelFallbackTarget("second-model", healthy.URL).Model
+				second.Upstreams = []commontypes.UpstreamConfig{healthy}
+				tester.mocks.openAIComp.EXPECT().GetModelByID(mock.Anything, mock.Anything).Return(second, nil)
+				tester.mocks.openAIComp.EXPECT().CheckBalance(mock.Anything, "testuuid", mock.Anything).Return(nil)
+			} else {
+				responsesOnly := commontypes.UpstreamConfig{ID: 2, URL: server.URL + "/responses-only"}
+				tester.handler.config.AIGateway.ChatMaxFallbackAttempts = 1
+				primary.Model.Upstreams = []commontypes.UpstreamConfig{primary.Upstream, responsesOnly, healthy}
+				primary.AttemptTargets = []commontypes.UpstreamConfig{responsesOnly}
+			}
+			p.ClientProtocol = string(clientProtocol)
+			ctx := types.WithAutoRouteDecision(c.Request.Context(), &types.AutoRouteDecision{
+				EligibleUpstreams: map[int64]bool{1: true, 2: true, 3: true},
+				SupportsReasoningProtocol: func(id int64, wire string) bool {
+					return (id == 2 && wire == "responses") || (id != 2 && wire == "chat")
+				},
+				RewriteReasoning: func(id int64, wire string, body []byte) ([]byte, error) {
+					require.NotEqual(t, int64(2), id)
+					require.Equal(t, "chat", wire)
+					return body, nil
+				},
+			})
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(ctx)
+			downstream := newTestCommonResponseWriter()
+			chatReq := &types.ChatCompletionRequest{Model: "first-model"}
+			failed, err := tester.handler.executeChatProxyAttempt(c, downstream, primary, chatReq, p)
+			require.NoError(t, err)
+			require.Equal(t, http.StatusServiceUnavailable, failed.StatusCode())
+			final, err := tester.handler.executeChatWithFallback(c, &chatContext{responseWriter: downstream}, primary, chatReq, failed, "testuser", "auto", p, clientProtocol)
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, final.StatusCode())
+			require.Contains(t, downstream.body.String(), "fallback succeeded")
+			require.Equal(t, int64(3), primary.Upstream.ID)
+		})
+	}
+}

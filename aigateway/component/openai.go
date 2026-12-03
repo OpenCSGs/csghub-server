@@ -72,9 +72,7 @@ type OpenAIComponent interface {
 	// ShutdownCapacityAdmission stops controller-owned background
 	// goroutines (queue wake subscription). Call once at service shutdown.
 	ShutdownCapacityAdmission()
-	// CanManageModel reports whether the user can manage the given model
-	// (e.g. upload or delete voices of a TTS deployment): only the deploy
-	// owner and platform admins are allowed.
+	// CanManageModel reports whether the caller or its namespace owns the deployment.
 	CanManageModel(ctx context.Context, username, nsUUID string, model *types.Model) (bool, error)
 }
 
@@ -90,6 +88,7 @@ type openaiComponentImpl struct {
 	capacityPolicyDefaults commontypes.CapacityPolicy
 	quotaRateComponent     QuotaRateComponent
 	autoRouter             AutoModelRouter
+	edgeUsage              EdgeUsageRecorder
 }
 
 func (m *openaiComponentImpl) getModelIDBuilder() upstream.ModelIDBuilder {
@@ -107,6 +106,60 @@ func callerOrDefault(caller *commontypes.GatewayWhitelistCaller) *commontypes.Ga
 		return &commontypes.GatewayWhitelistCaller{}
 	}
 	return caller
+}
+
+// resolveNamespaceSelection validates the namespace a personal caller picked
+// (the model-services switcher) and rewrites the caller for whitelist
+// matching, so the store only ever sees a direct namespace-uuid equality:
+//   - a user selection needs no lookup — the existing own-namespace matching
+//     already covers it;
+//   - an organization selection is resolved against the caller's memberships
+//     (one user lookup plus one membership query, never per candidate row)
+//     and becomes NamespaceUUID, matching the api-key identity shape;
+//   - anything else, including a forged uuid or a non-member selection, fails
+//     closed to public-only visibility.
+//
+// API-key and platform identities keep their fixed namespace and ignore the
+// selection.
+func (m *openaiComponentImpl) resolveNamespaceSelection(ctx context.Context, caller *commontypes.GatewayWhitelistCaller) *commontypes.GatewayWhitelistCaller {
+	selectionType := strings.ToLower(strings.TrimSpace(caller.SelectedNamespaceType))
+	selectionUUID := strings.TrimSpace(caller.SelectedNamespaceUUID)
+	caller.SelectedNamespaceType = ""
+	caller.SelectedNamespaceUUID = ""
+	if caller.Bypass || caller.NamespaceUUID != "" || caller.UserUUID == "" {
+		return caller
+	}
+	switch selectionType {
+	case "", "user":
+		return caller
+	case "organization", "org":
+		user, err := m.userStore.FindByUUID(ctx, caller.UserUUID)
+		if err != nil {
+			slog.WarnContext(ctx, "failed to resolve caller for namespace selection",
+				slog.String("user_uuid", caller.UserUUID), slog.Any("error", err))
+			caller.UserUUID = ""
+			return caller
+		}
+		orgs, err := m.organStore.GetUserBelongOrgs(ctx, user.ID)
+		if err != nil {
+			slog.WarnContext(ctx, "failed to load caller organizations for namespace selection",
+				slog.String("user_uuid", caller.UserUUID), slog.Any("error", err))
+			caller.UserUUID = ""
+			return caller
+		}
+		for _, org := range orgs {
+			if org.Namespace != nil && org.Namespace.UUID == selectionUUID {
+				caller.NamespaceUUID = selectionUUID
+				return caller
+			}
+		}
+		// Not a member of the selected organization (or unknown uuid).
+		caller.UserUUID = ""
+		return caller
+	default:
+		caller.UserUUID = ""
+		return caller
+	}
 }
 
 // GetAvailableModels returns all enabled models from the llm_config table.
@@ -199,6 +252,7 @@ func (m *openaiComponentImpl) ListModels(c context.Context, req types.ListModels
 	// handful of point lookups; only the unscoped catalogue listing needs the
 	// SQL-pushdown path.
 	caller := callerOrDefault(req.Caller)
+	caller = m.resolveNamespaceSelection(c, caller)
 	// The whitelist badge is filled only by the model-services path
 	// (listCatalogueModels with has_associated_model=true); the shared model
 	// conversion never carries it, so every other listing and detail path is
@@ -221,25 +275,15 @@ func (m *openaiComponentImpl) listScopedModels(c context.Context, caller *common
 	// healthy it is, or the listing and the request path would disagree
 	// about what that ID means.  The check therefore runs against the
 	// caller's full visible list, before unhealthy models are dropped.
-	auto, publishAuto := m.autoModel(c)
-	if publishAuto {
-		if shadow, found := findModelByID(models, auto.ID); found {
-			// Two entries with one ID would make the listing ambiguous, and
-			// the real model is the one the caller can actually name.
-			slog.WarnContext(c, "a real model owns the automatic routing model ID, not publishing the virtual one",
-				slog.String("model_id", shadow.ID))
-			publishAuto = false
+	autos := m.autoModels(c)
+	virtuals := make([]types.Model, 0, len(autos))
+	for _, auto := range autos {
+		if _, found := findModelByID(models, auto.ID); !found {
+			virtuals = append(virtuals, auto)
 		}
 	}
-
 	models = computeModelListAvailability(models)
-	// The virtual model is added after availability is computed because it
-	// has no upstreams of its own and would otherwise be filtered out.  It
-	// is published only while the ranking service is answering, so a
-	// client never sees a model ID it cannot actually use.
-	if publishAuto {
-		models = append([]types.Model{auto}, models...)
-	}
+	models = append(virtuals, models...)
 	modelList := filterAndPaginateModels(models, req)
 	return modelList, nil
 }
@@ -250,37 +294,25 @@ func (m *openaiComponentImpl) listScopedModels(c context.Context, caller *common
 // ordering, and the pagination window are all pushed down. Only the page rows
 // are converted and price-enriched.
 func (m *openaiComponentImpl) listCatalogueModels(c context.Context, caller *commontypes.GatewayWhitelistCaller, req types.ListModelsReq) (types.ModelList, error) {
-	auto, publishAuto := m.autoModel(c)
-	if publishAuto {
-		if m.realModelOwnsID(c, caller, auto.ID) {
-			// Two entries with one ID would make the listing ambiguous, and
-			// the real model is the one the caller can actually name.
-			slog.WarnContext(c, "a real model owns the automatic routing model ID, not publishing the virtual one",
-				slog.String("model_id", auto.ID))
-			publishAuto = false
-		} else if !modelPassesListFilters(&auto, req) {
-			publishAuto = false
+	autos := m.autoModels(c)
+	virtuals := make([]types.Model, 0, len(autos))
+	for _, auto := range autos {
+		if !m.realModelOwnsID(c, caller, auto.ID) && modelPassesListFilters(&auto, req) {
+			virtuals = append(virtuals, auto)
 		}
 	}
-
 	paginate := req.Per > 0 && req.Page > 0
 	per, page := req.Per, req.Page
 	if per > 100 {
 		per = 100
 	}
-	// The virtual model occupies the first slot of the first page, exactly as
-	// when it is prepended to the full catalogue before pagination.
 	limit, offset := -1, 0
+	pageVirtuals := virtuals
 	if paginate {
-		if publishAuto {
-			if page == 1 {
-				limit = per - 1
-			} else {
-				limit, offset = per, (page-1)*per-1
-			}
-		} else {
-			limit, offset = per, (page-1)*per
-		}
+		start := (page - 1) * per
+		vstart, vend := min(start, len(virtuals)), min(start+per, len(virtuals))
+		pageVirtuals = virtuals[vstart:vend]
+		limit, offset = per-len(pageVirtuals), max(0, start-len(virtuals))
 	}
 
 	query := &commontypes.GatewayModelListQuery{
@@ -334,16 +366,8 @@ func (m *openaiComponentImpl) listCatalogueModels(c context.Context, caller *com
 	if err != nil {
 		return types.ModelList{}, err
 	}
-	if publishAuto && (page == 1 || !paginate) {
-		// The virtual model is added after availability is computed because
-		// it has no upstreams of its own and would otherwise be filtered out.
-		models = append([]types.Model{auto}, models...)
-	}
-
-	totalCount := realTotal
-	if publishAuto {
-		totalCount++
-	}
+	models = append(pageVirtuals, models...)
+	totalCount := realTotal + len(virtuals)
 	hasMore := paginate && page*per < totalCount
 	var firstID, lastID *string
 	if len(models) > 0 {
@@ -719,6 +743,9 @@ func (m *openaiComponentImpl) buildExternalModel(ctx context.Context, cfg *datab
 //     not public (SecureLevel != EndpointPublic) and whose OwnerUUID does
 //     not match callerUUID are skipped.
 func (m *openaiComponentImpl) llmConfigToModel(ctx context.Context, cfg *database.LLMConfig, callerUUID string) (types.Model, bool) {
+	if commontypes.IsAutoRoutingConfig(cfg.Metadata) {
+		return types.Model{}, false
+	}
 	upstreams := dbUpstreamsToConfigs(cfg.Upstreams, m.capacityPolicyDefaults)
 
 	for _, u := range cfg.Upstreams {
@@ -802,7 +829,7 @@ func (m *openaiComponentImpl) getModelsFromLLMConfig(ctx context.Context, req *t
 // and public (SecureLevel == EndpointPublic) models are visible to all users;
 // other non-serverless (private) models are only visible to the deploy owner.
 func (m *openaiComponentImpl) GetModelByID(c context.Context, req *types.GetModelByIDReq) (*types.Model, error) {
-	req.Caller = callerOrDefault(req.Caller)
+	req.Caller = m.resolveNamespaceSelection(c, callerOrDefault(req.Caller))
 	cfg, err := m.extllmStore.GetByModelNameForCaller(c, req.ModelID, req.Caller)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get llm config by model name %q: %w", req.ModelID, err)
@@ -822,9 +849,11 @@ func (m *openaiComponentImpl) GetModelByID(c context.Context, req *types.GetMode
 	// No real model owns this ID, so it may be the virtual one.  The
 	// lookup is in this order, not the reverse, so that a real model can
 	// never be shadowed by automatic routing.
-	if autoID := m.AutoModelID(); autoID != "" && strings.TrimSpace(req.ModelID) == autoID {
-		if auto, ok := m.autoModel(c); ok {
-			return &auto, nil
+	if commontypes.IsAutoRoutingModelID(m.AutoModelID(), strings.TrimSpace(req.ModelID)) {
+		for _, auto := range m.autoModels(c) {
+			if strings.TrimSpace(req.ModelID) == auto.ID {
+				return &auto, nil
+			}
 		}
 	}
 	return nil, nil
@@ -921,21 +950,19 @@ func (m *openaiComponentImpl) resolveUsageMeteringInfo(c context.Context, nsUUID
 	}
 }
 
+// CanManageModel checks deployment ownership for model management operations.
 func (m *openaiComponentImpl) CanManageModel(ctx context.Context, username, nsUUID string, model *types.Model) (bool, error) {
 	// A nil model indicates a caller bug (target resolution failed upstream),
 	// not a permission decision; surface it as an error instead of a 403.
 	if model == nil {
 		return false, fmt.Errorf("model is nil")
 	}
-	user, err := m.userStore.FindByUsername(ctx, username, commontypes.UserWithAdminPermissions)
+	user, err := m.userStore.FindByUsername(ctx, username)
 	if err != nil {
 		return false, fmt.Errorf("failed to find user by username in db, error: %w", err)
 	}
-	if user.CanAdmin() {
-		return true, nil
-	}
 	if model.OwnerUUID == "" {
-		// External models have no deploy owner; only admins can manage them.
+		// An empty owner UUID cannot establish deployment ownership.
 		return false, nil
 	}
 	return model.OwnerUUID == nsUUID || model.OwnerUUID == user.UUID, nil
@@ -975,6 +1002,11 @@ type usageMeteringExtra struct {
 	CompletionResolution string `json:"completion_resolution"`
 	CompletionDuration   string `json:"completion_duration"`
 	CompletionDesc       string `json:"completion_desc"`
+	// RequestModel is the model ID the client asked for, before automatic
+	// routing replaced it with the serving model. The accounting pipeline
+	// stores it on statements and bills so the Auto usage statistics can
+	// aggregate exactly the requests made through the virtual model.
+	RequestModel string `json:"request_model,omitempty"`
 }
 
 func sanitizeMeteringEventForLog(event commontypes.MeteringEvent) commontypes.MeteringEvent {
@@ -995,21 +1027,32 @@ func upstreamIDExtraValue(upstreamID int64) string {
 	return strconv.FormatInt(upstreamID, 10)
 }
 
-func buildUsageExtraData(usageModel *types.Model, upstreamModelName string, usage *token.Usage, tokenID int64, meteringInfo usageMeteringInfo) (string, error) {
+// usageExtraDataInput bundles the inputs of buildUsageExtraData.
+type usageExtraDataInput struct {
+	Model             *types.Model
+	UpstreamModelName string
+	Usage             *token.Usage
+	TokenID           int64
+	MeteringInfo      usageMeteringInfo
+	RequestModel      string
+}
+
+func buildUsageExtraData(input usageExtraDataInput) (string, error) {
 	extra := usageMeteringExtra{
-		PromptTokenNum:       fmt.Sprintf("%d", usage.PromptTokens),
-		PromptTokenCacheNum:  fmt.Sprintf("%d", usage.CachedPromptTokens),
-		CompletionTokenNum:   fmt.Sprintf("%d", usage.CompletionTokens),
-		ReasoningTokenNum:    fmt.Sprintf("%d", usage.ReasoningTokens),
-		OwnerType:            meteringInfo.OwnerType,
-		APIKey:               strconv.FormatInt(tokenID, 10), // store token ID instead of token value
-		Provider:             usageModel.Provider,
-		ModelName:            upstreamModelName,
-		UpstreamID:           upstreamIDExtraValue(usageModel.UpstreamID),
-		CompletionDataType:   usage.DataType,
-		CompletionResolution: usage.Resolution,
-		CompletionDuration:   fmt.Sprintf("%.2f", usage.Duration),
-		CompletionDesc:       usage.CompletionDesc,
+		PromptTokenNum:       fmt.Sprintf("%d", input.Usage.PromptTokens),
+		PromptTokenCacheNum:  fmt.Sprintf("%d", input.Usage.CachedPromptTokens),
+		CompletionTokenNum:   fmt.Sprintf("%d", input.Usage.CompletionTokens),
+		ReasoningTokenNum:    fmt.Sprintf("%d", input.Usage.ReasoningTokens),
+		OwnerType:            input.MeteringInfo.OwnerType,
+		APIKey:               strconv.FormatInt(input.TokenID, 10), // store token ID instead of token value
+		Provider:             input.Model.Provider,
+		ModelName:            input.UpstreamModelName,
+		UpstreamID:           upstreamIDExtraValue(input.Model.UpstreamID),
+		CompletionDataType:   input.Usage.DataType,
+		CompletionResolution: input.Usage.Resolution,
+		CompletionDuration:   fmt.Sprintf("%.2f", input.Usage.Duration),
+		CompletionDesc:       input.Usage.CompletionDesc,
+		RequestModel:         input.RequestModel,
 	}
 	extraData, err := json.Marshal(extra)
 	if err != nil {
@@ -1039,7 +1082,20 @@ func (m *openaiComponentImpl) BuildUsageMeteringEvent(c context.Context, nsUUID 
 		valueType = commontypes.CountNumberType
 		value = usage.CompletionRC
 	}
-	extraData, err := buildUsageExtraData(model, targetModelName, usage, tokenID, meteringInfo)
+	// The planner records the model the client asked for before automatic
+	// routing rewrites it.  Callers that bypass the planner (video, tests)
+	// leave it empty: Auto statistics key on the virtual model ID, so an empty
+	// value keeps such events out of the Auto group instead of silently
+	// attributing them to the serving model and masking a propagation gap.
+	requestModel := types.RequestModelFromContext(c)
+	extraData, err := buildUsageExtraData(usageExtraDataInput{
+		Model:             model,
+		UpstreamModelName: targetModelName,
+		Usage:             usage,
+		TokenID:           tokenID,
+		MeteringInfo:      meteringInfo,
+		RequestModel:      requestModel,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -1066,6 +1122,23 @@ func (m *openaiComponentImpl) RecordUsageFromTokenUsage(c context.Context, nsUUI
 	// were consumed whether or not the metering event publishes.
 	m.CommitUserRateLimitUsage(c, nsUUID, model, usage)
 
+	return m.publishUsageMetering(c, nsUUID, model, targetModelName, usage, tokenID)
+}
+
+// RecordUsageFromTokenUsageSkipRateLimit publishes the same metering fields
+// as RecordUsageFromTokenUsage WITHOUT re-committing the per-user TPM window.
+// Callers that already committed their token increments to the TPM window
+// during the request (realtime sessions commit per response) use it at
+// settlement so the same tokens are not charged to the TPM counter twice.
+func (m *openaiComponentImpl) RecordUsageFromTokenUsageSkipRateLimit(c context.Context, nsUUID string, model *types.Model, targetModelName string, usage *token.Usage, tokenID int64) error {
+	return m.publishUsageMetering(c, nsUUID, model, targetModelName, usage, tokenID)
+}
+
+// publishUsageMetering builds, records and publishes the usage metering
+// event plus the request-count metadata (access-rate record via the quota
+// rate component).  It deliberately does NOT touch the TPM window — that is
+// the caller's decision (see the two exported entry points above).
+func (m *openaiComponentImpl) publishUsageMetering(c context.Context, nsUUID string, model *types.Model, targetModelName string, usage *token.Usage, tokenID int64) error {
 	event, err := m.BuildUsageMeteringEvent(c, nsUUID, model, targetModelName, usage, tokenID)
 	if err != nil {
 		return err
@@ -1074,6 +1147,10 @@ func (m *openaiComponentImpl) RecordUsageFromTokenUsage(c context.Context, nsUUI
 	if err != nil {
 		return fmt.Errorf("failed to marshal metering event: %w", err)
 	}
+
+	// A request an edge node served is owed to its owner whether or not the
+	// metering event reaches accounting; both records share the event UUID.
+	m.recordEdgeUsage(c, event, model, usage)
 
 	if m.quotaRateComponent != nil {
 		err = m.quotaRateComponent.RecordUsage(c, tokenID, int64(usage.TotalTokens))
@@ -1153,6 +1230,7 @@ func dbUpstreamsToConfigs(dbUpstreams []database.Upstream, capacityDefaults comm
 	for _, u := range dbUpstreams {
 		uc := commontypes.UpstreamConfig{
 			ID:                    u.ID,
+			ReasoningConfig:       u.ReasoningConfig,
 			Source:                u.Source,
 			URL:                   u.URL,
 			Weight:                u.Weight,

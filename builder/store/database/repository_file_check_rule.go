@@ -26,6 +26,7 @@ type RepositoryFileCheckRuleStore interface {
 	List(ctx context.Context) ([]RepositoryFileCheckRule, error)
 	ListByRuleType(ctx context.Context, ruleType string) ([]RepositoryFileCheckRule, error)
 	Delete(ctx context.Context, ruleType, pattern string) error
+	DeleteByID(ctx context.Context, id int64) error
 	Exists(ctx context.Context, ruleType, pattern string) (bool, error)
 	MatchRegex(ctx context.Context, ruleType, targetString string) (bool, error)
 	ListBySensitiveCheckTargets(ctx context.Context, namespaces []string, modelID string) ([]RepositoryFileCheckRule, error)
@@ -67,6 +68,14 @@ func (s *repositoryFileCheckRuleStore) Delete(ctx context.Context, ruleType, pat
 	_, err := s.db.Operator.Core.NewDelete().Model((*RepositoryFileCheckRule)(nil)).
 		Where("rule_type = ?", ruleType).
 		Where("pattern = ?", pattern).
+		Exec(ctx)
+	return err
+}
+
+// DeleteByID removes only the selected record; missing IDs are a successful no-op.
+func (s *repositoryFileCheckRuleStore) DeleteByID(ctx context.Context, id int64) error {
+	_, err := s.db.Operator.Core.NewDelete().Model((*RepositoryFileCheckRule)(nil)).
+		Where("id = ?", id).
 		Exec(ctx)
 	return err
 }

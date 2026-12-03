@@ -2,95 +2,70 @@ package database_test
 
 import (
 	"context"
+	"errors"
 	"testing"
-	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/require"
 	"opencsg.com/csghub-server/builder/store/database"
-	"opencsg.com/csghub-server/common/tests"
 )
 
+// TestGitServerAccessTokenStore_Create checks token/type serialization and returned fields.
 func TestGitServerAccessTokenStore_Create(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
+	db, mock := newMockStoreDB(t)
 	store := database.NewGitServerAccessTokenStoreWithDB(db)
-
-	token := &database.GitServerAccessToken{
-		Token:      "test-token",
-		ServerType: database.MirrorServer,
-	}
-
-	createdToken, err := store.Create(ctx, token)
-	require.Nil(t, err)
-	require.NotNil(t, createdToken)
-	require.Equal(t, "test-token", createdToken.Token)
-	require.Equal(t, database.MirrorServer, createdToken.ServerType)
+	mock.ExpectQuery(mockSQLPattern(
+		`INSERT INTO "git_server_access_tokens"`,
+		`VALUES (DEFAULT, 'test-token', 'mirror'`,
+		`RETURNING "id", "created_at", "updated_at"`,
+	)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "token", "server_type"}).AddRow(7, "test-token", "mirror"))
+	got, err := store.Create(context.Background(), &database.GitServerAccessToken{Token: "test-token", ServerType: database.MirrorServer})
+	require.NoError(t, err)
+	require.Equal(t, int64(7), got.ID)
+	require.Equal(t, "test-token", got.Token)
+	require.Equal(t, database.MirrorServer, got.ServerType)
 }
 
+// TestGitServerAccessTokenStore_Index checks listing and query failure propagation.
 func TestGitServerAccessTokenStore_Index(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
+	db, mock := newMockStoreDB(t)
 	store := database.NewGitServerAccessTokenStoreWithDB(db)
-
-	// Insert multiple tokens
-	tokens := []*database.GitServerAccessToken{
-		{Token: "token1", ServerType: database.MirrorServer},
-		{Token: "token2", ServerType: database.GitServer},
-	}
-	for _, token := range tokens {
-		_, err := store.Create(ctx, token)
-		require.Nil(t, err)
-	}
-
-	// Fetch all tokens
-	allTokens, err := store.Index(ctx)
-	require.Nil(t, err)
-	require.Equal(t, len(tokens), len(allTokens))
-
-	tokensMap := make(map[string]database.GitServerType)
-	for _, token := range allTokens {
-		tokensMap[token.Token] = token.ServerType
-	}
-	require.Equal(t, database.MirrorServer, tokensMap["token1"])
-	require.Equal(t, database.GitServer, tokensMap["token2"])
+	query := mockSQLPattern("SELECT", `FROM "git_server_access_tokens" AS "git_server_access_token"`)
+	mock.ExpectQuery(query).WillReturnRows(sqlmock.NewRows([]string{"token", "server_type"}).AddRow("token1", "mirror").AddRow("token2", "git"))
+	got, err := store.Index(context.Background())
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	require.Equal(t, database.MirrorServer, got[0].ServerType)
+	require.Equal(t, "token2", got[1].Token)
+	failure := errors.New("query failed")
+	mock.ExpectQuery(query).WillReturnError(failure)
+	got, err = store.Index(context.Background())
+	require.ErrorIs(t, err, failure)
+	require.Nil(t, got)
 }
 
+// TestGitServerAccessTokenStore_FindByType checks type predicates and empty results.
 func TestGitServerAccessTokenStore_FindByType(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
+	db, mock := newMockStoreDB(t)
 	store := database.NewGitServerAccessTokenStoreWithDB(db)
-
-	// Insert tokens with different server types
-	tokens := []*database.GitServerAccessToken{
-		{Token: "token1", ServerType: database.MirrorServer},
-		{Token: "token2", ServerType: database.GitServer},
-		{Token: "token3", ServerType: database.MirrorServer},
+	for _, serverType := range []string{"mirror", "git", "unknown"} {
+		rows := sqlmock.NewRows([]string{"token", "server_type"})
+		if serverType != "unknown" {
+			rows.AddRow("token-"+serverType, serverType)
+		}
+		mock.ExpectQuery(mockSQLPattern(
+			"SELECT",
+			`FROM "git_server_access_tokens" AS "git_server_access_token" WHERE (server_type = '`+serverType+`')`,
+		)).
+			WillReturnRows(rows)
+		got, err := store.FindByType(context.Background(), serverType)
+		require.NoError(t, err)
+		if serverType == "unknown" {
+			require.Empty(t, got)
+		} else {
+			require.Len(t, got, 1)
+			require.Equal(t, "token-"+serverType, got[0].Token)
+		}
 	}
-	for _, token := range tokens {
-		_, err := store.Create(ctx, token)
-		require.Nil(t, err)
-	}
-
-	// Fetch tokens by server type
-	mirrorTokens, err := store.FindByType(ctx, string(database.MirrorServer))
-	require.Nil(t, err)
-	require.Equal(t, 2, len(mirrorTokens))
-	require.ElementsMatch(t, []string{"token1", "token3"}, []string{mirrorTokens[0].Token, mirrorTokens[1].Token})
-
-	gitTokens, err := store.FindByType(ctx, string(database.GitServer))
-	require.Nil(t, err)
-	require.Equal(t, 1, len(gitTokens))
-	require.Equal(t, "token2", gitTokens[0].Token)
 }

@@ -37,8 +37,14 @@ func (h *Handler) adaptToChat(c *gin.Context, req *types.AnthropicMessagesReques
 		return nil, err
 	}
 
+	schema, err := newOutputSchema(req)
+	if err != nil {
+		return nil, err
+	}
+
 	// Create the response writer.
 	writer := newToChatResponseWriter(c.Writer, req.Stream, req.Model, p.ModelTarget.ModelName, logCapture)
+	writer.schema = schema
 	return &types.AdaptResult{Body: body, Writer: writer}, nil
 }
 
@@ -119,9 +125,12 @@ func messagesToChatRequest(req *types.AnthropicMessagesRequest, modelName string
 	// When the client does not set the top-level thinking field, also check
 	// extra_body.reasoning_effort as a compatibility fallback — some clients
 	// (Litellm, OpenAI SDK) pass reasoning_effort that way.
+	// An explicit output_config.effort wins over the thinking budget.
+	outputCfg := parseOutputConfig(req)
 	effort := ""
 	if req.HasThinking() {
-		if req.Thinking.BudgetTokens > 0 {
+		effort = outputCfg.reasoningEffort()
+		if effort == "" && req.Thinking.BudgetTokens > 0 {
 			effort = budgetToEffort(req.Thinking.BudgetTokens)
 		}
 	} else {
@@ -132,6 +141,22 @@ func messagesToChatRequest(req *types.AnthropicMessagesRequest, modelName string
 			effort = "medium"
 		}
 		chatReq["reasoning_effort"] = effort
+	}
+	// Structured output → response_format.  strict is only enabled for schemas
+	// within the strict subset, so Anthropic schemas with optional properties
+	// are still accepted.  Replies are validated either way.
+	if schema := outputCfg.jsonSchema(); schema != nil {
+		jsonSchema := map[string]any{
+			"name":   structuredOutputName,
+			"schema": schema,
+		}
+		if strictSchema(schema) {
+			jsonSchema["strict"] = true
+		}
+		chatReq["response_format"] = map[string]any{
+			"type":        "json_schema",
+			"json_schema": jsonSchema,
+		}
 	}
 
 	return chatReq, nil
@@ -168,11 +193,16 @@ type toChatResponseWriter struct {
 	cacheReadTokens  int64
 	reasoningTokens  int64
 	finishReason     string
+	hasRefusal       bool
 	// lastToolCall is the call that unindexed argument fragments continue.
 	lastToolCall *toChatToolCallState
 	// unindexedToolCalls counts calls opened without a tool_calls[].index; they
 	// are keyed by negative numbers so they never collide with real indexes.
 	unindexedToolCalls int
+
+	// Structured output check; replyText accumulates the streamed text.
+	schema    *outputSchema
+	replyText strings.Builder
 
 	// Stream error tracking.
 	streamFailed    bool
@@ -343,6 +373,12 @@ func (w *toChatResponseWriter) Finalize() error {
 				})
 			}
 			hasToolUse := len(sortedToolCalls) > 0
+			// A reply that breaks the requested schema ends in an error
+			// event instead of a success completion.
+			if !w.schema.accepts(chatStopReason(w.finishReason, hasToolUse, w.hasRefusal), w.replyText.String()) {
+				writeAnthropicStreamError(w.ginWriter, http.StatusBadGateway, []byte(outputSchemaMismatchBody))
+				return nil
+			}
 			// message_delta with stop_reason and usage.
 			usageMap := map[string]any{
 				"input_tokens":  int64(uncachedInputTokens(int(w.inputTokens), int(w.cacheReadTokens))),
@@ -353,7 +389,7 @@ func (w *toChatResponseWriter) Finalize() error {
 			}
 			writeSSEEventRaw(w.ginWriter, "message_delta", map[string]any{
 				"type":  "message_delta",
-				"delta": map[string]any{"stop_reason": chatStopReason(w.finishReason, hasToolUse), "stop_sequence": nil},
+				"delta": map[string]any{"stop_reason": chatStopReason(w.finishReason, hasToolUse, w.hasRefusal), "stop_sequence": nil},
 				"usage": usageMap,
 			})
 			writeSSEEventRaw(w.ginWriter, "message_stop", map[string]any{"type": "message_stop"})
@@ -411,6 +447,11 @@ func (w *toChatResponseWriter) Finalize() error {
 		}
 	}
 	w.ginWriter.Header().Set("Content-Type", "application/json")
+	if !w.schema.accepts(stopReasonOf(resp.StopReason), replyText(resp.Content)) {
+		w.statusCode = http.StatusBadGateway
+		writeAnthropicErrorJSON(w.ginWriter, http.StatusBadGateway, ErrTypeAPI, outputSchemaMismatch)
+		return nil
+	}
 	if w.statusCode != 0 {
 		w.ginWriter.WriteHeader(w.statusCode)
 	} else {
@@ -503,24 +544,10 @@ func (w *toChatResponseWriter) handleChatStreamChunk(data []byte) {
 		w.finishReason = *choice.FinishReason
 	}
 
-	// Handle text content.
-	if content, ok := delta["content"].(string); ok && content != "" {
-		if !w.textStarted {
-			w.textStarted = true
-			w.textBlockIdx = w.nextBlockIdx
-			w.nextBlockIdx++
-			writeSSEEventRaw(w.ginWriter, "content_block_start", map[string]any{
-				"type":          "content_block_start",
-				"index":         w.textBlockIdx,
-				"content_block": map[string]any{"type": "text", "text": ""},
-			})
-		}
-		writeSSEEventRaw(w.ginWriter, "content_block_delta", map[string]any{
-			"type":  "content_block_delta",
-			"index": w.textBlockIdx,
-			"delta": map[string]any{"type": "text_delta", "text": content},
-		})
-	}
+	content, _ := delta["content"].(string)
+	refusal, _ := delta["refusal"].(string)
+	w.hasRefusal = w.hasRefusal || refusal != ""
+	w.writeTextDelta(content + refusal)
 
 	// Handle reasoning content — emit as thinking blocks.
 	if reasoning := chatStreamDeltaReasoning(delta); reasoning != "" {
@@ -621,6 +648,30 @@ type chatStreamUsage struct {
 	CompletionTokensDetails *struct {
 		ReasoningTokens int64 `json:"reasoning_tokens"`
 	} `json:"completion_tokens_details"`
+}
+
+func (w *toChatResponseWriter) writeTextDelta(text string) {
+	if text == "" {
+		return
+	}
+	if w.schema != nil {
+		w.replyText.WriteString(text)
+	}
+	if !w.textStarted {
+		w.textStarted = true
+		w.textBlockIdx = w.nextBlockIdx
+		w.nextBlockIdx++
+		writeSSEEventRaw(w.ginWriter, "content_block_start", map[string]any{
+			"type":          "content_block_start",
+			"index":         w.textBlockIdx,
+			"content_block": map[string]any{"type": "text", "text": ""},
+		})
+	}
+	writeSSEEventRaw(w.ginWriter, "content_block_delta", map[string]any{
+		"type":  "content_block_delta",
+		"index": w.textBlockIdx,
+		"delta": map[string]any{"type": "text_delta", "text": text},
+	})
 }
 
 // buildChunkFromChatStreamData constructs a types.ChatCompletionChunk from

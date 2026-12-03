@@ -15,6 +15,11 @@ import (
 	"opencsg.com/csghub-server/common/types"
 )
 
+// checkUserAccountStatus leaves account restrictions disabled in CE.
+func checkUserAccountStatus(_ *database.User) error {
+	return nil
+}
+
 func (c *userComponentImpl) ListDeploys(ctx context.Context, repoType types.RepositoryType, req *types.DeployReq) ([]types.DeployRequest, int, error) {
 	deploys, total, err := c.deployTaskStore.ListDeployByOwnerNamespace(ctx, req.CurrentUser, req)
 	if err != nil {

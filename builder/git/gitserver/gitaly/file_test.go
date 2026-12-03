@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"testing"
@@ -14,12 +15,15 @@ import (
 	"github.com/tidwall/sjson"
 	"gitlab.com/gitlab-org/gitaly/v16/proto/go/gitalypb"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	gitalypb_mock "opencsg.com/csghub-server/_mocks/gitlab.com/gitlab-org/gitaly/v16/proto/go/gitalypb"
 	database_mock "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/builder/git/gitserver"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/config"
+	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 )
 
@@ -27,11 +31,16 @@ type MockGrpcStreamClient[T any] struct {
 	grpc.ClientStream
 	data  []T
 	index int
+	// err is returned once data is exhausted, to simulate a stream-level failure.
+	err error
 }
 
 func (m *MockGrpcStreamClient[T]) Recv() (T, error) {
 	var t T
 	if m.index >= len(m.data) {
+		if m.err != nil {
+			return t, m.err
+		}
 		return t, io.EOF
 	}
 	t = m.data[m.index]
@@ -527,6 +536,169 @@ func TestGitalyFile_DeleteRepoFile(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, eh, ah)
 	require.Equal(t, actions[1], m.sends[1])
+}
+
+// A missing path yields an empty commit stream and is reported as git-file-not-found
+// here, instead of relying on gitaly rejecting the following empty GetBlobs request with
+// InvalidArgument. A missing revision surfaces as a stream error and is classified by
+// TestGitalyFile_GetRepoFileTreeStreamError.
+func TestGitalyFile_GetRepoFileTreeNoEntries(t *testing.T) {
+	tester := newGitalyTester(t)
+	ctx := context.TODO()
+
+	repo := &gitalypb.Repository{
+		StorageName:  "st",
+		RelativePath: "models_ns/n.git",
+	}
+
+	tester.mocks.repoStore.EXPECT().FindByPath(mock.Anything, types.ModelRepo, "ns", "n").Return(&database.Repository{
+		ID:     1,
+		Hashed: false,
+	}, nil)
+
+	tester.mocks.commitClient.EXPECT().ListLastCommitsForTree(mock.Anything, &gitalypb.ListLastCommitsForTreeRequest{
+		Repository: repo,
+		Revision:   "dev",
+		Path:       []byte("foo/"),
+		Limit:      1000,
+	}).Return(&MockGrpcStreamClient[*gitalypb.ListLastCommitsForTreeResponse]{}, nil)
+
+	files, err := tester.GetRepoFileTree(ctx, gitserver.GetRepoInfoByPathReq{
+		Namespace: "ns",
+		Name:      "n",
+		Ref:       "dev",
+		Path:      "foo",
+		RepoType:  types.ModelRepo,
+	})
+	require.Nil(t, files)
+	require.Error(t, err)
+	require.True(t, errors.Is(err, errorx.ErrGitFileNotFound))
+}
+
+func TestGitalyFile_GetRepoFileTreeStreamError(t *testing.T) {
+	cases := []struct {
+		name string
+		code codes.Code
+		want error
+	}{
+		// Transport failures must not look like a missing path, otherwise clients fall
+		// back to another directory or data-file pattern and hide the outage.
+		{name: "unavailable", code: codes.Unavailable, want: errorx.ErrListLastCommitsForTreeFailed},
+		{name: "deadline exceeded", code: codes.DeadlineExceeded, want: errorx.ErrListLastCommitsForTreeFailed},
+		{name: "canceled", code: codes.Canceled, want: errorx.ErrListLastCommitsForTreeFailed},
+		{name: "resource exhausted", code: codes.ResourceExhausted, want: errorx.ErrListLastCommitsForTreeFailed},
+		{name: "permission denied", code: codes.PermissionDenied, want: errorx.ErrListLastCommitsForTreeFailed},
+		// gitaly reports an invalid repository or revision as InvalidArgument.
+		// codes.Internal needs a probe to classify, see
+		// TestGitalyFile_GetRepoFileTreeInternalProbe.
+		{name: "invalid repository", code: codes.InvalidArgument, want: errorx.ErrGitCommitNotFound},
+		{name: "not found", code: codes.NotFound, want: errorx.ErrGitCommitNotFound},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			tester := newGitalyTester(t)
+			ctx := context.TODO()
+
+			repo := &gitalypb.Repository{
+				StorageName:  "st",
+				RelativePath: "models_ns/n.git",
+			}
+
+			tester.mocks.repoStore.EXPECT().FindByPath(mock.Anything, types.ModelRepo, "ns", "n").Return(&database.Repository{
+				ID:     1,
+				Hashed: false,
+			}, nil)
+
+			tester.mocks.commitClient.EXPECT().ListLastCommitsForTree(mock.Anything, &gitalypb.ListLastCommitsForTreeRequest{
+				Repository: repo,
+				Revision:   "dev",
+				Path:       []byte("foo/"),
+				Limit:      1000,
+			}).Return(&MockGrpcStreamClient[*gitalypb.ListLastCommitsForTreeResponse]{
+				err: status.Error(c.code, "boom"),
+			}, nil)
+
+			files, err := tester.GetRepoFileTree(ctx, gitserver.GetRepoInfoByPathReq{
+				Namespace: "ns",
+				Name:      "n",
+				Ref:       "dev",
+				Path:      "foo",
+				RepoType:  types.ModelRepo,
+			})
+			require.Nil(t, files)
+			require.Error(t, err)
+			require.True(t, errors.Is(err, c.want), "got %v, want %v", err, c.want)
+		})
+	}
+}
+
+// gitaly wraps both an unknown revision and a genuine infrastructure failure in
+// codes.Internal, so GetRepoFileTree probes FindCommit to tell them apart: an unknown
+// revision yields an empty response, a failure yields an error.
+func TestGitalyFile_GetRepoFileTreeInternalProbe(t *testing.T) {
+	cases := []struct {
+		name      string
+		probeResp *gitalypb.FindCommitResponse
+		probeErr  error
+		want      error
+	}{
+		{name: "unknown revision", probeResp: &gitalypb.FindCommitResponse{}, want: errorx.ErrGitCommitNotFound},
+		// The revision exists, so the original Internal came from something else, such as
+		// a truncated stream: that must stay a server error.
+		{name: "truncated stream", probeResp: &gitalypb.FindCommitResponse{
+			Commit: &gitalypb.GitCommit{Id: "abc"},
+		}, want: errorx.ErrListLastCommitsForTreeFailed},
+		// Everything else is an infrastructure failure and must stay a server error.
+		{name: "storage failure", probeErr: status.Error(codes.Internal, "catfile: exit status 128"), want: errorx.ErrListLastCommitsForTreeFailed},
+		// A missing repository is reported by gitaly as NotFound on the original call, so it
+		// never reaches the probe; this case only guards the probe itself.
+		{name: "probe reports not found", probeErr: status.Error(codes.NotFound, "repository not found"), want: errorx.ErrListLastCommitsForTreeFailed},
+		{name: "gitaly unavailable", probeErr: status.Error(codes.Unavailable, "connection refused"), want: errorx.ErrListLastCommitsForTreeFailed},
+		{name: "probe timed out", probeErr: status.Error(codes.DeadlineExceeded, "context deadline exceeded"), want: errorx.ErrListLastCommitsForTreeFailed},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			tester := newGitalyTester(t)
+			ctx := context.TODO()
+
+			repo := &gitalypb.Repository{
+				StorageName:  "st",
+				RelativePath: "models_ns/n.git",
+			}
+
+			tester.mocks.repoStore.EXPECT().FindByPath(mock.Anything, types.ModelRepo, "ns", "n").Return(&database.Repository{
+				ID:     1,
+				Hashed: false,
+			}, nil)
+
+			tester.mocks.commitClient.EXPECT().ListLastCommitsForTree(mock.Anything, &gitalypb.ListLastCommitsForTreeRequest{
+				Repository: repo,
+				Revision:   "dev",
+				Path:       []byte("foo/"),
+				Limit:      1000,
+			}).Return(&MockGrpcStreamClient[*gitalypb.ListLastCommitsForTreeResponse]{
+				err: status.Error(codes.Internal, "boom"),
+			}, nil)
+
+			tester.mocks.commitClient.EXPECT().FindCommit(mock.Anything, &gitalypb.FindCommitRequest{
+				Repository: repo,
+				Revision:   []byte("dev"),
+			}).Return(c.probeResp, c.probeErr)
+
+			files, err := tester.GetRepoFileTree(ctx, gitserver.GetRepoInfoByPathReq{
+				Namespace: "ns",
+				Name:      "n",
+				Ref:       "dev",
+				Path:      "foo",
+				RepoType:  types.ModelRepo,
+			})
+			require.Nil(t, files)
+			require.Error(t, err)
+			require.True(t, errors.Is(err, c.want), "got %v, want %v", err, c.want)
+		})
+	}
 }
 
 func TestGitalyFile_GetRepoFileTree(t *testing.T) {

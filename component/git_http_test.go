@@ -11,10 +11,12 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -65,6 +67,7 @@ func TestGitHTTPComponent_InfoRefs(t *testing.T) {
 			}
 
 			gc.mocks.gitServer.EXPECT().InfoRefsResponse(ctx, gitserver.InfoRefsReq{
+				RepoID:      1,
 				Namespace:   "ns",
 				Name:        "n",
 				Rpc:         c.rpc,
@@ -92,7 +95,7 @@ func TestGitHTTPComponent_GitUploadPack(t *testing.T) {
 	gc := initializeTestGitHTTPComponent(ctx, t)
 
 	repo := &database.Repository{
-		Private: true,
+		ID: 7, Private: true,
 	}
 
 	gc.mocks.stores.RepoMock().EXPECT().FindByPath(
@@ -107,6 +110,7 @@ func TestGitHTTPComponent_GitUploadPack(t *testing.T) {
 	).Return(nil)
 	gc.mocks.components.repo.EXPECT().AllowReadAccess(ctx, types.ModelRepo, "ns", "n", "user").Return(true, nil)
 	gc.mocks.gitServer.EXPECT().UploadPack(ctx, gitserver.UploadPackReq{
+		RepoID:    7,
 		Namespace: "ns",
 		Name:      "n",
 		Request:   nil,
@@ -129,11 +133,12 @@ func TestGitHTTPComponent_GitReceivePack(t *testing.T) {
 	gc.mocks.stores.RepoMock().EXPECT().FindByPath(
 		ctx, types.ModelRepo, "ns", "n",
 	).Return(&database.Repository{
-		Private: true,
+		ID: 7, Private: true,
 	}, nil)
 	gc.mocks.components.repo.EXPECT().AllowWriteAccess(ctx, types.ModelRepo, "ns", "n", "user").Return(true, nil)
 	gc.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "user").Return(database.User{}, nil)
 	gc.mocks.gitServer.EXPECT().ReceivePack(ctx, gitserver.UploadPackReq{
+		RepoID:    7,
 		Namespace: "ns",
 		Name:      "n",
 		Request:   nil,
@@ -257,7 +262,18 @@ func TestGitHTTPComponent_Batch(t *testing.T) {
 				Objects: []*types.ObjectResponse{
 					{
 						Pointer: types.Pointer{Oid: existOID, Size: 100},
-						Actions: nil,
+						Actions: map[string]*types.Link{
+							"upload": {
+								Href:   "https://foo.com/models/ns/n.git/info/lfs/objects/" + existOID + "/100",
+								Header: map[string]any{},
+							},
+							"verify": {
+								Href: "https://foo.com/models/ns/n.git/info/lfs/verify",
+								Header: map[string]any{
+									"Accept": "application/vnd.git-lfs+json",
+								},
+							},
+						},
 					},
 				},
 			},
@@ -311,9 +327,10 @@ func TestGitHTTPComponent_Batch(t *testing.T) {
 				ctx, types.ModelRepo, "ns", "n", user,
 			).Return(c.hasWriteAccess, nil).Maybe()
 			gc.mocks.stores.LfsMetaObjectMock().EXPECT().FindByRepoID(ctx, int64(123)).Return(
-				[]database.LfsMetaObject{{
-					Oid: existOID,
-				}}, nil,
+				[]database.LfsMetaObject{
+					{Oid: existOID, Existing: true},
+					{Oid: notExistOID, Existing: false},
+				}, nil,
 			).Maybe()
 			if c.operation == types.LFSBatchDownload {
 				reqParams := make(url.Values)
@@ -343,82 +360,82 @@ func TestGitHTTPComponent_Batch(t *testing.T) {
 }
 
 func TestGitHTTPComponent_BatchMultipart(t *testing.T) {
-	ctx := context.TODO()
-	gc := initializeTestGitHTTPComponent(ctx, t)
-	oid := "3c7ce6cd03018d584e3f52543d1263aeec16945b071fc8d7bceccd6e658b120a"
-	user := "user"
-	gc.config.Git.MinMultipartSize = 16 * 1024 * 1024
+	for _, migrated := range []bool{false, true} {
+		t.Run(fmt.Sprint("migrated=", migrated), func(t *testing.T) {
+			ctx := context.TODO()
+			gc := initializeTestGitHTTPComponent(ctx, t)
+			oid := "3c7ce6cd03018d584e3f52543d1263aeec16945b071fc8d7bceccd6e658b120a"
+			user := "user"
+			gc.config.Git.MinMultipartSize = 16 * 1024 * 1024
 
-	gc.mocks.stores.RepoMock().EXPECT().FindByPath(
-		ctx, types.ModelRepo, "ns", "n",
-	).Return(&database.Repository{
-		ID:       123,
-		Private:  true,
-		Migrated: true,
-	}, nil).Maybe()
+			gc.mocks.stores.RepoMock().EXPECT().FindByPath(
+				ctx, types.ModelRepo, "ns", "n",
+			).Return(&database.Repository{
+				ID:       123,
+				Private:  true,
+				Migrated: migrated,
+			}, nil).Maybe()
 
-	gc.mocks.components.repo.EXPECT().AllowWriteAccess(
-		ctx, types.ModelRepo, "ns", "n", user,
-	).Return(true, nil)
-	gc.mocks.stores.LfsMetaObjectMock().EXPECT().FindByRepoID(ctx, int64(123)).Return(
-		[]database.LfsMetaObject{}, nil,
-	)
-	u := &url.URL{Scheme: "http", Host: "url", Path: "/path"}
-	gc.mocks.s3Core.EXPECT().NewMultipartUpload(ctx, mock.Anything, mock.Anything, mock.Anything).Return("uploadId", nil)
-	for part := 1; part <= 2; part++ {
-		gc.mocks.s3Client.EXPECT().PresignHeader(ctx, http.MethodPut, mock.Anything, mock.Anything, types.OssFileExpire, url.Values{
-			"uploadId":   {"uploadId"},
-			"partNumber": {strconv.Itoa(part)},
-		}, http.Header(nil)).Return(u, nil).Once()
-	}
+			gc.mocks.components.repo.EXPECT().AllowWriteAccess(
+				ctx, types.ModelRepo, "ns", "n", user,
+			).Return(true, nil)
+			u := &url.URL{Scheme: "http", Host: "url", Path: "/path"}
+			key := lfsIncomingKey(&database.Repository{ID: 123, Migrated: migrated}, oid)
+			if !migrated {
+				require.Equal(t, "lfs-incoming/123/"+oid, key)
+			}
+			gc.mocks.s3Core.EXPECT().NewMultipartUpload(ctx, mock.Anything, key, mock.Anything).Return("uploadId", nil)
+			gc.mocks.s3Client.EXPECT().PresignHeader(ctx, http.MethodPut, mock.Anything, key, mock.Anything, mock.Anything, mock.Anything).Return(u, nil)
 
-	resp, err := gc.LFSBatch(ctx, types.BatchRequest{
-		Operation:     types.LFSBatchUpload,
-		Namespace:     "ns",
-		Name:          "n",
-		RepoType:      types.ModelRepo,
-		CurrentUser:   user,
-		Transfers:     []string{"multipart"},
-		Authorization: "Bearer platform-token",
-		Objects: []types.Pointer{
-			{Oid: oid, Size: 16*1024*1024 + 1},
-		},
-	})
-	require.Nil(t, err)
-	pointer := types.Pointer{
-		Oid:  oid,
-		Size: 16*1024*1024 + 1,
-	}
+			resp, err := gc.LFSBatch(ctx, types.BatchRequest{
+				Operation:   types.LFSBatchUpload,
+				Namespace:   "ns",
+				Name:        "n",
+				RepoType:    types.ModelRepo,
+				CurrentUser: user,
+				Transfers:   []string{"multipart"},
+				Objects: []types.Pointer{
+					{Oid: oid, Size: 100},
+				},
+			})
+			require.Nil(t, err)
+			pointer := types.Pointer{
+				Oid:  oid,
+				Size: 100,
+			}
 
-	respE := &types.BatchResponse{
-		Transfer: "multipart",
-		Objects: []*types.ObjectResponse{
-			{
-				Pointer: pointer,
-				Actions: map[string]*types.Link{
-					"upload": {
-						Href: "abc",
-						Header: map[string]any{
-							"1":          "http://url/path",
-							"2":          "http://url/path",
-							"chunk_size": strconv.Itoa(16 * 1024 * 1024),
-						},
-					},
-					"verify": {
-						Href: "https://foo.com/models/ns/n.git/info/lfs/verify",
-						Header: map[string]any{
-							"Accept":        types.LfsMediaType,
-							"Authorization": "Bearer platform-token",
+			respE := &types.BatchResponse{
+				Transfer: "multipart",
+				Objects: []*types.ObjectResponse{
+					{
+						Pointer: pointer,
+						Actions: map[string]*types.Link{
+							"upload": {
+								Href: "abc",
+								Header: map[string]any{
+									"1":          "http://url/path",
+									"chunk_size": strconv.Itoa(16 * 1024 * 1024),
+								},
+							},
+							"verify": {
+								Href: "https://foo.com/models/ns/n.git/info/lfs/verify",
+								Header: map[string]any{
+									"Accept": "application/vnd.git-lfs+json",
+								},
+							},
 						},
 					},
 				},
-			},
-		},
+			}
+			require.Equal(t, respE.Transfer, resp.Transfer)
+			require.Equal(t, respE.Objects[0].Pointer, resp.Objects[0].Pointer)
+			require.Equal(t, respE.Objects[0].Actions["upload"].Header, resp.Objects[0].Actions["upload"].Header)
+			require.Equal(t, respE.Objects[0].Actions["verify"], resp.Objects[0].Actions["verify"])
+			u, err = url.Parse(resp.Objects[0].Actions["upload"].Href)
+			require.NoError(t, err)
+			require.Equal(t, key, u.Query().Get("objectKey"))
+		})
 	}
-	require.Equal(t, respE.Transfer, resp.Transfer)
-	require.Equal(t, respE.Objects[0].Pointer, resp.Objects[0].Pointer)
-	require.Equal(t, respE.Objects[0].Actions["upload"].Header, resp.Objects[0].Actions["upload"].Header)
-	require.Equal(t, respE.Objects[0].Actions["verify"], resp.Objects[0].Actions["verify"])
 }
 
 func TestGitHTTPComponent_BatchUploadAuthorization(t *testing.T) {
@@ -445,12 +462,12 @@ func TestGitHTTPComponent_BatchUploadAuthorization(t *testing.T) {
 			pointer := types.Pointer{Oid: "c39e7f5f1d61fa58ec6dbcd3b60a50870c577f0988d7c080fc88d1b460e7f5f1", Size: 100}
 			gc.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").Return(&database.Repository{ID: 123}, nil)
 			gc.mocks.components.repo.EXPECT().AllowWriteAccess(ctx, types.ModelRepo, "ns", "n", "user").Return(true, nil).Once()
-			gc.mocks.stores.LfsMetaObjectMock().EXPECT().FindByRepoID(ctx, int64(123)).Return([]database.LfsMetaObject{}, nil).Once()
 			if tc.direct {
 				u, err := url.Parse(tc.uploadURL)
 				require.NoError(t, err)
+				digest, _ := hex.DecodeString(pointer.Oid)
 				gc.mocks.s3Client.EXPECT().PresignHeader(ctx, http.MethodPut, gc.config.S3.Bucket, mock.Anything, types.OssFileExpire, url.Values{
-					"X-Amz-Checksum-SHA256":    {base64.StdEncoding.EncodeToString([]byte(pointer.Oid))},
+					"X-Amz-Checksum-SHA256":    {base64.StdEncoding.EncodeToString(digest)},
 					"X-Amz-Checksum-Algorithm": {"SHA256"},
 				}, http.Header(nil)).Return(u, tc.presignErr).Once()
 			}
@@ -510,16 +527,14 @@ func TestGitHTTPComponent_MultipartResumeHeaders(t *testing.T) {
 	ctx := context.Background()
 	gc := initializeTestGitHTTPComponent(ctx, t)
 	gc.config.Git.MinMultipartSize = 16 * 1024 * 1024
-	gc.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").Return(&database.Repository{ID: 123}, nil).Once()
 	presignErr := errors.New("presign failed")
 	gc.mocks.s3Client.EXPECT().PresignHeader(ctx, http.MethodPut, gc.config.S3.Bucket, mock.Anything, types.OssFileExpire, url.Values{
 		"uploadId": {"existing-upload"}, "partNumber": {"1"}, "Content-Type": {"application/octet-stream"},
 	}, http.Header(nil)).Return(nil, presignErr).Once()
 	header := map[string]any{"authorization": "Bearer platform-token", "Content-Type": "application/octet-stream"}
 	original := maps.Clone(header)
-	link, err := gc.buildMultipartUploadLink(ctx, types.BatchRequest{
-		Namespace: "ns", Name: "n", RepoType: types.ModelRepo, UploadID: "existing-upload",
-	}, types.Pointer{Oid: "c39e7f5f1d61fa58ec6dbcd3b60a50870c577f0988d7c080fc88d1b460e7f5f1", Size: 100}, header)
+	objectKey := lfsIncomingKey(&database.Repository{ID: 123}, "c39e7f5f1d61fa58ec6dbcd3b60a50870c577f0988d7c080fc88d1b460e7f5f1")
+	link, err := gc.buildMultipartUploadLink(ctx, "existing-upload", objectKey, types.Pointer{Oid: "c39e7f5f1d61fa58ec6dbcd3b60a50870c577f0988d7c080fc88d1b460e7f5f1", Size: 100}, header)
 	require.ErrorIs(t, err, presignErr)
 	require.Nil(t, link)
 	require.Equal(t, original, header)
@@ -574,6 +589,7 @@ func TestGitHTTPComponent_LfsUpload(t *testing.T) {
 
 			}
 
+			gc.mocks.stores.LfsMetaObjectMock().EXPECT().UpdateOrCreate(ctx, database.LfsMetaObject{RepositoryID: 123, Oid: oid, Size: size, Existing: true}).Return(nil, nil).Once()
 			err := gc.LfsUpload(ctx, rc, types.UploadRequest{
 				Oid:         oid,
 				Size:        size,
@@ -625,33 +641,91 @@ func TestGitHTTPComponent_LfsUpload(t *testing.T) {
 }
 
 func TestGitHTTPComponent_LfsVerify(t *testing.T) {
-	ctx := context.TODO()
-	gc := initializeTestGitHTTPComponent(ctx, t)
-
-	repo := &database.Repository{
-		ID:             1,
-		RepositoryType: types.ModelRepo,
-		Path:           "ns/n",
-		Migrated:       false,
+	ctx := context.Background()
+	p := types.Pointer{Oid: "a3f8e1b4f77bb24e508906c6972f81928f0d926e6daef1b29d12e348b8a3547e", Size: 100}
+	req := types.VerifyRequest{Namespace: "ns", Name: "n", RepoType: types.ModelRepo, CurrentUser: "writer"}
+	for _, tc := range []struct {
+		name            string
+		migrated, owned bool
+		wantErr         error
+	}{
+		{"foreign shared object", false, false, errorx.ErrLFSNotFound},
+		{"verified legacy upload", false, true, nil},
+		{"repository scoped upload", true, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gc := initializeTestGitHTTPComponent(ctx, t)
+			repo := &database.Repository{ID: 1, Migrated: tc.migrated}
+			store := gc.mocks.stores.LfsMetaObjectMock().EXPECT()
+			gc.mocks.components.repo.EXPECT().AllowWriteAccess(ctx, req.RepoType, req.Namespace, req.Name, req.CurrentUser).Return(true, nil).Once()
+			gc.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, req.RepoType, req.Namespace, req.Name).Return(repo, nil).Once()
+			meta := database.LfsMetaObject{RepositoryID: 1, Oid: p.Oid, Size: p.Size, Existing: true}
+			switch {
+			case tc.migrated:
+				gc.mocks.s3Client.EXPECT().StatObject(ctx, gc.config.S3.Bucket, lfsIncomingKey(repo, p.Oid), minio.StatObjectOptions{}).Return(minio.ObjectInfo{Size: p.Size}, nil)
+				store.UpdateOrCreate(ctx, meta).Return(nil, nil).Once()
+			case tc.owned:
+				gc.mocks.s3Client.EXPECT().StatObject(ctx, gc.config.S3.Bucket, "lfs-incoming/1/"+p.Oid, minio.StatObjectOptions{}).Return(minio.ObjectInfo{}, os.ErrNotExist).Once()
+				gc.mocks.s3Client.EXPECT().StatObject(ctx, gc.config.S3.Bucket, "lfs/"+p.Oid[:2]+"/"+p.Oid[2:4]+"/"+p.Oid[4:], minio.StatObjectOptions{}).Return(minio.ObjectInfo{Size: p.Size}, nil).Once()
+				store.FindByOID(ctx, repo.ID, p.Oid).Return(&meta, nil).Once()
+			default:
+				store.FindByOID(ctx, repo.ID, p.Oid).Return(nil, sql.ErrNoRows).Once()
+				gc.mocks.s3Client.EXPECT().StatObject(ctx, gc.config.S3.Bucket, "lfs-incoming/1/"+p.Oid, minio.StatObjectOptions{}).Return(minio.ObjectInfo{}, os.ErrNotExist).Once()
+			}
+			require.ErrorIs(t, gc.LfsVerify(ctx, req, p), tc.wantErr)
+		})
 	}
+	gc := initializeTestGitHTTPComponent(ctx, t)
+	req.CurrentUser = ""
+	require.ErrorIs(t, gc.LfsVerify(ctx, req, p), errorx.ErrUnauthorized)
+}
 
-	gc.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").Return(repo, nil)
-	gc.mocks.s3Client.EXPECT().StatObject(ctx, gc.config.S3.Bucket, "lfs/a3/f8/e1b4f77bb24e508906c6972f81928f0d926e6daef1b29d12e348b8a3547e", minio.StatObjectOptions{
-		Checksum: true,
-	}).Return(
-		minio.ObjectInfo{Size: 100}, nil,
-	)
+func TestLegacyDirectUploadVerifiesBytesBeforeAssociation(t *testing.T) {
+	ctx := context.Background()
+	content := "this repository has the bytes"
+	p := types.Pointer{Oid: fmt.Sprintf("%x", sha256.Sum256([]byte(content))), Size: int64(len(content))}
+	repo := &database.Repository{ID: 7}
+	key := lfsIncomingKey(repo, p.Oid)
+	req := types.VerifyRequest{Namespace: "ns", Name: "repo", RepoType: types.ModelRepo, CurrentUser: "writer"}
+	for _, valid := range []bool{true, false} {
+		t.Run(fmt.Sprint(valid), func(t *testing.T) {
+			gc := initializeTestGitHTTPComponent(ctx, t)
+			gc.config.S3.Bucket = "test-bucket"
+			svc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/test-bucket/"+key {
+					http.NotFound(w, r)
+					return
+				}
+				data := content
+				if !valid {
+					data = strings.Repeat("x", len(data))
+				}
+				w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+				w.Header().Set("Last-Modified", time.Unix(0, 0).UTC().Format(http.TimeFormat))
+				_, _ = io.WriteString(w, data)
+			}))
+			defer svc.Close()
+			client, err := minio.New(strings.TrimPrefix(svc.URL, "http://"), &minio.Options{Region: "us-east-1", BucketLookup: minio.BucketLookupPath})
+			require.NoError(t, err)
+			body, err := client.GetObject(ctx, gc.config.S3.Bucket, key, minio.GetObjectOptions{})
+			require.NoError(t, err)
+			gc.mocks.components.repo.EXPECT().AllowWriteAccess(ctx, req.RepoType, req.Namespace, req.Name, req.CurrentUser).Return(true, nil)
+			gc.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, req.RepoType, req.Namespace, req.Name).Return(repo, nil)
+			store := gc.mocks.stores.LfsMetaObjectMock().EXPECT()
 
-	gc.mocks.stores.LfsMetaObjectMock().EXPECT().UpdateOrCreate(ctx, mock.Anything).Return(nil, nil)
-
-	err := gc.LfsVerify(ctx, types.VerifyRequest{
-		CurrentUser: "user",
-		Namespace:   "ns",
-		Name:        "n",
-		RepoType:    types.ModelRepo,
-	}, types.Pointer{Oid: "a3f8e1b4f77bb24e508906c6972f81928f0d926e6daef1b29d12e348b8a3547e", Size: 100})
-	require.Nil(t, err)
-
+			s3 := gc.mocks.s3Client.EXPECT()
+			s3.StatObject(ctx, "test-bucket", key, minio.StatObjectOptions{}).Return(minio.ObjectInfo{Size: p.Size}, nil)
+			s3.GetObject(ctx, "test-bucket", key, minio.GetObjectOptions{}).Return(body, nil)
+			s3.StatObject(ctx, "test-bucket", fmt.Sprintf("lfs/%s/%s/%s", p.Oid[:2], p.Oid[2:4], p.Oid[4:]), minio.StatObjectOptions{}).Return(minio.ObjectInfo{Size: p.Size}, nil)
+			if valid {
+				store.UpdateOrCreate(ctx, database.LfsMetaObject{RepositoryID: repo.ID, Oid: p.Oid, Size: p.Size, Existing: true}).Return(nil, nil).Once()
+				s3.RemoveObject(ctx, "test-bucket", key, minio.RemoveObjectOptions{}).Return(nil)
+				require.NoError(t, gc.LfsVerify(ctx, req, p))
+			} else {
+				require.ErrorContains(t, gc.LfsVerify(ctx, req, p), "invalid lfs size or oid")
+			}
+		})
+	}
 }
 
 func TestGitHTTPComponent_CreateLock(t *testing.T) {
@@ -828,7 +902,7 @@ func TestGitHTTPComponent_LfsDownload(t *testing.T) {
 	gc.mocks.components.repo.EXPECT().AllowReadAccess(
 		ctx, types.ModelRepo, "ns", "n", "user",
 	).Return(true, nil)
-	gc.mocks.stores.LfsMetaObjectMock().EXPECT().FindByOID(ctx, int64(123), "a3f8e1b4f77bb24e508906c6972f81928f0d926e6daef1b29d12e348b8a3547e").Return(nil, nil)
+	gc.mocks.stores.LfsMetaObjectMock().EXPECT().FindByOID(ctx, int64(123), "a3f8e1b4f77bb24e508906c6972f81928f0d926e6daef1b29d12e348b8a3547e").Return(&database.LfsMetaObject{Existing: true}, nil)
 	reqParams := make(url.Values)
 	reqParams.Set("response-content-disposition", fmt.Sprintf("attachment;filename=%s", "sa"))
 	url := &url.URL{Scheme: "http"}

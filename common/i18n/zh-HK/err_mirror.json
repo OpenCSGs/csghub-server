@@ -25,5 +25,8 @@
     },
     "error.MIRROR-ERR-8": {
         "other": "鏡像源地址無效或不受支持。"
+    },
+    "error.MIRROR-ERR-9": {
+        "other": "鏡像目標與請求的匯入條件不符。"
     }
 }

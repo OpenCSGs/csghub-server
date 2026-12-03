@@ -7,12 +7,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"opencsg.com/csghub-server/api/httpbase"
 	commonutils "opencsg.com/csghub-server/common/utils/common"
 )
 
@@ -118,6 +120,44 @@ func TestLog_ClientCancelDuringSlowHandler(t *testing.T) {
 	logs := readLogs()
 	require.Len(t, logs, 1, "must emit a log when client cancels during slow handler")
 	assert.Equal(t, float64(commonutils.StatusClientClosedRequest), logs[0]["status"], "status should be 499")
+}
+
+// TestLog_UpgradedConnectionUsesHandlerStatus verifies that a hijacked
+// WebSocket connection logs the status recorded by its handler instead of the
+// 499 client-abort fallback applied to cancelled contexts.
+func TestLog_UpgradedConnectionUsesHandlerStatus(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	tests := []struct {
+		name   string
+		status int
+	}{
+		{name: "successful session", status: http.StatusOK},
+		{name: "post-upgrade upstream failure", status: http.StatusBadGateway},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			readLogs := captureLog(t)
+
+			r := gin.New()
+			r.Use(Log())
+			r.GET("/v1/realtime", func(c *gin.Context) {
+				httpbase.SetUpgradedHTTPStatus(c, tt.status)
+				// Simulate the peer closing the upgraded connection: the
+				// request context is cancelled before the handler returns.
+				ctx, cancel := context.WithCancel(c.Request.Context())
+				c.Request = c.Request.WithContext(ctx)
+				cancel()
+			})
+
+			req := httptest.NewRequest(http.MethodGet, "/v1/realtime", nil)
+			r.ServeHTTP(httptest.NewRecorder(), req)
+
+			logs := readLogs()
+			require.Len(t, logs, 1)
+			assert.Equal(t, float64(tt.status), logs[0]["status"])
+		})
+	}
 }
 
 func TestLog_HandlerPanicWithRecovery(t *testing.T) {
@@ -238,4 +278,26 @@ func TestLog_BadRequestStatus(t *testing.T) {
 	assert.Equal(t, float64(400), httpLog["status"], "status should be 400")
 	assert.Equal(t, "/chat/completions", httpLog["url"])
 	assert.Equal(t, "POST", httpLog["method"])
+}
+
+// TestDeprecatedRouteLogsAndAborts verifies the 410 response and the method and route template in the log.
+func TestDeprecatedRouteLogsAndAborts(t *testing.T) {
+	logs := captureDefaultLogs(t)
+	engine := gin.New()
+	engine.PUT("/retired/:id", DeprecatedRoute, func(*gin.Context) {
+		t.Fatal("retired endpoint reached its business handler")
+	})
+
+	request := httptest.NewRequest(http.MethodPut, "/retired/private-id?token=private-token", nil)
+	response := httptest.NewRecorder()
+	engine.ServeHTTP(response, request)
+
+	require.Equal(t, http.StatusGone, response.Code)
+	require.Empty(t, response.Body.String())
+	entry := logs.String()
+	require.Equal(t, 1, strings.Count(entry, "deprecated API requested"))
+	require.Contains(t, entry, "method=PUT")
+	require.Contains(t, entry, "route=/retired/:id")
+	require.NotContains(t, entry, "private-id")
+	require.NotContains(t, entry, "private-token")
 }

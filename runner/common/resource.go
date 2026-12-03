@@ -9,7 +9,7 @@ import (
 	nodeutils "opencsg.com/csghub-server/runner/utils"
 )
 
-func GenerateResources(params rtypes.ResourceGeneratorParams) *rtypes.GeneratedResources {
+func GenerateResources(params rtypes.ResourceGeneratorParams) (*rtypes.GeneratedResources, error) {
 	hardware := params.Hardware
 	deployExt := params.DeployExt
 	config := params.Config
@@ -65,7 +65,10 @@ func GenerateResources(params rtypes.ResourceGeneratorParams) *rtypes.GeneratedR
 		resReq[corev1.ResourceEphemeralStorage] = qty
 	}
 
-	nodeAffinity := handleAccelerator(hardware, resReq, params.Nodes, config)
+	nodeAffinity, err := handleAccelerator(hardware, resReq, params.Nodes, config)
+	if err != nil {
+		return nil, err
+	}
 	// Merge node affinity
 	finalNodeAffinity := nodeutils.MergeNodeAffinity(nodeAffinity, deployExt.NodeAffinity)
 	// Convert tolerations
@@ -76,7 +79,7 @@ func GenerateResources(params rtypes.ResourceGeneratorParams) *rtypes.GeneratedR
 		NodeSelector:         nodeSelector,
 		NodeAffinity:         finalNodeAffinity,
 		Tolerations:          finalTolerations,
-	}
+	}, nil
 }
 
 // Helper function to parse resource quantities

@@ -166,6 +166,10 @@ const (
 	// HTTP 429 with a Retry-After hint. Appended last so the existing
 	// constant values do not shift.
 	PlanErrUserRateLimitExceeded
+	PlanErrInvalidRequest
+	PlanErrRoutingWeightsConflict
+	PlanErrRoutingWeightsRejected
+	PlanErrAutoProfileWeights
 )
 
 // ModelTarget is the protocol-agnostic model target information produced by

@@ -761,6 +761,13 @@ func (w *responsesAdapterStreamWriter) completedResponse() responsespkg.StreamRe
 		if state == nil || state.Name == "" {
 			continue
 		}
+		// A truncated turn never emits the done events for its open calls, so
+		// the terminal payload must not report their partial arguments as a
+		// completed, executable call.
+		status := "completed"
+		if response.Status == "incomplete" && !state.Done {
+			status = "incomplete"
+		}
 		outputItems = append(outputItems, struct {
 			index int
 			item  any
@@ -771,7 +778,7 @@ func (w *responsesAdapterStreamWriter) completedResponse() responsespkg.StreamRe
 			Name:      state.Name,
 			Namespace: state.Namespace,
 			Arguments: state.Arguments.String(),
-			Status:    "completed",
+			Status:    status,
 		}})
 	}
 	if len(outputItems) > 0 {

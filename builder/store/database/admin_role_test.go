@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"opencsg.com/csghub-server/common/config"
+	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 )
 
@@ -276,6 +278,17 @@ func TestAdminRoleStoreHasPermission(t *testing.T) {
 		wantError        bool
 	}{
 		{name: "exact grant", grant: "account/user", required: []types.AdminPermission{types.AdminAccountUser}, wantAllowed: true},
+		{name: "setting tags includes read", grant: "account/user:set_tags", required: []types.AdminPermission{types.AdminAccountUserRead}, wantAllowed: true},
+		{name: "user read excludes setting tags", grant: "account/user:read", required: []types.AdminPermission{types.AdminAccountUserSetTags}},
+		{name: "setting tags excludes full user management", grant: "account/user:set_tags", required: []types.AdminPermission{types.AdminAccountUser}},
+		{name: "user ban includes read", grant: "account/user:ban", required: []types.AdminPermission{types.AdminAccountUserRead}, wantAllowed: true},
+		{name: "user ban excludes delete", grant: "account/user:ban", required: []types.AdminPermission{types.AdminAccountUserDelete}},
+		{name: "user delete excludes ban", grant: "account/user:delete", required: []types.AdminPermission{types.AdminAccountUserBan}},
+		{name: "legacy user grant excludes risk control", grant: "account/user", required: []types.AdminPermission{types.AdminAccountUserRiskControl}},
+		{name: "user delete excludes risk control", grant: "account/user:delete", required: []types.AdminPermission{types.AdminAccountUserRiskControl}},
+		{name: "risk control excludes user read", grant: "account/user_risk_control", required: []types.AdminPermission{types.AdminAccountUserRead}},
+		{name: "explicit risk control grant", grant: "account/user_risk_control", required: []types.AdminPermission{types.AdminAccountUserRiskControl}, wantAllowed: true},
+		{name: "account wildcard includes risk control", grant: "account/*", required: []types.AdminPermission{types.AdminAccountUserRiskControl}, wantAllowed: true},
 		{name: "all requires global wildcard", grant: "*", required: []types.AdminPermission{types.AdminPermissionAll}, wantAllowed: true},
 		{name: "all rejects concrete grant", grant: "account/user", required: []types.AdminPermission{types.AdminPermissionAll}},
 		{name: "all rejects module wildcard", grant: "account/*", required: []types.AdminPermission{types.AdminPermissionAll}},
@@ -299,6 +312,10 @@ func TestAdminRoleStoreHasPermission(t *testing.T) {
 		{name: "stored any does not grant module access", grant: string(types.AdminPermissionAny), required: []types.AdminPermission{types.AdminAccountUser}},
 		{name: "module wildcard", grant: "account/*", required: []types.AdminPermission{types.AdminAccountUser}, wantAllowed: true},
 		{name: "global wildcard", grant: "*", required: []types.AdminPermission{types.AdminAccountUser}, wantAllowed: true},
+		{name: "agent curation exact grant", grant: "marketing/agent", required: []types.AdminPermission{types.AdminMarketingAgent}, wantAllowed: true},
+		{name: "agent curation module wildcard", grant: "marketing/*", required: []types.AdminPermission{types.AdminMarketingAgent}, wantAllowed: true},
+		{name: "agent curation global wildcard", grant: "*", required: []types.AdminPermission{types.AdminMarketingAgent}, wantAllowed: true},
+		{name: "agent curation grant is not another marketing submodule", grant: "marketing/agent", required: []types.AdminPermission{types.AdminMarketingPhoto}},
 		{name: "action wildcard", grant: "account/user/*", required: []types.AdminPermission{"account/user/read"}, wantAllowed: true},
 		{name: "wrong submodule", grant: "account/organization", required: []types.AdminPermission{types.AdminAccountUser}},
 		{name: "permission from second role", grant: "account/organization", required: []types.AdminPermission{types.AdminAccountUser}, extraAdminRole: true, wantAllowed: true},
@@ -314,6 +331,11 @@ func TestAdminRoleStoreHasPermission(t *testing.T) {
 		{name: "none match", grant: "account/organization", required: []types.AdminPermission{types.AdminAccountUser, types.AdminAssetModel}},
 		{name: "second permission module wildcard", grant: "asset/*", required: []types.AdminPermission{types.AdminAccountUser, types.AdminAssetModel}, wantAllowed: true},
 		{name: "sync exact permission", grant: "asset/sync", required: []types.AdminPermission{types.AdminAssetSync}, wantAllowed: true},
+		{name: "whitelist exact grant", grant: "asset/moderation_whitelist", required: []types.AdminPermission{types.AdminAssetModerationWhitelist}, wantAllowed: true},
+		{name: "whitelist rejects sensitive word grant", grant: "asset/sensitive_word", required: []types.AdminPermission{types.AdminAssetModerationWhitelist}},
+		{name: "sensitive word rejects whitelist grant", grant: "asset/moderation_whitelist", required: []types.AdminPermission{types.AdminAssetSensitiveWord}},
+		{name: "whitelist module wildcard", grant: "asset/*", required: []types.AdminPermission{types.AdminAssetModerationWhitelist}, wantAllowed: true},
+		{name: "whitelist global wildcard", grant: "*", required: []types.AdminPermission{types.AdminAssetModerationWhitelist}, wantAllowed: true},
 		{name: "sync module wildcard", grant: "asset/*", required: []types.AdminPermission{types.AdminAssetSync}, wantAllowed: true},
 		{name: "sync global wildcard", grant: "*", required: []types.AdminPermission{types.AdminAssetSync}, wantAllowed: true},
 		{name: "mirror does not grant sync", grant: "asset/mirror", required: []types.AdminPermission{types.AdminAssetSync}},
@@ -413,6 +435,14 @@ func TestAdminPermissionCandidates(t *testing.T) {
 		wantErr  bool
 	}{
 		{name: "empty list"},
+		{name: "user read includes all user actions", required: []types.AdminPermission{types.AdminAccountUserRead}, want: []string{"account/user:ban", "account/user:delete", "account/user:set_tags", "account/user:read", "account/user", "account/*", "*"}},
+		{name: "risk control requires its own menu grant", required: []types.AdminPermission{types.AdminAccountUserRiskControl}, want: []string{"account/user_risk_control", "account/*", "*"}},
+		{name: "setting tags accepts only its action or a parent grant", required: []types.AdminPermission{types.AdminAccountUserSetTags}, want: []string{"account/user:set_tags", "account/user", "account/*", "*"}},
+		{name: "ban excludes delete", required: []types.AdminPermission{types.AdminAccountUserBan}, want: []string{"account/user:ban", "account/user", "account/*", "*"}},
+		{name: "delete excludes ban", required: []types.AdminPermission{types.AdminAccountUserDelete}, want: []string{"account/user:delete", "account/user", "account/*", "*"}},
+		{name: "read includes either write operation", required: []types.AdminPermission{types.AdminAccountAdminRead}, want: []string{"account/admin:set_user", "account/admin:set_role", "account/admin:read", "account/admin", "account/*", "*"}},
+		{name: "set user excludes set role", required: []types.AdminPermission{types.AdminAccountAdminSetUser}, want: []string{"account/admin:set_user", "account/admin", "account/*", "*"}},
+		{name: "set role excludes set user", required: []types.AdminPermission{types.AdminAccountAdminSetRole}, want: []string{"account/admin:set_role", "account/admin", "account/*", "*"}},
 		{name: "all only matches global wildcard", required: []types.AdminPermission{types.AdminPermissionAll}, want: []string{"*"}},
 		{name: "duplicate all requirements", required: []types.AdminPermission{types.AdminPermissionAll, types.AdminPermissionAll}, want: []string{"*"}},
 		{name: "all with concrete permission", required: []types.AdminPermission{types.AdminPermissionAll, types.AdminAccountUser}, want: []string{"account/user", "account/*", "*"}},
@@ -421,6 +451,7 @@ func TestAdminPermissionCandidates(t *testing.T) {
 		{name: "invalid alternative after all", required: []types.AdminPermission{types.AdminPermissionAll, ""}, wantErr: true},
 		{name: "invalid alternative before all", required: []types.AdminPermission{"account/*", types.AdminPermissionAll}, wantErr: true},
 		{name: "multi-source synchronization", required: []types.AdminPermission{types.AdminAssetSync}, want: []string{"asset/sync", "asset/*", "*"}},
+		{name: "agent curation", required: []types.AdminPermission{types.AdminMarketingAgent}, want: []string{"marketing/agent", "marketing/*", "*"}},
 		{name: "any role has no grant candidates", required: []types.AdminPermission{types.AdminPermissionAny}},
 		{name: "any role with concrete permission", required: []types.AdminPermission{types.AdminPermissionAny, types.AdminAccountUser}, want: []string{"account/user", "account/*", "*"}},
 		{name: "invalid alternative after any role", required: []types.AdminPermission{types.AdminPermissionAny, ""}, wantErr: true},
@@ -449,5 +480,121 @@ func TestAdminPermissionCandidates(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tt.want, candidates)
 		})
+	}
+}
+
+// TestCustomAdminRoleDefinition exercises creation, replacement, live authorization, and occupied identifiers.
+func TestCustomAdminRoleDefinition(t *testing.T) {
+	ctx := context.Background()
+	db := newAdminRoleManagementTestDB(t)
+	store := NewAdminRoleStoreWithDB(db)
+	_, err := db.Core.ExecContext(ctx, "INSERT INTO users (id, uuid, username, name) VALUES (1, 'uuid', 'alice', 'Alice')")
+	require.NoError(t, err)
+	req := types.AdminRoleDefinition{AdminRoleSummary: types.AdminRoleSummary{RoleCode: "Support-1", DisplayName: "Support"}, Permissions: []types.AdminPermission{types.AdminAccountAdminSetRole}}
+	require.NoError(t, store.SaveDefinition(ctx, "alice", req, true))
+	require.ErrorIs(t, store.SaveDefinition(ctx, "alice", req, true), errorx.ErrAlreadyExists)
+	_, err = db.Core.ExecContext(ctx, "INSERT INTO user_roles (user_id, role_code) VALUES (1, 'Support-1'), (1, 'legacy')")
+	require.NoError(t, err)
+	for permission, want := range map[types.AdminPermission]bool{types.AdminAccountAdminRead: true, types.AdminAccountAdminSetRole: true, types.AdminAccountAdminSetUser: false, types.AdminAccountAdmin: false} {
+		allowed, err := store.HasPermission(ctx, "alice", permission)
+		require.NoError(t, err)
+		require.Equal(t, want, allowed)
+	}
+	req.Permissions = []types.AdminPermission{types.AdminAccountAdminRead}
+	require.NoError(t, store.SaveDefinition(ctx, "alice", req, false))
+	allowed, err := store.HasPermission(ctx, "alice", types.AdminAccountAdminSetRole)
+	require.NoError(t, err)
+	require.False(t, allowed)
+	// Replacing an assigned role must not remove the last manager, even through a role edit.
+	req.Permissions = []types.AdminPermission{types.AdminPermissionAll}
+	require.NoError(t, store.SaveDefinition(ctx, "alice", req, false))
+	req.Permissions = []types.AdminPermission{types.AdminAccountAdminRead}
+	require.ErrorIs(t, store.SaveDefinition(ctx, "alice", req, false), errorx.ErrLastAccountAdmin)
+	allowed, err = store.HasPermission(ctx, "alice", types.AdminPermissionAll)
+	require.NoError(t, err)
+	require.True(t, allowed)
+	_, err = db.Core.ExecContext(ctx, "UPDATE roles SET is_builtin = TRUE WHERE role_code = ?", req.RoleCode)
+	require.NoError(t, err)
+	require.ErrorIs(t, store.SaveDefinition(ctx, "alice", req, false), errorx.ErrForbidden)
+
+	req.RoleCode = "legacy"
+	require.ErrorIs(t, store.SaveDefinition(ctx, "alice", req, true), errorx.ErrAlreadyExists)
+}
+
+// TestAdminDeleteRoleDefinition covers stored deletion flags, edition scope, and protection of assigned roles.
+func TestAdminDeleteRoleDefinition(t *testing.T) {
+	ctx := context.Background()
+	db := newAdminRoleManagementTestDB(t)
+	store := NewAdminRoleStoreWithDB(db)
+	for _, stmt := range []string{
+		`INSERT INTO users (id, uuid, username, name) VALUES (1, '1', 'actor', 'Actor'), (2, '2', 'holder', 'Holder')`,
+		`INSERT INTO roles (role_code, display_name, user_id, is_admin, is_builtin, can_delete) VALUES
+		 ('protected','Protected',0,TRUE,FALSE,FALSE), ('ops','Ops',0,TRUE,TRUE,TRUE),
+		 ('scoped','Scoped',0,TRUE,FALSE,TRUE), ('ordinary','Ordinary',0,FALSE,FALSE,TRUE)`,
+		`INSERT INTO admin_role_permissions (role_code,permission_code) VALUES ('protected','*'),('ops','*'),('scoped','account/user:read')`,
+		`INSERT INTO user_roles (user_id,role_code) VALUES (2,'ops'),(2,'ordinary')`,
+	} {
+		_, err := db.Core.ExecContext(ctx, stmt)
+		require.NoError(t, err)
+	}
+	require.ErrorIs(t, store.DeleteDefinition(ctx, "actor", "protected"), errorx.ErrForbidden)
+	require.ErrorIs(t, store.DeleteDefinition(ctx, "actor", "ordinary"), errorx.ErrNotFound)
+	require.ErrorIs(t, store.DeleteDefinition(ctx, "actor", "missing"), errorx.ErrNotFound)
+	require.ErrorIs(t, store.DeleteDefinition(ctx, "actor", "ops"), errorx.ErrAdminRoleInUse)
+	allowed, err := store.HasPermission(ctx, "holder", types.AdminPermissionAll)
+	require.NoError(t, err)
+	require.True(t, allowed)
+	_, err = db.Core.ExecContext(ctx, "INSERT INTO user_roles (user_id,role_code) VALUES (1,'protected')")
+	require.NoError(t, err)
+	// Another full administrator permits revocation, but does not permit deleting a role still in use.
+	require.ErrorIs(t, store.DeleteDefinition(ctx, "actor", "ops"), errorx.ErrAdminRoleInUse)
+	allowed, err = store.HasPermission(ctx, "holder", types.AdminPermissionAll)
+	require.NoError(t, err)
+	require.True(t, allowed)
+	assignments := NewUserRoleStoreWithDB(db)
+	require.NoError(t, assignments.RemoveAdminRole(ctx, types.AdminUserRoleRequest{CurrentUser: "actor", UserID: 2, RoleCode: "ops"}))
+	selection := types.AdminUserRoleRequest{UserID: 2, CurrentUser: "actor", RoleCode: "ops", RoleUUID: selectedRoleUUID(t, db, "ops"), GlobalOnly: !config.SupportsMultipleAdminRoles()}
+	require.NoError(t, store.DeleteDefinition(ctx, "actor", "ops"))
+	require.ErrorIs(t, assignments.AssignAdminRole(ctx, selection), errorx.ErrAdminRoleSelectionExpired)
+	require.ErrorIs(t, store.DeleteDefinition(ctx, "actor", "ops"), errorx.ErrNotFound)
+	var count int
+	require.NoError(t, db.Core.NewRaw("SELECT COUNT(*) FROM admin_role_permissions WHERE role_code='ops'").Scan(ctx, &count))
+	require.Zero(t, count)
+
+	// Reusing the deleted code preserves history without restoring the former holder's membership.
+	recreated := types.AdminRoleDefinition{
+		AdminRoleSummary: types.AdminRoleSummary{RoleCode: "ops", DisplayName: "New operators"},
+		Permissions:      []types.AdminPermission{types.AdminPermissionAll},
+	}
+	require.NoError(t, store.SaveDefinition(ctx, "actor", recreated, true))
+	require.ErrorIs(t, assignments.AssignAdminRole(ctx, selection), errorx.ErrAdminRoleSelectionExpired)
+	allowed, err = store.HasPermission(ctx, "holder", types.AdminPermissionAny)
+	require.NoError(t, err)
+	require.False(t, allowed)
+	for _, query := range []string{
+		"SELECT COUNT(*) FROM user_roles WHERE user_id=2 AND role_code='ops' AND deleted_at IS NOT NULL AND operator_user_id=1",
+		"SELECT COUNT(*) FROM user_roles WHERE user_id=2 AND role_code='ordinary' AND deleted_at IS NULL",
+	} {
+		require.NoError(t, db.Core.NewRaw(query).Scan(ctx, &count))
+		require.Equal(t, 1, count)
+	}
+	// An ordinary edit keeps the new identity valid, including for repeated assignments.
+	roles, err := store.List(ctx)
+	require.NoError(t, err)
+	for _, role := range roles {
+		if role.RoleCode == selection.RoleCode {
+			require.NotEmpty(t, role.UUID)
+			require.NotEqual(t, selection.RoleUUID, role.UUID)
+			selection.RoleUUID = role.UUID
+		}
+	}
+	recreated.DisplayName = "Renamed operators"
+	require.NoError(t, store.SaveDefinition(ctx, "actor", recreated, false))
+	require.NoError(t, assignments.AssignAdminRole(ctx, selection))
+	require.NoError(t, assignments.AssignAdminRole(ctx, selection))
+	if config.SupportsMultipleAdminRoles() {
+		require.NoError(t, store.DeleteDefinition(ctx, "actor", "scoped"))
+	} else {
+		require.ErrorIs(t, store.DeleteDefinition(ctx, "actor", "scoped"), errorx.ErrNotFound)
 	}
 }

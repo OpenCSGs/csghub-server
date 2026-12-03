@@ -388,7 +388,9 @@ func TestReportChatAttemptResult_CircuitRecording(t *testing.T) {
 			StatusCode: 200,
 		})
 
-		time.Sleep(50 * time.Millisecond)
+		require.Eventually(t, func() bool {
+			return len(am.callsSnapshot()) >= 1
+		}, time.Second, 10*time.Millisecond, "circuit success must be recorded")
 		require.Equal(t, 0, reporter.len())
 		calls := am.callsSnapshot()
 		require.Len(t, calls, 1)

@@ -123,4 +123,3 @@ func (ec *EventPublisher) PublishDeployUpstreamSyncEvent(subject string, message
 	}()
 	return nil
 }
-

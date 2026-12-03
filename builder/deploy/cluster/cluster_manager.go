@@ -425,14 +425,14 @@ func (p *pool) Update(ctx context.Context, clusterInfo *database.ClusterInfo) er
 }
 
 // GetResourcesInCluster retrieves all node cpu and gpu info
-func (cluster *Cluster) GetResourcesInCluster(config *config.Config) (map[string]types.NodeResourceInfo, error) {
+func (cluster *Cluster) GetResourcesInCluster(ctx context.Context, config *config.Config) (map[string]types.NodeResourceInfo, error) {
 	clientset := cluster.Client
-	nodes, err := clientset.CoreV1().Nodes().List(context.TODO(), metav1.ListOptions{})
+	nodes, err := clientset.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, err
 	}
 
-	pods, err := clientset.CoreV1().Pods("").List(context.TODO(), metav1.ListOptions{})
+	pods, err := clientset.CoreV1().Pods("").List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, err
 	}
@@ -451,8 +451,17 @@ func (cluster *Cluster) GetResourcesInCluster(config *config.Config) (map[string
 		})
 	}
 
+	// Terminating pods no longer count against available resources: their
+	// requests are released the moment the delete call is issued, instead of
+	// after the graceful shutdown finishes. This makes freed capacity visible
+	// to deploy pre-checks without waiting for pods to fully exit.
+	terminatingPods := 0
 	for _, pod := range pods.Items {
 		if pod.Spec.NodeName == "" || pod.Status.Phase == v1.PodSucceeded || pod.Status.Phase == v1.PodFailed {
+			continue
+		}
+		if pod.DeletionTimestamp != nil {
+			terminatingPods++
 			continue
 		}
 
@@ -464,6 +473,10 @@ func (cluster *Cluster) GetResourcesInCluster(config *config.Config) (map[string
 		collectNodePodsResource(pod, config, &nodeResource)
 
 		nodeResourcesMap[pod.Spec.NodeName] = nodeResource
+	}
+	if terminatingPods > 0 {
+		slog.Info("skip terminating pods in cluster resource collection",
+			slog.Int("terminating_pods", terminatingPods))
 	}
 
 	for k, v := range nodeResourcesMap {

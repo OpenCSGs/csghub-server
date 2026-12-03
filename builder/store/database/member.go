@@ -137,6 +137,9 @@ func (s *memberStoreImpl) Delete(ctx context.Context, orgID, userID int64) error
 		if _, err := tx.NewDelete().Model((*Member)(nil)).Where("organization_id=? and user_id=?", orgID, userID).ForceDelete().Exec(ctx); err != nil {
 			return err
 		}
+		if err := revokeBoundOrganizationAPIKeys(ctx, tx, userID, orgID); err != nil {
+			return err
+		}
 		return enqueueMemberTx(ctx, tx, s.rebacTupleJobClient, orgID, userID, "")
 	})
 }

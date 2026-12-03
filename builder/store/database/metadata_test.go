@@ -2,178 +2,91 @@ package database_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/require"
 	"opencsg.com/csghub-server/builder/store/database"
-	"opencsg.com/csghub-server/common/tests"
 	"opencsg.com/csghub-server/common/types"
 )
 
+// TestMetadata_FindByRepoID checks repository joins and nested field mapping.
 func TestMetadata_FindByRepoID(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
-	ctx := context.TODO()
-
-	store := database.NewMetadataStoreWithDB(db)
-
-	err := store.Upsert(ctx, &database.Metadata{
-		ID:              1,
-		RepositoryID:    1,
-		ModelParams:     3.12,
-		ModelType:       "qwen",
-		MiniGPUMemoryGB: 6.4,
-		TensorType:      "fp16",
-	})
-	require.Nil(t, err)
-	repo := &database.Repository{
-		ID:      1,
-		Path:    "foo/bar",
-		GitPath: "foo/bar2",
-		Private: true,
-	}
-	err = db.Core.NewInsert().Model(repo).Scan(ctx, repo)
-	require.Nil(t, err)
-	meta, err := store.FindByRepoID(ctx, 1)
-	require.Nil(t, err)
-	require.Equal(t, repo.ID, meta.RepositoryID)
+	db, mock := newMockStoreDB(t)
+	db.BunDB.RegisterModel((*database.RepositoryTag)(nil))
+	mock.ExpectQuery(mockSQLPattern(
+		"SELECT",
+		`FROM "metadata" LEFT JOIN "repositories" AS "repository" ON ("repository"."id" = "metadata"."repository_id")`,
+		`WHERE (repository_id=7)`,
+	)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "repository_id", "model_params", "tensor_type", "repository__id", "repository__path", "repository__private"}).AddRow(3, 7, 3.12, "fp16", 7, "foo/bar", true))
+	got, err := database.NewMetadataStoreWithDB(db).FindByRepoID(context.Background(), 7)
+	require.NoError(t, err)
+	require.Equal(t, int64(7), got.RepositoryID)
+	require.InDelta(t, 3.12, got.ModelParams, 0.001)
+	require.Equal(t, "fp16", got.TensorType)
+	require.NotNil(t, got.Repository)
+	require.Equal(t, "foo/bar", got.Repository.Path)
+	require.True(t, got.Repository.Private)
 }
 
+// TestMetadata_UpdatePDRecommendation checks replacement JSON fields and repository-scoped updates.
 func TestMetadata_UpdatePDRecommendation(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
-	ctx := context.TODO()
-
+	db, mock := newMockStoreDB(t)
 	store := database.NewMetadataStoreWithDB(db)
-
-	// Create a repository and metadata row
-	repo := &database.Repository{
-		ID:      1,
-		Path:    "foo/bar",
-		GitPath: "foo/bar2",
-		Private: true,
+	for _, tp := range []int{8, 4} {
+		rec := &types.PDRecommendation{ModelName: "foo/bar", TotalParamsB: 235, Prefill: types.PDRoleConfig{TP: tp, TotalVRAMGB: 460}, Decode: types.PDRoleConfig{TP: tp}}
+		mock.ExpectExec(mockSQLPattern(
+			`UPDATE "metadata" AS "metadata" SET pd_recommendation = '{"model_name":"foo/bar","total_params_b":235`,
+			fmt.Sprintf(`"prefill":{"tp":%d`, tp),
+			`"total_vram_gb":460}`,
+			fmt.Sprintf(`"decode":{"tp":%d`, tp),
+			`WHERE (repository_id = 7)`,
+		)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		require.NoError(t, store.UpdatePDRecommendation(context.Background(), 7, rec))
 	}
-	err := db.Core.NewInsert().Model(repo).Scan(ctx, repo)
-	require.Nil(t, err)
-
-	err = store.Upsert(ctx, &database.Metadata{
-		RepositoryID: 1,
-		ModelParams:  235,
-		TensorType:   "BF16",
-	})
-	require.Nil(t, err)
-
-	// Initially PDRecommendation should be nil/empty
-	meta, err := store.FindByRepoID(ctx, 1)
-	require.Nil(t, err)
-	require.True(t, meta.PDRecommendation.IsEmpty())
-
-	// Update PD recommendation
-	rec := &types.PDRecommendation{
-		ModelName:    "foo/bar",
-		TotalParamsB: 235,
-		TotalExperts: 128,
-		ActiveExperts: 8,
-		Precision:    "bf16",
-		Prefill: types.PDRoleConfig{
-			TP:          8,
-			EP:          8,
-			DP:          1,
-			TotalGPUs:   8,
-			Pods:        1,
-			TotalVRAMGB: 460,
-		},
-		Decode: types.PDRoleConfig{
-			TP:          8,
-			EP:          8,
-			DP:          1,
-			TotalGPUs:   8,
-			Pods:        1,
-			TotalVRAMGB: 460,
-		},
-	}
-	err = store.UpdatePDRecommendation(ctx, 1, rec)
-	require.Nil(t, err)
-
-	// Verify it was written
-	meta, err = store.FindByRepoID(ctx, 1)
-	require.Nil(t, err)
-	require.False(t, meta.PDRecommendation.IsEmpty())
-	require.Equal(t, "foo/bar", meta.PDRecommendation.ModelName)
-	require.Equal(t, 235.0, meta.PDRecommendation.TotalParamsB)
-	require.Equal(t, 8, meta.PDRecommendation.Prefill.TP)
-	require.Equal(t, 8, meta.PDRecommendation.Decode.TP)
-	require.Equal(t, 460.0, meta.PDRecommendation.Prefill.TotalVRAMGB)
-
-	// Overwrite with a new recommendation — should replace the old value
-	rec2 := &types.PDRecommendation{
-		ModelName:    "foo/bar",
-		TotalParamsB: 235,
-		TotalExperts: 128,
-		ActiveExperts: 8,
-		Precision:    "bf16",
-		Prefill: types.PDRoleConfig{
-			TP:          4,
-			EP:          4,
-			DP:          1,
-			TotalGPUs:   4,
-			Pods:        1,
-			TotalVRAMGB: 460,
-		},
-		Decode: types.PDRoleConfig{
-			TP:          4,
-			EP:          4,
-			DP:          1,
-			TotalGPUs:   4,
-			Pods:        1,
-			TotalVRAMGB: 460,
-		},
-	}
-	err = store.UpdatePDRecommendation(ctx, 1, rec2)
-	require.Nil(t, err)
-
-	// Verify the value was overwritten, not skipped
-	meta, err = store.FindByRepoID(ctx, 1)
-	require.Nil(t, err)
-	require.Equal(t, 4, meta.PDRecommendation.Prefill.TP)
-	require.Equal(t, 4, meta.PDRecommendation.Decode.TP)
+	mock.ExpectExec(mockSQLPattern(`UPDATE "metadata" AS "metadata" SET pd_recommendation = NULL WHERE (repository_id = 7)`)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	require.NoError(t, store.UpdatePDRecommendation(context.Background(), 7, nil))
 }
 
+// TestMetadata_UpdateModelArchType checks both architecture values and database error propagation.
 func TestMetadata_UpdateModelArchType(t *testing.T) {
-	db := tests.InitTestDB()
-	defer db.Close()
-	ctx := context.TODO()
-
+	db, mock := newMockStoreDB(t)
 	store := database.NewMetadataStoreWithDB(db)
-
-	repo := &database.Repository{
-		ID:      1,
-		Path:    "foo/bar",
-		GitPath: "foo/bar2",
-		Private: true,
+	for _, arch := range []types.ModelArchType{types.ModelArchTypeMoE, types.ModelArchTypeDense} {
+		mock.ExpectExec(mockSQLPattern(`UPDATE "metadata" AS "metadata" SET model_arch_type = '` + string(arch) + `' WHERE (repository_id = 7)`)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		require.NoError(t, store.UpdateModelArchType(context.Background(), 7, arch))
 	}
-	err := db.Core.NewInsert().Model(repo).Scan(ctx, repo)
-	require.Nil(t, err)
+	failure := errors.New("update failed")
+	mock.ExpectExec(mockSQLPattern(`UPDATE "metadata" AS "metadata" SET model_arch_type = 'dense' WHERE (repository_id = 7)`)).WillReturnError(failure)
+	require.ErrorIs(t, store.UpdateModelArchType(context.Background(), 7, types.ModelArchTypeDense), failure)
+}
 
-	err = store.Upsert(ctx, &database.Metadata{
-		RepositoryID: 1,
-		ModelParams:  235,
-	})
-	require.Nil(t, err)
+// TestMetadata_FindByRepoIDs_ToleratesMalformedQuantizations checks that legacy
+// non-array jsonb values do not fail the batch metadata query used by the
+// local model filter.
+func TestMetadata_FindByRepoIDs_ToleratesMalformedQuantizations(t *testing.T) {
+	db, mock := newMockStoreDB(t)
+	mock.ExpectQuery(mockSQLPattern(
+		`SELECT`,
+		`FROM "metadata"`,
+		`WHERE (repository_id IN (1, 2, 3))`,
+	)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "repository_id", "quantizations"}).
+			AddRow(1, 1, []byte(`[{"version":"Q4_K_M","type":"Q4_K_M","mini_gpu_memory_gb":5.2}]`)).
+			AddRow(2, 2, []byte(`"abc"`)).
+			AddRow(3, 3, []byte(`{"a":1}`)))
 
-	// Update arch type to MoE
-	err = store.UpdateModelArchType(ctx, 1, types.ModelArchTypeMoE)
-	require.Nil(t, err)
-
-	meta, err := store.FindByRepoID(ctx, 1)
-	require.Nil(t, err)
-	require.Equal(t, types.ModelArchTypeMoE, meta.ModelArchType)
-
-	// Overwrite to dense
-	err = store.UpdateModelArchType(ctx, 1, types.ModelArchTypeDense)
-	require.Nil(t, err)
-
-	meta, err = store.FindByRepoID(ctx, 1)
-	require.Nil(t, err)
-	require.Equal(t, types.ModelArchTypeDense, meta.ModelArchType)
+	rows, err := database.NewMetadataStoreWithDB(db).FindByRepoIDs(context.Background(), []int64{1, 2, 3})
+	require.NoError(t, err)
+	require.Len(t, rows, 3)
+	require.Len(t, rows[0].Quantizations, 1)
+	require.Equal(t, "Q4_K_M", rows[0].Quantizations[0].TYPE)
+	require.Empty(t, rows[1].Quantizations)
+	require.Empty(t, rows[2].Quantizations)
 }

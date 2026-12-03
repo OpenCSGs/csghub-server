@@ -28,7 +28,7 @@ var cmdLaunch = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		slog.Debug("config", slog.Any("data", cfg))
+
 		stopOtel, err := instrumentation.SetupOTelSDK(context.Background(), cfg, instrumentation.Moderation)
 		if err != nil {
 			panic(err)
@@ -45,7 +45,11 @@ var cmdLaunch = &cobra.Command{
 			slog.Error("failed to initialize database", slog.Any("error", err))
 			return fmt.Errorf("database initialization failed: %w", err)
 		}
-		checker.Init(cfg)
+		policyCtx, stopPolicy := context.WithCancel(cmd.Context())
+		defer stopPolicy()
+		if err := checker.StartPolicy(policyCtx, cfg); err != nil {
+			return fmt.Errorf("initialize moderation policy: %w", err)
+		}
 		slog.Info("starting temporal client")
 		temporalClient, err := temporal.NewClient(client.Options{
 			HostPort: cfg.WorkFLow.Endpoint,

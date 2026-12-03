@@ -13,6 +13,7 @@ import (
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/types"
 	"opencsg.com/csghub-server/component/reporter"
+	"opencsg.com/csghub-server/runner/component"
 	"opencsg.com/csghub-server/runner/handler"
 )
 
@@ -38,8 +39,12 @@ func NewHttpServer(ctx context.Context, config *config.Config) (*gin.Engine, fun
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to start logReporter error: %w", err)
 	}
+	// build the cluster component once and share it: it owns the periodic
+	// heartbeat loop and the fast resource reports triggered by service
+	// stop/purge, so both handlers must use the same instance
+	clusterComponent := component.NewClusterComponent(config, clusterPool)
 	// runner apis
-	k8sHandler, err := handler.NewK8sHandler(config, clusterPool, logReporter)
+	k8sHandler, err := handler.NewK8sHandler(config, clusterPool, logReporter, clusterComponent)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to build NewK8sHandler error: %w", err)
 	}
@@ -63,7 +68,7 @@ func NewHttpServer(ctx context.Context, config *config.Config) (*gin.Engine, fun
 	}
 
 	// cluster api
-	clusterHandler, err := handler.NewClusterHandler(config, clusterPool)
+	clusterHandler, err := handler.NewClusterHandler(config, clusterComponent)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to build NewClusterHandler error: %w", err)
 	}

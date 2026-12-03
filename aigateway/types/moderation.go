@@ -23,6 +23,16 @@ type TextModerationRequest struct {
 	Mode    TextModerationMode
 }
 
+// ModerationPart is the text of one visible field of a streaming response
+// event, tagged with the stable key that keeps the field's fragments together
+// across the request's moderation lifecycle. It is a cross-layer contract:
+// handlers extract the parts, the moderation component streams each key's
+// text continuously to the moderation service.
+type ModerationPart struct {
+	Key  string
+	Text string
+}
+
 // moderationSessionIDCtxKey keys the per-request moderation session id in
 // the request context. The planner generates the id when the prompt check
 // runs; response-side moderation reads it back from the request context.

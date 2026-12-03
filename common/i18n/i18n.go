@@ -4,11 +4,49 @@ import (
 	"log/slog"
 	"net/http"
 	"reflect"
+	"strings"
 	text_tmpl "text/template"
 
 	"github.com/nicksnyder/go-i18n/v2/i18n"
 	"github.com/nicksnyder/go-i18n/v2/i18n/template"
 )
+
+// localize translates config.MessageID. When the exact ID is absent and it is a
+// tag display name, it retries once with the canonical Tag.I18nKey spelling so
+// database values with different letter case still resolve. Other message
+// namespaces keep exact, case-sensitive matching.
+func localize(localizer *i18n.Localizer, lang string, config *i18n.LocalizeConfig) (string, error) {
+	message, err := localizer.Localize(config)
+	if err == nil {
+		return message, nil
+	}
+
+	canonical := resolveTagMessageID(lang, config.MessageID)
+	if canonical == config.MessageID {
+		return "", err
+	}
+
+	retry := *config
+	retry.MessageID = canonical
+	return localizer.Localize(&retry)
+}
+
+// resolveTagMessageID returns the locale file spelling of a tag message ID that
+// differs from messageID only by letter case. messageID is returned unchanged
+// when it is not a tag key or no unique match exists.
+func resolveTagMessageID(lang, messageID string) string {
+	if !strings.HasPrefix(messageID, tagI18nKeyPrefix) {
+		return messageID
+	}
+	index, ok := tagKeyIndex[lang]
+	if !ok {
+		return messageID
+	}
+	if canonical, ok := index[strings.ToLower(messageID)]; ok {
+		return canonical
+	}
+	return messageID
+}
 
 func TranslateText(lang, messageID, defaultMessage string) (string, bool) {
 	localizer, ok := LocalizerMap[lang]
@@ -16,7 +54,7 @@ func TranslateText(lang, messageID, defaultMessage string) (string, bool) {
 		slog.Error("Language not supported", slog.String("lang", lang))
 		return defaultMessage, false
 	}
-	message, err := localizer.Localize(&i18n.LocalizeConfig{
+	message, err := localize(localizer, lang, &i18n.LocalizeConfig{
 		MessageID: messageID,
 	})
 	if err != nil {
@@ -46,7 +84,7 @@ func TranslateTextWithData(lang string, messageID string, templateData map[strin
 		},
 	}
 
-	msg, err := localizer.Localize(&i18n.LocalizeConfig{
+	msg, err := localize(localizer, lang, &i18n.LocalizeConfig{
 		MessageID:      messageID,
 		TemplateData:   templateData,
 		TemplateParser: tmplParser,

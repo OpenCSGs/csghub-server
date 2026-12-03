@@ -19,6 +19,15 @@ var Matcher language.Matcher
 // It is populated during startup and must remain unchanged while requests are served.
 var SupportedLanguages []language.Tag
 
+// tagI18nKeyPrefix scopes the case-insensitive fallback to tag display names.
+const tagI18nKeyPrefix = "Tag.I18nKey."
+
+// tagKeyIndex maps a language to its Tag.I18nKey message IDs keyed by lowercase
+// form. Tag display names originate from database values whose letter case is
+// not guaranteed to match the locale files, so an exact lookup can miss.
+// It is populated during startup and must remain unchanged while requests are served.
+var tagKeyIndex map[string]map[string]string
+
 //go:embed *
 var i18nConfigFiles embed.FS
 
@@ -28,6 +37,7 @@ func InitLocalizersFromEmbedFile() {
 	bundle.RegisterUnmarshalFunc("json", json.Unmarshal)
 
 	LocalizerMap = make(map[string]*i18n.Localizer)
+	tagKeyIndex = make(map[string]map[string]string)
 
 	fileList, err := i18nConfigFiles.ReadDir(".")
 	if err != nil {
@@ -49,6 +59,7 @@ func InitLocalizersFromEmbedFile() {
 		bundle.MustParseMessageFileBytes(mergedData, lang+".json")
 		localizer := i18n.NewLocalizer(bundle, lang)
 		LocalizerMap[lang] = localizer
+		tagKeyIndex[lang] = buildTagKeyIndex(mergedData)
 		tag, err := language.Parse(lang)
 		if err != nil {
 			slog.Error("Failed to parse language tag", slog.String("lang", lang), slog.Any("error", err))
@@ -58,6 +69,35 @@ func InitLocalizersFromEmbedFile() {
 	}
 	SupportedLanguages = supportedLang
 	Matcher = language.NewMatcher(SupportedLanguages)
+}
+
+// buildTagKeyIndex indexes Tag.I18nKey message IDs by their lowercase form.
+// Entries whose keys differ only by letter case are dropped so the fallback
+// stays deterministic instead of guessing between them.
+func buildTagKeyIndex(mergedData []byte) map[string]string {
+	var messages map[string]json.RawMessage
+	if err := json.Unmarshal(mergedData, &messages); err != nil {
+		slog.Error("Failed to build tag i18n key index", slog.Any("error", err))
+		return nil
+	}
+
+	index := make(map[string]string, len(messages))
+	ambiguous := make(map[string]bool)
+	for key := range messages {
+		if !strings.HasPrefix(key, tagI18nKeyPrefix) {
+			continue
+		}
+		lower := strings.ToLower(key)
+		if _, exists := index[lower]; exists {
+			ambiguous[lower] = true
+			continue
+		}
+		index[lower] = key
+	}
+	for lower := range ambiguous {
+		delete(index, lower)
+	}
+	return index
 }
 
 // readAndMergeLanguageFiles

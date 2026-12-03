@@ -1,12 +1,20 @@
 FROM lmsysorg/sglang:v0.5.22-cu130
 RUN pip config set global.index-url https://mirrors.aliyun.com/pypi/simple
-RUN sed -i 's|http://archive.ubuntu.com/ubuntu|http://mirrors.aliyun.com/ubuntu|g' /etc/apt/sources.list && \
-    sed -i 's|http://security.ubuntu.com/ubuntu|http://mirrors.aliyun.com/ubuntu|g' /etc/apt/sources.list && \
+# The base keeps its Ubuntu sources in sources.list.d/ubuntu.sources, and
+# arm64 uses ubuntu-ports; the NVIDIA devtools repo is plain HTTP.
+RUN find /etc/apt/sources.list /etc/apt/sources.list.d -type f \( -name '*.list' -o -name '*.sources' \) | xargs sed -i \
+      -e 's|http://archive.ubuntu.com/ubuntu|http://mirrors.aliyun.com/ubuntu|g' \
+      -e 's|http://security.ubuntu.com/ubuntu|http://mirrors.aliyun.com/ubuntu|g' \
+      -e 's|http://ports.ubuntu.com/ubuntu-ports|http://mirrors.aliyun.com/ubuntu-ports|g' \
+      -e 's|http://developer.download.nvidia.com|https://developer.download.nvidia.com|g' && \
     apt-get update && \
     apt-get install -y dumb-init && apt-get clean && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir csghub-sdk==0.7.4 addict
 COPY ./sglang/ /etc/csghub/
 RUN chmod +x /etc/csghub/*.sh
+# FastH3 Omni landed after v0.5.22 (sgl-project/sglang d9ce511646); drop this
+# patch when upgrading to a release that includes it.
+RUN cd /sgl-workspace/sglang && git apply /etc/csghub/patches/sglang-v0.5.22-fasth3-omni.patch
 
 WORKDIR /workspace/
 ENV HUGGINGFACE_HUB_CACHE=/workspace/ \

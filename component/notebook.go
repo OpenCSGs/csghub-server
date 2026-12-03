@@ -64,14 +64,12 @@ func (c *notebookComponentImpl) CreateNotebook(ctx context.Context, req *types.C
 		return nil, fmt.Errorf("cannot find user for notebook creation, %w", err)
 	}
 
-	if !user.CanAdmin() {
-		canWrite, err := c.repoComponent.CheckCurrentUserPermission(ctx, req.CurrentUser, req.OwnerNamespace, rebac.NamespaceCanWrite)
-		if err != nil {
-			return nil, fmt.Errorf("failed to check namespace permission, error: %w", err)
-		}
-		if !canWrite {
-			return nil, errorx.ErrForbiddenMsg("users do not have permission to create notebook in this namespace")
-		}
+	canWrite, err := c.repoComponent.CheckCurrentUserPermission(ctx, req.CurrentUser, req.OwnerNamespace, rebac.NamespaceCanWrite)
+	if err != nil {
+		return nil, fmt.Errorf("failed to check namespace permission, error: %w", err)
+	}
+	if !canWrite {
+		return nil, errorx.ErrForbiddenMsg("users do not have permission to create notebook in this namespace")
 	}
 
 	frame, err := c.runtimeFrameworksStore.FindEnabledByID(ctx, req.RuntimeFrameworkID)

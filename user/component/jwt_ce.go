@@ -9,6 +9,11 @@ import (
 	"opencsg.com/csghub-server/common/types"
 )
 
+// checkAccountStatus leaves JWT account restrictions disabled in CE.
+func (c *jwtComponentImpl) checkAccountStatus(_ *database.User) error {
+	return nil
+}
+
 func (c *jwtComponentImpl) loginClaims(u *database.User) *types.JWTClaims {
 	return c.buildClaims(u, time.Now().Add(c.ValidTime))
 }

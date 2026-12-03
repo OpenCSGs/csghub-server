@@ -31,3 +31,7 @@ func createAdminBillingUserProxyRoutes(_ *gin.RouterGroup, _ middleware.Middlewa
 // createAdminUserRiskCheckRoutes is empty because user risk-check administration is SaaS-only.
 func createAdminUserRiskCheckRoutes(_ *gin.RouterGroup, _ middleware.MiddlewareCollection, _ *handler.InternalServiceProxyHandler) {
 }
+
+// createAdminAccountStatusRoutes leaves account restrictions unavailable in CE.
+func createAdminAccountStatusRoutes(_ *gin.RouterGroup, _ middleware.MiddlewareCollection, _ *handler.InternalServiceProxyHandler) {
+}
