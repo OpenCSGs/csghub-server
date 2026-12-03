@@ -1,6 +1,7 @@
 package workflows
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -193,4 +194,59 @@ func TestUtils_CopyJsonArray(t *testing.T) {
 		require.Equal(t, "[{\"a\":1}\n]", string(data))
 	})
 
+}
+
+func TestUtils_HasMatchingFile(t *testing.T) {
+	files := map[string]*dvCom.RepoFile{
+		"data/a.csv": {File: &types.File{Path: "data/a.csv"}},
+		"data/b.csv": {File: &types.File{Path: "data/b.csv"}},
+	}
+	paths := []string{"data/a.csv", "data/b.csv"}
+
+	require.True(t, HasMatchingFile([]string{"missing.csv", "data/*.csv"}, paths, files))
+	require.True(t, HasMatchingFile([]string{"data/b.csv"}, paths, files))
+	require.False(t, HasMatchingFile([]string{"missing.csv", "other/*.csv"}, paths, files))
+
+	visited := 0
+	matchRepoFiles([]string{"data/*.csv", "**/*.csv"}, paths, files, func(*dvCom.RepoFile) bool {
+		visited++
+		return false
+	})
+	require.Equal(t, 1, visited)
+}
+
+func TestActivity_SelectRepoDataType(t *testing.T) {
+	files := dvCom.RepoFilesClass{
+		JsonlFiles: map[string]*dvCom.RepoFile{
+			"metadata.json": {File: &types.File{Path: "metadata.json", Size: 127}},
+		},
+		CsvFiles: map[string]*dvCom.RepoFile{
+			"train.csv": {File: &types.File{Path: "train.csv", Size: 1024}},
+		},
+	}
+	dva := &dataViewerActivityImpl{}
+	for _, tc := range []struct {
+		name   string
+		path   interface{}
+		format dvCom.RepoDataType
+	}{
+		{"undeclared format priority", nil, RepoJsonData},
+		{"declared CSV with JSON metadata", "train.csv", RepoCsvData},
+		{"declared CSV glob", "*.csv", RepoCsvData},
+		{"invalid declared path", true, RepoJsonData},
+		{"missing declared path", "missing.csv", RepoJsonData},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var card dvCom.CardData
+			if tc.path != nil {
+				card.Configs = []dvCom.ConfigData{{
+					ConfigName: "default",
+					DataFiles:  []dvCom.DataFiles{{Split: "train", Path: tc.path}},
+				}}
+			}
+			format, err := dva.SelectRepoDataType(context.Background(), dvCom.SelectRepoDataTypeReq{Card: card, Class: files})
+			require.NoError(t, err)
+			require.Equal(t, tc.format, format)
+		})
+	}
 }

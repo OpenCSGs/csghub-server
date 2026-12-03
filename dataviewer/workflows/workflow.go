@@ -27,6 +27,7 @@ func BuildDataViewerRunWorker(tc temporal.Client, cfg *config.Config, act DataVi
 	wr.RegisterActivity(act.BeginViewerJob)
 	wr.RegisterActivity(act.GetCardFromReadme)
 	wr.RegisterActivity(act.ScanRepoFiles)
+	wr.RegisterActivity(act.SelectRepoDataType)
 	wr.RegisterActivity(act.DetermineCardData)
 	wr.RegisterActivity(act.CheckIfNeedRebuild)
 	wr.RegisterActivity(act.CreateParquetBranch)
@@ -113,11 +114,17 @@ func runWorkFlow(sessionCtx workflow.Context, updateWorkflow dvCom.WorkflowUpdat
 	}
 
 	// Histories without the version marker must retain the inventory-based selection.
-	var configs []dvCom.ConfigData
+	repoDataType := selectRepoDataType(repoFileClass, nil)
 	if workflow.GetVersion(sessionCtx, "dataviewer-declared-format", workflow.DefaultVersion, 1) == 1 {
-		configs = definedCardData.Configs
+		// Matching card globs against the inventory can be slow, so it runs in an activity.
+		err = workflow.ExecuteActivity(sessionCtx, DataViewerActivity.SelectRepoDataType, dvCom.SelectRepoDataTypeReq{
+			Card:  definedCardData,
+			Class: repoFileClass,
+		}).Get(sessionCtx, &repoDataType)
+		if err != nil {
+			return false, fmt.Errorf("run data viewer activity SelectRepoDataType error: %w", err)
+		}
 	}
-	repoDataType := selectRepoDataType(repoFileClass, configs)
 
 	var computedCardData dvCom.CardData
 	err = workflow.ExecuteActivity(sessionCtx, DataViewerActivity.DetermineCardData, dvCom.DetermineCardReq{
@@ -225,43 +232,6 @@ func runWorkFlow(sessionCtx workflow.Context, updateWorkflow dvCom.WorkflowUpdat
 	}
 
 	return true, nil
-}
-
-// selectRepoDataType prefers formats referenced by the card, breaking ties and
-// falling back to the inventory in Parquet, JSON, CSV order.
-func selectRepoDataType(class dvCom.RepoFilesClass, configs []dvCom.ConfigData) dvCom.RepoDataType {
-	formats := []struct {
-		dataType dvCom.RepoDataType
-		files    map[string]*dvCom.RepoFile
-	}{
-		{RepoParquetData, class.ParquetFiles},
-		{RepoJsonData, class.JsonlFiles},
-		{RepoCsvData, class.CsvFiles},
-	}
-
-	var fallback dvCom.RepoDataType
-	for _, format := range formats {
-		if len(format.files) == 0 {
-			continue
-		}
-		if fallback == "" {
-			fallback = format.dataType
-		}
-		if len(configs) == 0 {
-			return fallback
-		}
-
-		paths := workflow.DeterministicKeys(format.files)
-		for _, config := range configs {
-			for _, split := range config.DataFiles {
-				patterns := GetPatternFileList(split.Path)
-				if len(ConvertRealFiles(patterns, paths, format.files, config.ConfigName, split.Split)) > 0 {
-					return format.dataType
-				}
-			}
-		}
-	}
-	return fallback
 }
 
 func updateWorkflowStatus(sessionCtx workflow.Context,

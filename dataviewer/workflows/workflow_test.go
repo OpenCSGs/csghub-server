@@ -65,6 +65,11 @@ func TestWorkflow_DataviewerWorkflow(t *testing.T) {
 
 		if version == workflow.DefaultVersion {
 			tester.env.OnGetVersion("dataviewer-declared-format", workflow.DefaultVersion, 1).Return(version).Once()
+		} else {
+			tester.mocks.mockact.EXPECT().SelectRepoDataType(mock.Anything, dvCom.SelectRepoDataTypeReq{
+				Card:  card,
+				Class: files,
+			}).Return(format, nil).Once()
 		}
 
 		cfg, err := config.LoadConfig()
@@ -148,30 +153,16 @@ func TestWorkflow_DataviewerWorkflow(t *testing.T) {
 			"train.csv": {File: &types.File{Path: "train.csv", Size: 1024}},
 		},
 	}
-	for _, tc := range []struct {
-		name    string
-		path    interface{}
-		format  dvCom.RepoDataType
-		version workflow.Version
-	}{
-		{"undeclared format priority", nil, RepoJsonData, 1},
-		{"declared CSV with JSON metadata", "train.csv", RepoCsvData, 1},
-		{"declared CSV glob", "*.csv", RepoCsvData, 1},
-		{"invalid declared path", true, RepoJsonData, 1},
-		{"missing declared path", "missing.csv", RepoJsonData, 1},
-		{"legacy format priority", "train.csv", RepoJsonData, workflow.DefaultVersion},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var card dvCom.CardData
-			if tc.path != nil {
-				card.Configs = []dvCom.ConfigData{{
-					ConfigName: "default",
-					DataFiles:  []dvCom.DataFiles{{Split: "train", Path: tc.path}},
-				}}
-			}
-			testConversion(t, card, files, tc.format, tc.version)
-		})
-	}
+	card := dvCom.CardData{Configs: []dvCom.ConfigData{{
+		ConfigName: "default",
+		DataFiles:  []dvCom.DataFiles{{Split: "train", Path: "train.csv"}},
+	}}}
+	t.Run("declared format selected by activity", func(t *testing.T) {
+		testConversion(t, card, files, RepoCsvData, 1)
+	})
+	t.Run("legacy format priority", func(t *testing.T) {
+		testConversion(t, card, files, RepoJsonData, workflow.DefaultVersion)
+	})
 
 	t.Run("parquet", func(t *testing.T) {
 		tester, err := newWorkflowTester(t)
@@ -204,6 +195,7 @@ func TestWorkflow_DataviewerWorkflow(t *testing.T) {
 				},
 			},
 		}, nil)
+		tester.mocks.mockact.EXPECT().SelectRepoDataType(mock.Anything, mock.Anything).Return(RepoParquetData, nil).Once()
 		tester.mocks.mockact.EXPECT().DetermineCardData(mock.Anything,
 			dvCom.DetermineCardReq{
 				Card: dvCom.CardData{},
@@ -285,6 +277,7 @@ func TestWorkflow_DataviewerWorkflow(t *testing.T) {
 		}, nil)
 
 		// DetermineCardData returns nil card (Configs == nil) when no scope files found
+		tester.mocks.mockact.EXPECT().SelectRepoDataType(mock.Anything, mock.Anything).Return("", nil).Once()
 		tester.mocks.mockact.EXPECT().DetermineCardData(mock.Anything,
 			dvCom.DetermineCardReq{
 				Card: dvCom.CardData{},
