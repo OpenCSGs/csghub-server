@@ -129,11 +129,14 @@ func (nsw *nonStreamResponseWriter) nonStreamWrite(originData []byte) (int, erro
 			// Every audited named field must go: Refusal is a named SDK
 			// field and would otherwise survive re-encoding with the
 			// rejected text still in it.
-			completion.Choices[i].Message.Content = blockMessage
-			completion.Choices[i].Message.Refusal = ""
-			completion.Choices[i].Message.ToolCalls = nil
+			message := &completion.Choices[i].Message
+			message.Content = blockMessage
+			message.Refusal = ""
+			message.Annotations = nil
+			message.Audio = openai.ChatCompletionAudio{}
+			message.ToolCalls = nil
 			//nolint:staticcheck // legacy field still emitted by some upstreams and must stay cleared
-			completion.Choices[i].Message.FunctionCall = openai.ChatCompletionMessageFunctionCall{}
+			message.FunctionCall = openai.ChatCompletionMessageFunctionCall{}
 		}
 
 		// Re-encode modified completion

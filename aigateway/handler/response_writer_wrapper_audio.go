@@ -273,6 +273,14 @@ func (rw *streamAudioResponseWriter) handleStreamPayload(payload, raw []byte) er
 	var chunk struct {
 		Text     string   `json:"text"`
 		Duration *float64 `json:"duration"`
+		Usage    struct {
+			PromptTokens     *int64   `json:"prompt_tokens"`
+			CompletionTokens *int64   `json:"completion_tokens"`
+			InputTokens      *int64   `json:"input_tokens"`
+			OutputTokens     *int64   `json:"output_tokens"`
+			TotalTokens      *int64   `json:"total_tokens"`
+			Seconds          *float64 `json:"seconds"`
+		} `json:"usage"`
 	}
 	if err := json.Unmarshal(payload, &chunk); err != nil {
 		slog.Warn("streamAudioResponseWriter: failed to parse stream payload",
@@ -287,11 +295,46 @@ func (rw *streamAudioResponseWriter) handleStreamPayload(payload, raw []byte) er
 		return nil
 	}
 
-	rw.captureDuration(chunk.Duration)
+	rw.captureDuration(chunk.Usage.Seconds, chunk.Duration)
 
 	if chunk.Text != "" {
 		rw.accumulatedText += chunk.Text
-		if rw.tokenCounter != nil {
+	}
+	if rw.tokenCounter != nil {
+		// OpenAI transcribe models report usage as input_tokens/output_tokens.
+		// Read them only when the prompt/completion fields are absent.
+		var promptTokens, completionTokens, totalTokens int64
+		if chunk.Usage.InputTokens != nil {
+			promptTokens = *chunk.Usage.InputTokens
+		}
+		if chunk.Usage.PromptTokens != nil {
+			promptTokens = *chunk.Usage.PromptTokens
+		}
+		if chunk.Usage.OutputTokens != nil {
+			completionTokens = *chunk.Usage.OutputTokens
+		}
+		if chunk.Usage.CompletionTokens != nil {
+			completionTokens = *chunk.Usage.CompletionTokens
+		}
+		if chunk.Usage.TotalTokens != nil {
+			totalTokens = *chunk.Usage.TotalTokens
+		}
+		// A report with any token field present (even all zeros) is authoritative.
+		hasUsage := chunk.Usage.InputTokens != nil || chunk.Usage.OutputTokens != nil ||
+			chunk.Usage.PromptTokens != nil || chunk.Usage.CompletionTokens != nil ||
+			chunk.Usage.TotalTokens != nil
+		if hasUsage {
+			duration, _ := rw.DurationSeconds()
+			rw.tokenCounter.SetUsage(token.Usage{
+				TotalTokens:      totalTokens,
+				PromptTokens:     promptTokens,
+				CompletionTokens: completionTokens,
+				DataType:         string(commontypes.DataTypeAudio),
+				Duration:         duration,
+				CompletionRC:     1,
+				CompletionDesc:   rw.accumulatedText,
+			})
+		} else if chunk.Text != "" {
 			rw.tokenCounter.Text(rw.accumulatedText)
 		}
 	}
