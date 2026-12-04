@@ -372,6 +372,24 @@ func (h *ModelScopeHandler) Upload(c *gin.Context) {
 }
 
 func (h *ModelScopeHandler) Commit(c *gin.Context) {
+	user := httpbase.GetCurrentUser(c)
+	if user == "" {
+		msError(c, errorx.ErrUnauthorized)
+		return
+	}
+	ctx := c.Request.Context()
+	namespace, name := c.Param("namespace"), c.Param("name")
+	repoType := msRepoType(c)
+	allowed, err := h.repo.AllowWriteAccess(ctx, repoType, namespace, name, user)
+	if err != nil {
+		msError(c, err)
+		return
+	}
+	if !allowed {
+		msError(c, errorx.ErrForbidden)
+		return
+	}
+
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 128<<20)
 	var body modelscope.CommitRequest
 	if err := c.ShouldBindJSON(&body); err != nil {
@@ -383,45 +401,29 @@ func (h *ModelScopeHandler) Commit(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"Message": err.Error()})
 		return
 	}
-	req.Namespace = c.Param("namespace")
-	req.Name = c.Param("name")
-	req.RepoType = msRepoType(c)
+	req.Namespace, req.Name, req.RepoType, req.CurrentUser = namespace, name, repoType, user
 	req.Revision = strings.TrimPrefix(c.Param("revision"), "/")
-	req.CurrentUser = httpbase.GetCurrentUser(c)
-	if req.CurrentUser == "" {
-		msError(c, errorx.ErrUnauthorized)
-		return
-	}
-	allowed, err := h.repo.AllowWriteAccess(c.Request.Context(), req.RepoType, req.Namespace, req.Name, req.CurrentUser)
-	if err != nil {
-		msError(c, err)
-		return
-	}
-	if !allowed {
-		msError(c, errorx.ErrForbidden)
-		return
-	}
 	for _, a := range body.Actions {
 		if a.Type == "lfs" && a.Action != "delete" {
 			verify := types.VerifyRequest{Namespace: req.Namespace, Name: req.Name, RepoType: req.RepoType, CurrentUser: req.CurrentUser}
-			if err = h.git.LfsVerify(c.Request.Context(), verify, types.Pointer{Oid: a.SHA256, Size: a.Size}); err != nil {
+			if err = h.git.LfsVerify(ctx, verify, types.Pointer{Oid: a.SHA256, Size: a.Size}); err != nil {
 				msError(c, err)
 				return
 			}
 		}
 	}
 	if req.Revision == "master" {
-		req.Revision, err = h.resolveRevision(c.Request.Context(), req.Namespace, req.Name, req.Revision, req.CurrentUser, req.RepoType)
+		req.Revision, err = h.resolveRevision(ctx, req.Namespace, req.Name, req.Revision, req.CurrentUser, req.RepoType)
 		if err != nil {
 			msError(c, err)
 			return
 		}
 	}
-	if err = h.ensureUploadBranch(c.Request.Context(), req); err != nil {
+	if err = h.ensureUploadBranch(ctx, req); err != nil {
 		msError(c, err)
 		return
 	}
-	if err = h.repo.CommitFiles(c.Request.Context(), req); err != nil {
+	if err = h.repo.CommitFiles(ctx, req); err != nil {
 		msError(c, err)
 		return
 	}

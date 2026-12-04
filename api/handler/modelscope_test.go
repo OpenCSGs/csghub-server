@@ -158,16 +158,48 @@ func TestModelScopeDownloadRange(t *testing.T) {
 	require.Equal(t, "bytes 1-3/6", w.Header().Get("Content-Range"))
 }
 
-func TestModelScopeCommitRejectsAnonymous(t *testing.T) {
-	repo := mockcomponent.NewMockRepoComponent(t)
-	git := mockcomponent.NewMockGitHTTPComponent(t)
-	h := NewModelScopeHandler(repo, git)
-	r := gin.New()
-	r.POST("/repos/models/:namespace/:name/commit/:revision", h.Commit)
-	req := httptest.NewRequest(http.MethodPost, "/repos/models/a/b/commit/main", strings.NewReader(`{"actions":[{"action":"create","path":"a.txt","type":"normal","encoding":"base64","size":1,"content":"eA=="}]}`))
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-	require.Equal(t, http.StatusUnauthorized, w.Code)
+type modelScopeCountingBody struct {
+	io.Reader
+	reads int
+}
+
+func (b *modelScopeCountingBody) Read(p []byte) (int, error) {
+	b.reads++
+	return b.Reader.Read(p)
+}
+
+func TestModelScopeCommitAuthorizesBeforeReadingBody(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		user   string
+		allow  bool
+		status int
+	}{
+		{name: "anonymous", status: http.StatusUnauthorized},
+		{name: "no write permission", user: "alice", status: http.StatusForbidden},
+		{name: "authorized malformed body", user: "alice", allow: true, status: http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := mockcomponent.NewMockRepoComponent(t)
+			h := NewModelScopeHandler(repo, mockcomponent.NewMockGitHTTPComponent(t))
+			r := gin.New()
+			if tc.user != "" {
+				r.Use(func(c *gin.Context) { httpbase.SetCurrentUser(c, tc.user); c.Next() })
+				repo.EXPECT().AllowWriteAccess(mock.Anything, types.DatasetRepo, "alice", "demo", tc.user).Return(tc.allow, nil).Once()
+			}
+			r.POST("/repos/datasets/:namespace/:name/commit/*revision", h.Commit)
+
+			body := &modelScopeCountingBody{Reader: strings.NewReader("{invalid")}
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/repos/datasets/alice/demo/commit/release", body))
+			require.Equal(t, tc.status, w.Code, w.Body.String())
+			if tc.allow {
+				require.Positive(t, body.reads)
+			} else {
+				require.Zero(t, body.reads)
+			}
+		})
+	}
 }
 
 func TestModelScopeFilesNonRecursiveListsDirectories(t *testing.T) {
@@ -382,18 +414,6 @@ func TestModelScopeBranchListFailureDoesNotCreate(t *testing.T) {
 	repo.EXPECT().Branches(mock.Anything, mock.Anything).Return(nil, fmt.Errorf("backend unavailable")).Once()
 	err := h.ensureUploadBranch(context.Background(), types.CommitFilesReq{Namespace: "alice", Name: "repo", RepoType: types.ModelRepo, Revision: "release", CurrentUser: "alice"})
 	require.ErrorContains(t, err, "backend unavailable")
-}
-
-func TestModelScopeCommitDeniesWriteBeforeBranchCreation(t *testing.T) {
-	repo := mockcomponent.NewMockRepoComponent(t)
-	h := NewModelScopeHandler(repo, mockcomponent.NewMockGitHTTPComponent(t))
-	r := gin.New()
-	r.Use(func(c *gin.Context) { httpbase.SetCurrentUser(c, "alice"); c.Next() })
-	r.POST("/repos/models/:namespace/:name/commit/:revision", h.Commit)
-	repo.EXPECT().AllowWriteAccess(mock.Anything, types.ModelRepo, "alice", "demo", "alice").Return(false, nil).Once()
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest("POST", "/repos/models/alice/demo/commit/release", strings.NewReader(`{"actions":[{"action":"create","path":"a.txt","type":"normal","encoding":"base64","size":1,"content":"eA=="}]}`)))
-	require.Equal(t, http.StatusForbidden, w.Code)
 }
 
 func TestModelScopeCreateDatasetUsesNativeHandler(t *testing.T) {
