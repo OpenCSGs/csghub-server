@@ -141,6 +141,12 @@ type GetTreeRequest struct {
 	Recursive   bool           `json:"-"`
 }
 
+// DatasetTreePageRequest describes a numbered page of a dataset tree.
+type DatasetTreePageRequest struct {
+	Tree GetTreeRequest
+	Page int
+}
+
 type GetLogsTreeRequest struct {
 	Namespace   string         `json:"namespace"`
 	Name        string         `json:"name"`

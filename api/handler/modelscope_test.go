@@ -218,8 +218,9 @@ func TestModelScopeDatasetTreePagination(t *testing.T) {
 	h := NewModelScopeHandler(repo, mockcomponent.NewMockGitHTTPComponent(t))
 	r := gin.New()
 	r.GET("/ms/api/v1/datasets/:namespace/:name/repo/tree", h.Files)
-	repo.EXPECT().TreeV2(mock.Anything, mock.MatchedBy(func(req *types.GetTreeRequest) bool { return req.Cursor == "" && req.Limit == 1 })).Return(&types.GetRepoFileTreeResp{Files: []*types.File{{Name: "a.txt", Path: "a.txt", Type: "file", Size: 1}}, Cursor: "next"}, nil).Once()
-	repo.EXPECT().TreeV2(mock.Anything, mock.MatchedBy(func(req *types.GetTreeRequest) bool { return req.Cursor == "next" })).Return(&types.GetRepoFileTreeResp{Files: []*types.File{{Name: "b.txt", Path: "b.txt", Type: "file", Size: 1}}}, nil).Once()
+	repo.EXPECT().DatasetTreePage(mock.Anything, mock.MatchedBy(func(req types.DatasetTreePageRequest) bool {
+		return req.Page == 2 && req.Tree.Limit == 1 && req.Tree.Ref == "main" && req.Tree.Recursive && req.Tree.RepoType == types.DatasetRepo
+	})).Return(&types.GetRepoFileTreeResp{Files: []*types.File{{Name: "b.txt", Path: "b.txt", Type: "file", Size: 1}}}, nil).Once()
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ms/api/v1/datasets/root/data/repo/tree?Revision=main&PageNumber=2&PageSize=1", nil))
 	require.Equal(t, 200, w.Code)
@@ -431,7 +432,9 @@ func TestModelScope061DatasetDownloadRevision(t *testing.T) {
 	r.Use(func(c *gin.Context) { httpbase.SetCurrentUser(c, "alice"); c.Next() })
 	r.GET("/ms/api/v1/datasets/:namespace/:name/repo/tree", h.Files)
 	r.GET("/ms/api/v1/datasets/:namespace/:name/repo", h.Download)
-	repo.EXPECT().TreeV2(mock.Anything, mock.MatchedBy(func(req *types.GetTreeRequest) bool { return req.Ref == "feature" && req.RepoType == types.DatasetRepo })).Return(&types.GetRepoFileTreeResp{Files: []*types.File{{Name: "data.txt", Path: "data.txt", Type: "file", Size: 7}}}, nil).Once()
+	repo.EXPECT().DatasetTreePage(mock.Anything, mock.MatchedBy(func(req types.DatasetTreePageRequest) bool {
+		return req.Tree.Ref == "feature" && req.Tree.RepoType == types.DatasetRepo
+	})).Return(&types.GetRepoFileTreeResp{Files: []*types.File{{Name: "data.txt", Path: "data.txt", Type: "file", Size: 7}}}, nil).Once()
 	repo.EXPECT().FileInfo(mock.Anything, mock.MatchedBy(func(req *types.GetFileReq) bool {
 		return req.RepoType == types.DatasetRepo && req.Ref == "feature" && req.Path == "data.txt" && req.CurrentUser == "alice"
 	})).Return(&types.File{Size: 7}, nil).Once()
@@ -471,8 +474,8 @@ func TestModelScopeListUsesTreeMetadata(t *testing.T) {
 	h := NewModelScopeHandler(repo, mockcomponent.NewMockGitHTTPComponent(t))
 	r := gin.New()
 	r.GET("/ms/api/v1/datasets/:namespace/:name/repo/tree", h.Files)
-	repo.EXPECT().TreeV2(mock.Anything, mock.MatchedBy(func(req *types.GetTreeRequest) bool {
-		return req.Ref == "main" && req.RepoType == types.DatasetRepo && req.Limit == 1
+	repo.EXPECT().DatasetTreePage(mock.Anything, mock.MatchedBy(func(req types.DatasetTreePageRequest) bool {
+		return req.Tree.Ref == "main" && req.Tree.RepoType == types.DatasetRepo && req.Tree.Limit == 1
 	})).Return(&types.GetRepoFileTreeResp{Files: []*types.File{{Name: "large.bin", Path: "large.bin", Size: 1 << 33, Type: "file"}}}, nil).Once()
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ms/api/v1/datasets/alice/data/repo/tree?Revision=main&PageSize=1", nil))

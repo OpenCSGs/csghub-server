@@ -186,53 +186,70 @@ func (h *ModelScopeHandler) Files(c *gin.Context) {
 		msError(c, err)
 		return
 	}
-	page, size := 1, 200
-	if req.RepoType == types.DatasetRepo {
-		page, err = strconv.Atoi(c.DefaultQuery("PageNumber", "1"))
-		if err != nil || page < 1 {
-			c.JSON(http.StatusBadRequest, gin.H{"Message": "invalid pagination"})
-			return
-		}
-		size, err = strconv.Atoi(c.DefaultQuery("PageSize", "200"))
-		if err != nil || size < 1 || size > 1000 {
-			c.JSON(http.StatusBadRequest, gin.H{"Message": "invalid pagination"})
-			return
-		}
+	treeReq := types.GetTreeRequest{
+		Namespace: req.Namespace, Name: req.Name, RepoType: req.RepoType, Ref: ref,
+		Path: strings.Trim(c.Query("Root"), "/"), CurrentUser: user,
+		Recursive: !strings.EqualFold(c.Query("Recursive"), "false"), Limit: 200,
 	}
-	treeReq := &types.GetTreeRequest{Namespace: req.Namespace, Name: req.Name, RepoType: req.RepoType, Ref: ref, Path: strings.Trim(c.Query("Root"), "/"), CurrentUser: user, Recursive: !strings.EqualFold(c.Query("Recursive"), "false"), Limit: size}
-	result := make([]gin.H, 0)
-	for current := 1; ; current++ {
-		tree, err := h.repo.TreeV2(c.Request.Context(), treeReq)
-		if err != nil {
-			msError(c, err)
+	var files []*types.File
+	if req.RepoType == types.DatasetRepo {
+		page, pageErr := strconv.Atoi(c.DefaultQuery("PageNumber", "1"))
+		size, sizeErr := strconv.Atoi(c.DefaultQuery("PageSize", "200"))
+		if pageErr != nil || page < 1 || sizeErr != nil || size < 1 || size > 1000 {
+			c.JSON(http.StatusBadRequest, gin.H{"Message": "invalid pagination"})
 			return
+		}
+		treeReq.Limit = size
+		var tree *types.GetRepoFileTreeResp
+		tree, err = h.repo.DatasetTreePage(c.Request.Context(), types.DatasetTreePageRequest{Tree: treeReq, Page: page})
+		if tree != nil {
+			files = tree.Files
+		}
+	} else {
+		files, err = h.listModelFiles(c.Request.Context(), treeReq)
+	}
+	if err != nil {
+		msError(c, err)
+		return
+	}
+	msOK(c, gin.H{"Files": modelScopeFileEntries(files)})
+}
+
+func (h *ModelScopeHandler) listModelFiles(ctx context.Context, req types.GetTreeRequest) ([]*types.File, error) {
+	var files []*types.File
+	for {
+		tree, err := h.repo.TreeV2(ctx, &req)
+		if err != nil {
+			return nil, err
 		}
 		if tree == nil {
-			break
+			return files, nil
 		}
-		if req.RepoType == types.ModelRepo || current == page {
-			for _, file := range tree.Files {
-				kind := "blob"
-				if file.Type == "dir" || file.Type == "tree" {
-					kind = "tree"
-				}
-				item := gin.H{"Path": file.Path, "Name": file.Name, "Type": kind, "Size": file.Size}
-				if file.Lfs {
-					item["Sha256"] = file.LfsSHA256
-				}
-				result = append(result, item)
-			}
+		files = append(files, tree.Files...)
+		if tree.Cursor == "" {
+			return files, nil
 		}
-		if (req.RepoType == types.DatasetRepo && current == page) || tree.Cursor == "" {
-			break
+		if tree.Cursor == req.Cursor {
+			return nil, errors.New("tree cursor did not advance")
 		}
-		if tree.Cursor == treeReq.Cursor {
-			msError(c, errors.New("tree cursor did not advance"))
-			return
-		}
-		treeReq.Cursor = tree.Cursor
+		req.Cursor = tree.Cursor
 	}
-	msOK(c, gin.H{"Files": result})
+}
+
+func modelScopeFileEntries(files []*types.File) []gin.H {
+	result := make([]gin.H, 0, len(files))
+	for _, file := range files {
+		kind := "blob"
+		if file.Type == "dir" || file.Type == "tree" {
+			kind = "tree"
+		}
+		item := gin.H{"Path": file.Path, "Name": file.Name, "Type": kind, "Size": file.Size}
+		if file.Lfs {
+			item["Sha256"] = file.LfsSHA256
+		}
+		result = append(result, item)
+	}
+	return result
 }
 
 func (h *ModelScopeHandler) Download(c *gin.Context) {
