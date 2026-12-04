@@ -1,4 +1,4 @@
-package modelscope
+package handler
 
 import (
 	"encoding/base64"
@@ -10,11 +10,11 @@ import (
 	"opencsg.com/csghub-server/common/types"
 )
 
-type CommitRequest struct {
-	Message string   `json:"commit_message"`
-	Actions []Action `json:"actions"`
+type modelScopeCommitRequest struct {
+	Message string                   `json:"commit_message"`
+	Actions []modelScopeCommitAction `json:"actions"`
 }
-type Action struct {
+type modelScopeCommitAction struct {
 	Action   string `json:"action"`
 	Path     string `json:"path"`
 	Type     string `json:"type"`
@@ -24,7 +24,7 @@ type Action struct {
 	Encoding string `json:"encoding"`
 }
 
-func ConvertCommit(req CommitRequest) (types.CommitFilesReq, error) {
+func convertModelScopeCommit(req modelScopeCommitRequest) (types.CommitFilesReq, error) {
 	result := types.CommitFilesReq{Message: req.Message}
 	if len(req.Actions) == 0 {
 		return result, fmt.Errorf("no actions")

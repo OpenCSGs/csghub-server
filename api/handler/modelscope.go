@@ -18,7 +18,6 @@ import (
 	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 	"opencsg.com/csghub-server/component"
-	"opencsg.com/csghub-server/internal/modelscope"
 )
 
 // ModelScopeHandler adapts the ModelScope model API to existing repository operations.
@@ -288,30 +287,38 @@ func (h *ModelScopeHandler) Download(c *gin.Context) {
 		return
 	}
 	defer reader.Close()
+	serveModelScopeFile(c, reader, size)
+}
+
+func serveModelScopeFile(c *gin.Context, reader io.Reader, size int64) {
 	c.Header("Accept-Ranges", "bytes")
 	c.Header("Content-Type", "application/octet-stream")
-	start, end := int64(0), size-1
-	if header := c.GetHeader("Range"); header != "" {
-		var parseErr error
-		start, end, parseErr = modelscope.ParseRange(header, size)
-		if parseErr != nil {
+	selected := httpRange{length: size}
+	status := http.StatusOK
+	if header := strings.Join(c.Request.Header.Values("Range"), ","); header != "" {
+		var ranges []httpRange
+		var err error
+		// ModelScope streams a single range and does not send multipart responses.
+		if !strings.Contains(header, ",") {
+			ranges, err = parseRange(header, size)
+		}
+		if err != nil || len(ranges) != 1 || ranges[0].length <= 0 {
 			c.Header("Content-Range", fmt.Sprintf("bytes */%d", size))
 			c.Status(http.StatusRequestedRangeNotSatisfiable)
 			return
 		}
-		if _, err = io.CopyN(io.Discard, reader, start); err != nil {
+		selected = ranges[0]
+		if _, err := io.CopyN(io.Discard, reader, selected.start); err != nil {
 			c.Status(http.StatusInternalServerError)
 			return
 		}
-		c.Header("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, size))
-		c.Header("Content-Length", strconv.FormatInt(end-start+1, 10))
-		c.Status(http.StatusPartialContent)
-	} else {
-		c.Header("Content-Length", strconv.FormatInt(size, 10))
-		c.Status(http.StatusOK)
+		c.Header("Content-Range", selected.contentRange(size))
+		status = http.StatusPartialContent
 	}
-	if size > 0 {
-		_, _ = io.CopyN(c.Writer, reader, end-start+1)
+	c.Header("Content-Length", strconv.FormatInt(selected.length, 10))
+	c.Status(status)
+	if selected.length > 0 {
+		_, _ = io.CopyN(c.Writer, reader, selected.length)
 	}
 }
 
@@ -391,12 +398,12 @@ func (h *ModelScopeHandler) Commit(c *gin.Context) {
 	}
 
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 128<<20)
-	var body modelscope.CommitRequest
+	var body modelScopeCommitRequest
 	if err := c.ShouldBindJSON(&body); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"Message": "invalid request"})
 		return
 	}
-	req, err := modelscope.ConvertCommit(body)
+	req, err := convertModelScopeCommit(body)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"Message": err.Error()})
 		return

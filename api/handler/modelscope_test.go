@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -142,20 +143,47 @@ run("upload", "alice/model", weights, "weights.safetensors", "--revision", "main
 }
 
 func TestModelScopeDownloadRange(t *testing.T) {
-	repo := mockcomponent.NewMockRepoComponent(t)
-	git := mockcomponent.NewMockGitHTTPComponent(t)
-	h := NewModelScopeHandler(repo, git)
-	r := gin.New()
-	r.GET("/models/:namespace/:name/repo", h.Download)
-	repo.EXPECT().FileInfo(mock.Anything, mock.Anything).Return(&types.File{Size: 6}, nil).Once()
-	repo.EXPECT().SDKDownloadFile(mock.Anything, mock.Anything, "").Return(io.NopCloser(strings.NewReader("abcdef")), int64(6), "", nil).Once()
-	req := httptest.NewRequest(http.MethodGet, "/models/a/b/repo?Revision=main&FilePath=config.json", nil)
-	req.Header.Set("Range", "bytes=1-3")
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-	require.Equal(t, http.StatusPartialContent, w.Code)
-	require.Equal(t, "bcd", w.Body.String())
-	require.Equal(t, "bytes 1-3/6", w.Header().Get("Content-Range"))
+	for _, tc := range []struct {
+		name         string
+		content      string
+		ranges       []string
+		status       int
+		body         string
+		contentRange string
+	}{
+		{name: "full file", content: "abcdef", status: http.StatusOK, body: "abcdef"},
+		{name: "closed", content: "abcdef", ranges: []string{"bytes=1-3"}, status: http.StatusPartialContent, body: "bcd", contentRange: "bytes 1-3/6"},
+		{name: "open ended", content: "abcdef", ranges: []string{"bytes=4-"}, status: http.StatusPartialContent, body: "ef", contentRange: "bytes 4-5/6"},
+		{name: "suffix", content: "abcdef", ranges: []string{"bytes=-2"}, status: http.StatusPartialContent, body: "ef", contentRange: "bytes 4-5/6"},
+		{name: "out of bounds", content: "abcdef", ranges: []string{"bytes=6-"}, status: http.StatusRequestedRangeNotSatisfiable, contentRange: "bytes */6"},
+		{name: "zero length suffix", content: "abcdef", ranges: []string{"bytes=-0"}, status: http.StatusRequestedRangeNotSatisfiable, contentRange: "bytes */6"},
+		{name: "empty file", ranges: []string{"bytes=-1"}, status: http.StatusRequestedRangeNotSatisfiable, contentRange: "bytes */0"},
+		{name: "multiple ranges", content: "abcdef", ranges: []string{"bytes=0-1,3-4"}, status: http.StatusRequestedRangeNotSatisfiable, contentRange: "bytes */6"},
+		{name: "multiple ranges with one unsatisfiable", content: "abcdef", ranges: []string{"bytes=0-1,9-"}, status: http.StatusRequestedRangeNotSatisfiable, contentRange: "bytes */6"},
+		{name: "repeated range headers", content: "abcdef", ranges: []string{"bytes=0-1", "bytes=3-4"}, status: http.StatusRequestedRangeNotSatisfiable, contentRange: "bytes */6"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := mockcomponent.NewMockRepoComponent(t)
+			h := NewModelScopeHandler(repo, mockcomponent.NewMockGitHTTPComponent(t))
+			r := gin.New()
+			r.GET("/models/:namespace/:name/repo", h.Download)
+			size := int64(len(tc.content))
+			repo.EXPECT().FileInfo(mock.Anything, mock.Anything).Return(&types.File{Size: size}, nil).Once()
+			repo.EXPECT().SDKDownloadFile(mock.Anything, mock.Anything, "").Return(io.NopCloser(strings.NewReader(tc.content)), size, "", nil).Once()
+			req := httptest.NewRequest(http.MethodGet, "/models/a/b/repo?Revision=main&FilePath=config.json", nil)
+			for _, value := range tc.ranges {
+				req.Header.Add("Range", value)
+			}
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			require.Equal(t, tc.status, w.Code)
+			require.Equal(t, tc.body, w.Body.String())
+			require.Equal(t, tc.contentRange, w.Header().Get("Content-Range"))
+			if tc.status == http.StatusOK || tc.status == http.StatusPartialContent {
+				require.Equal(t, strconv.Itoa(len(tc.body)), w.Header().Get("Content-Length"))
+			}
+		})
+	}
 }
 
 type modelScopeCountingBody struct {
