@@ -1397,6 +1397,53 @@ func (_c *MockRepoComponent_Commits_Call) RunAndReturn(run func(context.Context,
 	return _c
 }
 
+// CreateBranch provides a mock function with given fields: ctx, req
+func (_m *MockRepoComponent) CreateBranch(ctx context.Context, req *types.CreateBranchReq) error {
+	ret := _m.Called(ctx, req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for CreateBranch")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(context.Context, *types.CreateBranchReq) error); ok {
+		r0 = rf(ctx, req)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// MockRepoComponent_CreateBranch_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'CreateBranch'
+type MockRepoComponent_CreateBranch_Call struct {
+	*mock.Call
+}
+
+// CreateBranch is a helper method to define mock.On call
+//   - ctx context.Context
+//   - req *types.CreateBranchReq
+func (_e *MockRepoComponent_Expecter) CreateBranch(ctx interface{}, req interface{}) *MockRepoComponent_CreateBranch_Call {
+	return &MockRepoComponent_CreateBranch_Call{Call: _e.mock.On("CreateBranch", ctx, req)}
+}
+
+func (_c *MockRepoComponent_CreateBranch_Call) Run(run func(ctx context.Context, req *types.CreateBranchReq)) *MockRepoComponent_CreateBranch_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(*types.CreateBranchReq))
+	})
+	return _c
+}
+
+func (_c *MockRepoComponent_CreateBranch_Call) Return(_a0 error) *MockRepoComponent_CreateBranch_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MockRepoComponent_CreateBranch_Call) RunAndReturn(run func(context.Context, *types.CreateBranchReq) error) *MockRepoComponent_CreateBranch_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // CreateCommitSession provides a mock function with given fields: ctx, req
 func (_m *MockRepoComponent) CreateCommitSession(ctx context.Context, req types.CreateCommitSessionReq) (*types.CreateCommitSessionResp, error) {
 	ret := _m.Called(ctx, req)
@@ -1706,6 +1753,65 @@ func (_c *MockRepoComponent_CreateRuntimeFramework_Call) Return(_a0 *types.Runti
 }
 
 func (_c *MockRepoComponent_CreateRuntimeFramework_Call) RunAndReturn(run func(context.Context, *types.RuntimeFrameworkReq) (*types.RuntimeFramework, error)) *MockRepoComponent_CreateRuntimeFramework_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// DatasetTreePage provides a mock function with given fields: ctx, req
+func (_m *MockRepoComponent) DatasetTreePage(ctx context.Context, req types.DatasetTreePageRequest) (*types.GetRepoFileTreeResp, error) {
+	ret := _m.Called(ctx, req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for DatasetTreePage")
+	}
+
+	var r0 *types.GetRepoFileTreeResp
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, types.DatasetTreePageRequest) (*types.GetRepoFileTreeResp, error)); ok {
+		return rf(ctx, req)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, types.DatasetTreePageRequest) *types.GetRepoFileTreeResp); ok {
+		r0 = rf(ctx, req)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*types.GetRepoFileTreeResp)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, types.DatasetTreePageRequest) error); ok {
+		r1 = rf(ctx, req)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockRepoComponent_DatasetTreePage_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'DatasetTreePage'
+type MockRepoComponent_DatasetTreePage_Call struct {
+	*mock.Call
+}
+
+// DatasetTreePage is a helper method to define mock.On call
+//   - ctx context.Context
+//   - req types.DatasetTreePageRequest
+func (_e *MockRepoComponent_Expecter) DatasetTreePage(ctx interface{}, req interface{}) *MockRepoComponent_DatasetTreePage_Call {
+	return &MockRepoComponent_DatasetTreePage_Call{Call: _e.mock.On("DatasetTreePage", ctx, req)}
+}
+
+func (_c *MockRepoComponent_DatasetTreePage_Call) Run(run func(ctx context.Context, req types.DatasetTreePageRequest)) *MockRepoComponent_DatasetTreePage_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(types.DatasetTreePageRequest))
+	})
+	return _c
+}
+
+func (_c *MockRepoComponent_DatasetTreePage_Call) Return(_a0 *types.GetRepoFileTreeResp, _a1 error) *MockRepoComponent_DatasetTreePage_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockRepoComponent_DatasetTreePage_Call) RunAndReturn(run func(context.Context, types.DatasetTreePageRequest) (*types.GetRepoFileTreeResp, error)) *MockRepoComponent_DatasetTreePage_Call {
 	_c.Call.Return(run)
 	return _c
 }
