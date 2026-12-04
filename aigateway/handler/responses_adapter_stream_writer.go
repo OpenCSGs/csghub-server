@@ -37,6 +37,7 @@ type responsesAdapterStreamWriter struct {
 	textOutputIdx      int
 	textItemID         string
 	text               strings.Builder
+	textLogprobs       []json.RawMessage
 	refusalStarted     bool
 	refusalDone        bool
 	refusalOutputIdx   int
@@ -134,7 +135,7 @@ func (w *responsesAdapterStreamWriter) Write(data []byte) (int, error) {
 	// Decoder errors are reserved for future checks such as buffer overflow.
 	events, _ := w.decoder.Write(data)
 	for _, event := range events {
-		if event.Type == "error" {
+		if event.Type == "error" || isChatStreamDataError(event.Data) {
 			w.failResponseStream(event)
 			return len(data), nil
 		}
@@ -162,7 +163,21 @@ func (w *responsesAdapterStreamWriter) Write(data []byte) (int, error) {
 		}
 		w.ensureStarted()
 		w.writeToolCallDeltas(chunk)
-		for _, choice := range chunk.Choices {
+		// Omit unchecked token metadata before it reaches delta or terminal events.
+		var choiceLogprobs [][]json.RawMessage
+		if w.moderation == nil {
+			choiceLogprobs = chatChoiceContentLogprobs(event.Data)
+		}
+		for i, choice := range chunk.Choices {
+			var lps []json.RawMessage
+			if i < len(choiceLogprobs) {
+				lps = choiceLogprobs[i]
+			}
+			// Keep tokens that belong to the text item. A finish chunk often
+			// carries the last token's logprobs with an empty delta.
+			if len(lps) > 0 && (choice.Delta.Content != "" || w.textStarted) {
+				w.textLogprobs = append(w.textLogprobs, lps...)
+			}
 			if reasoning := chatDeltaReasoning(choice.Delta); reasoning != "" {
 				w.ensureReasoningItem()
 				w.reasoning.WriteString(reasoning)
@@ -196,6 +211,7 @@ func (w *responsesAdapterStreamWriter) Write(data []byte) (int, error) {
 					OutputIndex:  w.textOutputIdx,
 					ContentIndex: 0,
 					Delta:        choice.Delta.Content,
+					Logprobs:     responsesLogprobsJSON(lps),
 				})
 			}
 			if choice.FinishReason != "" {
@@ -267,6 +283,28 @@ func (w *responsesAdapterStreamWriter) failResponseStream(event *streamdecoder.E
 	}
 	w.failed = true
 	w.writeRawEvent(event)
+}
+
+// isChatStreamDataError reports whether a chunk carries an upstream error.
+// OpenAI-style upstreams send mid-stream errors as data-only events, without an
+// "event: error" line.
+func isChatStreamDataError(data []byte) bool {
+	var payload struct {
+		Error any `json:"error"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return false
+	}
+	switch value := payload.Error.(type) {
+	case nil:
+		return false
+	case string:
+		return value != ""
+	case map[string]any:
+		return len(value) > 0
+	default:
+		return false
+	}
 }
 
 func (w *responsesAdapterStreamWriter) captureChatStreamUsage(chunk types.ChatCompletionChunk) {
@@ -530,6 +568,7 @@ func (w *responsesAdapterStreamWriter) finishTextItem() {
 		w.logCapture.CaptureResponseID(w.respID)
 		w.logCapture.CaptureOutputTextDone(w.text.String())
 	}
+	logprobs := responsesLogprobsJSON(w.textLogprobs)
 	w.writeResponsesEvent("response.output_text.done", responsespkg.StreamOutputTextDoneEvent{
 		Type:         "response.output_text.done",
 		ResponseID:   w.respID,
@@ -537,6 +576,7 @@ func (w *responsesAdapterStreamWriter) finishTextItem() {
 		OutputIndex:  w.textOutputIdx,
 		ContentIndex: 0,
 		Text:         w.text.String(),
+		Logprobs:     logprobs,
 	})
 	w.writeResponsesEvent("response.content_part.done", responsespkg.StreamContentPartEvent{
 		Type:         "response.content_part.done",
@@ -545,8 +585,9 @@ func (w *responsesAdapterStreamWriter) finishTextItem() {
 		OutputIndex:  w.textOutputIdx,
 		ContentIndex: 0,
 		Part: responsespkg.StreamContentPart{
-			Type: "output_text",
-			Text: w.text.String(),
+			Type:     "output_text",
+			Text:     w.text.String(),
+			Logprobs: logprobs,
 		},
 	})
 	w.writeResponsesEvent("response.output_item.done", responsespkg.StreamOutputItemEvent{
@@ -559,8 +600,9 @@ func (w *responsesAdapterStreamWriter) finishTextItem() {
 			Role:   "assistant",
 			Status: "completed",
 			Content: []responsespkg.StreamContentPart{{
-				Type: "output_text",
-				Text: w.text.String(),
+				Type:     "output_text",
+				Text:     w.text.String(),
+				Logprobs: logprobs,
 			}},
 		},
 	})
@@ -709,8 +751,9 @@ func (w *responsesAdapterStreamWriter) completedResponse() responsespkg.StreamRe
 			Role:   "assistant",
 			Status: "completed",
 			Content: []responsespkg.StreamContentPart{{
-				Type: "output_text",
-				Text: w.text.String(),
+				Type:     "output_text",
+				Text:     w.text.String(),
+				Logprobs: responsesLogprobsJSON(w.textLogprobs),
 			}},
 		}})
 	}

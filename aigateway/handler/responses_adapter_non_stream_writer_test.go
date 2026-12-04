@@ -140,6 +140,37 @@ func TestResponsesAdapterNonStreamWriterModeratesRefusalAndToolCalls(t *testing.
 	require.NotContains(t, body, "blocked refusal")
 }
 
+func TestResponsesAdapterNonStreamWriterModeratesReasoning(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	for _, field := range []string{"reasoning_content", "reasoning"} {
+		t.Run(field, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(rec)
+
+			moderation := mockcomp.NewMockModeration(t)
+			moderation.EXPECT().CheckText(
+				mock.Anything,
+				mock.MatchedBy(func(req types.TextModerationRequest) bool {
+					return strings.Contains(req.Content, "blocked thought")
+				}),
+			).Return(&rpc.CheckResult{IsSensitive: true, Reason: "toxic"}, nil).Once()
+
+			w := newResponsesAdapterNonStreamWriter(ctx.Writer, "public-model", nil, moderation, "session-1")
+			chatBody := []byte(`{"id":"chat-1","object":"chat.completion","model":"upstream-model",` +
+				`"choices":[{"index":0,"message":{"role":"assistant","content":"hello","` + field +
+				`":"blocked thought"},"finish_reason":"stop"}]}`)
+			_, err := w.Write(chatBody)
+			require.NoError(t, err)
+			require.NoError(t, w.Finalize(http.StatusOK))
+
+			body := rec.Body.String()
+			require.Contains(t, body, responsespkg.BlockedMessage)
+			require.NotContains(t, body, "blocked thought")
+		})
+	}
+}
+
 func TestResponsesAdapterNonStreamWriterFinalizeSurfacesMalformedChatBody(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	rec := httptest.NewRecorder()
@@ -231,4 +262,48 @@ func TestResponsesAdapterNonStreamWriterReportsIncompleteWhenOutputIsCutOff(t *t
 	body := rec.Body.String()
 	require.Contains(t, body, `"status":"incomplete"`)
 	require.Contains(t, body, `"incomplete_details":{"reason":"max_output_tokens"}`)
+}
+
+func TestResponsesAdapterWriterOmitsLogprobsWithModeration(t *testing.T) {
+	const logprobs = `"logprobs":{"content":[{"token":"allowed text","logprob":-0.1,"top_logprobs":[{"token":"blocked alternative","logprob":-0.5}]}]}`
+
+	for _, stream := range []bool{false, true} {
+		name, mode := "non-stream", types.TextModerationModeNonStream
+		body := `{"choices":[{"message":{"role":"assistant","content":"allowed text"},` + logprobs + `}]}`
+		if stream {
+			name, mode = "stream", types.TextModerationModeStream
+			body = `data: {"choices":[{"delta":{"content":"allowed text"},` + logprobs + `}]}` + "\n\n"
+			body += `data: {"choices":[{"delta":{},"finish_reason":"stop",` + logprobs + `}]}` + "\n\n"
+			body += "data: [DONE]\n\n"
+		}
+		t.Run(name, func(t *testing.T) {
+			gin.SetMode(gin.TestMode)
+			rec := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(rec)
+			moderation := mockcomp.NewMockModeration(t)
+			moderation.EXPECT().CheckText(mock.Anything, mock.MatchedBy(func(req types.TextModerationRequest) bool {
+				return req.Key == "session-1" && req.Phase == types.TextModerationPhaseResponse && req.Mode == mode
+			})).RunAndReturn(func(_ context.Context, req types.TextModerationRequest) (*rpc.CheckResult, error) {
+				require.Equal(t, "allowed text", req.Content)
+				return &rpc.CheckResult{IsSensitive: req.Content != "allowed text"}, nil
+			}).Once()
+			if stream {
+				moderation.EXPECT().CloseStreamCheck(mock.Anything, "session-1").Return(&rpc.CheckResult{}, nil).Once()
+			}
+
+			w := newResponsesAdapterResponseWriter(ctx.Writer, stream, "public-model", nil, moderation, "session-1")
+			w.WriteHeader(http.StatusOK)
+			_, err := w.Write([]byte(body))
+			require.NoError(t, err)
+			require.NoError(t, w.Finalize(http.StatusOK))
+
+			response := rec.Body.String()
+			require.Contains(t, response, "allowed text")
+			if stream {
+				require.Contains(t, response, "response.completed")
+			}
+			require.NotContains(t, response, "blocked alternative")
+			require.NotContains(t, response, `"logprobs"`)
+		})
+	}
 }
