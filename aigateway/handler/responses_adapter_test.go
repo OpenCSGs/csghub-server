@@ -3065,6 +3065,163 @@ func TestResponsesToChatRequestKeepsZeroSamplingParams(t *testing.T) {
 	})
 }
 
+func TestResponsesToChatRequestForwardsTopLogprobs(t *testing.T) {
+	marshal := func(t *testing.T, body string) map[string]any {
+		var req types.ResponsesRequest
+		require.NoError(t, json.Unmarshal([]byte(body), &req))
+		chatReq, err := responsesToChatRequest(context.Background(), &req, "model", nil)
+		require.NoError(t, err)
+		data, err := json.Marshal(chatReq)
+		require.NoError(t, err)
+		var got map[string]any
+		require.NoError(t, json.Unmarshal(data, &got))
+		return got
+	}
+
+	t.Run("explicit value enables chat logprobs", func(t *testing.T) {
+		got := marshal(t, `{"model":"model","input":"hi","top_logprobs":2}`)
+		require.Equal(t, true, got["logprobs"])
+		require.Equal(t, float64(2), got["top_logprobs"])
+	})
+
+	t.Run("explicit zero is forwarded", func(t *testing.T) {
+		got := marshal(t, `{"model":"model","input":"hi","top_logprobs":0}`)
+		require.Equal(t, true, got["logprobs"])
+		require.Equal(t, float64(0), got["top_logprobs"])
+	})
+
+	t.Run("unset stays absent", func(t *testing.T) {
+		got := marshal(t, `{"model":"model","input":"hi"}`)
+		require.NotContains(t, got, "logprobs")
+		require.NotContains(t, got, "top_logprobs")
+	})
+
+	t.Run("include only enables chat logprobs", func(t *testing.T) {
+		got := marshal(t, `{"model":"model","input":"hi","include":["message.output_text.logprobs"]}`)
+		require.Equal(t, true, got["logprobs"])
+		require.NotContains(t, got, "top_logprobs")
+	})
+
+	t.Run("include with top_logprobs forwards both", func(t *testing.T) {
+		got := marshal(t, `{"model":"model","input":"hi","include":["message.output_text.logprobs"],"top_logprobs":2}`)
+		require.Equal(t, true, got["logprobs"])
+		require.Equal(t, float64(2), got["top_logprobs"])
+	})
+
+	t.Run("unrelated include stays absent", func(t *testing.T) {
+		got := marshal(t, `{"model":"model","input":"hi","include":["reasoning.encrypted_content"]}`)
+		require.NotContains(t, got, "logprobs")
+		require.NotContains(t, got, "top_logprobs")
+	})
+}
+
+func TestChatResponseToResponsesMapsLogprobs(t *testing.T) {
+	resp, err := chatResponseToResponses([]byte(`{
+		"id":"chatcmpl_1",
+		"created":123,
+		"model":"upstream-model",
+		"choices":[{
+			"message":{"role":"assistant","content":"Hi"},
+			"logprobs":{"content":[{"token":"Hi","logprob":-0.25,"bytes":[72,105],"top_logprobs":[{"token":"Hi","logprob":-0.25,"bytes":[72,105]},{"token":"Hey","logprob":-2.5,"bytes":[72,101,121]}]}]}
+		}]
+	}`), "public-model")
+	require.NoError(t, err)
+	require.Equal(t, "Hi", resp.OutputText)
+	require.Len(t, resp.Output, 1)
+	data, err := json.Marshal(resp.Output[0].Content[0])
+	require.NoError(t, err)
+	var part map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(data, &part))
+	require.JSONEq(t,
+		`[{"token":"Hi","logprob":-0.25,"bytes":[72,105],"top_logprobs":[{"token":"Hi","logprob":-0.25,"bytes":[72,105]},{"token":"Hey","logprob":-2.5,"bytes":[72,101,121]}]}]`,
+		string(part["logprobs"]))
+}
+
+func TestChatResponseToResponsesOmitsAbsentLogprobs(t *testing.T) {
+	resp, err := chatResponseToResponses([]byte(`{
+		"id":"chatcmpl_1",
+		"created":123,
+		"model":"upstream-model",
+		"choices":[{"message":{"role":"assistant","content":"Hi"}}]
+	}`), "public-model")
+	require.NoError(t, err)
+	data, err := json.Marshal(resp.Output[0].Content[0])
+	require.NoError(t, err)
+	require.NotContains(t, string(data), "logprobs")
+}
+
+func TestResponsesAdapterStreamWriterForwardsLogprobs(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(w)
+	writer := newResponsesAdapterStreamWriter(ctx.Writer, "public-model", nil, nil, "")
+	writer.WriteHeader(200)
+	_, err := writer.Write([]byte("data: {\"id\":\"chatcmpl_1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"},\"logprobs\":{\"content\":[{\"token\":\"Hi\",\"logprob\":-0.1,\"bytes\":[72,105],\"top_logprobs\":[{\"token\":\"Hi\",\"logprob\":-0.1,\"bytes\":[72,105]}]}]}}]}\n\n"))
+	require.NoError(t, err)
+	_, err = writer.Write([]byte("data: {\"id\":\"chatcmpl_1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\",\"logprobs\":{\"content\":[{\"token\":\"!\",\"logprob\":-0.2,\"bytes\":[33],\"top_logprobs\":[{\"token\":\"!\",\"logprob\":-0.2,\"bytes\":[33]}]}]}}]}\n\n"))
+	require.NoError(t, err)
+	_, err = writer.Write([]byte("data: [DONE]\n\n"))
+	require.NoError(t, err)
+
+	body := w.Body.String()
+	require.Contains(t, body, `"delta":"Hi"`)
+	require.Contains(t, body, `"token":"Hi"`)
+	require.Contains(t, body, `"token":"!"`)
+
+	completed := responsesSSEEventData(t, body, "response.completed")
+	var completedEvent struct {
+		Response struct {
+			Output []struct {
+				Content []struct {
+					Type     string          `json:"type"`
+					Text     string          `json:"text"`
+					Logprobs json.RawMessage `json:"logprobs"`
+				} `json:"content"`
+			} `json:"output"`
+		} `json:"response"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(completed), &completedEvent))
+	require.Equal(t, "output_text", completedEvent.Response.Output[0].Content[0].Type)
+	require.Equal(t, "Hi", completedEvent.Response.Output[0].Content[0].Text)
+	require.JSONEq(t,
+		`[{"token":"Hi","logprob":-0.1,"bytes":[72,105],"top_logprobs":[{"token":"Hi","logprob":-0.1,"bytes":[72,105]}]},{"token":"!","logprob":-0.2,"bytes":[33],"top_logprobs":[{"token":"!","logprob":-0.2,"bytes":[33]}]}]`,
+		string(completedEvent.Response.Output[0].Content[0].Logprobs))
+
+	done := responsesSSEEventData(t, body, "response.output_text.done")
+	var doneEvent struct {
+		Text     string          `json:"text"`
+		Logprobs json.RawMessage `json:"logprobs"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(done), &doneEvent))
+	require.Equal(t, "Hi", doneEvent.Text)
+	require.JSONEq(t, string(completedEvent.Response.Output[0].Content[0].Logprobs), string(doneEvent.Logprobs))
+
+	delta := responsesSSEEventData(t, body, "response.output_text.delta")
+	var deltaEvent struct {
+		Delta    string          `json:"delta"`
+		Logprobs json.RawMessage `json:"logprobs"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(delta), &deltaEvent))
+	require.Equal(t, "Hi", deltaEvent.Delta)
+	require.JSONEq(t,
+		`[{"token":"Hi","logprob":-0.1,"bytes":[72,105],"top_logprobs":[{"token":"Hi","logprob":-0.1,"bytes":[72,105]}]}]`,
+		string(deltaEvent.Logprobs))
+}
+
+func responsesSSEEventData(t *testing.T, body, eventName string) string {
+	t.Helper()
+	prefix := "event: " + eventName + "\n"
+	idx := strings.Index(body, prefix)
+	require.NotEqual(t, -1, idx, "missing event %s", eventName)
+	rest := body[idx+len(prefix):]
+	require.True(t, strings.HasPrefix(rest, "data: "), "event %s has no data", eventName)
+	rest = strings.TrimPrefix(rest, "data: ")
+	if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
+		rest = rest[:nl]
+	}
+	return rest
+}
+
 func TestResponsesAdapterUsesAutoReasoningMapping(t *testing.T) {
 	req := &types.ResponsesRequest{Model: "auto", Input: json.RawMessage(`"hello"`), Reasoning: json.RawMessage(`{"effort":"medium"}`)}
 	metadata := &commontypes.UpstreamMetadata{ResponsesChatAdapter: &commontypes.ResponsesChatAdapter{ReasoningRequest: &commontypes.ReasoningRequestConfig{Enabled: false}}}
@@ -3074,4 +3231,27 @@ func TestResponsesAdapterUsesAutoReasoningMapping(t *testing.T) {
 	ctx := types.WithAutoRouteDecision(context.Background(), decision)
 	_, _, err = responsesToChatRequestResolved(ctx, req, "upstream", metadata)
 	require.NoError(t, err)
+}
+
+func TestChatResponseToResponsesMapsMixedToolCallLogprobs(t *testing.T) {
+	resp, err := chatResponseToResponses([]byte(`{
+		"choices":[{
+			"message":{"role":"assistant","content":"Checking","tool_calls":[
+				{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"}}
+			]},
+			"logprobs":{"content":[{"token":"Checking","logprob":-0.1,"top_logprobs":[{"token":"Looking","logprob":-0.5}]}]}
+		}]
+	}`), "public-model")
+	require.NoError(t, err)
+	require.Equal(t, "Checking", resp.OutputText)
+	require.Len(t, resp.Output, 2)
+	require.Equal(t, "msg_0", resp.Output[0].ID)
+	require.Equal(t, "message", resp.Output[0].Type)
+	require.Len(t, resp.Output[0].Content, 1)
+	part := resp.Output[0].Content[0]
+	require.Equal(t, "output_text", part.Type)
+	require.Equal(t, "Checking", part.Text)
+	require.JSONEq(t, `[{"token":"Checking","logprob":-0.1,"top_logprobs":[{"token":"Looking","logprob":-0.5}]}]`, string(part.Logprobs))
+	require.Equal(t, "function_call", resp.Output[1].Type)
+	require.Equal(t, "lookup", resp.Output[1].Name)
 }

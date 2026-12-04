@@ -1,6 +1,10 @@
 package responses
 
-import "opencsg.com/csghub-server/aigateway/types"
+import (
+	"encoding/json"
+
+	"opencsg.com/csghub-server/aigateway/types"
+)
 
 type StreamResponseEvent struct {
 	Type     string         `json:"type"`
@@ -42,21 +46,23 @@ type StreamContentPartEvent struct {
 }
 
 type StreamOutputTextDeltaEvent struct {
-	Type         string `json:"type"`
-	ResponseID   string `json:"response_id"`
-	ItemID       string `json:"item_id"`
-	OutputIndex  int    `json:"output_index"`
-	ContentIndex int    `json:"content_index"`
-	Delta        string `json:"delta"`
+	Type         string          `json:"type"`
+	ResponseID   string          `json:"response_id"`
+	ItemID       string          `json:"item_id"`
+	OutputIndex  int             `json:"output_index"`
+	ContentIndex int             `json:"content_index"`
+	Delta        string          `json:"delta"`
+	Logprobs     json.RawMessage `json:"logprobs,omitempty"`
 }
 
 type StreamOutputTextDoneEvent struct {
-	Type         string `json:"type"`
-	ResponseID   string `json:"response_id"`
-	ItemID       string `json:"item_id"`
-	OutputIndex  int    `json:"output_index"`
-	ContentIndex int    `json:"content_index"`
-	Text         string `json:"text"`
+	Type         string          `json:"type"`
+	ResponseID   string          `json:"response_id"`
+	ItemID       string          `json:"item_id"`
+	OutputIndex  int             `json:"output_index"`
+	ContentIndex int             `json:"content_index"`
+	Text         string          `json:"text"`
+	Logprobs     json.RawMessage `json:"logprobs,omitempty"`
 }
 
 type StreamRefusalDeltaEvent struct {
@@ -143,7 +149,8 @@ type StreamReasoningSummaryPart struct {
 }
 
 type StreamContentPart struct {
-	Type    string `json:"type"`
-	Text    string `json:"text,omitempty"`
-	Refusal string `json:"refusal,omitempty"`
+	Type     string          `json:"type"`
+	Text     string          `json:"text,omitempty"`
+	Refusal  string          `json:"refusal,omitempty"`
+	Logprobs json.RawMessage `json:"logprobs,omitempty"`
 }

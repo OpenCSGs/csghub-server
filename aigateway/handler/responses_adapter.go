@@ -90,6 +90,17 @@ func responsesToChatRequestResolved(ctx context.Context, req *types.ResponsesReq
 	if req.TopP != nil && *req.TopP == 0 {
 		mergeChatRawJSON(chatReq, "top_p", 0)
 	}
+	// Chat Completions returns token log probabilities only when logprobs is
+	// true. Responses asks for them with include "message.output_text.logprobs".
+	// top_logprobs only sets how many alternatives to return; chat still
+	// requires logprobs when it is set, and an explicit 0 asks for the sampled
+	// token with no alternatives. top_logprobs is forwarded only when present.
+	if responsesIncludeLogprobs(req.Include) || req.TopLogprobs != nil {
+		mergeChatRawJSON(chatReq, "logprobs", true)
+		if req.TopLogprobs != nil {
+			mergeChatRawJSON(chatReq, "top_logprobs", *req.TopLogprobs)
+		}
+	}
 	// Convert tools before messages so history remapping can consult the aliases.
 	if len(req.Tools) > 0 {
 		chatTools, err := responsesToolsToChatTools(ctx, req.Tools, modelName, toolAliases)
@@ -176,6 +187,24 @@ func responsesTextFormatToChatResponseFormat(raw json.RawMessage) json.RawMessag
 		return raw
 	}
 	return converted
+}
+
+// responsesIncludeLogprobs reports whether include asks for output text log
+// probabilities. Other include values do not.
+func responsesIncludeLogprobs(include json.RawMessage) bool {
+	if len(include) == 0 || string(include) == "null" {
+		return false
+	}
+	var items []string
+	if err := json.Unmarshal(include, &items); err != nil {
+		return false
+	}
+	for _, item := range items {
+		if item == "message.output_text.logprobs" {
+			return true
+		}
+	}
+	return false
 }
 
 func mergeChatRawJSON(chatReq *types.ChatCompletionRequest, key string, value any) {
@@ -1143,6 +1172,50 @@ func normalizeResponsesImageURL(obj map[string]any) any {
 	return imageURL
 }
 
+// chatChoiceContentLogprobs returns each choice's logprobs.content entries.
+// A missing or null logprobs object yields a nil slice for that choice.
+func chatChoiceContentLogprobs(data []byte) [][]json.RawMessage {
+	var raw struct {
+		Choices []struct {
+			Logprobs *struct {
+				Content []json.RawMessage `json:"content"`
+			} `json:"logprobs"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil
+	}
+	out := make([][]json.RawMessage, len(raw.Choices))
+	for i, choice := range raw.Choices {
+		if choice.Logprobs == nil {
+			continue
+		}
+		items := make([]json.RawMessage, 0, len(choice.Logprobs.Content))
+		for _, item := range choice.Logprobs.Content {
+			trimmed := strings.TrimSpace(string(item))
+			if trimmed == "" || trimmed == "null" {
+				continue
+			}
+			items = append(items, item)
+		}
+		if len(items) > 0 {
+			out[i] = items
+		}
+	}
+	return out
+}
+
+func responsesLogprobsJSON(items []json.RawMessage) json.RawMessage {
+	if len(items) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(items)
+	if err != nil {
+		return nil
+	}
+	return raw
+}
+
 func chatResponseToResponses(data []byte, publicModel string) (*types.ResponsesResponse, error) {
 	return chatResponseToResponsesWithToolAliases(data, publicModel, nil)
 }
@@ -1193,6 +1266,9 @@ func chatResponseToResponsesWithToolAliases(data []byte, publicModel string, too
 	}
 	msg := chat.Choices[0].Message
 	if len(msg.ToolCalls) > 0 {
+		if msg.Content != "" {
+			appendResponsesOutputText(resp, data, msg.Content, fmt.Sprintf("msg_%d", len(resp.Output)))
+		}
 		// A turn cut off by length/content_filter carries partial arguments;
 		// its terminal item must not be reported as a completed call.
 		toolCallStatus := "completed"
@@ -1247,19 +1323,27 @@ func chatResponseToResponsesWithToolAliases(data []byte, publicModel string, too
 		appendResponsesReasoning(resp, reasoning)
 		return resp, nil
 	}
-	text := msg.Content
-	resp.OutputText = text
-	resp.Output = append(resp.Output, types.ResponsesOutputItem{
-		Type:   "message",
-		Status: "completed",
-		Role:   "assistant",
-		Content: []types.ResponsesContentPart{{
-			Type: "output_text",
-			Text: text,
-		}},
-	})
+	appendResponsesOutputText(resp, data, msg.Content, "")
 	appendResponsesReasoning(resp, reasoning)
 	return resp, nil
+}
+
+func appendResponsesOutputText(resp *types.ResponsesResponse, data []byte, text, itemID string) {
+	part := types.ResponsesContentPart{
+		Type: "output_text",
+		Text: text,
+	}
+	if logprobs := chatChoiceContentLogprobs(data); len(logprobs) > 0 {
+		part.Logprobs = responsesLogprobsJSON(logprobs[0])
+	}
+	resp.OutputText = text
+	resp.Output = append(resp.Output, types.ResponsesOutputItem{
+		ID:      itemID,
+		Type:    "message",
+		Status:  "completed",
+		Role:    "assistant",
+		Content: []types.ResponsesContentPart{part},
+	})
 }
 
 func chatResponseReasoning(data []byte) string {
