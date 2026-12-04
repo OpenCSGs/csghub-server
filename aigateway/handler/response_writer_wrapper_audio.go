@@ -120,11 +120,13 @@ func (rw *nonStreamAudioResponseWriter) captureText(data []byte) {
 		if resp.Usage.TotalTokens != nil {
 			totalTokens = *resp.Usage.TotalTokens
 		}
-		// A report with any token field present (even all zeros) is authoritative.
+		// A report with any token field present (even all zeros) is authoritative,
+		// unless it carries negative counts, which are invalid and ignored.
 		hasUsage := resp.Usage.InputTokens != nil || resp.Usage.OutputTokens != nil ||
 			resp.Usage.PromptTokens != nil || resp.Usage.CompletionTokens != nil ||
 			resp.Usage.TotalTokens != nil
-		if hasUsage {
+		validUsage := promptTokens >= 0 && completionTokens >= 0 && totalTokens >= 0
+		if hasUsage && validUsage {
 			duration, _ := rw.DurationSeconds()
 			rw.tokenCounter.SetUsage(token.Usage{
 				TotalTokens:      totalTokens,

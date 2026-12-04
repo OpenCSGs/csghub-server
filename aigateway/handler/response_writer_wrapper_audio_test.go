@@ -93,6 +93,20 @@ func TestResponseWriterWrapperAudio_KeepsExplicitAllZeroUsage(t *testing.T) {
 	require.Equal(t, "hello world", usage.CompletionDesc)
 }
 
+func TestResponseWriterWrapperAudio_IgnoresNegativeUsage(t *testing.T) {
+	counter := token.NewAudioUsageCounter(nil)
+	w := NewResponseWriterWrapperAudio(httptest.NewRecorder(), counter, false, nil)
+
+	_, err := w.Write([]byte(`{"text":"hello world","usage":{"total_tokens":-1}}`))
+	require.NoError(t, err)
+
+	usage, err := counter.Usage(context.Background())
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, usage.TotalTokens, int64(0))
+	require.GreaterOrEqual(t, usage.CompletionTokens, int64(0))
+	require.Equal(t, "hello world", usage.CompletionDesc)
+}
+
 func TestResponseWriterWrapperAudio_UsesResponseUsageFromChunkedJSON(t *testing.T) {
 	counter := token.NewAudioUsageCounter(nil)
 	recorder := httptest.NewRecorder()
