@@ -2891,6 +2891,77 @@ func TestChatResponseToResponsesKeepsUsageDetails(t *testing.T) {
 	require.Equal(t, int64(25), resp.Usage.OutputTokensDetails.ReasoningTokens)
 }
 
+func TestChatResponseToResponsesKeepsTextAlongsideToolCalls(t *testing.T) {
+	resp, err := chatResponseToResponsesWithToolAliases([]byte(`{
+		"id":"chatcmpl_1",
+		"created":123,
+		"model":"upstream-model",
+		"choices":[{
+			"message":{
+				"role":"assistant",
+				"content":"I'll check the weather.",
+				"reasoning_content":"need a tool",
+				"tool_calls":[{
+					"id":"call_1",
+					"type":"function",
+					"function":{"name":"get_weather","arguments":"{\"city\":\"Tokyo\"}"}
+				}]
+			},
+			"finish_reason":"tool_calls"
+		}]
+	}`), "public-model", nil)
+	require.NoError(t, err)
+	require.Equal(t, "completed", resp.Status)
+	require.Equal(t, "I'll check the weather.", resp.OutputText)
+	require.Len(t, resp.Output, 3)
+	require.Equal(t, "message", resp.Output[0].Type)
+	require.NotEmpty(t, resp.Output[0].ID)
+	raw, err := json.Marshal(resp.Output[0])
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"id":"`+resp.Output[0].ID+`"`)
+	require.Equal(t, "completed", resp.Output[0].Status)
+	require.Equal(t, "assistant", resp.Output[0].Role)
+	require.Equal(t, "output_text", resp.Output[0].Content[0].Type)
+	require.Equal(t, "I'll check the weather.", resp.Output[0].Content[0].Text)
+	require.Equal(t, "function_call", resp.Output[1].Type)
+	require.Equal(t, "completed", resp.Output[1].Status)
+	require.Equal(t, "call_1", resp.Output[1].CallID)
+	require.Equal(t, "get_weather", resp.Output[1].Name)
+	require.Equal(t, `{"city":"Tokyo"}`, resp.Output[1].Arguments)
+	require.Equal(t, "reasoning", resp.Output[2].Type)
+	require.Equal(t, "need a tool", resp.Output[2].Summary[0].Text)
+}
+
+func TestChatResponseToResponsesKeepsTextOnTruncatedToolCall(t *testing.T) {
+	resp, err := chatResponseToResponsesWithToolAliases([]byte(`{
+		"id":"chatcmpl_1",
+		"created":123,
+		"model":"upstream-model",
+		"choices":[{
+			"message":{
+				"role":"assistant",
+				"content":"Looking up",
+				"tool_calls":[{
+					"id":"call_1",
+					"type":"function",
+					"function":{"name":"get_weather","arguments":"{\"city\":\"To"}
+				}]
+			},
+			"finish_reason":"length"
+		}]
+	}`), "public-model", nil)
+	require.NoError(t, err)
+	require.Equal(t, "incomplete", resp.Status)
+	require.Equal(t, "Looking up", resp.OutputText)
+	require.Len(t, resp.Output, 2)
+	require.Equal(t, "message", resp.Output[0].Type)
+	require.Equal(t, "completed", resp.Output[0].Status)
+	require.Equal(t, "Looking up", resp.Output[0].Content[0].Text)
+	require.Equal(t, "function_call", resp.Output[1].Type)
+	require.Equal(t, "incomplete", resp.Output[1].Status)
+	require.Equal(t, `{"city":"To`, resp.Output[1].Arguments)
+}
+
 func TestChatResponseToResponsesTruncatedToolCallItemIsIncomplete(t *testing.T) {
 	resp, err := chatResponseToResponsesWithToolAliases([]byte(`{
 		"id":"chatcmpl_1",
