@@ -2191,3 +2191,35 @@ func TestE2E_ToResponses_Stream_DisableParallelToolUse(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(bodyStr, "event: content_block_stop"))
 	assert.Contains(t, bodyStr, `"stop_reason":"tool_use"`)
 }
+
+// TestToResponsesStream_DisableParallelToolUse_RecordsOnlyKeptCall verifies
+// that argument deltas of dropped calls do not reach the LLM log recorder,
+// where they would be appended to the kept call's arguments.
+func TestToResponsesStream_DisableParallelToolUse_RecordsOnlyKeptCall(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	recorder := &fakeUsageLogRecorder{}
+	w := newToResponsesResponseWriter(c.Writer, true, "m", "m", recorder)
+	w.singleToolUse = true
+	events := []string{
+		`event: response.created` + "\n" + `data: {"type":"response.created","response":{"id":"resp_1","status":"in_progress","model":"test"}}`,
+		`event: response.output_item.added` + "\n" + `data: {"type":"response.output_item.added","item":{"id":"fc_1","type":"function_call","call_id":"call_1","name":"get_weather"}}`,
+		`event: response.function_call_arguments.delta` + "\n" + `data: {"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"{\"city\":\"Paris\"}"}`,
+		`event: response.output_item.added` + "\n" + `data: {"type":"response.output_item.added","item":{"id":"fc_2","type":"function_call","call_id":"call_2","name":"get_weather"}}`,
+		`event: response.function_call_arguments.delta` + "\n" + `data: {"type":"response.function_call_arguments.delta","item_id":"fc_2","delta":"{\"city\":\"Rome\"}"}`,
+		`event: response.completed` + "\n" + `data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","model":"test","usage":{"input_tokens":5,"output_tokens":2}}}`,
+	}
+	_, err := w.Write([]byte(strings.Join(events, "\n\n") + "\n\n"))
+	require.NoError(t, err)
+	require.NoError(t, w.Finalize())
+
+	var args strings.Builder
+	for _, chunk := range recorder.chunks {
+		for _, choice := range chunk.Choices {
+			for _, call := range choice.Delta.ToolCalls {
+				args.WriteString(call.Function.Arguments)
+			}
+		}
+	}
+	assert.Equal(t, `{"city":"Paris"}`, args.String())
+}

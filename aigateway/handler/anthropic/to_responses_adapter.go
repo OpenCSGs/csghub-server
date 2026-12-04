@@ -536,6 +536,11 @@ func (w *toResponsesResponseWriter) handleResponsesStreamEvent(eventType string,
 			slog.Debug("responses stream function_call_arguments.delta parse error", slog.String("error", err.Error()))
 			return
 		}
+		state, tracked := w.toolCallStates[event.ItemID]
+		if w.singleToolUse && !tracked {
+			// Dropped call: keep its arguments out of the recorded call too.
+			return
+		}
 		if w.recorder != nil && event.Delta != "" {
 			w.recorder.AppendCompletionChunk(types.ChatCompletionChunk{
 				Model: w.upstreamModel,
@@ -553,7 +558,7 @@ func (w *toResponsesResponseWriter) handleResponsesStreamEvent(eventType string,
 				}},
 			})
 		}
-		if state, ok := w.toolCallStates[event.ItemID]; ok && event.Delta != "" {
+		if tracked && event.Delta != "" {
 			writeSSEEventRaw(w.ginWriter, "content_block_delta", map[string]any{
 				"type":  "content_block_delta",
 				"index": state.blockIdx,
