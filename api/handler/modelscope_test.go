@@ -23,6 +23,7 @@ import (
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
+	"opencsg.com/csghub-server/component"
 )
 
 func TestModelScopeCommitNormalFile(t *testing.T) {
@@ -545,4 +546,16 @@ func TestModelScopeDefaultMasterUploadUsesRepositoryDefault(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/repos/models/alice/model/commit/master", strings.NewReader(body)))
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+}
+
+func TestModelScopeDatasetSnapshotUnavailable(t *testing.T) {
+	repo := mockcomponent.NewMockRepoComponent(t)
+	h := NewModelScopeHandler(repo, mockcomponent.NewMockGitHTTPComponent(t))
+	r := gin.New()
+	r.GET("/ms/api/v1/datasets/:namespace/:name/repo/tree", h.Files)
+	repo.EXPECT().DatasetTreePage(mock.Anything, mock.Anything).Return(nil, component.ErrDatasetSnapshotUnavailable).Once()
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ms/api/v1/datasets/root/data/repo/tree?Revision=main", nil))
+	require.Equal(t, http.StatusServiceUnavailable, w.Code)
 }

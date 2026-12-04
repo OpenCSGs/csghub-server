@@ -119,6 +119,7 @@ type repoComponentImpl struct {
 	packageWriter                  func(ctx context.Context, repoType types.RepositoryType, repoID int64, commitID string, archive []byte) error
 	rebac                          rebac.Authorizer
 	repositoryAccessCache          storecache.RedisClient
+	datasetSnapshotBuilds          singleflight.Group
 	extendRepoImpl
 }
 

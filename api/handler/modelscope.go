@@ -127,6 +127,8 @@ func msRepoType(c *gin.Context) types.RepositoryType {
 func msError(c *gin.Context, err error) {
 	status := http.StatusInternalServerError
 	switch {
+	case errors.Is(err, component.ErrDatasetSnapshotUnavailable):
+		status = http.StatusServiceUnavailable
 	case errors.Is(err, errorx.ErrForbidden):
 		status = http.StatusForbidden
 	case errors.Is(err, errorx.ErrUnauthorized):
