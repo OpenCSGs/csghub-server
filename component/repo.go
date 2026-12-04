@@ -154,6 +154,7 @@ type RepoComponent interface {
 	UpdateTags(ctx context.Context, namespace, name string, repoType types.RepositoryType, category, currentUser string, tags []string) error
 	Tree(ctx context.Context, req *types.GetFileReq) ([]*types.File, error)
 	TreeV2(ctx context.Context, req *types.GetTreeRequest) (*types.GetRepoFileTreeResp, error)
+	DatasetTreePage(ctx context.Context, req types.DatasetTreePageRequest) (*types.GetRepoFileTreeResp, error)
 	RemoteTree(ctx context.Context, req *types.GetTreeRequest) (*types.GetRepoFileTreeResp, error)
 	LogsTree(ctx context.Context, req *types.GetLogsTreeRequest) (*types.LogsTreeResp, error)
 	// SimReadyAssets returns the SimReady package index of a repository for
@@ -1826,13 +1827,13 @@ func (c *repoComponentImpl) Tree(ctx context.Context, req *types.GetFileReq) ([]
 	return tree, nil
 }
 
-func (c *repoComponentImpl) TreeV2(ctx context.Context, req *types.GetTreeRequest) (*types.GetRepoFileTreeResp, error) {
+func (c *repoComponentImpl) readableTreeRepository(ctx context.Context, req *types.GetTreeRequest) (*database.Repository, error) {
 	repo, err := c.repoStore.FindByPath(ctx, req.RepoType, req.Namespace, req.Name)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find repo, error: %w", err)
 	}
 	if repo == nil {
-		return nil, fmt.Errorf("repo does not exist, error: %w", err)
+		return nil, errorx.ErrNotFound
 	}
 
 	permission, err := c.CheckUserRepoPermission(ctx, req.CurrentUser, repo, rebac.RepositoryCanRead)
@@ -1842,6 +1843,46 @@ func (c *repoComponentImpl) TreeV2(ctx context.Context, req *types.GetTreeReques
 	if !permission {
 		return nil, errorx.ErrForbiddenMsg("users do not have permission to get tree in this repo")
 	}
+	return repo, nil
+}
+
+func (c *repoComponentImpl) usesStoredTree(ctx context.Context, repo *database.Repository) bool {
+	if repo.Source == types.LocalSource {
+		return false
+	}
+	_, err := c.mirrorStore.FindByRepoID(ctx, repo.ID)
+	return errors.Is(err, sql.ErrNoRows)
+}
+
+func (c *repoComponentImpl) storedTree(ctx context.Context, repoID int64, path string, pagination types.OffsetPagination) (*types.GetRepoFileTreeResp, error) {
+	if path == "" {
+		path = "/"
+	}
+	files, err := c.fileStore.FindByParentPath(ctx, repoID, path, &pagination)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	tree := &types.GetRepoFileTreeResp{}
+	for _, f := range files {
+		tree.Files = append(tree.Files, &types.File{
+			Name: f.Name, Path: f.Path, Size: f.Size,
+			Commit: types.Commit{Message: f.LastCommitMessage, CommitterDate: f.LastCommitDate},
+		})
+	}
+	if len(files) == pagination.Limit {
+		tree.Cursor = base64.StdEncoding.EncodeToString([]byte(strconv.Itoa(pagination.Offset + pagination.Limit)))
+	}
+	return tree, nil
+}
+
+func (c *repoComponentImpl) TreeV2(ctx context.Context, req *types.GetTreeRequest) (*types.GetRepoFileTreeResp, error) {
+	repo, err := c.readableTreeRepository(ctx, req)
+	if err != nil {
+		return nil, err
+	}
 
 	if req.Limit == 0 {
 		req.Limit = DefaultTreeLimit
@@ -1849,58 +1890,12 @@ func (c *repoComponentImpl) TreeV2(ctx context.Context, req *types.GetTreeReques
 		req.Limit = MaxTreeLimit
 	}
 
-	if repo.Source != types.LocalSource {
-		_, err := c.mirrorStore.FindByRepoID(ctx, repo.ID)
-		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				if req.Path == "" {
-					req.Path = "/"
-				}
-
-				offset := 0
-				if req.Cursor != "" {
-					r, err := base64.StdEncoding.DecodeString(req.Cursor)
-					if err == nil {
-						offset = cast.ToInt(string(r))
-					}
-				}
-				files, err := c.fileStore.FindByParentPath(
-					ctx, repo.ID, req.Path, &types.OffsetPagination{
-						Limit:  req.Limit,
-						Offset: offset,
-					},
-				)
-				if err != nil {
-					if errors.Is(err, sql.ErrNoRows) {
-						return nil, nil
-					}
-					return nil, err
-				}
-				var resFiles []*types.File
-				for _, f := range files {
-					resFiles = append(resFiles, &types.File{
-						Name: f.Name,
-						Path: f.Path,
-						Size: f.Size,
-						Commit: types.Commit{
-							Message:       f.LastCommitMessage,
-							CommitterDate: f.LastCommitDate,
-						},
-					})
-				}
-
-				cursor := ""
-				if len(files) == req.Limit {
-					cursor = base64.StdEncoding.EncodeToString(
-						[]byte(cast.ToString(offset + req.Limit)),
-					)
-				}
-				return &types.GetRepoFileTreeResp{
-					Files:  resFiles,
-					Cursor: cursor,
-				}, nil
-			}
+	if c.usesStoredTree(ctx, repo) {
+		offset := 0
+		if raw, err := base64.StdEncoding.DecodeString(req.Cursor); err == nil {
+			offset = cast.ToInt(string(raw))
 		}
+		return c.storedTree(ctx, repo.ID, req.Path, types.OffsetPagination{Limit: req.Limit, Offset: offset})
 	}
 	if req.Ref == "" {
 		req.Ref = repo.DefaultBranch
