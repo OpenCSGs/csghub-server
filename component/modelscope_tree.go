@@ -6,16 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"time"
+	"strings"
 
 	"opencsg.com/csghub-server/builder/git/gitserver"
 	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 )
 
-const datasetTreeCursorTTL = 15 * time.Minute
-
-// DatasetTreePage translates numbered pages into Git tree cursors for a single commit.
+// DatasetTreePage serves numbered pages for a dataset at a single commit.
 func (c *repoComponentImpl) DatasetTreePage(ctx context.Context, req types.DatasetTreePageRequest) (*types.GetRepoFileTreeResp, error) {
 	tree := req.Tree
 	tree.RepoType = types.DatasetRepo
@@ -50,57 +48,9 @@ func (c *repoComponentImpl) DatasetTreePage(ctx context.Context, req types.Datas
 		return nil, errorx.ErrNotFound
 	}
 
-	tree.Ref, tree.Cursor = commit.ID, ""
-	snapshot := fmt.Sprintf("%d:%q:%q:%t:%d", repo.ID, tree.Ref, tree.Path, tree.Recursive, tree.Limit)
-	key := fmt.Sprintf("dataset:tree:cursor:v1:%x", sha256.Sum256([]byte(snapshot)))
-	return c.datasetGitTreePage(ctx, gitTreePage{tree: tree, page: req.Page, cacheKey: key})
-}
-
-type gitTreePage struct {
-	tree     types.GetTreeRequest
-	page     int
-	cacheKey string
-}
-
-func (c *repoComponentImpl) datasetGitTreePage(ctx context.Context, req gitTreePage) (*types.GetRepoFileTreeResp, error) {
-	tree := req.tree
-	cache := c.repositoryAccessCache
-	page := 1
-	if cache != nil && req.page > 1 {
-		cursor, err := cache.Get(ctx, fmt.Sprintf("%s:%d", req.cacheKey, req.page))
-		if err == nil {
-			if cursor == "" {
-				return &types.GetRepoFileTreeResp{}, nil
-			}
-			tree.Cursor, page = cursor, req.page
-		}
-	}
-
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		result, err := c.git.GetTree(ctx, tree)
-		if err != nil {
-			return nil, err
-		}
-		if result == nil {
-			result = &types.GetRepoFileTreeResp{}
-		}
-		if result.Cursor != "" && result.Cursor == tree.Cursor {
-			return nil, errors.New("dataset tree cursor did not advance")
-		}
-		if cache != nil && page < math.MaxInt {
-			// An empty cached cursor records the end of the snapshot.
-			_ = cache.SetEx(ctx, fmt.Sprintf("%s:%d", req.cacheKey, page+1), result.Cursor, datasetTreeCursorTTL)
-		}
-		if page == req.page {
-			return result, nil
-		}
-		if result.Cursor == "" {
-			return &types.GetRepoFileTreeResp{}, nil
-		}
-		tree.Cursor = result.Cursor
-		page++
-	}
+	tree.Ref = commit.ID
+	tree.Path = strings.Trim(tree.Path, "/")
+	query := fmt.Sprintf("%d:%q:%q:%t", repo.ID, tree.Ref, tree.Path, tree.Recursive)
+	key := fmt.Sprintf("dataset:tree:snapshot:v1:%x", sha256.Sum256([]byte(query)))
+	return c.datasetSnapshotPage(ctx, tree, datasetTreePage{key: key, number: req.Page, size: tree.Limit})
 }

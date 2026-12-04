@@ -139,6 +139,8 @@ type GetTreeRequest struct {
 	Cursor      string         `json:"cursor"`
 	CurrentUser string         `json:"current_user"`
 	Recursive   bool           `json:"-"`
+	// Unpaged requests a single tree enumeration without a backend page limit.
+	Unpaged bool `json:"-"`
 }
 
 // DatasetTreePageRequest describes a numbered page of a dataset tree.
