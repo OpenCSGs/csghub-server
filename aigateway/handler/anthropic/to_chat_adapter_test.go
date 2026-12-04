@@ -94,3 +94,24 @@ func TestMarshalToChatRequestBodySkipsWithoutTools(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, string(body), "reasoning_content")
 }
+
+func TestMessagesToChatRequestDisableParallelToolUse(t *testing.T) {
+	newReq := func(toolChoice string) *types.AnthropicMessagesRequest {
+		return &types.AnthropicMessagesRequest{
+			Model:      "test-model",
+			MaxTokens:  1024,
+			Messages:   []types.AnthropicMessage{{Role: "user", Content: json.RawMessage(`"hi"`)}},
+			Tools:      []types.AnthropicTool{{Name: "get_weather", InputSchema: json.RawMessage(`{"type":"object"}`)}},
+			ToolChoice: json.RawMessage(toolChoice),
+		}
+	}
+
+	chatReq, err := messagesToChatRequest(newReq(`{"type":"auto","disable_parallel_tool_use":true}`), "upstream-model", false)
+	require.NoError(t, err)
+	assert.Equal(t, false, chatReq["parallel_tool_calls"], "disable_parallel_tool_use must map to parallel_tool_calls=false")
+
+	chatReq, err = messagesToChatRequest(newReq(`{"type":"auto"}`), "upstream-model", false)
+	require.NoError(t, err)
+	_, exists := chatReq["parallel_tool_calls"]
+	assert.False(t, exists, "parallel_tool_calls must be left to the upstream default when not disabled")
+}

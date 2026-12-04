@@ -105,6 +105,9 @@ func messagesToChatRequest(req *types.AnthropicMessagesRequest, modelName string
 			return nil, fmt.Errorf("convert tool_choice: %w", err)
 		}
 		chatReq["tool_choice"] = converted
+		if toolChoiceDisablesParallelToolUse(req.ToolChoice) {
+			chatReq["parallel_tool_calls"] = false
+		}
 	}
 	// top_k is not a standard OpenAI Chat Completions parameter; it is
 	// intentionally dropped (the Responses adapter does the same).

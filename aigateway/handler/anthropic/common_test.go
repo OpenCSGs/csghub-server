@@ -1080,3 +1080,22 @@ func TestBuildChatCompletionFromResponsesResponseFinishReason(t *testing.T) {
 		assert.Equal(t, tc.want, got.Choices[0].FinishReason, "status %q", tc.status)
 	}
 }
+
+func TestMessagesToResponsesRequestDisableParallelToolUse(t *testing.T) {
+	req := &types.AnthropicMessagesRequest{
+		Model:      "test-model",
+		MaxTokens:  1024,
+		Messages:   []types.AnthropicMessage{{Role: "user", Content: json.RawMessage(`"hi"`)}},
+		Tools:      []types.AnthropicTool{{Name: "get_weather", InputSchema: json.RawMessage(`{"type":"object"}`)}},
+		ToolChoice: json.RawMessage(`{"type":"any","disable_parallel_tool_use":true}`),
+	}
+	respReq, err := messagesToResponsesRequest(req, "upstream-model")
+	require.NoError(t, err)
+	require.NotNil(t, respReq.ParallelToolCalls)
+	assert.False(t, *respReq.ParallelToolCalls)
+
+	req.ToolChoice = json.RawMessage(`{"type":"any"}`)
+	respReq, err = messagesToResponsesRequest(req, "upstream-model")
+	require.NoError(t, err)
+	assert.Nil(t, respReq.ParallelToolCalls)
+}

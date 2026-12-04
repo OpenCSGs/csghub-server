@@ -42,6 +42,10 @@ func (h *Handler) adaptToResponses(c *gin.Context, req *types.AnthropicMessagesR
 		return nil, err
 	}
 	writer := newToResponsesResponseWriter(c.Writer, req.Stream, req.Model, p.ModelTarget.ModelName, logCapture)
+	// Some Responses upstreams ignore parallel_tool_calls=false, so the
+	// one-call limit requested via disable_parallel_tool_use is enforced
+	// on the converted response as well.
+	writer.singleToolUse = len(req.ToolChoice) > 0 && toolChoiceDisablesParallelToolUse(req.ToolChoice)
 	writer.schema = schema
 	return &types.AdaptResult{Body: body, Writer: writer}, nil
 }
@@ -55,6 +59,9 @@ type toResponsesResponseWriter struct {
 	upstreamModel string
 	recorder      LLMLogRecorder
 	decoder       streamdecoder.Decoder
+	// singleToolUse limits the response to the first tool_use block when
+	// the client set disable_parallel_tool_use.
+	singleToolUse bool
 
 	// Non-stream buffering.
 	bodyBuf       []byte
@@ -328,6 +335,9 @@ func (w *toResponsesResponseWriter) Finalize() error {
 			"failed to convert upstream response")
 		return nil
 	}
+	if w.singleToolUse {
+		result.Content = keepFirstToolUse(result.Content)
+	}
 	// Recording keeps the total the upstream reported, not a value rebuilt
 	// from the clamped usage exposed to the client.
 	if resp.Usage != nil {
@@ -414,6 +424,11 @@ func (w *toResponsesResponseWriter) handleResponsesStreamEvent(eventType string,
 		case "message":
 			// Text block will be started by content_part.added / output_text.delta.
 		case "function_call":
+			if w.singleToolUse && len(w.toolCallStates) > 0 {
+				// Drop extra calls; their argument deltas are skipped
+				// because the item is not tracked.
+				return
+			}
 			state := &toResponsesToolCallState{
 				blockIdx: w.nextBlockIdx,
 				itemID:   event.Item.ID,
@@ -521,6 +536,11 @@ func (w *toResponsesResponseWriter) handleResponsesStreamEvent(eventType string,
 			slog.Debug("responses stream function_call_arguments.delta parse error", slog.String("error", err.Error()))
 			return
 		}
+		state, tracked := w.toolCallStates[event.ItemID]
+		if w.singleToolUse && !tracked {
+			// Dropped call: keep its arguments out of the recorded call too.
+			return
+		}
 		if w.recorder != nil && event.Delta != "" {
 			w.recorder.AppendCompletionChunk(types.ChatCompletionChunk{
 				Model: w.upstreamModel,
@@ -538,7 +558,7 @@ func (w *toResponsesResponseWriter) handleResponsesStreamEvent(eventType string,
 				}},
 			})
 		}
-		if state, ok := w.toolCallStates[event.ItemID]; ok && event.Delta != "" {
+		if tracked && event.Delta != "" {
 			writeSSEEventRaw(w.ginWriter, "content_block_delta", map[string]any{
 				"type":  "content_block_delta",
 				"index": state.blockIdx,
