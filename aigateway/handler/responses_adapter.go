@@ -1275,23 +1275,6 @@ func chatResponseToResponsesWithToolAliases(data []byte, publicModel string, too
 		if resp.Status == "incomplete" {
 			toolCallStatus = "incomplete"
 		}
-		// The stream writer emits commentary and the call together. A
-		// non-stream message can carry both; returning here used to drop
-		// Content, so output_text and the message item never appeared.
-		if text := msg.Content; text != "" {
-			resp.OutputText = text
-			resp.Output = append(resp.Output, types.ResponsesOutputItem{
-				// Same "msg_<output index>" shape as the stream writer.
-				ID:     fmt.Sprintf("msg_%d", len(resp.Output)),
-				Type:   "message",
-				Status: "completed",
-				Role:   "assistant",
-				Content: []types.ResponsesContentPart{{
-					Type: "output_text",
-					Text: text,
-				}},
-			})
-		}
 		for _, call := range msg.ToolCalls {
 			identity := toolAliases.identity(call.Function.Name)
 			item := types.ResponsesOutputItem{
