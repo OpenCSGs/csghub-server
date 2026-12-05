@@ -51,8 +51,10 @@ func (c *Client) openaiSDKOptions(call *upstreamCall) []option.RequestOption {
 func buildResponsesParams(call *upstreamCall, data types.LLMReqBody) responses.ResponseNewParams {
 	system, rest := splitSystemMessages(data.Messages)
 	params := responses.ResponseNewParams{
-		Model:       shared.ResponsesModel(call.model),
-		Temperature: param.NewOpt(data.Temperature),
+		Model: shared.ResponsesModel(call.model),
+	}
+	if !isOpenAIReasoningModel(call.model) {
+		params.Temperature = param.NewOpt(data.Temperature)
 	}
 	if system != "" {
 		params.Instructions = param.NewOpt(system)
