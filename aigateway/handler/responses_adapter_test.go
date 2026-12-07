@@ -3237,14 +3237,15 @@ func TestChatResponseToResponsesMapsMixedToolCallLogprobs(t *testing.T) {
 	resp, err := chatResponseToResponses([]byte(`{
 		"choices":[{
 			"message":{"role":"assistant","content":"Checking","tool_calls":[
-				{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"}}
+				{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"}},
+				{"id":"call_2","type":"function","function":{"name":"report","arguments":"{}"}}
 			]},
 			"logprobs":{"content":[{"token":"Checking","logprob":-0.1,"top_logprobs":[{"token":"Looking","logprob":-0.5}]}]}
 		}]
 	}`), "public-model")
 	require.NoError(t, err)
 	require.Equal(t, "Checking", resp.OutputText)
-	require.Len(t, resp.Output, 2)
+	require.Len(t, resp.Output, 3)
 	require.Equal(t, "msg_0", resp.Output[0].ID)
 	require.Equal(t, "message", resp.Output[0].Type)
 	require.Len(t, resp.Output[0].Content, 1)
@@ -3254,4 +3255,6 @@ func TestChatResponseToResponsesMapsMixedToolCallLogprobs(t *testing.T) {
 	require.JSONEq(t, `[{"token":"Checking","logprob":-0.1,"top_logprobs":[{"token":"Looking","logprob":-0.5}]}]`, string(part.Logprobs))
 	require.Equal(t, "function_call", resp.Output[1].Type)
 	require.Equal(t, "lookup", resp.Output[1].Name)
+	require.Equal(t, "function_call", resp.Output[2].Type)
+	require.Equal(t, "report", resp.Output[2].Name)
 }
