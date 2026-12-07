@@ -869,7 +869,10 @@ func (c *Client) GetTree(ctx context.Context, req types.GetTreeRequest) (*types.
 		if treeEntries == nil {
 			return nil, errors.New("GetTreeEntries API invalid response")
 		}
-		cursor = treeEntries.PaginationCursor.GetNextCursor()
+		// Gitaly sends the cursor on the first chunk only.
+		if treeEntries.PaginationCursor != nil {
+			cursor = treeEntries.PaginationCursor.GetNextCursor()
+		}
 		entries := treeEntries.Entries
 		if len(entries) > 0 {
 			for _, e := range entries {
@@ -881,6 +884,9 @@ func (c *Client) GetTree(ctx context.Context, req types.GetTreeRequest) (*types.
 		}
 	}
 
+	if len(revisionPaths) == 0 {
+		return &types.GetRepoFileTreeResp{Cursor: cursor}, nil
+	}
 	files, err := c.getBlobInfo(ctx, repository, revisionPaths)
 	if err != nil {
 		return nil, errorx.ErrGitGetBlobInfoFailed(err, errorx.Ctx())

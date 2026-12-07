@@ -12,11 +12,6 @@ import (
 )
 
 // isHFTreeNotFound reports whether err means the requested revision or path is absent.
-//
-// The recursive branch reports both a missing path and a missing revision as
-// git-file-not-found. The non-recursive branch reports a missing path the same way, but
-// reports a missing revision as git-commit-not-found, because gitaly fails while listing
-// the last commits of the tree.
 func isHFTreeNotFound(err error) bool {
 	return errors.Is(err, errorx.ErrGitFileNotFound) || errors.Is(err, errorx.ErrGitCommitNotFound)
 }

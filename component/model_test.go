@@ -2,6 +2,7 @@ package component
 
 import (
 	"context"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -1435,6 +1436,39 @@ func TestModelComponent_Deploy_RejectsOldVLLMForTypedDecisions(t *testing.T) {
 			require.Equal(t, int64(-1), id)
 			require.Contains(t, err.Error(), tt.wantMsg)
 			require.Contains(t, err.Error(), "use v"+types.MinVLLMSystemOneVersion+" or later")
+		})
+	}
+}
+
+func TestModelComponent_SDKModelTreePage(t *testing.T) {
+	for _, allowed := range []bool{true, false} {
+		t.Run(strconv.FormatBool(allowed), func(t *testing.T) {
+			ctx := context.Background()
+			model := initializeTestModelComponent(ctx, t)
+			repo := &database.Repository{Private: true}
+			req := types.GetTreeRequest{
+				Namespace: "ns", Name: "n", Ref: "main", Path: "data",
+				CurrentUser: "user", Recursive: true, Limit: 1, Cursor: "previous",
+			}
+			model.mocks.stores.ModelMock().EXPECT().FindByPath(ctx, "ns", "n").
+				Return(&database.Model{Repository: repo}, nil).Once()
+			model.mocks.components.repo.EXPECT().AllowReadAccessRepo(ctx, repo, "user").Return(allowed, nil).Once()
+
+			want := &types.GetRepoFileTreeResp{Cursor: "next"}
+			if allowed {
+				gitReq := req
+				gitReq.RepoType = types.ModelRepo
+				model.mocks.gitServer.EXPECT().GetTree(ctx, gitReq).Return(want, nil).Once()
+			}
+
+			page, err := model.SDKModelTree(ctx, req)
+			if !allowed {
+				require.ErrorIs(t, err, errorx.ErrUnauthorized)
+				require.Nil(t, page)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, want, page)
 		})
 	}
 }

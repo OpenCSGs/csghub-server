@@ -814,9 +814,11 @@ func TestGitalyFile_GetTree(t *testing.T) {
 				data: []*gitalypb.GetTreeEntriesResponse{
 					{Entries: []*gitalypb.TreeEntry{
 						{Path: []byte(prefix + "a")},
+					}, PaginationCursor: &gitalypb.PaginationCursor{NextCursor: "nc"}},
+					{Entries: []*gitalypb.TreeEntry{
 						{Path: []byte(prefix + "b")},
 						{Path: []byte(prefix + "c")},
-					}, PaginationCursor: &gitalypb.PaginationCursor{NextCursor: "nc"}},
+					}},
 				},
 			}, nil)
 			tester.mocks.blobClient.EXPECT().GetBlobs(mock.Anything, &gitalypb.GetBlobsRequest{
@@ -1143,4 +1145,20 @@ func TestGetBlobInfoExcludesSubmoduleFromLFSCandidates(t *testing.T) {
 	require.Equal(t, int64(42), files[0].Size)
 	require.False(t, files[1].Lfs)
 	require.Equal(t, "missing-submodule-commit", files[1].SHA)
+}
+
+func TestGetTreeEmptyPage(t *testing.T) {
+	c := newGitalyTester(t)
+	ctx := context.Background()
+	c.mocks.repoStore.EXPECT().FindByPath(mock.Anything, types.ModelRepo, "org", "repo").
+		Return(&database.Repository{ID: 1}, nil).Once()
+	c.mocks.commitClient.EXPECT().GetTreeEntries(mock.Anything, mock.Anything).
+		Return(&MockGrpcStreamClient[*gitalypb.GetTreeEntriesResponse]{
+			data: []*gitalypb.GetTreeEntriesResponse{{}},
+		}, nil).Once()
+
+	page, err := c.GetTree(ctx, types.GetTreeRequest{RepoType: types.ModelRepo, Namespace: "org", Name: "repo", Ref: "main", Limit: 500})
+	require.NoError(t, err)
+	require.Empty(t, page.Files)
+	require.Empty(t, page.Cursor)
 }

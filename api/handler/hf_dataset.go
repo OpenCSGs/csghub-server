@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"errors"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -9,7 +8,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"opencsg.com/csghub-server/api/httpbase"
 	"opencsg.com/csghub-server/common/config"
-	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 	"opencsg.com/csghub-server/common/utils/common"
 	"opencsg.com/csghub-server/component"
@@ -78,49 +76,7 @@ func (h *HFDatasetHandler) DatasetPathsInfo(ctx *gin.Context) {
 }
 
 func (h *HFDatasetHandler) DatasetTree(ctx *gin.Context) {
-	namespace, name, err := common.GetNamespaceAndNameFromContext(ctx)
-	if err != nil {
-		slog.ErrorContext(ctx.Request.Context(), "Bad request format for dataset tree", "error", err)
-		httpbase.BadRequest(ctx, err.Error())
-		return
-	}
-	ref := ctx.Param("ref")
-
-	mappedBranch := ctx.Param("branch_mapped")
-	if mappedBranch != "" {
-		ref = mappedBranch
-	}
-
-	currentUser := httpbase.GetCurrentUser(ctx)
-	pathInRepo := ctx.Param("path_in_repo")
-	recursive := ctx.Query("recursive") == "true"
-	slog.Debug("get path_in_repo in repo", slog.Any("pathInRepo", pathInRepo), slog.Bool("recursive", recursive))
-
-	var req types.PathReq
-	req.Namespace = namespace
-	req.Name = name
-	req.Ref = ref
-	req.Path = pathInRepo
-	req.Recursive = recursive
-	req.CurrentUser = currentUser
-	slog.Debug("received req for tree", slog.Any("req", req))
-
-	tree, err := h.dc.GetDatasetTree(ctx.Request.Context(), req)
-	if err != nil {
-		if errors.Is(err, errorx.ErrUnauthorized) {
-			httpbase.ForbiddenError(ctx, err)
-			return
-		}
-		// A missing revision or path is a client error, not a server failure.
-		if isHFTreeNotFound(err) {
-			hfTreeNotFound(ctx, pathInRepo, ref)
-			return
-		}
-		slog.ErrorContext(ctx.Request.Context(), "fail to get dataset tree", slog.Any("req", req), slog.Any("error", err))
-		httpbase.ServerError(ctx, err)
-		return
-	}
-	ctx.PureJSON(http.StatusOK, tree)
+	serveHFTree(ctx, h.dc.GetDatasetTree)
 }
 
 func (h *HFDatasetHandler) HandleHFYaml(ctx *gin.Context) {
