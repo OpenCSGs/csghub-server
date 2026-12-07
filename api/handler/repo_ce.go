@@ -126,6 +126,11 @@ func (h *RepoHandler) SDKListFiles(ctx *gin.Context) {
 
 	files, err := h.c.SDKListFiles(ctx.Request.Context(), repoType, namespace, name, ref, currentUser)
 	if err != nil {
+		if ref != "" && isHFTreeNotFound(err) {
+			hfTreeNotFound(ctx, "", ref)
+			return
+		}
+
 		if errors.Is(err, errorx.ErrUnauthorized) {
 			slog.ErrorContext(ctx.Request.Context(), "permission denied when accessing repo", slog.String("repo_type", string(repoType)), slog.Any("path", fmt.Sprintf("%s/%s", namespace, name)))
 			httpbase.UnauthorizedError(ctx, err)

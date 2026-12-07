@@ -167,6 +167,7 @@ func (c *Client) CreateBranch(ctx context.Context, req gitserver.CreateBranchReq
 		Updates: []*gitalypb.UpdateReferencesRequest_Update{
 			{
 				Reference:   []byte("refs/heads/" + req.BranchName),
+				OldObjectId: []byte(strings.Repeat("0", len(req.CommitID))),
 				NewObjectId: []byte(req.CommitID),
 			},
 		},
@@ -188,6 +189,11 @@ func (c *Client) CreateBranch(ctx context.Context, req gitserver.CreateBranchReq
 
 	_, err = client.CloseAndRecv()
 	if err != nil {
+		for _, detail := range status.Convert(err).Details() {
+			if detail, ok := detail.(*gitalypb.UpdateReferencesError); ok && detail.GetReferenceStateMismatch() != nil {
+				return errorx.ErrAlreadyExists
+			}
+		}
 		return errorx.CreateBranchFailed(err, errorx.Ctx().
 			Set("repo_type", req.RepoType).
 			Set("path", relativePath).
