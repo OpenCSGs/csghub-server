@@ -84,6 +84,7 @@ func (l *chatTokenCounterImpl) Usage(c context.Context) (*Usage, error) {
 				ReasoningTokens:           l.completion.Usage.CompletionTokensDetails.ReasoningTokens,
 				CacheCreationPromptTokens: 0,
 				Duration:                  completionUsageSeconds(l.completion.Usage),
+				PromptIncludesMediaTokens: ChatUsageIncludesMediaTokens(l.completion.Usage),
 			}, nil
 		}
 		slog.WarnContext(c, "chat completion usage not found, fallback to local token estimate")
@@ -119,13 +120,15 @@ func (l *chatTokenCounterImpl) Usage(c context.Context) (*Usage, error) {
 				ReasoningTokens:           chunk.Usage.CompletionTokensDetails.ReasoningTokens,
 				CacheCreationPromptTokens: 0,
 				Duration:                  completionUsageSeconds(chunk.Usage),
+				PromptIncludesMediaTokens: ChatUsageIncludesMediaTokens(chunk.Usage),
 			}, nil
 		}
 	}
 
 	if l.tokenizer == nil {
 		promptTokens, completionTokens := approximatePromptAndCompletionTokens(l.prompts, contentBuf.String())
-		promptTokens += promptImageEstimate(l.prompts)
+		imageTokens := promptImageEstimate(l.prompts)
+		promptTokens += imageTokens
 		if promptTokens <= 0 && completionTokens <= 0 {
 			return nil, errors.New("no usage found in completion, and tokenizer not set")
 		}
@@ -135,9 +138,10 @@ func (l *chatTokenCounterImpl) Usage(c context.Context) (*Usage, error) {
 			slog.Int64("completion_tokens", completionTokens),
 			slog.Int64("total_tokens", totalTokens))
 		return &Usage{
-			PromptTokens:     promptTokens,
-			CompletionTokens: completionTokens,
-			TotalTokens:      totalTokens,
+			PromptTokens:              promptTokens,
+			CompletionTokens:          completionTokens,
+			TotalTokens:               totalTokens,
+			PromptIncludesMediaTokens: imageTokens > 0,
 		}, nil
 	}
 
@@ -227,12 +231,14 @@ func (l *chatTokenCounterImpl) Usage(c context.Context) (*Usage, error) {
 	}
 	// between prompt and response
 	promptTokens += 3
-	promptTokens += promptImageEstimate(l.prompts)
+	imageTokens := promptImageEstimate(l.prompts)
+	promptTokens += imageTokens
 	totalTokens = promptTokens + completionTokens
 	return &Usage{
-		CompletionTokens: completionTokens,
-		PromptTokens:     promptTokens,
-		TotalTokens:      totalTokens,
+		CompletionTokens:          completionTokens,
+		PromptTokens:              promptTokens,
+		TotalTokens:               totalTokens,
+		PromptIncludesMediaTokens: imageTokens > 0,
 	}, nil
 }
 
@@ -324,6 +330,9 @@ func completionUsageSeconds(usage openai.CompletionUsage) float64 {
 }
 
 func positiveJSONFloat(raw string) float64 {
+	if raw == "" {
+		return 0
+	}
 	var value any
 	if err := json.Unmarshal([]byte(raw), &value); err != nil {
 		return 0
@@ -354,4 +363,12 @@ func approxTokensByText(content string) int64 {
 	runeCount := utf8.RuneCountInString(content)
 	// A conservative approximation for CJK/mixed content: about 1 token ~= 4 chars.
 	return int64(math.Ceil(float64(runeCount) / 4.0))
+}
+
+// ChatUsageIncludesMediaTokens reports a media token count in the upstream prompt breakdown.
+func ChatUsageIncludesMediaTokens(usage openai.CompletionUsage) bool {
+	details := usage.PromptTokensDetails
+	return details.AudioTokens > 0 ||
+		positiveJSONFloat(details.JSON.ExtraFields["image_tokens"].Raw()) > 0 ||
+		positiveJSONFloat(details.JSON.ExtraFields["video_tokens"].Raw()) > 0
 }

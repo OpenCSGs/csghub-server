@@ -110,6 +110,9 @@ var serverCmd = &cobra.Command{
 			if err != nil {
 				return fmt.Errorf("failed to migrate: %w", err)
 			}
+			if err := migrations.RefreshAuditTriggers(ctx, appDB.BunDB); err != nil {
+				return fmt.Errorf("refresh audit row triggers: %w", err)
+			}
 			if group.IsZero() {
 				slog.Info("there are no new migrations to run (database is up to date)")
 			}

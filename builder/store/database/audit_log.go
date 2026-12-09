@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/uptrace/bun"
+
 	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 	"opencsg.com/csghub-server/common/types/enum"
@@ -14,6 +16,7 @@ type auditLogStoreImpl struct {
 }
 
 type AuditLogStore interface {
+	ListTableNames(ctx context.Context, skipTables []string) ([]string, error)
 	Create(ctx context.Context, log *AuditLog) error
 	List(ctx context.Context, req types.QueryAuditLogReq) (logs []AuditLog, total int, err error)
 }
@@ -37,7 +40,7 @@ type AuditLog struct {
 	Before      json.RawMessage  `bun:"before,type:jsonb" json:"before"`
 	After       json.RawMessage  `bun:"after,type:jsonb" json:"after"`
 	UserName    string           `bun:"user_name,nullzero" json:"user_name"`
-	BearerToken string           `bun:"bearer_token,nullzero" json:"bearer_token"`
+	BearerToken string           `bun:"bearer_token,nullzero" json:"-"`
 	IPAddress   string           `bun:"ip_address,nullzero" json:"ip_address"`
 	AuthType    string           `bun:"auth_type,nullzero" json:"auth_type"`
 	ResourceID  string           `bun:"resource_id,nullzero" json:"resource_id"`
@@ -100,4 +103,22 @@ func (s *auditLogStoreImpl) List(ctx context.Context, req types.QueryAuditLogReq
 	err = query.Scan(ctx)
 	err = errorx.HandleDBError(err, nil)
 	return
+}
+
+// BeforeAppendModel prevents callers of either Store.Create or direct Bun
+// inserts from persisting an authenticated bearer credential.
+func (log *AuditLog) BeforeAppendModel(ctx context.Context, query bun.Query) error {
+	if _, ok := query.(*bun.InsertQuery); ok {
+		log.BearerToken = ""
+	}
+	return log.times.BeforeAppendModel(ctx, query)
+}
+
+type skipAuditLogCtxKey struct{}
+
+// WithAuditSuppressed marks administrative/bootstrap work that must not emit
+// request audit events. The marker is shared so migrations can use it in CE,
+// EE and SaaS without importing edition-specific behavior.
+func WithAuditSuppressed(ctx context.Context) context.Context {
+	return context.WithValue(ctx, skipAuditLogCtxKey{}, true)
 }

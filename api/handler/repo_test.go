@@ -3053,3 +3053,21 @@ func TestRepoHandler_TransferOwnership_NotSupported(t *testing.T) {
 
 	tester.ResponseEqCode(t, http.StatusBadRequest)
 }
+
+func TestRepoHandler_CreateDatasetInitializationErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		code int
+	}{
+		{"git unavailable", errors.New("commit initial dataset files: git unavailable"), 500},
+		{"LFS pointer", errorx.BadRequest(errors.New("initial dataset file is an LFS pointer"), nil), 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tester := NewRepoTester(t).WithHandleFunc(func(h *RepoHandler) gin.HandlerFunc { return h.CreateRepo })
+			tester.mocks.dataset.EXPECT().Create(mock.Anything, mock.Anything).Return(nil, tc.err)
+			tester.WithUser().WithBody(t, &types.CreateRepoReq{Name: "data", RepoType: types.DatasetRepo, CommitFiles: []types.CommitFile{{Path: "data.txt", Content: "hello"}}}).Execute()
+			tester.ResponseEqCode(t, tc.code)
+		})
+	}
+}

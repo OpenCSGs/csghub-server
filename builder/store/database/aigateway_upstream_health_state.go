@@ -2,6 +2,8 @@ package database
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
@@ -39,7 +41,8 @@ type AIGatewayUpstreamHealthStateStore interface {
 type AIGatewayUpstreamHealthStateMutation struct {
 	UpstreamID      int64
 	CreateIfMissing bool
-	Mutate          func(*AIGatewayUpstreamHealthState) error
+	// Mutate can be retried with a fresh snapshot after a concurrent write.
+	Mutate func(*AIGatewayUpstreamHealthState) error
 }
 
 type aigatewayUpstreamHealthStateStoreImpl struct {
@@ -117,57 +120,82 @@ func (s *aigatewayUpstreamHealthStateStoreImpl) MutateByUpstreamID(
 	ctx context.Context,
 	mutation AIGatewayUpstreamHealthStateMutation,
 ) (*AIGatewayUpstreamHealthState, error) {
-	var state AIGatewayUpstreamHealthState
-	err := s.db.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		if mutation.CreateIfMissing {
-			seed := &AIGatewayUpstreamHealthState{
+	if mutation.Mutate == nil {
+		return nil, fmt.Errorf("mutate aigateway upstream health state: nil mutator")
+	}
+
+	const maxAttempts = 5
+	for range maxAttempts {
+		state, err := s.GetByUpstreamID(ctx, mutation.UpstreamID)
+		missing := errors.Is(err, sql.ErrNoRows) && mutation.CreateIfMissing
+		if missing {
+			state = &AIGatewayUpstreamHealthState{
 				UpstreamID:  mutation.UpstreamID,
 				HealthState: "healthy",
-				// The row is updated within this transaction. Use an old non-zero
-				// value so the first real probe is not rejected as stale.
 				LastCheckAt: time.Unix(0, 0).UTC(),
 			}
-			if _, err := tx.NewInsert().
-				Model(seed).
-				Column("upstream_id", "health_state", "last_check_at").
-				On("CONFLICT (upstream_id) DO NOTHING").
-				Exec(ctx); err != nil {
-				return fmt.Errorf("ensure aigateway upstream health state: %w", err)
-			}
+		} else if err != nil {
+			return nil, err
 		}
 
-		if err := tx.NewSelect().
-			Model(&state).
-			Where("upstream_id = ?", mutation.UpstreamID).
-			For("UPDATE").
-			Scan(ctx); err != nil {
-			return fmt.Errorf("lock aigateway upstream health state: %w", err)
+		previousUpdate := state.UpdatedAt
+		if err := mutation.Mutate(state); err != nil {
+			return nil, err
 		}
-		if mutation.Mutate == nil {
-			return fmt.Errorf("mutate aigateway upstream health state: nil mutator")
+		var applied bool
+		if missing {
+			applied, err = s.insertHealthStateIfMissing(ctx, state)
+		} else {
+			applied, err = s.updateHealthStateIfCurrent(ctx, state, previousUpdate)
 		}
-		if err := mutation.Mutate(&state); err != nil {
-			return err
+		if err != nil {
+			return nil, err
 		}
-		if _, err := tx.NewUpdate().
-			Model(&state).
-			Column(
-				"health_state",
-				"last_check_at",
-				"last_error",
-				"consecutive_failures",
-				"latency_ms",
-				"metadata",
-				"updated_at",
-			).
-			Where("id = ?", state.ID).
-			Exec(ctx); err != nil {
-			return fmt.Errorf("update aigateway upstream health state: %w", err)
+		if applied {
+			return state, nil
 		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
 	}
-	return &state, nil
+	return nil, fmt.Errorf("mutate aigateway upstream health state %d: too many concurrent updates", mutation.UpstreamID)
+}
+
+func (s *aigatewayUpstreamHealthStateStoreImpl) insertHealthStateIfMissing(ctx context.Context, state *AIGatewayUpstreamHealthState) (bool, error) {
+	err := s.db.Core.NewInsert().Model(state).
+		On("CONFLICT (upstream_id) DO NOTHING").
+		Returning("*").
+		Scan(ctx)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("insert aigateway upstream health state: %w", err)
+	}
+	return true, nil
+}
+
+func (s *aigatewayUpstreamHealthStateStoreImpl) updateHealthStateIfCurrent(ctx context.Context, state *AIGatewayUpstreamHealthState, previousUpdate time.Time) (bool, error) {
+	// Advance the version even when consecutive writes share a clock tick or
+	// Gateway replicas have skewed clocks. PostgreSQL stores microseconds.
+	nextUpdate := time.Now().UTC().Truncate(time.Microsecond)
+	if !nextUpdate.After(previousUpdate) {
+		nextUpdate = previousUpdate.Add(time.Microsecond)
+	}
+	err := s.db.Core.NewUpdate().Model(state).
+		Set("health_state = ?", state.HealthState).
+		Set("last_check_at = ?", state.LastCheckAt).
+		Set("last_error = ?", bun.NullZero(state.LastError)).
+		Set("consecutive_failures = ?", state.ConsecutiveFailures).
+		Set("latency_ms = ?", state.LatencyMs).
+		Set("metadata = ?", bun.NullZero(state.Metadata)).
+		Set("updated_at = ?", nextUpdate).
+		WherePK().
+		Where("updated_at = ?", previousUpdate).
+		Returning("*").
+		Scan(ctx)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("update aigateway upstream health state: %w", err)
+	}
+	return true, nil
 }

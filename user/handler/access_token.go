@@ -329,18 +329,26 @@ func (h *AccessTokenHandler) Get(ctx *gin.Context) {
 	var req types.CheckAccessTokenReq
 	req.Token = ctx.Param("token_value")
 	req.Application = ctx.Query("app")
-	resp, err := h.c.Check(ctx, &req)
+	resp, err := h.c.Check(ctx.Request.Context(), &req)
 	if err != nil {
 		if errors.Is(err, errorx.ErrNotFound) {
 			httpbase.NotFoundError(ctx, err)
 			return
 		}
 		slog.ErrorContext(ctx.Request.Context(), "Failed to check user access token", slog.Any("error", err), slog.String("application", req.Application))
-		httpbase.ServerError(ctx, err)
+		writeTokenLookupError(ctx, err)
 		return
 	}
 
 	httpbase.OK(ctx, resp)
+}
+
+func writeTokenLookupError(c *gin.Context, err error) {
+	if errorx.IsDependencyTimeout(err) {
+		httpbase.ServiceUnavailableError(c, errors.New("API key lookup temporarily unavailable"))
+		return
+	}
+	httpbase.ServerError(c, err)
 }
 
 // GetUserTokens godoc
@@ -827,7 +835,7 @@ func (h *AccessTokenHandler) GetAPIKeyQuotas(ctx *gin.Context) {
 	quotas, err := h.c.GetAPIKeyQuotas(ctx.Request.Context(), apiKey)
 	if err != nil {
 		slog.ErrorContext(ctx.Request.Context(), "Failed to get API key quotas", slog.Any("error", err))
-		httpbase.ServerError(ctx, err)
+		writeTokenLookupError(ctx, err)
 		return
 	}
 

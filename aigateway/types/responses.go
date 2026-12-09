@@ -112,11 +112,12 @@ func (r ResponsesRequest) Validate() error {
 }
 
 type ResponsesUsage struct {
-	InputTokens         int64                        `json:"input_tokens,omitempty"`
-	OutputTokens        int64                        `json:"output_tokens,omitempty"`
-	TotalTokens         int64                        `json:"total_tokens,omitempty"`
-	InputTokensDetails  *ResponsesInputTokenDetails  `json:"input_tokens_details,omitempty"`
-	OutputTokensDetails *ResponsesOutputTokenDetails `json:"output_tokens_details,omitempty"`
+	PromptIncludesMediaTokens bool                         `json:"-"`
+	InputTokens               int64                        `json:"input_tokens,omitempty"`
+	OutputTokens              int64                        `json:"output_tokens,omitempty"`
+	TotalTokens               int64                        `json:"total_tokens,omitempty"`
+	InputTokensDetails        *ResponsesInputTokenDetails  `json:"input_tokens_details,omitempty"`
+	OutputTokensDetails       *ResponsesOutputTokenDetails `json:"output_tokens_details,omitempty"`
 }
 
 type ResponsesInputTokenDetails struct {
@@ -125,6 +126,11 @@ type ResponsesInputTokenDetails struct {
 	TextTokens           int64 `json:"text_tokens,omitempty"`
 	AudioTokens          int64 `json:"audio_tokens,omitempty"`
 	ImageTokens          int64 `json:"image_tokens,omitempty"`
+	VideoTokens          int64 `json:"video_tokens,omitempty"`
+}
+
+func (d *ResponsesInputTokenDetails) IncludesMediaTokens() bool {
+	return d != nil && (d.ImageTokens > 0 || d.VideoTokens > 0 || d.AudioTokens > 0)
 }
 
 type ResponsesOutputTokenDetails struct {

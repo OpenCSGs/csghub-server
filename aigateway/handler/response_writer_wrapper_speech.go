@@ -3,6 +3,7 @@ package handler
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,7 +13,13 @@ import (
 	commontypes "opencsg.com/csghub-server/common/types"
 )
 
-const speechAudioDurationHeader = "Audio-Duration-Seconds"
+const (
+	speechAudioDurationHeader = "Audio-Duration-Seconds"
+	// speechAudioDurationHeaderV1 is the duration header emitted by vLLM-Omni
+	// and other vLLM-derived speech servers for non-streaming responses.
+	// speechAudioDurationHeader remains supported for older backends.
+	speechAudioDurationHeaderV1 = "X-Audio-Duration-Seconds"
+)
 
 type speechResponseWriter interface {
 	Header() http.Header
@@ -49,39 +56,43 @@ func (rw *speechAudioResponseWriter) Header() http.Header {
 func (rw *speechAudioResponseWriter) WriteHeader(statusCode int) {
 	rw.statusCode = statusCode
 	if rw.tokenCounter != nil {
-		duration, err := strconv.ParseFloat(strings.TrimSpace(rw.internalWriter.Header().Get(speechAudioDurationHeader)), 64)
-		if err == nil {
-			rw.tokenCounter.Duration(duration)
+		header := rw.Header()
+		rw.tokenCounter.Duration(speechResponseDuration(header))
+		if strings.Contains(header.Get("Content-Type"), "text/event-stream") {
+			rw.decoder = streamdecoder.NewSSE()
 		}
-	}
-	ct := rw.internalWriter.Header().Get("Content-Type")
-	if strings.Contains(ct, "text/event-stream") {
-		rw.decoder = streamdecoder.NewSSE()
-		rw.internalWriter.Header().Del("Content-Length")
 	}
 	rw.internalWriter.WriteHeader(statusCode)
 }
 
-func (rw *speechAudioResponseWriter) Write(data []byte) (int, error) {
-	if rw.decoder == nil {
-		// Binary audio or raw audio stream: usage falls back to the counter's
-		// input-text based accounting set by the handler.
-		return rw.internalWriter.Write(data)
-	}
-
-	originLen := len(data)
-	events, err := rw.decoder.Write(data)
-	if err != nil {
-		return 0, err
-	}
-	for _, event := range events {
-		rw.captureUsage(event.Data)
-		if _, err := rw.internalWriter.Write(event.Raw); err != nil {
-			return 0, err
+// speechResponseDuration returns the audio duration advertised by a
+// non-streaming speech response, preferring the vLLM-Omni header and falling
+// back to the legacy name. A valid zero from the backend also takes precedence
+// over the legacy header. The usage counter requires a positive duration.
+func speechResponseDuration(header http.Header) float64 {
+	for _, name := range []string{speechAudioDurationHeaderV1, speechAudioDurationHeader} {
+		raw := strings.TrimSpace(header.Get(name))
+		if raw == "" {
+			continue
 		}
-		rw.Flush()
+		if duration, err := strconv.ParseFloat(raw, 64); err == nil && duration >= 0 && !math.IsInf(duration, 0) {
+			return duration
+		}
 	}
-	return originLen, nil
+	return 0
+}
+
+func (rw *speechAudioResponseWriter) Write(data []byte) (int, error) {
+	n, err := rw.internalWriter.Write(data)
+	if rw.decoder != nil && n > 0 {
+		// The SSE decoder observes usage only. Forward the original bytes so
+		// line endings and incomplete events still reach the client unchanged.
+		events, _ := rw.decoder.Write(data[:n])
+		for _, event := range events {
+			rw.captureUsage(event.Data)
+		}
+	}
+	return n, err
 }
 
 func (rw *speechAudioResponseWriter) captureUsage(payload []byte) {

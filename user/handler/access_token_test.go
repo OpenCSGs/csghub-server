@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	mockapicomp "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/component"
@@ -54,12 +55,25 @@ func (t *AccessTokenTester) WithUserAndUUID() *AccessTokenTester {
 func TestAccessTokenHandler_Get(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
+	t.Run("database timeout returns 503", func(t *testing.T) {
+		tester := NewAccessTokenTester(t).WithHandleFunc(func(h *AccessTokenHandler) gin.HandlerFunc {
+			return h.Get
+		})
+		ctx := tester.Gctx().Request.Context()
+		err := fmt.Errorf("token database: %w", &pgconn.PgError{
+			Code: "57014", Message: "canceling statement due to statement timeout",
+		})
+		tester.mocks.token.EXPECT().Check(ctx, &types.CheckAccessTokenReq{Token: "test-api-key"}).Return(types.CheckAccessTokenResp{}, err).Once()
+		tester.WithParam("token_value", "test-api-key").Execute()
+		tester.ResponseEqCode(t, 503)
+	})
+
 	t.Run("token not found returns 404", func(t *testing.T) {
 		tester := NewAccessTokenTester(t).WithHandleFunc(func(h *AccessTokenHandler) gin.HandlerFunc {
 			return h.Get
 		})
 
-		tester.mocks.token.EXPECT().Check(tester.Gctx(), &types.CheckAccessTokenReq{
+		tester.mocks.token.EXPECT().Check(tester.Gctx().Request.Context(), &types.CheckAccessTokenReq{
 			Token:       "invalid-token-value",
 			Application: "",
 		}).Return(types.CheckAccessTokenResp{}, errorx.ErrNotFound)
@@ -85,7 +99,7 @@ func TestAccessTokenHandler_Get(t *testing.T) {
 			ExpireAt:    time.Now().Add(time.Hour),
 		}
 
-		tester.mocks.token.EXPECT().Check(tester.Gctx(), &types.CheckAccessTokenReq{
+		tester.mocks.token.EXPECT().Check(tester.Gctx().Request.Context(), &types.CheckAccessTokenReq{
 			Token:       "valid-token-value",
 			Application: "",
 		}).Return(expectedResp, nil)
@@ -101,7 +115,7 @@ func TestAccessTokenHandler_Get(t *testing.T) {
 			return h.Get
 		})
 
-		tester.mocks.token.EXPECT().Check(tester.Gctx(), &types.CheckAccessTokenReq{
+		tester.mocks.token.EXPECT().Check(tester.Gctx().Request.Context(), &types.CheckAccessTokenReq{
 			Token:       "some-token",
 			Application: "",
 		}).Return(types.CheckAccessTokenResp{}, errorx.NewCustomError("DB-ERR", 1, nil, nil))
@@ -125,7 +139,7 @@ func TestAccessTokenHandler_Get(t *testing.T) {
 			UserUUID:    "user-uuid-456",
 		}
 
-		tester.mocks.token.EXPECT().Check(tester.Gctx(), &types.CheckAccessTokenReq{
+		tester.mocks.token.EXPECT().Check(tester.Gctx().Request.Context(), &types.CheckAccessTokenReq{
 			Token:       "starship-token-value",
 			Application: "starship",
 		}).Return(expectedResp, nil)
@@ -395,6 +409,19 @@ func TestAccessTokenHandler_CreateAPIKey(t *testing.T) {
 
 func TestAccessTokenHandler_GetAPIKeyQuotas(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+
+	t.Run("database timeout returns 503", func(t *testing.T) {
+		tester := NewAccessTokenTester(t).WithHandleFunc(func(h *AccessTokenHandler) gin.HandlerFunc {
+			return h.GetAPIKeyQuotas
+		})
+		ctx := tester.Gctx().Request.Context()
+		err := fmt.Errorf("token database: %w", &pgconn.PgError{
+			Code: "57014", Message: "canceling statement due to statement timeout",
+		})
+		tester.mocks.token.EXPECT().GetAPIKeyQuotas(ctx, "test-api-key").Return(nil, err).Once()
+		tester.WithParam("token_value", "test-api-key").Execute()
+		tester.ResponseEqCode(t, 503)
+	})
 
 	t.Run("missing token value returns 400", func(t *testing.T) {
 		tester := NewAccessTokenTester(t).WithHandleFunc(func(h *AccessTokenHandler) gin.HandlerFunc {

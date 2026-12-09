@@ -2,6 +2,7 @@ package accounting
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -46,7 +47,7 @@ type AccountingClient interface {
 	ListRecharges(req types.RechargesIndexReq) (any, error)
 	StatementsIndex(req types.ActStatementsReq) (any, error)
 	TokenReportIndex(req types.TokenReportReq) (any, error)
-	ListPresents(req types.PresentsIndexReq) (any, error)
+	ListPresents(ctx context.Context, req types.PresentsIndexReq) (any, error)
 	GetOrderDetailByID(currentUser string, id int64) (any, error)
 	OffLinePrice(req types.AcctPriceOffLineReq) (any, error)
 	QueryStatisticsByUserID(req types.AcctBillsReq) (any, error)
@@ -88,7 +89,7 @@ type AccountingClient interface {
 	RevokeDiscount(currentUser string, id int64) (any, error)
 	ListDiscountsForNS(req types.DiscountNamespaceFilter) (any, error)
 	// present activity
-	PresentAccountingUser(userID string, req types.ActivityReq) (any, error)
+	PresentAccountingUser(ctx context.Context, userID string, req types.ActivityReq) (any, error)
 	PresentNewRegisterUser(userID string, req types.NewUserPresentReq) (any, error)
 }
 type accountingClientImpl struct {
@@ -117,6 +118,13 @@ func (ac *accountingClientImpl) ListMeteringsByUserIDAndTime(req types.ActStatem
 
 // Helper method to execute the actual HTTP request and read the response.
 func (ac *accountingClientImpl) doRequest(method, subPath string, data any) (*http.Response, error) {
+	return ac.doRequestWithContext(context.Background(), method, subPath, data)
+}
+
+// doRequestWithContext is doRequest bound to ctx: the request is canceled when
+// ctx ends, so a caller's deadline also bounds an unresponsive accounting
+// service.
+func (ac *accountingClientImpl) doRequestWithContext(ctx context.Context, method, subPath string, data any) (*http.Response, error) {
 	urlPath := fmt.Sprintf("%s%s%s", ac.remote, "/api/v1/accounting", subPath)
 	var buf io.Reader
 	if data != nil {
@@ -127,7 +135,7 @@ func (ac *accountingClientImpl) doRequest(method, subPath string, data any) (*ht
 		buf = bytes.NewBuffer(jsonData)
 	}
 
-	req, err := http.NewRequest(method, urlPath, buf)
+	req, err := http.NewRequestWithContext(ctx, method, urlPath, buf)
 	if err != nil {
 		return nil, err
 	}

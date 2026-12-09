@@ -14,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"opencsg.com/csghub-server/aigateway/component"
+	"opencsg.com/csghub-server/aigateway/component/securityevents"
 	"opencsg.com/csghub-server/aigateway/handler/streamdecoder"
 	"opencsg.com/csghub-server/aigateway/token"
 	"opencsg.com/csghub-server/aigateway/types"
@@ -45,6 +46,11 @@ type ResponseWriterWrapper struct {
 	requestCtx context.Context
 	statusCode int
 	sseStarted bool
+	// securityEvent records the response-side verdict; the bool guards
+	// against recording two rows for one request (a sensitive chunk and the
+	// closing check, for example).
+	securityEvent         securityEventMeta
+	responseEventRecorded bool
 }
 
 // Hijack allows the HTTP connection upgrading to a different protocol, such as WebSockets or HTTP/2.
@@ -72,6 +78,9 @@ type ChatWriterParams struct {
 	// that never went through the planner) and its moderation check
 	// contexts from.
 	RequestCtx context.Context
+	// SecurityEvent identifies the request a response-side verdict is
+	// recorded under; a zero value disables recording.
+	SecurityEvent securityEventMeta
 }
 
 // NewResponseWriterWrapper builds the chat response writer.
@@ -99,6 +108,7 @@ func newStreamResponseWriter(p ChatWriterParams) *ResponseWriterWrapper {
 		recorder:            p.Recorder,
 		id:                  id,
 		requestCtx:          requestCtx,
+		securityEvent:       p.SecurityEvent,
 	}
 }
 
@@ -151,6 +161,7 @@ func (rw *ResponseWriterWrapper) streamWrite(data []byte) (int, error) {
 			if res != nil && res.IsSensitive {
 				return rw.handleSensitiveResult(res, event.Raw, types.ChatCompletionChunk{})
 			}
+			rw.recordResponseEvent(securityevents.VerdictAllow, nil)
 
 			rw.writeInternal(event.Raw)
 			return len(data), nil
@@ -202,6 +213,7 @@ func (rw *ResponseWriterWrapper) checkChatStreamResponse(ctx context.Context, ch
 }
 
 func (rw *ResponseWriterWrapper) handleSensitiveResult(result *rpc.CheckResult, rawData []byte, chunk types.ChatCompletionChunk) (int, error) {
+	rw.recordResponseEvent(securityevents.VerdictBlock, result)
 	slog.Debug("ResponseWriterWrapper streamWrite checkresult is sensitive",
 		slog.Any("content", chunk),
 		slog.Any("reason", result.Reason))
@@ -210,6 +222,18 @@ func (rw *ResponseWriterWrapper) handleSensitiveResult(result *rpc.CheckResult, 
 	rw.writeInternal([]byte("data: " + string(chunkJson) + "\n\n"))
 	rw.writeInternal([]byte("data: [DONE]\n\n"))
 	return 0, ErrSensitiveContent
+}
+
+// recordResponseEvent writes at most one response-phase event per request.
+// allow is only written at finalization (the [DONE] branch after the final
+// stream check), so first-wins cannot hide a later block: handleSensitiveResult
+// records the block and returns without reaching the allow branch.
+func (rw *ResponseWriterWrapper) recordResponseEvent(verdict string, result *rpc.CheckResult) {
+	if rw.responseEventRecorded {
+		return
+	}
+	rw.responseEventRecorded = true
+	rw.securityEvent.record(rw.requestCtx, securityevents.PhaseResponse, verdict, result)
 }
 
 func (rw *ResponseWriterWrapper) writeInternal(data []byte) {

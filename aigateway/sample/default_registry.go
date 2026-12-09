@@ -25,5 +25,8 @@ func NewDefaultRegistry() *Registry {
 		newProtocolProvider(videoGenerationsRoute, modelsL7Request(videoGenerationsRoute), videoGenerationsRequest, defaultSampleTimeout),
 		newProtocolProvider(systemoneRoute, modelsL7Request(systemoneRoute), systemoneRequest, defaultSampleTimeout),
 		newProtocolProvider(decisionsRoute, modelsL7Request(decisionsRoute), decisionsRequest, defaultSampleTimeout),
+		// Realtime is a WebSocket protocol: its inference probe performs the
+		// handshake instead of posting an HTTP body.
+		newRealtimeProvider(),
 	)
 }

@@ -14,6 +14,17 @@ import (
 	"opencsg.com/csghub-server/builder/store/database"
 )
 
+func expectedPromptModeration(prompt string, mode types.TextModerationMode) types.TextModerationRequest {
+	return types.TextModerationRequest{
+		Content:       prompt,
+		Key:           "uuid:Qwen/Qwen3Guard",
+		Phase:         types.TextModerationPhasePrompt,
+		Mode:          mode,
+		NamespaceUUID: "uuid",
+		Model:         "Qwen/Qwen3Guard",
+	}
+}
+
 func TestSensitivePolicyImpl_CheckResponsesSensitive(t *testing.T) {
 	ctx := context.Background()
 
@@ -29,7 +40,7 @@ func TestSensitivePolicyImpl_CheckResponsesSensitive(t *testing.T) {
 		mockWhitelist := mockdatabase.NewMockRepositoryFileCheckRuleStore(t)
 		policy := NewSensitivePolicy(mockModeration, mockWhitelist).(*sensitivePolicyImpl)
 
-		needCheck, result, err := policy.CheckResponsesSensitive(ctx, nil, "prompt text", "uuid", false, "")
+		needCheck, result, err := policy.CheckResponsesSensitive(ctx, types.SensitiveCheckRequest{PromptText: "prompt text", UserUUID: "uuid"})
 		assert.NoError(t, err)
 		assert.False(t, needCheck)
 		assert.Nil(t, result)
@@ -40,7 +51,7 @@ func TestSensitivePolicyImpl_CheckResponsesSensitive(t *testing.T) {
 		mockWhitelist := mockdatabase.NewMockRepositoryFileCheckRuleStore(t)
 		policy := NewSensitivePolicy(mockModeration, mockWhitelist).(*sensitivePolicyImpl)
 
-		needCheck, result, err := policy.CheckResponsesSensitive(ctx, &types.Model{}, "prompt text", "uuid", false, "")
+		needCheck, result, err := policy.CheckResponsesSensitive(ctx, types.SensitiveCheckRequest{Model: &types.Model{}, PromptText: "prompt text", UserUUID: "uuid"})
 		assert.NoError(t, err)
 		assert.False(t, needCheck)
 		assert.Nil(t, result)
@@ -50,7 +61,7 @@ func TestSensitivePolicyImpl_CheckResponsesSensitive(t *testing.T) {
 		mockWhitelist := mockdatabase.NewMockRepositoryFileCheckRuleStore(t)
 		policy := NewSensitivePolicy(nil, mockWhitelist).(*sensitivePolicyImpl)
 
-		needCheck, result, err := policy.CheckResponsesSensitive(ctx, modelWithCheck, "prompt text", "uuid", false, "")
+		needCheck, result, err := policy.CheckResponsesSensitive(ctx, types.SensitiveCheckRequest{Model: modelWithCheck, PromptText: "prompt text", UserUUID: "uuid"})
 		assert.NoError(t, err)
 		assert.False(t, needCheck)
 		assert.Nil(t, result)
@@ -65,7 +76,7 @@ func TestSensitivePolicyImpl_CheckResponsesSensitive(t *testing.T) {
 			[]database.RepositoryFileCheckRule{{RuleType: database.RuleTypeNamespace, Pattern: "qwen"}}, nil,
 		).Once()
 
-		needCheck, result, err := policy.CheckResponsesSensitive(ctx, modelWithCheck, "prompt text", "uuid", false, "")
+		needCheck, result, err := policy.CheckResponsesSensitive(ctx, types.SensitiveCheckRequest{Model: modelWithCheck, PromptText: "prompt text", UserUUID: "uuid"})
 		assert.NoError(t, err)
 		assert.False(t, needCheck)
 		assert.Nil(t, result)
@@ -78,14 +89,9 @@ func TestSensitivePolicyImpl_CheckResponsesSensitive(t *testing.T) {
 
 		expectedResult := &rpc.CheckResult{IsSensitive: true, Reason: "toxic"}
 		mockWhitelist.EXPECT().ListBySensitiveCheckTargets(mock.Anything, mock.Anything, mock.Anything).Return([]database.RepositoryFileCheckRule{}, nil).Once()
-		mockModeration.EXPECT().CheckText(ctx, types.TextModerationRequest{
-			Content: "prompt text",
-			Key:     "uuid:Qwen/Qwen3Guard",
-			Phase:   types.TextModerationPhasePrompt,
-			Mode:    types.TextModerationModeNonStream,
-		}).Return(expectedResult, nil).Once()
+		mockModeration.EXPECT().CheckText(ctx, expectedPromptModeration("prompt text", types.TextModerationModeNonStream)).Return(expectedResult, nil).Once()
 
-		needCheck, result, err := policy.CheckResponsesSensitive(ctx, modelWithCheck, "prompt text", "uuid", false, "")
+		needCheck, result, err := policy.CheckResponsesSensitive(ctx, types.SensitiveCheckRequest{Model: modelWithCheck, PromptText: "prompt text", UserUUID: "uuid"})
 		assert.NoError(t, err)
 		assert.True(t, needCheck)
 		assert.Equal(t, expectedResult, result)
@@ -98,17 +104,44 @@ func TestSensitivePolicyImpl_CheckResponsesSensitive(t *testing.T) {
 
 		expectedResult := &rpc.CheckResult{IsSensitive: false}
 		mockWhitelist.EXPECT().ListBySensitiveCheckTargets(mock.Anything, mock.Anything, mock.Anything).Return([]database.RepositoryFileCheckRule{}, nil).Once()
-		mockModeration.EXPECT().CheckText(ctx, types.TextModerationRequest{
-			Content: "safe prompt",
-			Key:     "uuid:Qwen/Qwen3Guard",
-			Phase:   types.TextModerationPhasePrompt,
-			Mode:    types.TextModerationModeStream,
-		}).Return(expectedResult, nil).Once()
+		mockModeration.EXPECT().CheckText(ctx, expectedPromptModeration("safe prompt", types.TextModerationModeStream)).Return(expectedResult, nil).Once()
 
-		needCheck, result, err := policy.CheckResponsesSensitive(ctx, modelWithCheck, "safe prompt", "uuid", true, "")
+		needCheck, result, err := policy.CheckResponsesSensitive(ctx, types.SensitiveCheckRequest{Model: modelWithCheck, PromptText: "safe prompt", UserUUID: "uuid", Stream: true})
 		assert.NoError(t, err)
 		assert.True(t, needCheck)
 		assert.Equal(t, expectedResult, result)
+	})
+
+	t.Run("evaluation identity is forwarded to the moderation request", func(t *testing.T) {
+		mockModeration := mockcomp.NewMockModeration(t)
+		mockWhitelist := mockdatabase.NewMockRepositoryFileCheckRuleStore(t)
+		policy := NewSensitivePolicy(mockModeration, mockWhitelist).(*sensitivePolicyImpl)
+
+		mockWhitelist.EXPECT().ListBySensitiveCheckTargets(mock.Anything, mock.Anything, mock.Anything).Return([]database.RepositoryFileCheckRule{}, nil).Once()
+		mockModeration.EXPECT().CheckText(ctx, types.TextModerationRequest{
+			Content:       "prompt text",
+			Key:           "uuid:Qwen/Qwen3Guard",
+			Phase:         types.TextModerationPhasePrompt,
+			Mode:          types.TextModerationModeNonStream,
+			RequestID:     "sec-job-1",
+			NamespaceUUID: "uuid",
+			Username:      "alice",
+			Model:         "Qwen/Qwen3Guard",
+			SecurityEval:  true,
+			Reliable:      true,
+		}).Return(&rpc.CheckResult{IsSensitive: false}, nil).Once()
+
+		needCheck, _, err := policy.CheckResponsesSensitive(ctx, types.SensitiveCheckRequest{
+			Model:        modelWithCheck,
+			PromptText:   "prompt text",
+			UserUUID:     "uuid",
+			RequestID:    "sec-job-1",
+			Username:     "alice",
+			SecurityEval: true,
+			Reliable:     true,
+		})
+		assert.NoError(t, err)
+		assert.True(t, needCheck)
 	})
 
 	t.Run("moderation error returned", func(t *testing.T) {
@@ -117,14 +150,9 @@ func TestSensitivePolicyImpl_CheckResponsesSensitive(t *testing.T) {
 		policy := NewSensitivePolicy(mockModeration, mockWhitelist).(*sensitivePolicyImpl)
 
 		mockWhitelist.EXPECT().ListBySensitiveCheckTargets(mock.Anything, mock.Anything, mock.Anything).Return([]database.RepositoryFileCheckRule{}, nil).Once()
-		mockModeration.EXPECT().CheckText(ctx, types.TextModerationRequest{
-			Content: "prompt text",
-			Key:     "uuid:Qwen/Qwen3Guard",
-			Phase:   types.TextModerationPhasePrompt,
-			Mode:    types.TextModerationModeNonStream,
-		}).Return(nil, errors.New("mod api error")).Once()
+		mockModeration.EXPECT().CheckText(ctx, expectedPromptModeration("prompt text", types.TextModerationModeNonStream)).Return(nil, errors.New("mod api error")).Once()
 
-		needCheck, result, err := policy.CheckResponsesSensitive(ctx, modelWithCheck, "prompt text", "uuid", false, "")
+		needCheck, result, err := policy.CheckResponsesSensitive(ctx, types.SensitiveCheckRequest{Model: modelWithCheck, PromptText: "prompt text", UserUUID: "uuid"})
 		assert.ErrorContains(t, err, "failed to call moderation error:mod api error")
 		assert.False(t, needCheck)
 		assert.Nil(t, result)

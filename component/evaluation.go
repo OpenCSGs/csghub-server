@@ -44,6 +44,7 @@ type evaluationComponentImpl struct {
 	rebac                 rebac.Authorizer
 	git                   gitserver.GitServer
 	presigner             presignURLer
+	llmConfigStore        database.LLMConfigStore
 }
 
 // presignURLer is the minimal interface needed by evaluationComponentImpl
@@ -63,7 +64,7 @@ type EvaluationComponent interface {
 }
 
 // evaluationTaskTypes limits list queries; log endpoints accept more types via isEvaluationWorkflowTaskType.
-var evaluationTaskTypes = []types.TaskType{types.TaskTypeEvaluation, types.TaskTypeClawEval}
+var evaluationTaskTypes = []types.TaskType{types.TaskTypeEvaluation, types.TaskTypeClawEval, types.TaskTypeSecurityEval}
 
 func NewEvaluationComponent(config *config.Config) (EvaluationComponent, error) {
 	c := &evaluationComponentImpl{}
@@ -77,6 +78,7 @@ func NewEvaluationComponent(config *config.Config) (EvaluationComponent, error) 
 	c.repoStore = database.NewRepoStore()
 	c.runtimeFrameworkStore = database.NewRuntimeFrameworksStore()
 	c.workflowStore = database.NewArgoWorkFlowStore()
+	c.llmConfigStore = database.NewLLMConfigStore(config)
 	c.config = config
 	ac, err := NewAccountingComponent(config)
 	if err != nil {
@@ -129,6 +131,9 @@ func (c *evaluationComponentImpl) CreateEvaluation(ctx context.Context, req type
 	}
 	if strings.Contains(frame.FrameName, types.ClawEvalFrameName) {
 		return c.createClawEvaluation(ctx, req, user, frame)
+	}
+	if strings.Contains(frame.FrameName, types.SecurityEvalFrameName) {
+		return c.createSecurityEvaluation(ctx, req, user, frame)
 	}
 
 	if err := c.resolveModelVersions(ctx, &req); err != nil {
@@ -548,6 +553,7 @@ func (c *evaluationComponentImpl) GetEvaluation(ctx context.Context, req types.E
 	// to gateway presigned URLs. The rewritten URLs point to PublicDomain which
 	// may cause self-referencing HTTP calls that time out in network-isolated envs.
 	attachClawEvalSummary(ctx, res)
+	attachSecurityEvalSummary(ctx, res)
 	// Rewrite URLs to presigned gateway URLs after summary fetch
 	res.ResultURL = c.rewriteURLViaGateway(ctx, wf.ResultURL)
 	res.DownloadURL = c.rewriteURLViaGateway(ctx, wf.DownloadURL)
@@ -557,7 +563,7 @@ func (c *evaluationComponentImpl) GetEvaluation(ctx context.Context, req types.E
 
 func isEvaluationResultTaskType(taskType types.TaskType) bool {
 	switch taskType {
-	case types.TaskTypeEvaluation, types.TaskTypeClawEval:
+	case types.TaskTypeEvaluation, types.TaskTypeClawEval, types.TaskTypeSecurityEval:
 		return true
 	default:
 		return false
@@ -803,7 +809,7 @@ func (c *evaluationComponentImpl) checkEvaluationLogPermission(ctx context.Conte
 // isEvaluationWorkflowTaskType covers all workflow kinds that expose evaluation-style logs.
 func isEvaluationWorkflowTaskType(taskType types.TaskType) bool {
 	switch taskType {
-	case types.TaskTypeEvaluation, types.TaskTypeClawEval, types.TaskTypeComparison, types.TaskTypeLeaderBoard:
+	case types.TaskTypeEvaluation, types.TaskTypeClawEval, types.TaskTypeSecurityEval, types.TaskTypeComparison, types.TaskTypeLeaderBoard:
 		return true
 	default:
 		return false

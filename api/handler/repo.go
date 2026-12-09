@@ -197,6 +197,11 @@ func (h *RepoHandler) CreateRepo(ctx *gin.Context) {
 		}
 		resp, err := h.d.Create(stdCtx, datasetReq)
 		if err != nil {
+			if errors.Is(err, errorx.ErrBadRequest) {
+				httpbase.BadRequestWithExt(ctx, err)
+				return
+			}
+
 			if errors.Is(err, errorx.ErrRepoAlreadyExist) || errors.Is(err, errorx.ErrSpaceNameAlreadyExist) || strings.Contains(err.Error(), "duplicate key") {
 				resp := &types.Dataset{
 					URL: fmt.Sprintf("%s/%s", req.Namespace, req.Name),
@@ -1546,6 +1551,10 @@ func (h *RepoHandler) CreateMirror(ctx *gin.Context) {
 	mirror, err := h.mirror.CreateMirror(ctx.Request.Context(), mirrorReq)
 	if err != nil {
 		slog.ErrorContext(ctx.Request.Context(), "Failed to create mirror for", slog.String("repo_type", string(mirrorReq.RepoType)), slog.String("path", fmt.Sprintf("%s/%s", mirrorReq.Namespace, mirrorReq.Name)), "error", err)
+		if errors.Is(err, errorx.ErrForbidden) {
+			httpbase.ForbiddenError(ctx, err)
+			return
+		}
 		if errors.Is(err, errorx.ErrMirrorSourceRepoAuthInvalid) ||
 			errors.Is(err, errorx.ErrMirrorSourceURLInvalid) ||
 			errors.Is(err, errorx.ErrBadRequest) {

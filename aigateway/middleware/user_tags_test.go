@@ -94,5 +94,17 @@ func TestUserTagsMiddleware(t *testing.T) {
 	})
 }
 
+func TestUserTagsMiddlewareTimeout(t *testing.T) {
+	router := gin.New()
+	router.GET("/probe", func(c *gin.Context) {
+		httpbase.SetCurrentUserUUID(c, "user-uuid")
+	}, NewUserTagsMiddleware(&fakeUserPriorityResolver{err: context.DeadlineExceeded}), func(c *gin.Context) {
+		t.Error("request continued after database lookup timed out")
+	})
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/probe", nil))
+	require.Equal(t, http.StatusServiceUnavailable, w.Code)
+}
+
 // Compile-time guard: the DB resolver satisfies the middleware's contract.
 var _ UserPriorityResolver = (*dbUserPriorityResolver)(nil)

@@ -112,6 +112,24 @@ func TestSkillHandler_CreateMirrorAuthInvalid(t *testing.T) {
 	})
 }
 
+// TestSkillHandler_CreateRepoAlreadyExists verifies duplicate repository paths return a bad request.
+func TestSkillHandler_CreateRepoAlreadyExists(t *testing.T) {
+	tester := NewSkillTester(t).WithHandleFunc(func(h *SkillHandler) gin.HandlerFunc {
+		return h.Create
+	})
+	tester.WithUser()
+
+	req := &types.CreateSkillReq{CreateRepoReq: types.CreateRepoReq{Username: "u", Namespace: "u"}}
+	tester.mocks.sensitive.EXPECT().CheckRequestV2(tester.Ctx(), req).Return(true, nil)
+	tester.mocks.skill.EXPECT().Create(tester.Ctx(), req).Return(nil, errorx.ErrRepoAlreadyExist)
+	tester.WithBody(t, req).Execute()
+
+	tester.ResponseEqSimple(t, http.StatusBadRequest, httpbase.R{
+		Code: "REPO-ERR-0",
+		Msg:  "REPO-ERR-0",
+	})
+}
+
 // TestSkillHandler_CreateMirrorSourceBadRequest verifies both generic and dedicated source URL errors return HTTP 400.
 func TestSkillHandler_CreateMirrorSourceBadRequest(t *testing.T) {
 	for _, tc := range []struct {

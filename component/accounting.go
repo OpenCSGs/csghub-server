@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"opencsg.com/csghub-server/builder/accounting"
+	"opencsg.com/csghub-server/builder/authz"
 	"opencsg.com/csghub-server/builder/rebac"
 	rebacfactory "opencsg.com/csghub-server/builder/rebac/factory"
 	"opencsg.com/csghub-server/builder/rpc"
@@ -137,9 +138,7 @@ func (ac *accountingComponentImpl) requireAdminUserTarget(ctx context.Context, t
 
 func (ac *accountingComponentImpl) ListMeteringsByUserIDAndTime(ctx context.Context, req types.ActStatementsReq) (interface{}, error) {
 	if _, err := checkOwnerOrOrgMemberPermission(ctx, ac.userSvcClient, ac.rebac, req.CurrentUser, req.UserUUID); err != nil {
-		return nil, errorx.Forbidden(err, map[string]any{
-			"user": req.CurrentUser,
-		})
+		return nil, err
 	}
 	return ac.accountingClient.ListMeteringsByUserIDAndTime(req)
 }
@@ -147,41 +146,5 @@ func (ac *accountingComponentImpl) ListMeteringsByUserIDAndTime(ctx context.Cont
 // checkOwnerOrOrgMemberPermission allows authorized administrator requests, the owner,
 // and users with read access to the target organization namespace.
 func checkOwnerOrOrgMemberPermission(ctx context.Context, userSvcClient rpc.UserSvcClient, authorizer rebac.Authorizer, currentUser, targetUUID string) (*rpc.Namespace, error) {
-	user, err := userSvcClient.GetUserByName(ctx, currentUser)
-	if err != nil {
-		return nil, fmt.Errorf("current user not found: %w", err)
-	}
-
-	ns, err := userSvcClient.GetNameSpaceInfoByUUID(ctx, targetUUID)
-	if err != nil {
-		return ns, fmt.Errorf("target namespace not found: %w", err)
-	}
-
-	if types.IsAdminAuthorized(ctx) || user.UUID == targetUUID {
-		return ns, nil
-	}
-
-	if ns.NSType != string(database.OrgNamespace) {
-		return ns, fmt.Errorf("do not have permission to query the target user's data")
-	}
-
-	if authorizer == nil {
-		return ns, fmt.Errorf("namespace ReBAC authorizer is required")
-	}
-
-	// Check whether the current user can read the organization namespace.
-	decision, err := authorizer.Check(ctx, rebac.CheckRequest{
-		Subject:     rebac.UserSubject(user.UUID),
-		Relation:    rebac.NamespaceCanRead,
-		Object:      rebac.NamespaceObject(ns.UUID),
-		Consistency: rebac.ConsistencyHigher,
-	})
-	if err != nil {
-		return ns, fmt.Errorf("failed to check target organization namespace permission: %w", err)
-	}
-	if !decision.Allowed {
-		return ns, fmt.Errorf("do not have permission to query the target org's data")
-	}
-
-	return ns, nil
+	return authz.CheckNamespaceReadAccess(ctx, userSvcClient, authorizer, currentUser, targetUUID)
 }

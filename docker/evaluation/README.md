@@ -42,6 +42,30 @@ docker buildx build --platform linux/amd64 \
   -f Dockerfile.evalscope-amd \
   --push .
 
+#opencsg-registry.cn-beijing.cr.aliyuncs.com/opencsghq/evalscope:1.11.1-npu-310p
+# base image: ascendai/cann:9.0.1-310p-ubuntu22.04-py3.11-devel (Ascend 310P only,
+# the 910b CANN base does not run on 310P hardware)
+# local/npu-smi and local/driver must come from an amd64 310P node (driver 26.1.1)
+# the image forces fp16 + eager attention (310P has no bf16 and its SDPA path fails)
+# and sets EVALSCOPE_NPU_NO_JIT=1: the per-input-shape op graph build otherwise
+# costs tens of minutes on the first evaluation sample
+export BUILDX_NO_DEFAULT_ATTESTATIONS=1
+export IMAGE_TAG=1.11.1-npu-310p
+docker buildx build --platform linux/amd64 \
+  -t ${OPENCSG_ACR}/opencsghq/evalscope:${IMAGE_TAG} \
+  -f Dockerfile.evalscope-npu-310p \
+  --push .
+# do not tag the npu build as latest: latest is used by the CPU/GPU variants and a
+# single-arch npu image would break pulls on other hardware
+
+# opencsg-registry.cn-beijing.cr.aliyuncs.com/opencsghq/security-eval:0.1.0
+export IMAGE_TAG=0.1.0
+docker buildx build --platform linux/amd64 \
+  -t ${OPENCSG_ACR}/opencsghq/security-eval:${IMAGE_TAG} \
+  -t ${OPENCSG_ACR}/opencsghq/security-eval:latest \
+  -f Dockerfile.security-eval \
+  --push .
+
 # opencsg-registry.cn-beijing.cr.aliyuncs.com/opencsghq/claw-eval:1.0.0
 export IMAGE_TAG=1.0.0
 docker build \
@@ -80,6 +104,7 @@ docker run \
 | --------------------- | ------- | ------------ |
 | opencompass           | 0.4.2   | 12.1         |
 | claw-eval             | 1.0.0   | N/A (CPU)    |
+| security-eval         | 0.1.0   | N/A (CPU)    |
 
 ## Test the claw-eval Image
 

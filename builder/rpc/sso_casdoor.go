@@ -2,8 +2,12 @@ package rpc
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
 	"strings"
 
 	"github.com/casdoor/casdoor-go-sdk/casdoorsdk"
@@ -16,6 +20,9 @@ import (
 type casdoorClientImpl struct {
 	casClient       *casdoorsdk.Client
 	invitationQuota int
+	// httpClient sends the requests this client issues itself instead of
+	// through the SDK, so they can carry the caller's context.
+	httpClient *http.Client
 }
 
 // casdoorOAuthError hides arbitrary SDK response text while preserving its cause.
@@ -33,6 +40,7 @@ func NewCasdoorClient(c *casdoorsdk.AuthConfig, invitationQuota int) SSOInterfac
 	return &casdoorClientImpl{
 		casClient:       client,
 		invitationQuota: invitationQuota,
+		httpClient:      http.DefaultClient,
 	}
 }
 
@@ -252,7 +260,7 @@ func (c *casdoorClientImpl) CreateUser(ctx context.Context, userInfo *SSOCreateU
 }
 
 func (c *casdoorClientImpl) GetInvitationCode(ctx context.Context, userUUID string) (string, error) {
-	user, err := c.casClient.GetUserByUserId(userUUID)
+	user, err := c.getUserByUserID(ctx, userUUID)
 	if err != nil {
 		return "", errorx.RemoteSvcFail(err,
 			errorx.Ctx().Set("service", "casdoor").
@@ -264,4 +272,53 @@ func (c *casdoorClientImpl) GetInvitationCode(ctx context.Context, userUUID stri
 	}
 
 	return user.InvitationCode, nil
+}
+
+// getUserByUserID is the SDK's GetUserByUserId bound to ctx. The pinned SDK
+// sends its requests without a context through a shared client that has no
+// timeout, so a Casdoor that stops answering would hold the caller forever.
+// The request URL and authentication are the SDK's own.
+func (c *casdoorClientImpl) getUserByUserID(ctx context.Context, userID string) (*casdoorsdk.User, error) {
+	requestURL := c.casClient.GetUrl("get-user", map[string]string{
+		"owner":  c.casClient.OrganizationName,
+		"userId": userID,
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.SetBasicAuth(c.casClient.ClientId, c.casClient.ClientSecret)
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusForbidden {
+		return nil, fmt.Errorf("casdoor get-user returned status %d", resp.StatusCode)
+	}
+
+	var response casdoorsdk.Response
+	if err := json.Unmarshal(body, &response); err != nil {
+		return nil, fmt.Errorf("decode casdoor get-user response: %w", err)
+	}
+	if response.Status != "ok" {
+		return nil, errors.New(response.Msg)
+	}
+	if response.Data == nil {
+		return nil, nil
+	}
+	raw, err := json.Marshal(response.Data)
+	if err != nil {
+		return nil, fmt.Errorf("encode casdoor user: %w", err)
+	}
+	var user casdoorsdk.User
+	if err := json.Unmarshal(raw, &user); err != nil {
+		return nil, fmt.Errorf("decode casdoor user: %w", err)
+	}
+	return &user, nil
 }

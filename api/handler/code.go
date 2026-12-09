@@ -90,6 +90,8 @@ func (h *CodeHandler) Create(ctx *gin.Context) {
 			httpbase.ForbiddenError(ctx, err)
 			return
 		} else if errors.Is(err, errorx.ErrDatabaseDuplicateKey) ||
+			errors.Is(err, errorx.ErrRepoAlreadyExist) ||
+			errors.Is(err, errorx.ErrSpaceNameAlreadyExist) ||
 			errors.Is(err, errorx.ErrMirrorSourceRepoAuthInvalid) ||
 			errors.Is(err, errorx.ErrMirrorSourceURLInvalid) ||
 			errors.Is(err, errorx.ErrBadRequest) {

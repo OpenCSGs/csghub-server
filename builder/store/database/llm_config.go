@@ -51,6 +51,9 @@ type LLMConfig struct {
 	// whether the caller pinned this model, computed by ListGatewayModels on
 	// the same statement as the pinned-first ordering. Never persisted.
 	IsPinned bool `bun:"-" json:"is_pinned,omitempty"`
+	// IsAvailable is filled by Index from the availability predicate of the
+	// same statement that filters and counts the page. It is not a table column.
+	IsAvailable bool `bun:"-" json:"-"`
 	times
 }
 
@@ -260,28 +263,55 @@ func (s *lLMConfigStoreImpl) Delete(ctx context.Context, id int64) error {
 	return nil
 }
 
+// llmConfigPageRow is the Index scan target. The availability flag and the
+// filtered total are columns of the same statement as the page rows.
+type llmConfigPageRow struct {
+	LLMConfig `bun:",extend"`
+	// PageAvailable is the selected availability predicate.
+	PageAvailable bool `bun:"is_available"`
+	// TotalCount is COUNT(*) OVER() for the filtered set, independent of LIMIT.
+	TotalCount int64 `bun:"total_count"`
+}
+
 // Index explicitly restores loaded upstream credentials after database reads.
+// The availability predicate, the selected is_available column and the total
+// count come from one statement, so a later health-state change cannot make
+// the page, the flag and the total disagree. Loaded upstreams are for display;
+// IsAvailable is the selected column, not recomputed from them.
 func (s *lLMConfigStoreImpl) Index(ctx context.Context, per, page int, search *types.SearchLLMConfig) ([]*LLMConfig, int, error) {
-	var configs []*LLMConfig
+	rows := []llmConfigPageRow{}
 	offset := (page - 1) * per
 
-	query := s.db.Operator.Core.NewSelect().Model(&configs).Relation("Upstreams.HealthState").Relation("Upstreams.CircuitState").Limit(per).Offset(offset)
+	query := s.db.Operator.Core.NewSelect().
+		Model(&rows).
+		ModelTableExpr(`"llm_configs" AS "llm_config"`).
+		ColumnExpr("llm_config.*, " + llmAvailableSQL + " AS is_available, COUNT(*) OVER() AS total_count").
+		Relation("Upstreams.HealthState").
+		Relation("Upstreams.CircuitState").
+		Limit(per).
+		Offset(offset)
 	buildSearchLLMConfigQuery(search, query)
 	if search != nil && search.RoutableOnly {
 		query.Where(s.routableLLMConfigPredicate())
 	}
-	err := query.Scan(ctx)
-	if err == nil {
-		err = decryptLLMUpstreams(configs)
-	}
-	if err != nil {
+	if err := query.Scan(ctx); err != nil {
 		return nil, 0, fmt.Errorf("select batch llm config with search, %w", err)
 	}
-	total, err := query.Count(ctx)
-	if err != nil {
-		return nil, 0, err
+	if len(rows) == 0 {
+		// No page row carries the window count. The count query has no page
+		// rows that could disagree with it.
+		total, err := query.Count(ctx)
+		return nil, total, err
 	}
-	return configs, total, nil
+	configs := make([]*LLMConfig, 0, len(rows))
+	for i := range rows {
+		rows[i].IsAvailable = rows[i].PageAvailable
+		configs = append(configs, &rows[i].LLMConfig)
+	}
+	if err := decryptLLMUpstreams(configs); err != nil {
+		return nil, 0, fmt.Errorf("select batch llm config with search, %w", err)
+	}
+	return configs, int(rows[0].TotalCount), nil
 }
 
 // IndexWithRepo explicitly restores loaded upstream credentials after database reads.
@@ -579,6 +609,13 @@ func buildSearchLLMConfigQuery(
 	// Filter by Enabled if provided
 	if search.Enabled != nil {
 		q.Where("llm_config.enabled = ?", *search.Enabled)
+	}
+	if search.IsAvailable != nil {
+		if *search.IsAvailable {
+			q.Where(llmAvailableSQL)
+		} else {
+			q.Where("NOT (" + llmAvailableSQL + ")")
+		}
 	}
 	// Filter by upstream source, mirroring the portal's source column: a
 	// blank upstream source counts as external, a config is csghub only when

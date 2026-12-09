@@ -13,7 +13,7 @@ import (
 )
 
 type SensitivePolicy interface {
-	CheckResponsesSensitive(ctx context.Context, model *types.Model, promptText string, userUUID string, stream bool, provider string) (bool, *rpc.CheckResult, error)
+	CheckResponsesSensitive(ctx context.Context, req types.SensitiveCheckRequest) (bool, *rpc.CheckResult, error)
 	// ShouldCheckSensitive reports whether requests for this model must go
 	// through sensitive content checks: the model is enrolled
 	// (NeedSensitiveCheck) and no namespace/provider whitelist rule exempts
@@ -43,21 +43,31 @@ func NewSensitivePolicy(moderation Moderation, whitelistRule database.Repository
 // generates it when the prompt check runs, and the moderation component reads
 // it from there to correlate an asynchronous verdict with the response of the
 // same request.
-func (s *sensitivePolicyImpl) CheckResponsesSensitive(ctx context.Context, model *types.Model, promptText string, userUUID string, stream bool, provider string) (bool, *rpc.CheckResult, error) {
-	enabled, key, err := s.prepareSensitiveCheck(ctx, model, userUUID, provider)
+func (s *sensitivePolicyImpl) CheckResponsesSensitive(ctx context.Context, req types.SensitiveCheckRequest) (bool, *rpc.CheckResult, error) {
+	enabled, key, err := s.prepareSensitiveCheck(ctx, req.Model, req.UserUUID, req.Provider)
 	if err != nil || !enabled {
 		return false, nil, err
 	}
 
 	mode := types.TextModerationModeNonStream
-	if stream {
+	if req.Stream {
 		mode = types.TextModerationModeStream
 	}
+	var modelID string
+	if req.Model != nil {
+		modelID = req.Model.ID
+	}
 	result, err := s.moderation.CheckText(ctx, types.TextModerationRequest{
-		Content: promptText,
-		Key:     key,
-		Phase:   types.TextModerationPhasePrompt,
-		Mode:    mode,
+		Content:       req.PromptText,
+		Key:           key,
+		Phase:         types.TextModerationPhasePrompt,
+		Mode:          mode,
+		RequestID:     req.RequestID,
+		NamespaceUUID: req.UserUUID,
+		Username:      req.Username,
+		Model:         modelID,
+		SecurityEval:  req.SecurityEval,
+		Reliable:      req.Reliable,
 	})
 	if err != nil {
 		return false, nil, fmt.Errorf("failed to call moderation error:%w", err)

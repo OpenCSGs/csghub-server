@@ -419,13 +419,23 @@ func (m *mirrorComponentImpl) CreateMirror(ctx context.Context, req types.Create
 	if err != nil {
 		return nil, fmt.Errorf("failed to find repo, error: %w", err)
 	}
-	admin, err := m.repoComp.CheckUserRepoPermission(ctx, req.CurrentUser, repo, rebac.RepositoryCanAdmin)
-	if err != nil {
-		return nil, fmt.Errorf("failed to check permission to create mirror, error: %w", err)
-	}
-
-	if !admin {
-		return nil, fmt.Errorf("users do not have permission to create mirror for this repo")
+	if req.AuthorizedRepositoryID != 0 {
+		// The creation flow authorized mirror attachment for the repository it
+		// just wrote. Refuse to attach if the path now resolves to another one.
+		if repo.ID != req.AuthorizedRepositoryID {
+			return nil, fmt.Errorf(
+				"authorized repository %d no longer matches %s/%s: %w",
+				req.AuthorizedRepositoryID, req.Namespace, req.Name, errorx.ErrRepoNotFound,
+			)
+		}
+	} else {
+		admin, err := m.repoComp.CheckUserRepoPermission(ctx, req.CurrentUser, repo, rebac.RepositoryCanAdmin)
+		if err != nil {
+			return nil, fmt.Errorf("failed to check permission to create mirror, error: %w", err)
+		}
+		if !admin {
+			return nil, errorx.ErrForbiddenMsg("users do not have permission to create mirror for this repo")
+		}
 	}
 
 	existingMirror, err := m.mirrorStore.FindByRepoID(ctx, repo.ID)
@@ -856,14 +866,18 @@ func getAllFiles(ctx context.Context, namespace, repoName, folder string, repoTy
 			Cursor:    cursor,
 		})
 
+		// Read errors must be handled before the nil-resp shortcut: the git
+		// server returns (nil, err) on failure, and treating that as the end
+		// of the tree would silently report an empty or truncated repository
+		// as a complete scan.
+		if err != nil {
+			return files, fmt.Errorf("failed to get repo %s/%s/%s file tree, %w", repoType, namespace, repoName, err)
+		}
 		if resp == nil {
 			break
 		}
 
 		cursor = resp.Cursor
-		if err != nil {
-			return files, fmt.Errorf("failed to get repo %s/%s/%s file tree,%w", repoType, namespace, repoName, err)
-		}
 
 		for _, file := range resp.Files {
 			if file.Type == "dir" {

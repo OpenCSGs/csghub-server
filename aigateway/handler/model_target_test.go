@@ -278,6 +278,19 @@ func TestResolveModelTarget_GetModelByIDError(t *testing.T) {
 	require.ErrorIs(t, targetErr.Cause, expectedErr)
 }
 
+func TestResolveModelTarget_DatabaseTimeout(t *testing.T) {
+	tester, _, _ := setupTest(t)
+	tester.mocks.openAIComp.EXPECT().GetModelByID(mock.Anything, mock.Anything).
+		Return(nil, context.DeadlineExceeded).Once()
+	_, err := tester.handler.resolveModelTargetWithOptions(resolveModelTargetWithOptionsReq{
+		Ctx: context.Background(), Caller: &commontypes.GatewayWhitelistCaller{}, ModelID: "model1",
+	})
+	var targetErr *modelTargetError
+	require.ErrorAs(t, err, &targetErr)
+	require.Equal(t, http.StatusServiceUnavailable, targetErr.Status)
+	require.Equal(t, types.ErrCodeModelUnavailable, targetErr.APIError.Code)
+}
+
 func TestResolveModelTarget_CSGHubModel(t *testing.T) {
 	tester, _, _ := setupTest(t)
 	model := &types.Model{

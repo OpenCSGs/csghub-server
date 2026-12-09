@@ -2,7 +2,9 @@ package types
 
 // SaveAgentTemplateConfigurationRequest carries the final selected resources.
 type SaveAgentTemplateConfigurationRequest struct {
-	SourceRevision        string                `json:"source_revision,omitempty"`
+	SourceRevision string `json:"source_revision,omitempty"`
+	// Description, when set, replaces the description in agent.toml.
+	Description           *string               `json:"description,omitempty"`
 	Instructions          *string               `json:"instructions,omitempty"`
 	ModelConfig           *AgentFileModelConfig `json:"model_config,omitempty"`
 	MCPServerIDs          []string              `json:"mcp_server_ids"`

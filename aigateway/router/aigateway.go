@@ -20,6 +20,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"opencsg.com/csghub-server/aigateway/handler"
 	gwmw "opencsg.com/csghub-server/aigateway/middleware"
+	gatewaytypes "opencsg.com/csghub-server/aigateway/types"
 	"opencsg.com/csghub-server/api/middleware"
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/i18n"
@@ -102,6 +103,7 @@ func NewRouter(config *config.Config) (*gin.Engine, func(), error) {
 	groups := createAuthenticatedRoutes(r, config, openAIhandler, inferenceMiddlewares{
 		apiKey: middlewareCollection.Auth.MustUserOrgApiKey,
 		quota:  quotaMW, scope: scopeMW, userTags: userTagsMW, metrics: metricsMW,
+		securityEvents: handler.NewSecurityEventsHandler(config),
 	})
 
 	// Only admin routes need localized error messages; customer-facing
@@ -148,7 +150,7 @@ type authenticatedRouteGroups struct {
 // createAuthenticatedRoutes owns the authentication boundary shared by production and route tests.
 // Inference routes are registered before ordinary authentication, and all other groups are created after it.
 func createAuthenticatedRoutes(r *gin.Engine, config *config.Config, openAIhandler *handler.OpenAIHandlerImpl, mw inferenceMiddlewares) authenticatedRouteGroups {
-	auth := middleware.NewAuthenticator(config)
+	auth := middleware.NewAuthenticatorWithUserServiceTimeout(config, gatewaytypes.LookupTimeout)
 	inference := r.Group("", auth(middleware.WithAPIKey))
 	realtime := createInferenceRoutes(inference, openAIhandler, mw)
 
@@ -188,6 +190,9 @@ type inferenceMiddlewares struct {
 	scope    gin.HandlerFunc
 	userTags gin.HandlerFunc
 	metrics  gin.HandlerFunc
+	// securityEvents serves the verdict query API of security-evaluation
+	// jobs. Nil (route tests) skips the route.
+	securityEvents *handler.SecurityEventsHandler
 }
 
 // createInferenceRoutes registers model discovery and API-key-only operations on the inference group.
@@ -261,6 +266,14 @@ func createInferenceRoutes(inference *gin.RouterGroup, openAIhandler *handler.Op
 	v1Group.POST("/ocr", APIKeyMW, scopeMW, userTagsMW, metricsMW, ocrHandler.OCR)
 	v1Group.POST("/detections", APIKeyMW, scopeMW, userTagsMW, metricsMW, visionHandler.Detect)
 	v1Group.POST("/segmentations", APIKeyMW, scopeMW, userTagsMW, metricsMW, visionHandler.Segment)
+
+	// Security-evaluation jobs query their own verdicts here. The route lives
+	// on the inference group because the evaluation job authenticates with a
+	// builtin user/org API key, which the ordinary JWT-only groups reject.
+	if mw.securityEvents != nil {
+		v1Group.GET("/security/events", APIKeyMW, mw.securityEvents.ListSecurityEvents)
+		v1Group.POST("/security/events", APIKeyMW, mw.securityEvents.ListSecurityEvents)
+	}
 
 	return realtimeHandler
 }

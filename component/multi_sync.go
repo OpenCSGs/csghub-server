@@ -19,6 +19,7 @@ import (
 	rebacfactory "opencsg.com/csghub-server/builder/rebac/factory"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/config"
+	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 	"opencsg.com/csghub-server/common/utils/common"
 )
@@ -1189,6 +1190,16 @@ func (c *multiSyncComponentImpl) createLocalSkill(ctx context.Context, m *types.
 }
 
 func (c *multiSyncComponentImpl) createUser(ctx context.Context, req types.CreateUserRequest) (database.User, error) {
+	// The namespace path is shared by users and organizations, so an active
+	// namespace (for example an organization) also reserves the username.
+	exists, err := c.namespaceStore.Exists(ctx, req.Username)
+	if err != nil {
+		return database.User{}, fmt.Errorf("failed to check namespace existence for user '%s',error:%w", req.Username, err)
+	}
+	if exists {
+		return database.User{}, errorx.UsernameExists(req.Username)
+	}
+
 	namespace := &database.Namespace{
 		Path:          req.Username,
 		UUID:          req.UUID,
@@ -1201,7 +1212,7 @@ func (c *multiSyncComponentImpl) createUser(ctx context.Context, req types.Creat
 		Email:    req.Email,
 		UUID:     req.UUID,
 	}
-	err := c.userStore.Create(ctx, user, namespace)
+	err = c.userStore.Create(ctx, user, namespace)
 	if err != nil {
 		newError := fmt.Errorf("failed to create user,error:%w", err)
 		return database.User{}, newError

@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"errors"
 	"fmt"
+	"github.com/stretchr/testify/mock"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -269,4 +271,23 @@ func TestDatasetHandler_Relations(t *testing.T) {
 			Models: []*types.Model{{Name: "m"}},
 		})
 	})
+}
+
+func TestDatasetHandler_CreateInitializationErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		code int
+	}{
+		{"git unavailable", errors.New("commit initial dataset files: git unavailable"), 500},
+		{"LFS pointer", errorx.BadRequest(errors.New("initial dataset file is an LFS pointer"), nil), 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tester := NewDatasetTester(t).WithHandleFunc(func(h *DatasetHandler) gin.HandlerFunc { return h.Create })
+			tester.mocks.sensitive.EXPECT().CheckRequestV2(mock.Anything, mock.Anything).Return(false, nil)
+			tester.mocks.dataset.EXPECT().Create(mock.Anything, mock.Anything).Return(nil, tc.err)
+			tester.WithUser().WithBody(t, &types.CreateDatasetReq{CreateRepoReq: types.CreateRepoReq{Name: "data", Private: true, CommitFiles: []types.CommitFile{{Path: "data.txt", Content: "hello"}}}}).Execute()
+			tester.ResponseEqCode(t, tc.code)
+		})
+	}
 }

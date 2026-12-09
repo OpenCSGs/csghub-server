@@ -117,6 +117,12 @@ def upload_via_gateway_func(object_name, location_file):
 def upload(files):
     output = []
     fileName = generate_file_name("result")
+    # A caller that runs jobs concurrently can pass a prefix (the security
+    # evaluation uses the job id) so two runs in the same second do not share
+    # an object key. Without the variable the key is unchanged.
+    prefix = re.sub(
+        r"[^A-Za-z0-9._-]", "_", os.environ.get("UPLOAD_FILE_PREFIX", "").strip()
+    )
 
     # Select upload function based on gateway mode
     if upload_via_gateway:
@@ -128,7 +134,7 @@ def upload(files):
 
     for file in files.split(','):
         suffix = Path(file).suffix
-        object_name = f"evaluation/{fileName}{suffix}"
+        object_name = f"evaluation/{prefix}{fileName}{suffix}"
         file_url = upload_fn(object_name, file)
         output.append(file_url)
     try:

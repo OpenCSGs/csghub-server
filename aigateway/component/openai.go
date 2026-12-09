@@ -3,6 +3,7 @@ package component
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -248,6 +249,9 @@ func (m *openaiComponentImpl) enrichAndPreferModels(c context.Context, nsUUID st
 }
 
 func (m *openaiComponentImpl) ListModels(c context.Context, req types.ListModelsReq) (types.ModelList, error) {
+	c, cancel := context.WithTimeout(c, types.LookupTimeout)
+	defer cancel()
+
 	// A non-empty API key model scope already narrows the fetch itself to a
 	// handful of point lookups; only the unscoped catalogue listing needs the
 	// SQL-pushdown path.
@@ -333,6 +337,10 @@ func (m *openaiComponentImpl) listCatalogueModels(c context.Context, caller *com
 	configs, realTotal, err := m.extllmStore.ListGatewayModels(c, limit, offset, query)
 	if err != nil {
 		return types.ModelList{}, err
+	}
+
+	if errors.Is(c.Err(), context.DeadlineExceeded) {
+		return types.ModelList{}, context.DeadlineExceeded
 	}
 
 	models := make([]types.Model, 0, len(configs))
@@ -829,10 +837,16 @@ func (m *openaiComponentImpl) getModelsFromLLMConfig(ctx context.Context, req *t
 // and public (SecureLevel == EndpointPublic) models are visible to all users;
 // other non-serverless (private) models are only visible to the deploy owner.
 func (m *openaiComponentImpl) GetModelByID(c context.Context, req *types.GetModelByIDReq) (*types.Model, error) {
+	c, cancel := context.WithTimeout(c, types.LookupTimeout)
+	defer cancel()
 	req.Caller = m.resolveNamespaceSelection(c, callerOrDefault(req.Caller))
 	cfg, err := m.extllmStore.GetByModelNameForCaller(c, req.ModelID, req.Caller)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get llm config by model name %q: %w", req.ModelID, err)
+	}
+	// Only the required lookup can fail the request on budget expiry.
+	if errors.Is(c.Err(), context.DeadlineExceeded) {
+		return nil, context.DeadlineExceeded
 	}
 	if cfg != nil && cfg.Enabled {
 		if model, ok := m.llmConfigToModel(c, cfg, req.Caller.NsUUID); ok {
@@ -997,7 +1011,10 @@ type usageMeteringExtra struct {
 	// string like the other extra fields; empty/0 means unattributed (e.g.
 	// events before this field existed) and is excluded from cost lookup.
 	UpstreamID string `json:"upstream_id,omitempty"`
-	// multiModalMeteringExtra is serialized into MeteringEvent.Extra for multi-modal billing.
+	// Media counters supplement the original token or output metering.
+	PromptImageCount     string `json:"prompt_image_count,omitempty"`
+	PromptVideoCount     string `json:"prompt_video_count,omitempty"`
+	PromptAudioCount     string `json:"prompt_audio_count,omitempty"`
 	CompletionDataType   string `json:"completion_data_type"`
 	CompletionResolution string `json:"completion_resolution"`
 	CompletionDuration   string `json:"completion_duration"`
@@ -1035,6 +1052,7 @@ type usageExtraDataInput struct {
 	TokenID           int64
 	MeteringInfo      usageMeteringInfo
 	RequestModel      string
+	InputMedia        types.InputMediaCounts
 }
 
 func buildUsageExtraData(input usageExtraDataInput) (string, error) {
@@ -1053,6 +1071,15 @@ func buildUsageExtraData(input usageExtraDataInput) (string, error) {
 		CompletionDuration:   fmt.Sprintf("%.2f", input.Usage.Duration),
 		CompletionDesc:       input.Usage.CompletionDesc,
 		RequestModel:         input.RequestModel,
+	}
+	if input.InputMedia.Images > 0 {
+		extra.PromptImageCount = strconv.Itoa(input.InputMedia.Images)
+	}
+	if input.InputMedia.Video > 0 {
+		extra.PromptVideoCount = strconv.Itoa(input.InputMedia.Video)
+	}
+	if input.InputMedia.Audio > 0 {
+		extra.PromptAudioCount = strconv.Itoa(input.InputMedia.Audio)
 	}
 	extraData, err := json.Marshal(extra)
 	if err != nil {
@@ -1088,6 +1115,10 @@ func (m *openaiComponentImpl) BuildUsageMeteringEvent(c context.Context, nsUUID 
 	// value keeps such events out of the Auto group instead of silently
 	// attributing them to the serving model and masking a propagation gap.
 	requestModel := types.RequestModelFromContext(c)
+	var inputMedia types.InputMediaCounts
+	if isMultiModal || !usage.PromptIncludesMediaTokens {
+		inputMedia = types.BillableInputMediaFromContext(c)
+	}
 	extraData, err := buildUsageExtraData(usageExtraDataInput{
 		Model:             model,
 		UpstreamModelName: targetModelName,
@@ -1095,6 +1126,7 @@ func (m *openaiComponentImpl) BuildUsageMeteringEvent(c context.Context, nsUUID 
 		TokenID:           tokenID,
 		MeteringInfo:      meteringInfo,
 		RequestModel:      requestModel,
+		InputMedia:        inputMedia,
 	})
 	if err != nil {
 		return nil, err

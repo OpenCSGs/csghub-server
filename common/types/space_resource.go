@@ -170,6 +170,7 @@ const (
 	ScenarioNameSandbox          = "sandbox"
 	ScenarioNameWfEvaluation     = "wf_evaluation"
 	ScenarioNameWfClawEval       = "wf_claw_eval"
+	ScenarioNameWfSecurityEval   = "wf_security_eval"
 	ScenarioNameWfFinetune       = "wf_finetune"
 	ScenarioNameWfDataflow       = "wf_dataflow"
 	ScenarioNameWfDataflowLLMLog = "wf_dataflow_llmlog"
@@ -209,6 +210,7 @@ var scenarioBit = []struct {
 	{ScenarioNameSandbox, 1 << 7},           // bit7  deploy Sandbox
 	{ScenarioNameWfEvaluation, 1 << 32},     // bit32 workflow Evaluation
 	{ScenarioNameWfClawEval, 1 << 33},       // bit33 workflow ClawEval
+	{ScenarioNameWfSecurityEval, 1 << 34},   // bit34 workflow SecurityEval
 	{ScenarioNameWfFinetune, 1 << 37},       // bit37 workflow Finetune
 	{ScenarioNameWfDataflow, 1 << 38},       // bit38 workflow Dataflow
 	{ScenarioNameWfDataflowLLMLog, 1 << 39}, // bit39 workflow LLM Log Dataflow
@@ -225,6 +227,7 @@ const (
 	// workflow scenarios (bits 32-63)
 	ScenarioWfEvaluation     ScenarioType = 1 << 32
 	ScenarioWfClawEval       ScenarioType = 1 << 33
+	ScenarioWfSecurityEval   ScenarioType = 1 << 34
 	ScenarioWfFinetune       ScenarioType = 1 << 37
 	ScenarioWfDataflow       ScenarioType = 1 << 38
 	ScenarioWfDataflowLLMLog ScenarioType = 1 << 39

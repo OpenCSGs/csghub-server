@@ -12,6 +12,7 @@ import (
 	responsespkg "opencsg.com/csghub-server/aigateway/handler/responses"
 
 	"github.com/openai/openai-go/v3"
+	"opencsg.com/csghub-server/aigateway/token"
 	"opencsg.com/csghub-server/aigateway/types"
 	commontypes "opencsg.com/csghub-server/common/types"
 )
@@ -1225,9 +1226,10 @@ func chatResponseToResponses(data []byte, publicModel string) (*types.ResponsesR
 // accounting does not lose it.
 func responsesUsageFromChat(usage openai.CompletionUsage) *types.ResponsesUsage {
 	resp := &types.ResponsesUsage{
-		InputTokens:  usage.PromptTokens,
-		OutputTokens: usage.CompletionTokens,
-		TotalTokens:  usage.TotalTokens,
+		PromptIncludesMediaTokens: token.ChatUsageIncludesMediaTokens(usage),
+		InputTokens:               usage.PromptTokens,
+		OutputTokens:              usage.CompletionTokens,
+		TotalTokens:               usage.TotalTokens,
 	}
 	if cached := usage.PromptTokensDetails.CachedTokens; cached > 0 {
 		resp.InputTokensDetails = &types.ResponsesInputTokenDetails{CachedTokens: cached}

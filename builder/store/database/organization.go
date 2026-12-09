@@ -70,6 +70,7 @@ type OrgStore interface {
 	UpdateVerifyStatus(ctx context.Context, path string, status types.VerifyStatus) error
 	GetSharedOrgIDs(ctx context.Context, userIDs []int64) ([]int64, error)
 	FindByUUID(ctx context.Context, uuid string) (*Organization, error)
+	FindByNamespaceID(ctx context.Context, namespaceID int64) (*Organization, error)
 	FindByUUIDs(ctx context.Context, uuids []string) ([]Organization, error)
 	// Tag operations
 	SetOrganizationTags(ctx context.Context, orgID int64, tagIDs []int64) error
@@ -81,6 +82,11 @@ type OrgStore interface {
 // A nil jobClient is allowed unless repository deletion jobs need to be enqueued.
 func NewOrgStore(isHierarchical bool, jobClient RepositoryDeletionJobClient) OrgStore {
 	return NewOrgStoreWithJobClients(isHierarchical, jobClient, nil, nil)
+}
+
+// NewOrgStoreWithDB creates an organization store backed by the supplied database.
+func NewOrgStoreWithDB(db *DB, isHierarchical bool) OrgStore {
+	return &orgStoreImpl{db: db, isHierarchical: isHierarchical}
 }
 
 // NewOrgStoreWithDeletionJobClients creates an organization store with both
@@ -777,6 +783,18 @@ func (s *orgStoreImpl) FindByUUID(ctx context.Context, uuid string) (*Organizati
 		return nil, nil
 	}
 	return nil, errorx.HandleDBError(err, nil)
+}
+
+func (s *orgStoreImpl) FindByNamespaceID(ctx context.Context, namespaceID int64) (*Organization, error) {
+	var org Organization
+	err := s.db.Operator.Core.NewSelect().
+		Model(&org).
+		Where("organization.namespace_id = ?", namespaceID).
+		Scan(ctx)
+	if err != nil {
+		return nil, errorx.HandleDBError(err, errorx.Ctx().Set("namespace_id", namespaceID))
+	}
+	return &org, nil
 }
 
 // FindByUUIDs returns active organizations in the current mode. Legacy mode only exposes root organizations.

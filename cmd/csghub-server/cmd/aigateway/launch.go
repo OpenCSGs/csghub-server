@@ -12,6 +12,7 @@ import (
 
 	"opencsg.com/csghub-server/aigateway/component/upstream"
 	"opencsg.com/csghub-server/aigateway/router"
+	gatewaytypes "opencsg.com/csghub-server/aigateway/types"
 	"opencsg.com/csghub-server/api/httpbase"
 	"opencsg.com/csghub-server/builder/analytics"
 	"opencsg.com/csghub-server/builder/event"
@@ -52,8 +53,9 @@ var cmdLaunch = &cobra.Command{
 			return fmt.Errorf("API token length is less than 128, please check")
 		}
 		dbConfig := database.DBConfig{
-			Dialect: database.DatabaseDialect(cfg.Database.Driver),
-			DSN:     cfg.Database.DSN,
+			Dialect:      database.DatabaseDialect(cfg.Database.Driver),
+			DSN:          cfg.Database.DSN,
+			QueryTimeout: gatewaytypes.LookupTimeout,
 		}
 		if err := database.InitDB(dbConfig); err != nil {
 			slog.Error("failed to initialize database", slog.Any("error", err))

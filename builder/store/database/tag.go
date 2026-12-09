@@ -29,7 +29,7 @@ type TagStore interface {
 	AllDatasetTags(ctx context.Context) ([]*Tag, error)
 	AllCodeTags(ctx context.Context) ([]*Tag, error)
 	AllSpaceTags(ctx context.Context) ([]*Tag, error)
-	AllCategories(ctx context.Context, scope types.TagScope) ([]TagCategory, error)
+	AllCategories(ctx context.Context, scope types.TagScope, search string) ([]TagCategory, error)
 	AllModelCategories(ctx context.Context) ([]TagCategory, error)
 	AllPromptCategories(ctx context.Context) ([]TagCategory, error)
 	AllDatasetCategories(ctx context.Context) ([]TagCategory, error)
@@ -200,30 +200,34 @@ func (ts *tagStoreImpl) AllSpaceTags(ctx context.Context) ([]*Tag, error) {
 }
 
 func (ts *tagStoreImpl) AllModelCategories(ctx context.Context) ([]TagCategory, error) {
-	return ts.AllCategories(ctx, types.ModelTagScope)
+	return ts.AllCategories(ctx, types.ModelTagScope, "")
 }
 
 func (ts *tagStoreImpl) AllPromptCategories(ctx context.Context) ([]TagCategory, error) {
-	return ts.AllCategories(ctx, types.PromptTagScope)
+	return ts.AllCategories(ctx, types.PromptTagScope, "")
 }
 
 func (ts *tagStoreImpl) AllDatasetCategories(ctx context.Context) ([]TagCategory, error) {
-	return ts.AllCategories(ctx, types.DatasetTagScope)
+	return ts.AllCategories(ctx, types.DatasetTagScope, "")
 }
 
 func (ts *tagStoreImpl) AllCodeCategories(ctx context.Context) ([]TagCategory, error) {
-	return ts.AllCategories(ctx, types.CodeTagScope)
+	return ts.AllCategories(ctx, types.CodeTagScope, "")
 }
 
 func (ts *tagStoreImpl) AllSpaceCategories(ctx context.Context) ([]TagCategory, error) {
-	return ts.AllCategories(ctx, types.SpaceTagScope)
+	return ts.AllCategories(ctx, types.SpaceTagScope, "")
 }
 
-func (ts *tagStoreImpl) AllCategories(ctx context.Context, scope types.TagScope) ([]TagCategory, error) {
+func (ts *tagStoreImpl) AllCategories(ctx context.Context, scope types.TagScope, search string) ([]TagCategory, error) {
 	var tags []TagCategory
 	q := ts.db.Operator.Core.NewSelect().Model(&TagCategory{})
 	if len(scope) > 0 {
 		q = q.Where("scope = ?", scope)
+	}
+	if search != "" {
+		searchName := "%" + search + "%"
+		q = q.Where("name like ? OR show_name like ?", searchName, searchName)
 	}
 	err := q.Order("id").Scan(ctx, &tags)
 	if err != nil {

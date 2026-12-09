@@ -252,11 +252,12 @@ func TestInternalModelInfo_TaskLabels(t *testing.T) {
 	})
 }
 
-func TestUpstreamMetadata_SeedanceReferenceProfileRoundTrip(t *testing.T) {
-	input := []byte(`{"seedance_reference_profile":"2.5","protocol":"chat","responses":{"chat_adapter":{}}}`)
+func TestUpstreamMetadata_VideoSettingsRoundTrip(t *testing.T) {
+	input := []byte(`{"seedance_reference_profile":"2.5","input_media_billed_separately":true,"protocol":"chat","responses":{"chat_adapter":{}}}`)
 	var metadata UpstreamMetadata
 	require.NoError(t, json.Unmarshal(input, &metadata))
 	require.Equal(t, "2.5", metadata.SeedanceReferenceProfile)
+	require.True(t, metadata.InputMediaBilledSeparately)
 	require.NotNil(t, metadata.ResponsesChatAdapter)
 
 	encoded, err := json.Marshal(metadata)

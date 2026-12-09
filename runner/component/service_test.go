@@ -3,6 +3,7 @@ package component
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strconv"
 	"testing"
@@ -12,7 +13,9 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 	apis "knative.dev/pkg/apis"
 	duckv1 "knative.dev/pkg/apis/duck/v1"
 	v1 "knative.dev/serving/pkg/apis/serving/v1"
@@ -1671,4 +1674,66 @@ func TestGenerateServiceRequestTimeout(t *testing.T) {
 			require.Equal(t, tc.want, *svc.Spec.Template.Spec.TimeoutSeconds)
 		})
 	}
+}
+
+func TestPurgeService_IdempotentWhenMissing(t *testing.T) {
+	ctx := context.Background()
+	clusterPool := mockCluster.NewMockPool(t)
+	kubeClient := fake.NewSimpleClientset()
+	knativeClient := knativefake.NewSimpleClientset()
+	clusterPool.EXPECT().GetClusterByID(ctx, "test").Return(&cluster.Cluster{
+		ID:            "test",
+		Client:        kubeClient,
+		KnativeClient: knativeClient,
+		StorageClass:  "standard",
+	}, nil)
+
+	resourceReporter := &fakeClusterResourceReporter{}
+	sc := &serviceComponentImpl{
+		clusterPool:      clusterPool,
+		k8sNameSpace:     "test",
+		resourceReporter: resourceReporter,
+	}
+
+	resp, err := sc.PurgeService(ctx, types.PurgeRequest{
+		SvcName:    "already-deleted",
+		ClusterID:  "test",
+		DeployType: types.FinetuneType,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	require.Equal(t, 0, resp.Code)
+}
+
+func TestPurgeService_FailsOnNonNotFoundGetError(t *testing.T) {
+	ctx := context.Background()
+	clusterPool := mockCluster.NewMockPool(t)
+	kubeClient := fake.NewSimpleClientset()
+	knativeClient := knativefake.NewSimpleClientset()
+	knativeClient.PrependReactor("get", "services", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("apiserver unavailable")
+	})
+	clusterPool.EXPECT().GetClusterByID(ctx, "test").Return(&cluster.Cluster{
+		ID:            "test",
+		Client:        kubeClient,
+		KnativeClient: knativeClient,
+		StorageClass:  "standard",
+	}, nil)
+
+	resourceReporter := &fakeClusterResourceReporter{}
+	sc := &serviceComponentImpl{
+		clusterPool:      clusterPool,
+		k8sNameSpace:     "test",
+		resourceReporter: resourceReporter,
+	}
+
+	resp, err := sc.PurgeService(ctx, types.PurgeRequest{
+		SvcName:    "running-svc",
+		ClusterID:  "test",
+		DeployType: types.InferenceType,
+	})
+	require.Error(t, err)
+	require.NotNil(t, resp)
+	require.Equal(t, -1, resp.Code)
+	require.Empty(t, resourceReporter.calls)
 }

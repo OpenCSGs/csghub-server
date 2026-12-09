@@ -495,6 +495,8 @@ type Config struct {
 	}
 
 	User struct {
+		// AccountClosureRetentionDays sets the number of full 24-hour periods before EE/SaaS account cleanup.
+		AccountClosureRetentionDays uint32 `env:"OPENCSG_USER_SERVER_ACCOUNT_CLOSURE_RETENTION_DAYS" default:"90"`
 		// PersonalAccessTokenLimit caps retained user Git access tokens across all editions; zero forbids creation.
 		PersonalAccessTokenLimit uint `env:"OPENCSG_USER_SERVER_PERSONAL_ACCESS_TOKEN_LIMIT" default:"10"`
 		// PersonalAPIKeyLimit caps custom gateway keys per personal namespace in EE/SaaS; zero forbids creation.
@@ -688,6 +690,10 @@ type Config struct {
 		HistoryArchiveCronExpression             string `env:"STARHUB_SERVER_CRON_JOB_HISTORY_ARCHIVE_CRON_EXPRESSION" default:"30 2 * * *"`            // 02:30 daily (Asia/Shanghai, applied via ScheduleSpec.TimeZoneName)
 		UpstreamSyncReconcileCronExpression      string `env:"STARHUB_SERVER_CRON_JOB_UPSTREAM_SYNC_RECONCILE_CRON_EXPRESSION" default:"*/10 * * * *"`  // every 10 minutes
 		RepoDescriptionReconcileCronExpression   string `env:"STARHUB_SERVER_CRON_JOB_REPO_DESCRIPTION_RECONCILE_CRON_EXPRESSION" default:"0 18 * * *"` // 02:00 daily (UTC+8)
+
+		// RetryInviteeAwardCronExpression schedules the retry of invitee awards
+		// whose first attempt failed; each task also backs off on its own.
+		RetryInviteeAwardCronExpression string `env:"STARHUB_SERVER_CRON_JOB_RETRY_INVITEE_AWARD_CRON_EXPRESSION" default:"*/10 * * * *"`
 	}
 
 	HistoryArchive struct {
@@ -928,6 +934,41 @@ type Config struct {
 		// once at startup.
 		PIICheckRefreshIntervalSeconds  int `env:"OPENCSG_AIGATEWAY_PII_CHECK_REFRESH_INTERVAL_SECONDS" default:"300"`
 		MetricsCollectorLookbackMinutes int `env:"OPENCSG_AIGATEWAY_METRICS_COLLECTOR_LOOKBACK_MINUTES" default:"60"`
+
+		// SecurityEvents persists the gateway's content-safety verdicts
+		// (block/mask, plus allow for security-evaluation traffic) so an
+		// evaluation job can correlate them with its own samples by
+		// X-Request-ID. Recording only observes; it never changes what a
+		// request returns. EE/SaaS only: the sink is edition-gated, and the
+		// evaluation report degrades detection metrics to null in CE.
+		SecurityEvents struct {
+			// Enabled switches event recording on/off. Defaults to true,
+			// matching the other observability features (HTTP archive, LLM
+			// log, LLM trace, metrics, activity log).
+			Enabled bool `env:"OPENCSG_AIGATEWAY_SECURITY_EVENTS_ENABLED" default:"true"`
+			// BufferSize bounds the asynchronous queue used by ordinary
+			// traffic. When it is full, events are dropped and a warning is
+			// logged; requests are never blocked.
+			BufferSize int `env:"OPENCSG_AIGATEWAY_SECURITY_EVENTS_BUFFER_SIZE" default:"4096"`
+			// RetentionDays bounds how long events are kept. A background
+			// task purges older rows daily (drop_chunks on TimescaleDB,
+			// DELETE elsewhere).
+			RetentionDays int `env:"OPENCSG_AIGATEWAY_SECURITY_EVENTS_RETENTION_DAYS" default:"7"`
+			// ReliableQPS caps the synchronous write path used by
+			// security-evaluation traffic, per namespace (the builtin API
+			// key belongs to one namespace). It must be at least
+			// parallel × concurrently running jobs (default parallel=2,
+			// 10 concurrent jobs → 20/s); 50 leaves headroom for three jobs
+			// at the maximum parallel of 16, so raise it for more.
+			ReliableQPS float64 `env:"OPENCSG_AIGATEWAY_SECURITY_EVENTS_RELIABLE_QPS" default:"50"`
+			// SyncTimeoutMS bounds one synchronous write of evaluation
+			// traffic, including the wait for the namespace's rate limit.
+			// A limiter wait that times out degrades to the asynchronous
+			// queue; a database write that fails or times out is dropped
+			// with a warning. Either way it never delays the measured
+			// response beyond this bound.
+			SyncTimeoutMS int `env:"OPENCSG_AIGATEWAY_SECURITY_EVENTS_SYNC_TIMEOUT_MS" default:"200"`
+		}
 
 		// SemanticRouter configures EE/SaaS automatic model selection. CE
 		// ignores this configuration. When
@@ -1412,6 +1453,10 @@ func loadConfig() (*Config, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	if cfg.User.AccountClosureRetentionDays == 0 {
+		return nil, fmt.Errorf("user.account_closure_retention_days must be positive")
 	}
 
 	if len(cfg.UniqueServiceName) < 1 {

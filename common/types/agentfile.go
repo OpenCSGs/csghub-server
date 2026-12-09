@@ -2,6 +2,7 @@ package types
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/naoina/toml"
 )
@@ -43,8 +44,17 @@ type AgentFile struct {
 }
 
 type AgentFileModelConfig struct {
+	AutoProfile     string `toml:"auto_profile,omitempty" json:"auto_profile,omitempty"`
 	ModelID         string `toml:"model_id" json:"model_id,omitempty"`
 	ReasoningEffort string `toml:"reasoning_effort" json:"reasoning_effort,omitempty"`
+}
+
+// ValidateAutoProfile checks the model/profile pairing without fixing the gateway catalog in code.
+func (c AgentFileModelConfig) ValidateAutoProfile() error {
+	if c.AutoProfile != "" && (strings.TrimSpace(c.ModelID) != AutoRoutingModelName || !ValidAutoRoutingProfileID(c.AutoProfile)) {
+		return fmt.Errorf("auto_profile requires model auto and a valid routing profile ID")
+	}
+	return nil
 }
 
 // SupportedSandboxRuntimeKinds lists runtime_kind values that can be auto-deployed

@@ -445,8 +445,12 @@ func (wc *workFlowComponentImpl) UpdateWorkflow(ctx context.Context, update *v1a
 			for _, output := range node.Outputs.Parameters {
 				if output.Name == "result" && output.Value != nil {
 					result := strings.Split(output.Value.String(), ",")
-					oldwf.ResultURL = result[0]
-					oldwf.DownloadURL = result[1]
+					if len(result) > 0 {
+						oldwf.ResultURL = result[0]
+					}
+					if len(result) > 1 {
+						oldwf.DownloadURL = result[1]
+					}
 					break
 				}
 			}
@@ -644,7 +648,7 @@ func generateWorkflow(req types.ArgoWorkFlowReq, config *config.Config, pvcName 
 			return nil, fmt.Errorf("failed to apply scheduler to argo template: %v", err)
 		}
 
-		if req.TaskType == types.TaskTypeEvaluation || req.TaskType == types.TaskTypeClawEval {
+		if req.TaskType == types.TaskTypeEvaluation || req.TaskType == types.TaskTypeClawEval || req.TaskType == types.TaskTypeSecurityEval {
 			temp.Outputs = v1alpha1.Outputs{
 				Parameters: []v1alpha1.Parameter{
 					{

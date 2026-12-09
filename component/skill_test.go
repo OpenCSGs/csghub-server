@@ -517,7 +517,8 @@ description: %s
 			req.SourceUrl == "https://github.com/test/test.git" &&
 			req.Username == "testuser" &&
 			req.AccessToken == "testpass" &&
-			req.RepoType == types.SkillRepo
+			req.RepoType == types.SkillRepo &&
+			req.AuthorizedRepositoryID == dbrepo.ID
 	})).Return(&database.Mirror{}, nil)
 	cc.mocks.stores.SkillMock().EXPECT().CreateAndUpdateRepoPath(ctx, database.Skill{
 		Repository:   dbrepo,

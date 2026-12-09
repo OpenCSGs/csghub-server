@@ -166,7 +166,7 @@ func (p *plannerImpl) planOnce(c *gin.Context, meta *types.RequestMetadata, atte
 		// Attribute the rejected request the same way the not-found path
 		// does: with the requested model ID and no resolved target.
 		if p.metricsEnricher != nil {
-			p.metricsEnricher.SetModelTarget(c, meta.Model, nil, meta.Streaming)
+			p.metricsEnricher.SetModelTarget(c, meta.Model, nil, meta.MetricsStreaming())
 		}
 		return pl, rejectUnknownModel(pl, meta.Model), false
 	}
@@ -179,7 +179,7 @@ func (p *plannerImpl) planOnce(c *gin.Context, meta *types.RequestMetadata, atte
 	// before error checking.  When resolution fails (mt == nil) the enricher
 	// falls back to the requested model ID so the error is still attributed.
 	if p.metricsEnricher != nil {
-		p.metricsEnricher.SetModelTarget(c, meta.Model, mt, meta.Streaming)
+		p.metricsEnricher.SetModelTarget(c, meta.Model, mt, meta.MetricsStreaming())
 	}
 	if err != nil {
 		pl.ErrorCode = categorizePlanError(err)
@@ -276,12 +276,16 @@ func (p *plannerImpl) planOnce(c *gin.Context, meta *types.RequestMetadata, atte
 	promptText := meta.PromptText()
 	if promptText != "" {
 		isSensitive, message, checkErr := p.contentSafety.Check(ensureModerationSessionID(c), ContentSafetyCheckRequest{
-			Model:      mt.Model,
-			PromptText: promptText,
-			TenantID:   meta.TenantID,
-			Task:       meta.Task,
-			Streaming:  meta.Streaming,
-			Provider:   mt.Upstream.Provider,
+			Model:        mt.Model,
+			PromptText:   promptText,
+			TenantID:     meta.TenantID,
+			Username:     meta.UserID,
+			RequestID:    EvalRequestID(c),
+			SecurityEval: SecurityEvalRequested(c),
+			Reliable:     SecurityEvalReliable(c),
+			Task:         meta.Task,
+			Streaming:    meta.Streaming,
+			Provider:     mt.Upstream.Provider,
 		})
 		if checkErr != nil {
 			slog.WarnContext(ctx, "planner sensitive check error", slog.Any("error", checkErr))

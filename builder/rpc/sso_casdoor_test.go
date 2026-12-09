@@ -12,6 +12,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -153,4 +154,76 @@ func TestCasdoorGetUserInfoRequiresAccessToken(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestCasdoorGetInvitationCode checks the invitation-code lookup uses the SDK's
+// get-user request and authentication, and stops at the caller's deadline when
+// Casdoor does not answer.
+func TestCasdoorGetInvitationCode(t *testing.T) {
+	// Other tests in this package route http.DefaultClient through httpmock,
+	// so each case talks to its server through that server's own client.
+	newClient := func(srv *httptest.Server) *casdoorClientImpl {
+		c := NewCasdoorClient(&casdoorsdk.AuthConfig{
+			Endpoint: srv.URL, ClientId: "client", ClientSecret: "secret", OrganizationName: "org",
+		}, 0).(*casdoorClientImpl)
+		c.httpClient = srv.Client()
+		return c
+	}
+
+	t.Run("returns the user's invitation code", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			require.Equal(t, "/api/get-user", r.URL.Path)
+			require.Equal(t, "org", r.URL.Query().Get("owner"))
+			require.Equal(t, "user-1", r.URL.Query().Get("userId"))
+			user, pass, ok := r.BasicAuth()
+			require.True(t, ok)
+			require.Equal(t, "client", user)
+			require.Equal(t, "secret", pass)
+			_, _ = w.Write([]byte(`{"status":"ok","data":{"owner":"org","name":"alice","invitationCode":"INVITE"}}`))
+		}))
+		defer srv.Close()
+
+		code, err := newClient(srv).GetInvitationCode(context.Background(), "user-1")
+		require.NoError(t, err)
+		require.Equal(t, "INVITE", code)
+	})
+
+	t.Run("missing user is an error", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"status":"ok","data":null}`))
+		}))
+		defer srv.Close()
+
+		_, err := newClient(srv).GetInvitationCode(context.Background(), "user-1")
+		require.ErrorContains(t, err, "user not found")
+	})
+
+	t.Run("casdoor error is reported", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"status":"error","msg":"permission denied"}`))
+		}))
+		defer srv.Close()
+
+		_, err := newClient(srv).GetInvitationCode(context.Background(), "user-1")
+		require.Error(t, err)
+	})
+
+	t.Run("stalled casdoor stops at the deadline", func(t *testing.T) {
+		release := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+		}))
+		defer srv.Close()
+		defer close(release)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		_, err := newClient(srv).GetInvitationCode(ctx, "user-1")
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Less(t, time.Since(start), 5*time.Second)
+	})
 }

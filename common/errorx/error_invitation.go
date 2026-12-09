@@ -48,14 +48,14 @@ var (
 	ErrUserAlreadyHasInvitationCode error = CustomError{prefix: errInvitationPrefix, code: userAlreadyHasInvitationCode}
 	// real-name verification is not approved
 	//
-	// Description: The user has not passed real-name verification, cannot create invitation code.
+	// Description: The user has not passed real-name verification, cannot use the invitation feature.
 	//
-	// Description_ZH: 未通过实名认证，不能创建邀请码。
+	// Description_ZH: 未通过实名认证，无法使用邀请功能。
 	//
-	// en-US: Real-name verification is not approved, cannot create invitation code
+	// en-US: Real-name verification is not approved, invitation feature is unavailable
 	//
-	// zh-CN: 未通过实名认证，不能创建邀请码
+	// zh-CN: 未通过实名认证，无法使用邀请功能
 	//
-	// zh-HK: 未通過實名認證，不能創建邀請碼
+	// zh-HK: 未通過實名認證，無法使用邀請功能
 	ErrUserRealNameNotVerified error = CustomError{prefix: errInvitationPrefix, code: userRealNameNotVerified}
 )

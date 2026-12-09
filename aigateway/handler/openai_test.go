@@ -94,6 +94,13 @@ func setupTest(t *testing.T) (*testerOpenAIHandler, *gin.Context, *httptest.Resp
 }
 
 func TestOpenAIHandler_ListModels(t *testing.T) {
+	t.Run("database timeout is service unavailable", func(t *testing.T) {
+		tester, c, w := setupTest(t)
+		tester.mocks.openAIComp.EXPECT().ListModels(mock.Anything, mock.Anything).
+			Return(types.ModelList{}, context.DeadlineExceeded).Once()
+		tester.handler.ListModels(c)
+		require.Equal(t, http.StatusServiceUnavailable, w.Code)
+	})
 
 	t.Run("successful passthrough", func(t *testing.T) {
 		tester, c, w := setupTest(t)

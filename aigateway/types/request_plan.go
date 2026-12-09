@@ -41,6 +41,11 @@ type RequestMetadata struct {
 	UserPriority *int
 	// Streaming indicates whether the client requested a streaming response.
 	Streaming bool
+	// ResponseStreaming marks responses that stream without the protocol
+	// stream flag, for example speech requests using stream_format="audio".
+	// Metrics use it to record is_stream correctly, while content moderation
+	// keeps reading Streaming so its mode is not changed by audio streaming.
+	ResponseStreaming bool
 	// Headers are the HTTP request headers.
 	Headers http.Header
 	// ParsedBody holds the protocol-specific parsed request body
@@ -71,6 +76,14 @@ type RequestMetadata struct {
 // obtain the text without type-switching on concrete types.
 type PromptTextProvider interface {
 	PromptText() string
+}
+
+// MetricsStreaming reports whether the response is streamed for metrics
+// purposes.  It includes protocol stream flags and responses that stream by
+// format (speech stream_format="audio") so streaming statistics cover both,
+// without changing the moderation mode that Streaming drives.
+func (m *RequestMetadata) MetricsStreaming() bool {
+	return m != nil && (m.Streaming || m.ResponseStreaming)
 }
 
 // PromptText returns the prompt text from the parsed request body if it

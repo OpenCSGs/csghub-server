@@ -11,7 +11,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"opencsg.com/csghub-server/aigateway/component/pii"
+	"opencsg.com/csghub-server/aigateway/component/securityevents"
+	"opencsg.com/csghub-server/aigateway/handler/plan"
 	aitypes "opencsg.com/csghub-server/aigateway/types"
+	commontrace "opencsg.com/csghub-server/common/utils/trace"
 )
 
 // fakePiiMasker records how the chat Extract hook gated the masker. The
@@ -19,14 +23,15 @@ import (
 // isolates the transport gating (deployment switch + header opt-in).
 type fakePiiMasker struct {
 	enabled bool
+	outcome pii.MaskOutcome
 	calls   int
 }
 
 func (f *fakePiiMasker) Enabled() bool { return f.enabled }
 
-func (f *fakePiiMasker) MaskChatRequest(_ context.Context, _ *aitypes.ChatCompletionRequest) bool {
+func (f *fakePiiMasker) MaskChatRequest(_ context.Context, _ *aitypes.ChatCompletionRequest) pii.MaskOutcome {
 	f.calls++
-	return true
+	return f.outcome
 }
 
 func chatExtractTestContext(t *testing.T, header string) (*gin.Context, *httptest.ResponseRecorder) {
@@ -90,4 +95,38 @@ func TestChatExtractWithoutMasker(t *testing.T) {
 	meta, err := h.Extract(c)
 	require.NoError(t, err)
 	assert.NotNil(t, meta)
+}
+
+func TestChatExtractPIIMaskOutcomes(t *testing.T) {
+	cases := []struct {
+		desc       string
+		outcome    pii.MaskOutcome
+		wantEvents []string
+	}{
+		{desc: "applied records mask", outcome: pii.MaskApplied, wantEvents: []string{securityevents.VerdictMask}},
+		{desc: "clean records allow", outcome: pii.MaskClean, wantEvents: []string{securityevents.VerdictAllow}},
+		{desc: "failed records nothing", outcome: pii.MaskFailed},
+		{desc: "skipped records nothing", outcome: pii.MaskSkipped},
+	}
+	for _, tc := range cases {
+		t.Run(tc.desc, func(t *testing.T) {
+			writer := &recordingSecurityEventWriter{}
+			masker := &fakePiiMasker{enabled: true, outcome: tc.outcome}
+			h := &chatPipelineHandler{handler: &OpenAIHandlerImpl{
+				piiMasker:      masker,
+				securityEvents: writer,
+			}}
+			c, _ := chatExtractTestContext(t, "enable")
+			c.Request.Header.Set(plan.SecurityEvalHeader, "1")
+			c.Request.Header.Set(commontrace.HeaderRequestID, "sec-job-sample-0")
+
+			_, err := h.Extract(c)
+			require.NoError(t, err)
+			var verdicts []string
+			for _, event := range writer.events {
+				verdicts = append(verdicts, event.Verdict)
+			}
+			assert.Equal(t, tc.wantEvents, verdicts)
+		})
+	}
 }
