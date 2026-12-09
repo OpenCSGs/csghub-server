@@ -151,9 +151,10 @@ func UpdateAPIKeyUsage(ctx context.Context, tx bun.Tx, input AccountStatement) e
 		quota.LastUsedAt = &now
 		// A key refresh may have committed since the read; preserve its credential
 		// and all other non-metering fields instead of writing the snapshot back.
+		// Metering has its own accounting ledger; manual quota edits remain audited.
 		_, err = tx.NewUpdate().Model(&quota).
 			Column("usage", "period_start", "period_end", "last_used_at", "updated_at").
-			WherePK().Exec(ctx)
+			WherePK().Exec(WithAuditSuppressed(ctx))
 		if err != nil {
 			return fmt.Errorf("update account access %s quota, error:%w", input.APIKey, err)
 		}

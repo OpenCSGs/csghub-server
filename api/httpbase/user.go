@@ -20,6 +20,7 @@ const (
 	APIKeyModelScopeCtxVar    = "ApiKeyModelScope"
 	APIKeyPriorityScopeCtxVar = "ApiKeyPriorityScope"
 	AccessTokenIDCtxVar       = "accessTokenID"
+	AccessTokenTypeCtxVar     = "accessTokenType"
 	// CurrentUserPriorityCtxVar carries the authenticated user's upstream
 	// channel priority, resolved by the gateway user-tags middleware. It is
 	// set only for restricted users (those carrying a routing tag); a
@@ -138,6 +139,17 @@ func GetCurrentTokenID(ctx *gin.Context) int64 {
 
 func SetCurrentTokenID(ctx *gin.Context, id int64) {
 	ctx.Set(AccessTokenIDCtxVar, id)
+}
+
+// GetCurrentTokenType returns the verified token's type ("builtin" or "owner").
+// Empty means the identity did not carry a token type (JWT sessions, for
+// example). Callers must treat empty as untrusted.
+func GetCurrentTokenType(ctx *gin.Context) string {
+	return ctx.GetString(AccessTokenTypeCtxVar)
+}
+
+func SetCurrentTokenType(ctx *gin.Context, tokenType string) {
+	ctx.Set(AccessTokenTypeCtxVar, tokenType)
 }
 
 // SetCurrentUserPriority preserves the authenticated user's upstream channel

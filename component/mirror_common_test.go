@@ -558,3 +558,65 @@ func TestMirrorMetricsReporterRecoversRedis(t *testing.T) {
 		return err == nil && len(value.Instances) == 1 && value.Instances[0].Instance.DownloadedBytes != nil && *value.Instances[0].Instance.DownloadedBytes == "17"
 	}, 2500*time.Millisecond, 10*time.Millisecond)
 }
+
+// TestGetAllFilesPropagatesReadErrors verifies tree read failures are
+// returned instead of being mistaken for the end of the tree: the git server
+// returns (nil, err) on failure, so the error must be checked before the
+// nil-response shortcut.
+func TestGetAllFilesPropagatesReadErrors(t *testing.T) {
+	treeErr := errors.New("gitaly unavailable")
+	gsTree := func(ctx context.Context, req types.GetTreeRequest) (*types.GetRepoFileTreeResp, error) {
+		return nil, treeErr
+	}
+
+	_, err := getAllFiles(context.TODO(), "ns", "repo", "", types.DatasetRepo, "main", gsTree)
+
+	require.ErrorIs(t, err, treeErr)
+}
+
+// TestGetAllFilesPropagatesSubsequentPageError verifies a failure after the
+// first page is not silently treated as a completed scan of a partial tree.
+func TestGetAllFilesPropagatesSubsequentPageError(t *testing.T) {
+	treeErr := errors.New("gitaly unavailable mid-scan")
+	var calls int
+	gsTree := func(ctx context.Context, req types.GetTreeRequest) (*types.GetRepoFileTreeResp, error) {
+		calls++
+		if calls == 1 {
+			return &types.GetRepoFileTreeResp{
+				Files:  []*types.File{{Path: "a.txt", Type: "file", Size: 1}},
+				Cursor: "next",
+			}, nil
+		}
+		return nil, treeErr
+	}
+
+	_, err := getAllFiles(context.TODO(), "ns", "repo", "", types.DatasetRepo, "main", gsTree)
+
+	require.ErrorIs(t, err, treeErr)
+}
+
+// TestGetAllFilesPaginatesAndSkipsDirs verifies cursor pagination across
+// pages and that directory entries are dropped.
+func TestGetAllFilesPaginatesAndSkipsDirs(t *testing.T) {
+	firstPage := &types.GetRepoFileTreeResp{
+		Files: []*types.File{
+			{Path: "pkg", Type: "dir", Size: 0},
+			{Path: "pkg/a.usd", Type: "file", Size: 10},
+		},
+		Cursor: "page2",
+	}
+	secondPage := &types.GetRepoFileTreeResp{
+		Files: []*types.File{{Path: "b.usd", Type: "file", Size: 20}},
+	}
+	pages := map[string]*types.GetRepoFileTreeResp{"": firstPage, "page2": secondPage}
+	gsTree := func(ctx context.Context, req types.GetTreeRequest) (*types.GetRepoFileTreeResp, error) {
+		resp, ok := pages[req.Cursor]
+		require.True(t, ok)
+		return resp, nil
+	}
+
+	files, err := getAllFiles(context.TODO(), "ns", "repo", "", types.DatasetRepo, "main", gsTree)
+
+	require.NoError(t, err)
+	require.Equal(t, []*types.File{firstPage.Files[1], secondPage.Files[0]}, files)
+}

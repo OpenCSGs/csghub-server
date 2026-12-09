@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/require"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/testutil"
@@ -157,6 +158,43 @@ func TestAIGatewayMetricEventStore_List_MinuteAlignedBounds(t *testing.T) {
 	require.Equal(t, int64(1), total, "bucket 15:04:00 must not be excluded by start 15:04:30")
 	require.Len(t, got, 1)
 	require.Equal(t, "kimi-k3", got[0].Model)
+}
+
+// TestAIGatewayMetricEventStore_List_ProviderFilter verifies the provider
+// filter is pushed down to SQL on both the count and the page query.
+func TestAIGatewayMetricEventStore_List_ProviderFilter(t *testing.T) {
+	db, mock := newMockStoreDB(t)
+	store := database.NewAIGatewayMetricEventStoreWithDB(db)
+
+	base := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	mock.ExpectQuery(mockSQLPattern(
+		`SELECT count(*) FROM "aigateway_metrics_events" AS "ame"`,
+		`AND (ame.provider = 'ctyun')`,
+	)).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+	mock.ExpectQuery(mockSQLPattern(
+		`SELECT "ame"."upstream_attempts"`,
+		`AND (ame.provider = 'ctyun')`,
+		`ORDER BY COALESCE(ame.start_time, ame.created_at) DESC LIMIT 10`,
+	)).WillReturnRows(sqlmock.NewRows([]string{
+		"upstream_attempts", "bucket_time", "model", "provider", "request_model", "upstream_id",
+		"api_key_masked", "username", "status_code", "is_stream", "error_type", "ttft_ms",
+		"latency_ms", "queue_wait_ms", "queue_depth", "error_message", "request_id", "start_time",
+		"prompt_tokens", "completion_tokens", "total_tokens", "cached_tokens", "cache_creation_tokens",
+		"created_at",
+	}).AddRow(nil, base, "deepseek-v3", "ctyun", "", 1, "", "", 200, false, "", 0, 100, nil, nil, "", "", base, 1, 1, 2, 0, 0, base))
+
+	events, total, err := store.List(context.Background(), types.AIGatewayMetricEventQuery{
+		StartTime: base.Add(-time.Hour),
+		EndTime:   base.Add(time.Hour),
+		Provider:  "ctyun",
+		Per:       10,
+		Page:      1,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), total)
+	require.Len(t, events, 1)
+	require.Equal(t, "ctyun", events[0].Provider)
+	require.Equal(t, "deepseek-v3", events[0].Model)
 }
 
 // sqlFixturesAigatewayMetricEvent shares exact SQL and columns and decodes only the selected test.

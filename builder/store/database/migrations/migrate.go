@@ -27,7 +27,7 @@ type databaseContextKey struct{}
 
 // WithDatabase adds the application database to a migration context.
 func WithDatabase(ctx context.Context, db *database.DB) context.Context {
-	return context.WithValue(ctx, databaseContextKey{}, db)
+	return context.WithValue(database.WithAuditSuppressed(ctx), databaseContextKey{}, db)
 }
 
 // DatabaseFromContext returns the application database stored in a migration context.

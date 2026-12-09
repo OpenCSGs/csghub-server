@@ -70,6 +70,9 @@ var Cmd = &cobra.Command{
 		dbConfig := database.DBConfig{
 			Dialect: database.DatabaseDialect(config.Database.Driver),
 			DSN:     config.Database.DSN,
+			// Schema/bootstrap work must run before audit functions exist and
+			// must not attribute administrative data backfills to an API actor.
+			DisableAuditHook: true,
 		}
 
 		db, err = database.NewDB(cmd.Context(), dbConfig)
@@ -121,6 +124,9 @@ var migrateCmd = &cobra.Command{
 			group, err := migrator.Migrate(ctx)
 			if err != nil {
 				return err
+			}
+			if err := migrations.RefreshAuditTriggers(ctx, db.BunDB); err != nil {
+				return fmt.Errorf("refresh audit row triggers: %w", err)
 			}
 			if group.IsZero() {
 				slog.Info("there are no new migrations to run (database is up to date)")

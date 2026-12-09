@@ -635,6 +635,79 @@ func TestMirrorComponent_CreateMirror(t *testing.T) {
 	}, fakeStore.inputs[0].Mirror)
 }
 
+// TestMirrorComponent_CreateMirrorUsesAuthorizedRepositoryID verifies repository creation
+// flows attach a mirror without re-checking admin when the resolved repository matches
+// the ID written by creation.
+func TestMirrorComponent_CreateMirrorUsesAuthorizedRepositoryID(t *testing.T) {
+	ctx := context.TODO()
+	mc := newPublicMirrorTestComponent(ctx, t)
+	fakeStore := &fakeMirrorRepoStore{}
+	mc.mirrorRepoStore = fakeStore
+
+	repo := &database.Repository{ID: 123, Path: "ns/n", RepositoryType: types.CodeRepo}
+	mc.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.CodeRepo, "ns", "n").Return(repo, nil)
+	mc.mocks.stores.MirrorMock().EXPECT().FindByRepoID(ctx, repo.ID).Return(nil, sql.ErrNoRows)
+
+	got, err := mc.CreateMirror(ctx, types.CreateMirrorReq{
+		SourceUrl:              "https://github.com/upstream/repo.git",
+		CurrentUser:            "user",
+		Namespace:              "ns",
+		Name:                   "n",
+		RepoType:               types.CodeRepo,
+		SkipSourcePath:         true,
+		AuthorizedRepositoryID: repo.ID,
+	})
+	require.NoError(t, err)
+	require.Equal(t, repo.ID, got.RepositoryID)
+	require.Len(t, fakeStore.inputs, 1)
+}
+
+// TestMirrorComponent_CreateMirrorRejectsChangedAuthorizedRepository verifies a path
+// reused by another repository cannot receive the creation-time mirror.
+func TestMirrorComponent_CreateMirrorRejectsChangedAuthorizedRepository(t *testing.T) {
+	ctx := context.TODO()
+	mc := newPublicMirrorTestComponent(ctx, t)
+	fakeStore := &fakeMirrorRepoStore{}
+	mc.mirrorRepoStore = fakeStore
+
+	replacement := &database.Repository{ID: 456, Path: "ns/n", RepositoryType: types.CodeRepo}
+	mc.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.CodeRepo, "ns", "n").Return(replacement, nil)
+
+	_, err := mc.CreateMirror(ctx, types.CreateMirrorReq{
+		SourceUrl:              "https://github.com/upstream/repo.git",
+		CurrentUser:            "user",
+		Namespace:              "ns",
+		Name:                   "n",
+		RepoType:               types.CodeRepo,
+		SkipSourcePath:         true,
+		AuthorizedRepositoryID: 123,
+	})
+	require.ErrorIs(t, err, errorx.ErrRepoNotFound)
+	require.Empty(t, fakeStore.inputs)
+}
+
+// TestMirrorComponent_CreateMirrorDeniesNonAdmin verifies the public mirror endpoint still
+// requires repository admin when the request was not authorized by repository creation.
+func TestMirrorComponent_CreateMirrorDeniesNonAdmin(t *testing.T) {
+	ctx := context.TODO()
+	mc := newPublicMirrorTestComponent(ctx, t)
+
+	repo := &database.Repository{ID: 123, Path: "ns/n", RepositoryType: types.ModelRepo}
+	mc.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").Return(repo, nil)
+	mc.mocks.components.repo.EXPECT().
+		CheckUserRepoPermission(ctx, "user", repo, rebac.RepositoryCanAdmin).
+		Return(false, nil)
+
+	_, err := mc.CreateMirror(ctx, types.CreateMirrorReq{
+		SourceUrl:   "https://github.com/upstream/repo.git",
+		CurrentUser: "user",
+		Namespace:   "ns",
+		Name:        "n",
+		RepoType:    types.ModelRepo,
+	})
+	require.ErrorIs(t, err, errorx.ErrForbidden)
+}
+
 // TestMirrorComponent_CreateMirrorRequeuesSameSource verifies repeated creation starts a fresh sync for the existing source.
 func TestMirrorComponent_CreateMirrorRequeuesSameSource(t *testing.T) {
 	ctx := context.TODO()

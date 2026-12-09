@@ -3,6 +3,7 @@ package component
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/mock"
@@ -10,6 +11,7 @@ import (
 	multisync_mock "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/multisync"
 	mockrebac "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/rebac"
 	"opencsg.com/csghub-server/builder/store/database"
+	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 )
 
@@ -124,6 +126,7 @@ func TestMultiSyncComponent_SyncAsClient(t *testing.T) {
 	}, nil)
 	mockedClient.EXPECT().ReadMeData(ctx, svs[0]).Return("readme", nil)
 	mc.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "csg_ns").Return(database.User{}, sql.ErrNoRows).Once()
+	mc.mocks.stores.NamespaceMock().EXPECT().Exists(ctx, "csg_ns").Return(false, nil)
 	mc.mocks.stores.UserMock().EXPECT().Create(ctx, mock.Anything, mock.Anything).RunAndReturn(
 		func(ctx context.Context, u *database.User, n *database.Namespace) error {
 			require.Equal(t, u.NickName, "csg_ns")
@@ -345,4 +348,29 @@ func TestModelParamsValidFromSync(t *testing.T) {
 			require.Equal(t, tt.want, modelParamsValidFromSync(tt.valid, tt.modelParams))
 		})
 	}
+}
+
+// TestMultiSyncComponent_CreateUser_NamespaceConflict refuses to mirror a user
+// whose name is already reserved by an active namespace (for example an
+// organization), instead of failing on the namespace path unique index.
+func TestMultiSyncComponent_CreateUser_NamespaceConflict(t *testing.T) {
+	ctx := context.TODO()
+	mc := initializeTestMultiSyncComponent(ctx, t)
+	mc.mocks.stores.NamespaceMock().EXPECT().Exists(ctx, "taken-org").Return(true, nil)
+
+	_, err := mc.createUser(ctx, types.CreateUserRequest{Username: "taken-org", UUID: "sync-uuid"})
+	require.ErrorIs(t, err, errorx.UsernameExists("taken-org"))
+}
+
+// TestMultiSyncComponent_CreateUser_NamespaceStoreError fails closed when the
+// namespace reservation lookup errors, instead of letting the creation fail
+// later on the shared namespace path unique index.
+func TestMultiSyncComponent_CreateUser_NamespaceStoreError(t *testing.T) {
+	ctx := context.TODO()
+	mc := initializeTestMultiSyncComponent(ctx, t)
+	mc.mocks.stores.NamespaceMock().EXPECT().Exists(ctx, "any_user").Return(false, errors.New("namespace store unavailable"))
+
+	_, err := mc.createUser(ctx, types.CreateUserRequest{Username: "any_user", UUID: "sync-uuid"})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "failed to check namespace existence")
 }

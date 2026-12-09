@@ -490,6 +490,7 @@ func TestMonitor_MemoryUsage_Evaluation(t *testing.T) {
 	usc.EXPECT().GetNameSpaceInfoByUUID(ctx, "user-uuid-1").Return(&rpc.Namespace{
 		Path:   "user",
 		NSType: "user",
+		User:   rpc.User{ID: 1},
 	}, nil)
 
 	query := fmt.Sprintf("avg_over_time(container_memory_usage_bytes{pod='%s',namespace='%s',container='main'}[%s:])[%s:%s]",
@@ -746,6 +747,7 @@ func TestMonitor_CPUUsage_Evaluation_WorkflowNamespace(t *testing.T) {
 	usc.EXPECT().GetNameSpaceInfoByUUID(ctx, "user-uuid-1").Return(&rpc.Namespace{
 		Path:   "user",
 		NSType: "user",
+		User:   rpc.User{ID: 1},
 	}, nil)
 
 	// limit query must use the workflow namespace, not the space namespace
@@ -825,6 +827,7 @@ func TestMonitor_CPUUsage_Evaluation_InstanceMismatch(t *testing.T) {
 	usc.EXPECT().GetNameSpaceInfoByUUID(ctx, "user-uuid-1").Return(&rpc.Namespace{
 		Path:   "user",
 		NSType: "user",
+		User:   rpc.User{ID: 1},
 	}, nil)
 
 	mon, err := NewTestMonitorComponent(cfg, client, usc, deployTaskStore, repoStore, mockWorkflowStore, nil, defaultTestMetrics)

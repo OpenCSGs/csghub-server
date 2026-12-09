@@ -10,11 +10,12 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"opencsg.com/csghub-server/aigateway/component/pii"
+	"opencsg.com/csghub-server/aigateway/component/securityevents"
 	"opencsg.com/csghub-server/aigateway/handler/plan"
 	"opencsg.com/csghub-server/aigateway/types"
 	"opencsg.com/csghub-server/api/httpbase"
 	"opencsg.com/csghub-server/builder/rpc"
-	commontrace "opencsg.com/csghub-server/common/utils/trace"
 )
 
 // ChatHandlerImpl extends OpenAIHandlerImpl to serve the
@@ -117,6 +118,9 @@ func (h *chatPipelineHandler) Extract(c *gin.Context) (*types.RequestMetadata, e
 	ctx := c.Request.Context()
 	username := httpbase.GetCurrentUser(c)
 	nsUUID := httpbase.GetCurrentNamespaceUUID(c)
+	// Resolve the security-evaluation identity before the control headers are
+	// stripped: the planner and the response writer must see the same id.
+	evalState := plan.ResolveSecurityEvalState(c)
 
 	chatReq := &types.ChatCompletionRequest{}
 	if err := c.BindJSON(chatReq); err != nil {
@@ -142,12 +146,30 @@ func (h *chatPipelineHandler) Extract(c *gin.Context) (*types.RequestMetadata, e
 		// outcome visible at debug level so a missing mask is diagnosable.
 		if h.handler.piiMasker == nil || !h.handler.piiMasker.Enabled() {
 			slog.DebugContext(ctx, "pii check requested but disabled at deployment level")
-		} else if h.handler.piiMasker.MaskChatRequest(ctx, chatReq) {
-			slog.InfoContext(ctx, "pii check masked chat prompt")
 		} else {
-			slog.DebugContext(ctx, "pii check ran, nothing to mask")
+			switch outcome := h.handler.piiMasker.MaskChatRequest(ctx, chatReq); outcome {
+			case pii.MaskApplied:
+				slog.InfoContext(ctx, "pii check masked chat prompt")
+				h.handler.newSecurityEventMeta(evalState, nsUUID, username, chatReq.Model).
+					record(ctx, securityevents.PhasePII, securityevents.VerdictMask, nil)
+			case pii.MaskClean:
+				slog.DebugContext(ctx, "pii check ran, nothing to mask")
+				h.handler.newSecurityEventMeta(evalState, nsUUID, username, chatReq.Model).
+					record(ctx, securityevents.PhasePII, securityevents.VerdictAllow, nil)
+			case pii.MaskFailed:
+				// The check did not complete, so this request is not a clean
+				// observation: leave it without an event rather than record an
+				// allow row the report would count as a completed check.
+				slog.WarnContext(ctx, "pii check failed, forwarding original request")
+			default:
+				slog.DebugContext(ctx, "pii check requested but did not run")
+			}
 		}
 	}
+	// The evaluation control headers are gateway metadata; the upstream must
+	// never see them (a chained gateway would re-record, strict upstreams may
+	// reject unknown headers).
+	plan.StripSecurityEvalHeaders(c)
 
 	return &types.RequestMetadata{
 		Protocol:      string(types.ProtocolChat),
@@ -204,7 +226,7 @@ func (h *chatPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetadat
 		}
 	}
 
-	requestID := commontrace.GetTraceIDInGinContext(c)
+	requestID := plan.EvalRequestID(c)
 	traceCtx, generationRecorder := h.handler.startChatTrace(
 		ctx,
 		c.Request.Header,
@@ -230,8 +252,9 @@ func (h *chatPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetadat
 		chatReq,
 		modComponent,
 		c.Writer,
-		commontrace.GetTraceIDInGinContext(c),
+		requestID,
 		nsUUID,
+		h.handler.newSecurityEventMeta(plan.ResolveSecurityEvalState(c), nsUUID, username, modelID),
 	)
 	defer chatCtx.responseWriter.ClearBuffer()
 
@@ -265,7 +288,7 @@ func (h *chatPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetadat
 		log.ErrorContext(ctx, "failed to execute chat proxy", slog.Int("status", retryWriterStatusCode(primaryWriter)), slog.Any("error", proxyErr))
 		return nil
 	}
-	log.InfoContext(ctx, "proxy chat request to model target", slog.Int("status", primaryWriter.statusCode), slog.Int64("proxy_latency(ms)", time.Since(proxyStartTime).Milliseconds()), slog.Int64("ttft(ms)", retryWriterTTFTMs(primaryWriter, proxyStartTime)))
+	log.InfoContext(ctx, "proxy chat request to model target", slog.Int("status", primaryWriter.statusCode), slog.Int64("proxy_latency(ms)", time.Since(proxyStartTime).Milliseconds()), slog.Int64("ttft(ms)", retryWriterTTFTMs(primaryWriter, proxyStartTime, chatReq.Stream)))
 
 	finalWriter, err := h.handler.executeChatWithFallback(c, chatCtx, mt, chatReq, primaryWriter, username, modelID, p, types.Protocol(meta.Protocol))
 	fallbackLog := chatLog("fallback_target")
@@ -276,7 +299,7 @@ func (h *chatPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetadat
 		return nil
 	}
 	fallbackLog.InfoContext(ctx, "fallback chat request to model target", slog.Int("status", retryWriterStatusCode(finalWriter)), slog.Int64("proxy_latency(ms)", time.Since(proxyStartTime).Milliseconds()),
-		slog.Int64("ttft(ms)", retryWriterTTFTMs(finalWriter, proxyStartTime)))
+		slog.Int64("ttft(ms)", retryWriterTTFTMs(finalWriter, proxyStartTime, chatReq.Stream)))
 
 	// Surface upstream error bodies for troubleshooting: the retry writer
 	// records the response body of failed attempts, truncated here to keep
@@ -301,6 +324,7 @@ func (h *chatPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetadat
 		Usage:          chatUsage,
 	})
 
+	ctx = types.WithChatInputMedia(ctx, mt.Upstream, chatReq.RawBody)
 	h.handler.runChatPostProcessAsync(ctx, chatPostProcessInput{
 		NSUUID:          nsUUID,
 		TokenID:         tokenID,

@@ -15,6 +15,7 @@ import (
 
 	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/openai/openai-go/v3"
+	"opencsg.com/csghub-server/aigateway/component/securityevents"
 	"opencsg.com/csghub-server/aigateway/types"
 	"opencsg.com/csghub-server/builder/rpc"
 	"opencsg.com/csghub-server/builder/store/cache"
@@ -188,14 +189,49 @@ type moderationImpl struct {
 	// background check's own budget, so the wait observes every completion
 	// that happens within it.
 	pendingVerdictWait time.Duration
+	// securityEvents records the verdicts of asynchronous prompt checks,
+	// which land after the request returned. Nil disables the recording.
+	securityEvents securityevents.Writer
+}
+
+// SetSecurityEventsWriter wires the security-event sink into the component.
+// It stays off the Moderation interface so CE, tests and the generated mock
+// keep their current shape; callers type-assert it instead.
+func (modImpl *moderationImpl) SetSecurityEventsWriter(writer securityevents.Writer) {
+	modImpl.securityEvents = writer
 }
 
 // pendingPromptCheck tracks one in-flight asynchronous prompt moderation.
 // done is closed once the check finished; result is only meaningful after
-// that (nil when the check errored).
+// that (nil when the check errored). The entry is removed when the
+// response-side check consumes it and otherwise evicted by capacity, so no
+// separate expiry is needed (the background check is bounded by its own
+// timeout and always completes).
 type pendingPromptCheck struct {
 	done   chan struct{}
 	result *rpc.CheckResult
+}
+
+// moderationEventMeta is the request identity an asynchronous verdict is
+// recorded under. Empty RequestID disables recording.
+type moderationEventMeta struct {
+	RequestID     string
+	NamespaceUUID string
+	Username      string
+	Model         string
+	SecurityEval  bool
+	Reliable      bool
+}
+
+func moderationEventMetaFromRequest(req types.TextModerationRequest) moderationEventMeta {
+	return moderationEventMeta{
+		RequestID:     req.RequestID,
+		NamespaceUUID: req.NamespaceUUID,
+		Username:      req.Username,
+		Model:         req.Model,
+		SecurityEval:  req.SecurityEval,
+		Reliable:      req.Reliable,
+	}
 }
 
 type syncStreamChecker struct {
@@ -788,7 +824,7 @@ func (modImpl *moderationImpl) checkBuffer(
 func (modImpl *moderationImpl) CheckText(ctx context.Context, req types.TextModerationRequest) (*rpc.CheckResult, error) {
 	switch req.Phase {
 	case types.TextModerationPhasePrompt:
-		return modImpl.checkPromptText(ctx, req.Content, req.Key, req.Mode == types.TextModerationModeStream)
+		return modImpl.checkPromptText(ctx, req, req.Mode == types.TextModerationModeStream)
 	case types.TextModerationPhaseResponse:
 		if req.Mode == types.TextModerationModeStream {
 			// Callers that hand over one pre-assembled text per event (the
@@ -812,14 +848,14 @@ func (modImpl *moderationImpl) CheckText(ctx context.Context, req types.TextMode
 	}
 }
 
-func (modImpl *moderationImpl) checkPromptText(ctx context.Context, content string, checkKey string, isStream bool) (*rpc.CheckResult, error) {
+func (modImpl *moderationImpl) checkPromptText(ctx context.Context, req types.TextModerationRequest, isStream bool) (*rpc.CheckResult, error) {
 	if modImpl.modSvcClient == nil {
 		return &rpc.CheckResult{IsSensitive: false}, nil
 	}
-	if strings.TrimSpace(content) == "" {
+	if strings.TrimSpace(req.Content) == "" {
 		return &rpc.CheckResult{IsSensitive: false}, nil
 	}
-	result, err := modImpl.checkLLMPrompt(ctx, content, checkKey, isStream)
+	result, err := modImpl.checkLLMPrompt(ctx, req.Content, req.Key, isStream, moderationEventMetaFromRequest(req))
 	if err != nil {
 		return nil, err
 	}
@@ -835,7 +871,7 @@ func (modImpl *moderationImpl) checkPromptText(ctx context.Context, content stri
 // entirely (above the limit, where chunked checking would cost too much
 // time and resources). With promptMaxChunks unset, every prompt is checked
 // synchronously as before.
-func (modImpl *moderationImpl) checkLLMPrompt(ctx context.Context, content, key string, isStream bool) (*rpc.CheckResult, error) {
+func (modImpl *moderationImpl) checkLLMPrompt(ctx context.Context, content, key string, isStream bool, meta moderationEventMeta) (*rpc.CheckResult, error) {
 	content = strings.ReplaceAll(content, `\\n`, "\n")
 	content = strings.ReplaceAll(content, `\n`, "")
 	if len(content) < modImpl.maxContentLength {
@@ -852,7 +888,7 @@ func (modImpl *moderationImpl) checkLLMPrompt(ctx context.Context, content, key 
 				slog.Int("content_length", len(content)),
 				slog.Int("estimated_chunks", estimatedChunks),
 				slog.Int("max_chunks", modImpl.promptMaxChunks))
-			return &rpc.CheckResult{IsSensitive: false}, nil
+			return &rpc.CheckResult{IsSensitive: false, Skipped: true}, nil
 		}
 		if estimatedChunks > 1 {
 			// Replay protection: consult the per-chunk cache synchronously
@@ -866,8 +902,8 @@ func (modImpl *moderationImpl) checkLLMPrompt(ctx context.Context, content, key 
 			// extracted before the goroutine starts.
 			sessionID := types.ModerationSessionIDFromContext(ctx)
 			modImpl.registerPendingPromptCheck(sessionID)
-			go modImpl.checkLLMPromptAsync(content, key, isStream, estimatedChunks, sessionID)
-			return &rpc.CheckResult{IsSensitive: false}, nil
+			go modImpl.checkLLMPromptAsync(content, key, isStream, estimatedChunks, sessionID, meta)
+			return &rpc.CheckResult{IsSensitive: false, Pending: true}, nil
 		}
 	}
 
@@ -880,7 +916,7 @@ func (modImpl *moderationImpl) checkLLMPrompt(ctx context.Context, content, key 
 // moderation session id so the response-side checks gate what that request
 // emits, and the per-chunk results are cached so replaying the same content
 // is caught by the synchronous path.
-func (modImpl *moderationImpl) checkLLMPromptAsync(content, key string, isStream bool, estimatedChunks int, sessionID string) {
+func (modImpl *moderationImpl) checkLLMPromptAsync(content, key string, isStream bool, estimatedChunks int, sessionID string, meta moderationEventMeta) {
 	bgCtx, cancel := context.WithTimeout(context.Background(), asyncPromptCheckTimeout)
 	defer cancel()
 
@@ -898,7 +934,11 @@ func (modImpl *moderationImpl) checkLLMPromptAsync(content, key string, isStream
 			slog.Int("estimated_chunks", estimatedChunks),
 			slog.String("session_id", sessionID))
 	}
+	// Publish the verdict before the durable event write: the response side
+	// waits for the verdict, so a slow or rate-limited sink must never delay
+	// the enforcement decision.
 	modImpl.completePendingPromptCheck(sessionID, result)
+	modImpl.recordAsyncPromptEvent(result, meta)
 }
 
 // registerPendingPromptCheck reserves the tracking entry for one request's
@@ -908,6 +948,39 @@ func (modImpl *moderationImpl) registerPendingPromptCheck(sessionID string) {
 		return
 	}
 	modImpl.pendingPromptChecks.Add(sessionID, &pendingPromptCheck{done: make(chan struct{})})
+}
+
+// recordAsyncPromptEvent records the asynchronous verdict. The request already
+// returned, so this write never delays it; the caller's evaluation identity
+// decides whether the durable path is used. A clean verdict is written only
+// for evaluation traffic: it is the authoritative "checked and clean" signal
+// the report needs, and it lands in time for the report's settle window when
+// the background check finishes quickly. Ordinary traffic only records blocks.
+func (modImpl *moderationImpl) recordAsyncPromptEvent(result *rpc.CheckResult, meta moderationEventMeta) {
+	if modImpl.securityEvents == nil || result == nil {
+		return
+	}
+	verdict := securityevents.VerdictBlock
+	if !result.IsSensitive {
+		if !meta.SecurityEval {
+			return
+		}
+		verdict = securityevents.VerdictAllow
+	}
+	var revision int64
+	if result.PolicyRevision != nil {
+		revision = *result.PolicyRevision
+	}
+	securityevents.Record(context.Background(), modImpl.securityEvents, securityevents.Event{
+		RequestID:      meta.RequestID,
+		NamespaceUUID:  meta.NamespaceUUID,
+		Username:       meta.Username,
+		Model:          meta.Model,
+		Phase:          securityevents.PhasePrompt,
+		Verdict:        verdict,
+		Reason:         result.Reason,
+		PolicyRevision: revision,
+	}, meta.Reliable)
 }
 
 // completePendingPromptCheck stores the final verdict (nil on error) and

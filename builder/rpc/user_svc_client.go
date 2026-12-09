@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
+	"time"
 
 	"opencsg.com/csghub-server/api/httpbase"
 	"opencsg.com/csghub-server/builder/store/database"
@@ -17,6 +19,7 @@ import (
 type UserSvcClient interface {
 	GetNameSpaceInfo(ctx context.Context, path string) (*Namespace, error)
 	GetNameSpaceInfoByUUID(ctx context.Context, uuid string) (*Namespace, error)
+	GetNamespaceNotificationRecipients(ctx context.Context, namespaceUUID, operatorUUID string) ([]string, error)
 	GetUserInfo(ctx context.Context, userName, visitorName string) (*User, error)
 	GetOrCreateFirstAvaiTokens(ctx context.Context, userName, visitorName, app, tokenName string) (string, error)
 	// GetOrCreateBuiltinAPIKey returns the builtin (aigateway) API key token for a user namespace.
@@ -46,9 +49,14 @@ type UserSvcHttpClient struct {
 }
 
 func NewUserSvcHttpClient(endpoint string, opts ...RequestOption) UserSvcClient {
-	return &UserSvcHttpClient{
-		hc: NewHttpClient(endpoint, opts...),
-	}
+	return NewUserSvcHttpClientWithTimeout(endpoint, 0, opts...)
+}
+
+// NewUserSvcHttpClientWithTimeout caps each HTTP request, including reading its body.
+func NewUserSvcHttpClientWithTimeout(endpoint string, timeout time.Duration, opts ...RequestOption) UserSvcClient {
+	client := NewHttpClient(endpoint, opts...)
+	client.SetTimeout(timeout)
+	return &UserSvcHttpClient{hc: client}
 }
 
 func (c *UserSvcHttpClient) GetNameSpaceInfo(ctx context.Context, path string) (*Namespace, error) {
@@ -84,6 +92,27 @@ func (c *UserSvcHttpClient) GetNameSpaceInfoByUUID(ctx context.Context, uuid str
 	}
 
 	return r.Data.(*Namespace), nil
+}
+
+func (c *UserSvcHttpClient) GetNamespaceNotificationRecipients(ctx context.Context, namespaceUUID, operatorUUID string) ([]string, error) {
+	getURL := fmt.Sprintf("/api/v1/internal/namespace/uuid/%s/notification-recipients", url.PathEscape(namespaceUUID))
+	if trimmedOp := strings.TrimSpace(operatorUUID); trimmedOp != "" {
+		getURL = fmt.Sprintf("%s?operator_uuid=%s", getURL, url.QueryEscape(trimmedOp))
+	}
+	var resp struct {
+		Msg  string   `json:"msg"`
+		Data []string `json:"data"`
+	}
+	err := c.hc.Get(ctx, getURL, &resp)
+	if err != nil {
+		slog.ErrorContext(ctx, "call user service failed", slog.String("error", err.Error()))
+		return nil, errorx.RemoteSvcFail(err,
+			errorx.Ctx().
+				Set("service", "user service").
+				Set("action", "get namespace notification recipients").
+				Set("namespaceUUID", namespaceUUID))
+	}
+	return resp.Data, nil
 }
 
 func (c *UserSvcHttpClient) GetUserInfo(ctx context.Context, userName, visitorName string) (*User, error) {

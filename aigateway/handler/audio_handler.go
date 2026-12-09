@@ -208,6 +208,7 @@ func (h *audioPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetada
 	w := NewResponseWriterWrapperAudio(c.Writer, audioCounter, isStream, adapter)
 	rp.ServeHTTP(w, c.Request, proxyToApi, mt.Host)
 
+	ctx = types.WithGenerationInputMedia(ctx, types.InputMediaCounts{Audio: len(form.File["file"])})
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {

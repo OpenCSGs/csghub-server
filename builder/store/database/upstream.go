@@ -43,9 +43,9 @@ type Upstream struct {
 	// are preferred for non-low-priority callers. Zero (the default) marks
 	// the low-priority channel every caller may reach.
 	Priority int `bun:",notnull,default:0" json:"priority"`
-	// SupportedEndpoints maps a protocol (chat/responses/messages) to an
-	// optional per-protocol endpoint URL; an empty value means "use the main
-	// URL field".
+	// SupportedEndpoints maps a protocol (chat/responses/messages/systemone/
+	// realtime/decisions) to an optional per-protocol endpoint URL; an empty
+	// value means "use the main URL field". Realtime endpoints may use ws(s).
 	SupportedEndpoints map[types.ApiFormat]string     `bun:",type:jsonb,nullzero" json:"supported_endpoints,omitempty"`
 	Tags               map[string]string              `bun:",type:jsonb,nullzero" json:"tags,omitempty"`
 	Metadata           *types.UpstreamMetadata        `bun:",type:jsonb,nullzero" json:"metadata,omitempty"`

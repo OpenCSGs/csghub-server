@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/uptrace/bun"
@@ -31,6 +32,8 @@ type MemberStore interface {
 	UserMembers(ctx context.Context, userID int64) ([]Member, error)
 	OrganizationMembers(ctx context.Context, orgID int64, role string, pageSize, page int) ([]Member, int, error)
 	UserUUIDsByOrganizationID(ctx context.Context, orgID int64) ([]string, error)
+	AdminUserUUIDsByOrganizationID(ctx context.Context, orgID int64) ([]string, error)
+	IsActiveMemberByUserUUID(ctx context.Context, orgID int64, userUUID string) (bool, error)
 }
 
 // NewMemberStore creates a Store for operations that do not require permission events.
@@ -209,6 +212,49 @@ func (s *memberStoreImpl) UserUUIDsByOrganizationID(ctx context.Context, orgID i
 		return nil, fmt.Errorf("failed to get user UUIDs by organization ID, orgID: %d: caused by: %w", orgID, err)
 	}
 	return uuids, nil
+}
+
+// AdminUserUUIDsByOrganizationID returns active administrator and legacy owner user UUIDs for an organization.
+func (s *memberStoreImpl) AdminUserUUIDsByOrganizationID(ctx context.Context, orgID int64) ([]string, error) {
+	var uuids []string
+	err := s.db.Core.NewSelect().
+		Model((*Member)(nil)).
+		Distinct().
+		Column("u.uuid").
+		Join("JOIN users AS u ON u.id = member.user_id").
+		Where("member.organization_id = ?", orgID).
+		Where("member.role IN (?, ?)", types.UserAdmin, "owner").
+		Where("u.deleted_at IS NULL").
+		Where("NOT u.login_frozen").
+		Where("u.account_status = ?", types.AccountStatusActive).
+		Where("u.uuid <> ''").
+		Order("u.uuid ASC").
+		Scan(ctx, &uuids)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get admin user UUIDs by organization ID, orgID: %d: caused by: %w", orgID, err)
+	}
+	return uuids, nil
+}
+
+// IsActiveMemberByUserUUID reports whether userUUID belongs to an active, non-frozen member of orgID.
+func (s *memberStoreImpl) IsActiveMemberByUserUUID(ctx context.Context, orgID int64, userUUID string) (bool, error) {
+	userUUID = strings.TrimSpace(userUUID)
+	if orgID <= 0 || userUUID == "" {
+		return false, nil
+	}
+	exists, err := s.db.Core.NewSelect().
+		Model((*Member)(nil)).
+		Join("JOIN users AS u ON u.id = member.user_id").
+		Where("member.organization_id = ?", orgID).
+		Where("u.uuid = ?", userUUID).
+		Where("u.deleted_at IS NULL").
+		Where("NOT u.login_frozen").
+		Where("u.account_status = ?", types.AccountStatusActive).
+		Exists(ctx)
+	if err != nil {
+		return false, fmt.Errorf("failed to check active membership for orgID %d: %w", orgID, err)
+	}
+	return exists, nil
 }
 
 // lockTupleOrganization serializes ordinary membership snapshots with each other.

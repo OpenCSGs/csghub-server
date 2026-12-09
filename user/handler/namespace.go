@@ -78,6 +78,24 @@ func (h *NamespaceHandler) GetInfoByUUID(ctx *gin.Context) {
 	httpbase.OK(ctx, ns)
 }
 
+func (h *NamespaceHandler) GetNotificationRecipients(ctx *gin.Context) {
+	namespaceUUID := strings.TrimSpace(ctx.Param("uuid"))
+	if namespaceUUID == "" {
+		httpbase.BadRequestWithExt(ctx, errorx.ReqParamInvalid(errors.New("namespace uuid is required"), nil))
+		return
+	}
+	operatorUUID := strings.TrimSpace(ctx.Query("operator_uuid"))
+	recipients, err := h.c.ResolveNotificationRecipients(ctx.Request.Context(), namespaceUUID, operatorUUID)
+	if err != nil {
+		httpbase.ServerError(ctx, err)
+		return
+	}
+	if recipients == nil {
+		recipients = []string{}
+	}
+	httpbase.OK(ctx, recipients)
+}
+
 // GetInfoByUUIDs godoc
 // @Security     ApiKey
 // @Summary      Get namespace info by UUIDs.

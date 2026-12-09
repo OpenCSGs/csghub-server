@@ -59,6 +59,7 @@ func buildSeedanceCreateRequest(input CreateRequestInput) (*ProviderRequest, err
 	req := input.Request
 	var content []any
 	var containsInlineMedia bool
+	var counts types.InputMediaCounts
 	if strings.TrimSpace(req.Prompt) != "" {
 		content = append(content, map[string]string{"type": "text", "text": req.Prompt})
 	}
@@ -72,6 +73,7 @@ func buildSeedanceCreateRequest(input CreateRequestInput) (*ProviderRequest, err
 			"type":      "image_url",
 			"image_url": map[string]any{"url": req.InputReference.ImageURL},
 		})
+		counts.Images++
 	}
 	payload := map[string]any{"model": req.Model}
 	var options seedanceOptions
@@ -83,6 +85,14 @@ func buildSeedanceCreateRequest(input CreateRequestInput) (*ProviderRequest, err
 		}
 		for _, item := range options.Content {
 			content = append(content, item)
+			switch item.Type {
+			case "image_url":
+				counts.Images++
+			case "video_url":
+				counts.Video++
+			case "audio_url":
+				counts.Audio++
+			}
 		}
 		options.apply(payload)
 	}
@@ -118,6 +128,7 @@ func buildSeedanceCreateRequest(input CreateRequestInput) (*ProviderRequest, err
 	return &ProviderRequest{
 		Method: http.MethodPost, Body: body, ContentType: "application/json",
 		ContainsInlineMedia: containsInlineMedia || options.containsInlineMedia,
+		InputMedia:          &counts,
 	}, nil
 }
 

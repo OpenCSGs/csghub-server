@@ -218,7 +218,7 @@ func doUpstreamCheck(ctx context.Context, provider aigatewaytypes.SampleProvider
 
 	return &types.CheckUpstreamResult{
 		Request:      string(summaryBytes),
-		OK:           execution.StatusCode >= 200 && execution.StatusCode < 300,
+		OK:           aigatewaytypes.IsSampleSuccessStatus(execution.StatusCode),
 		Status:       execution.StatusCode,
 		StatusText:   execution.Status,
 		Content:      rawText,

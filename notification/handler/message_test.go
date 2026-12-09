@@ -123,9 +123,15 @@ func TestUpdateNotificationSetting(t *testing.T) {
 		Timezone:                   "Asia/Shanghai",
 	}
 
-	// The handler will modify the request by setting DoNotDisturbStartTime and DoNotDisturbEndTime
-	// So we need to expect a request with those fields set
-	expectedReq := req
+	body, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var expectedReq types.UpdateNotificationReq
+	if err = json.Unmarshal(body, &expectedReq); err != nil {
+		t.Fatal(err)
+	}
+	// The handler parses do-not-disturb times after JSON presence is recorded.
 	startTime, _ := time.ParseInLocation("15:04", req.DoNotDisturbStart, location)
 	expectedReq.DoNotDisturbStartTime = time.Date(2000, 1, 1, startTime.Hour(), startTime.Minute(), 0, 0, time.UTC)
 	endTime, _ := time.ParseInLocation("15:04", req.DoNotDisturbEnd, location)
@@ -134,7 +140,6 @@ func TestUpdateNotificationSetting(t *testing.T) {
 	nmc.EXPECT().NotificationsSetting(mock.MatchedBy(isOrdinaryNotificationUserContext), "test", expectedReq, location).Return(nil)
 	handler := NewNotifierMessageHandlerWithMock(nmc)
 	w := httptest.NewRecorder()
-	body, _ := json.Marshal(req)
 	reqObj, _ := http.NewRequest("PUT", "/notifications/setting", bytes.NewBuffer(body))
 	reqObj.Header.Set("Content-Type", "application/json")
 	ctx, _ := gin.CreateTestContext(w)

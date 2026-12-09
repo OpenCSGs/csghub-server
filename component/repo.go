@@ -155,6 +155,9 @@ type RepoComponent interface {
 	TreeV2(ctx context.Context, req *types.GetTreeRequest) (*types.GetRepoFileTreeResp, error)
 	RemoteTree(ctx context.Context, req *types.GetTreeRequest) (*types.GetRepoFileTreeResp, error)
 	LogsTree(ctx context.Context, req *types.GetLogsTreeRequest) (*types.LogsTreeResp, error)
+	// SimReadyAssets returns the SimReady package index of a repository for
+	// the dataset page 3D assets card.
+	SimReadyAssets(ctx context.Context, req *types.SimReadyAssetsReq) (*types.SimReadyAssetsResp, error)
 	UploadFile(ctx context.Context, req *types.CreateFileReq) error
 	SDKListFiles(ctx context.Context, repoType types.RepositoryType, namespace, name, ref, userName string) (*types.SDKFiles, error)
 	IsLfs(ctx context.Context, req *types.GetFileReq) (bool, int64, error)
@@ -399,7 +402,7 @@ func (c *repoComponentImpl) createRepoWithResolvedUser(ctx context.Context, req 
 		var gitCommitFiles []gitserver.CommitFile
 		for _, file := range req.CommitFiles {
 			gitCommitFiles = append(gitCommitFiles, gitserver.CommitFile{
-				Content: base64.StdEncoding.EncodeToString([]byte(file.Content)),
+				Content: encodeCommitFileContent(file),
 				Path:    file.Path,
 				Action:  gitserver.CommitActionCreate,
 			})
@@ -3191,6 +3194,16 @@ func sanitizeBase64(input string) string {
 		}
 	}
 	return sb.String()
+}
+
+// encodeCommitFileContent returns the base64 payload the git server expects.
+// Files declared as base64 are already encoded; all other content is treated
+// as plain text.
+func encodeCommitFileContent(file types.CommitFile) string {
+	if strings.EqualFold(file.Encoding, "base64") {
+		return cleanBase64(file.Content)
+	}
+	return base64.StdEncoding.EncodeToString([]byte(file.Content))
 }
 
 func cleanBase64(input string) string {

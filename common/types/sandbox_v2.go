@@ -53,12 +53,16 @@ type SandboxV2CreateRequest struct {
 
 // SandboxV2RestartSuspendedRequest asks to restart a suspended persistent sandbox
 // with EnvOverrides merged into its stored env. A non-zero DeployID fences the
-// restart to that deploy record.
+// restart to that deploy record. IncludeUnready also restarts a sandbox that is
+// running but has not become ready, such as one that fails at startup with the
+// credentials being replaced; only a caller that already holds exclusive
+// ownership of the sandbox's lifecycle may set it.
 type SandboxV2RestartSuspendedRequest struct {
-	UserUUID     string
-	SandboxName  string
-	DeployID     int64
-	EnvOverrides map[string]string
+	UserUUID       string
+	SandboxName    string
+	DeployID       int64
+	EnvOverrides   map[string]string
+	IncludeUnready bool
 }
 
 // SandboxV2EnsurePersistentRequest identifies an orchestrated sandbox by an

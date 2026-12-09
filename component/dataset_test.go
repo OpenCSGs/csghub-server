@@ -2,6 +2,8 @@ package component
 
 import (
 	"context"
+	"encoding/base64"
+	"errors"
 	"sync"
 	"testing"
 
@@ -11,6 +13,7 @@ import (
 	"opencsg.com/csghub-server/builder/git/gitserver"
 	"opencsg.com/csghub-server/builder/rebac"
 	"opencsg.com/csghub-server/builder/store/database"
+	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 )
 
@@ -65,8 +68,9 @@ func TestDatasetCompnent_Create(t *testing.T) {
 	}
 
 	dc.mocks.components.repo.EXPECT().CreateRepo(ctx, rq).Return(&gitserver.CreateRepoResp{}, &database.Repository{
-		Tags: []database.Tag{{Name: "t1"}},
-		User: database.User{UUID: "user-uuid"},
+		Tags:          []database.Tag{{Name: "t1"}},
+		User:          database.User{UUID: "user-uuid"},
+		DefaultBranch: "main",
 	}, &gitserver.CommitFilesReq{}, nil)
 
 	dc.mocks.gitServer.EXPECT().CommitFiles(ctx, gitserver.CommitFilesReq{}).Return(nil)
@@ -78,9 +82,10 @@ func TestDatasetCompnent_Create(t *testing.T) {
 			require.Equal(t, "t1", ds.Repository.Tags[0].Name)
 			return &database.Dataset{
 				Repository: &database.Repository{
-					Tags: []database.Tag{{Name: "t1"}},
-					User: database.User{UUID: "user-uuid"},
-					Path: "ns/n",
+					Tags:          []database.Tag{{Name: "t1"}},
+					User:          database.User{UUID: "user-uuid"},
+					Path:          "ns/n",
+					DefaultBranch: "main",
 				},
 			}, nil
 		},
@@ -108,11 +113,114 @@ func TestDatasetCompnent_Create(t *testing.T) {
 			HTTPCloneURL: "/s/ns/n.git",
 			SSHCloneURL:  ":s/ns/n.git",
 		},
-		Tags: []types.RepoTag{{Name: "t1"}},
-		Path: "ns/n",
-		URL:  "ns/n",
+		Tags:          []types.RepoTag{{Name: "t1"}},
+		Path:          "ns/n",
+		URL:           "ns/n",
+		DefaultBranch: "main",
 	}, resp)
 	wg.Wait()
+}
+
+func TestDatasetCompnent_CreateMergesCallerCommitFiles(t *testing.T) {
+	ctx := context.TODO()
+	dc := initializeTestDatasetComponent(ctx, t)
+
+	req := &types.CreateDatasetReq{
+		CreateRepoReq: types.CreateRepoReq{
+			Username:      "user",
+			Namespace:     "ns",
+			Name:          "n",
+			DefaultBranch: "release/v1",
+			CommitFiles: []types.CommitFile{
+				{Path: "seed.jsonl", Content: "eyJhIjoxfQo=", Encoding: "base64"},
+				{Path: types.ReadmeFileName, Content: "# custom readme"},
+			},
+		},
+	}
+	dc.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, "ns").Return(
+		database.Namespace{}, nil,
+	)
+
+	dc.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "user", types.UserWithAdminPermissions).Return(database.User{
+		RoleMask: "user",
+		Username: "user",
+	}, nil)
+	dc.mocks.components.repo.EXPECT().CheckCurrentUserPermission(ctx, "user", "ns", rebac.NamespaceCanWrite).Return(true, nil).Once()
+
+	rq := req.CreateRepoReq
+	rq.RepoType = types.DatasetRepo
+	rq.Readme = "\n---\nlicense: \n---\n\t"
+	rq.Nickname = "n"
+	rq.CommitFiles = []types.CommitFile{
+		{Path: types.ReadmeFileName, Content: "# custom readme"},
+		{Path: types.GitattributesFileName, Content: types.DatasetGitattributesContent},
+		{Path: "seed.jsonl", Content: "eyJhIjoxfQo=", Encoding: "base64"},
+	}
+
+	commitReq := &gitserver.CommitFilesReq{Revision: "release/v1"}
+	dc.mocks.components.repo.EXPECT().CreateRepo(ctx, rq).Return(&gitserver.CreateRepoResp{}, &database.Repository{
+		Tags:          []database.Tag{{Name: "t1"}},
+		User:          database.User{UUID: "user-uuid"},
+		DefaultBranch: "release/v1",
+	}, commitReq, nil)
+
+	dc.mocks.gitServer.EXPECT().CommitFiles(ctx, *commitReq).Return(nil)
+
+	dc.mocks.stores.DatasetMock().EXPECT().CreateAndUpdateRepoPath(ctx, mock.Anything, "ns/n").RunAndReturn(
+		func(ctx context.Context, ds database.Dataset, _ string) (*database.Dataset, error) {
+			require.Len(t, ds.Repository.Tags, 1)
+			return &database.Dataset{
+				Repository: &database.Repository{
+					Tags:          []database.Tag{{Name: "t1"}},
+					User:          database.User{UUID: "user-uuid"},
+					Path:          "ns/n",
+					DefaultBranch: "release/v1",
+				},
+			}, nil
+		},
+	)
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	dc.mocks.components.repo.EXPECT().
+		SendAssetManagementMsg(mock.Anything, mock.MatchedBy(func(req types.RepoNotificationReq) bool {
+			return req.RepoType == types.DatasetRepo &&
+				req.Operation == types.OperationCreate &&
+				req.RepoPath == "ns/n" &&
+				req.UserUUID == "user-uuid"
+		})).
+		RunAndReturn(func(ctx context.Context, req types.RepoNotificationReq) error {
+			wg.Done()
+			return nil
+		}).Once()
+
+	resp, err := dc.Create(ctx, req)
+	require.Nil(t, err)
+	require.Equal(t, "release/v1", resp.DefaultBranch)
+	wg.Wait()
+}
+
+func TestMergeCommitFiles(t *testing.T) {
+	defaults := []types.CommitFile{
+		{Path: types.ReadmeFileName, Content: "default readme"},
+		{Path: types.GitattributesFileName, Content: "attrs"},
+	}
+	callerFiles := []types.CommitFile{
+		{Path: "seed.jsonl", Content: "seed"},
+		{Path: types.ReadmeFileName, Content: "custom readme"},
+	}
+
+	merged := mergeCommitFiles(defaults, callerFiles)
+	require.Equal(t, []types.CommitFile{
+		{Path: types.ReadmeFileName, Content: "custom readme"},
+		{Path: types.GitattributesFileName, Content: "attrs"},
+		{Path: "seed.jsonl", Content: "seed"},
+	}, merged)
+	require.Equal(t, []types.CommitFile{
+		{Path: types.ReadmeFileName, Content: "default readme"},
+		{Path: types.GitattributesFileName, Content: "attrs"},
+	}, defaults, "default files must not be mutated")
+	require.Equal(t, defaults, mergeCommitFiles(defaults, nil))
 }
 
 func TestDatasetCompnent_Index(t *testing.T) {
@@ -500,4 +608,75 @@ func TestDatasetCompnent_OrgDatasets(t *testing.T) {
 		{ID: 1, Name: "repo"},
 	}, data)
 
+}
+
+func TestDatasetCreateCommitFailureQueuesCleanup(t *testing.T) {
+	ctx := context.Background()
+	dc := initializeTestDatasetComponent(ctx, t)
+	dc.mocks.stores.NamespaceMock().EXPECT().FindByPath(ctx, "ns").Return(database.Namespace{}, nil)
+	dc.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "user", types.UserWithAdminPermissions).Return(database.User{RoleMask: "user"}, nil)
+	dc.mocks.components.repo.EXPECT().CheckCurrentUserPermission(ctx, "user", "ns", rebac.NamespaceCanWrite).Return(true, nil)
+	repo := &database.Repository{ID: 123, Path: "ns/n"}
+	dc.mocks.components.repo.EXPECT().CreateRepo(ctx, mock.Anything).Return(&gitserver.CreateRepoResp{}, repo, &gitserver.CommitFilesReq{Namespace: "ns", Name: "n"}, nil)
+	dc.mocks.stores.DatasetMock().EXPECT().CreateAndUpdateRepoPath(ctx, mock.Anything, "ns/n").Return(&database.Dataset{Repository: repo}, nil)
+	failure := errors.New("git unavailable")
+	dc.mocks.gitServer.EXPECT().CommitFiles(ctx, mock.MatchedBy(func(req gitserver.CommitFilesReq) bool { return req.Namespace == "ns" && req.Name == "n" })).Return(failure)
+	dc.mocks.stores.RepoMock().EXPECT().DeleteRepo(mock.Anything, *repo).Return(nil)
+	result, err := dc.Create(ctx, &types.CreateDatasetReq{CreateRepoReq: types.CreateRepoReq{Username: "user", Namespace: "ns", Name: "n", CommitFiles: []types.CommitFile{{Path: "data.txt", Content: "hello"}}}})
+	require.ErrorIs(t, err, failure)
+	require.Nil(t, result)
+	dc.mocks.components.repo.AssertNotCalled(t, "SendAssetManagementMsg", mock.Anything, mock.Anything)
+}
+
+func TestValidateInitialDatasetFiles(t *testing.T) {
+	pointer := "version https://git-lfs.github.com/spec/v1\noid sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nsize 12\n"
+	for _, tc := range []struct {
+		name, content, encoding string
+		invalid                 bool
+	}{
+		{"plain", "hello", "", false},
+		{"base64", base64.StdEncoding.EncodeToString([]byte("hello")), "base64", false},
+		{"plain pointer", pointer, "", true},
+		{"encoded pointer", base64.StdEncoding.EncodeToString([]byte(pointer)), "base64", true},
+		{"invalid base64", "a", "base64", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateInitialDatasetFiles([]types.CommitFile{{Path: "data", Content: tc.content, Encoding: tc.encoding}})
+			if tc.invalid {
+				require.ErrorIs(t, err, errorx.ErrBadRequest)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestInitializeDatasetPublicationFailureDoesNotCommit(t *testing.T) {
+	ctx := context.Background()
+	dc := initializeTestDatasetComponent(ctx, t)
+	repo := &database.Repository{ID: 123, Path: "temp/repo"}
+	failure := errors.New("publication failed")
+	dc.mocks.stores.DatasetMock().EXPECT().CreateAndUpdateRepoPath(ctx, mock.Anything, "ns/n").Return(nil, failure)
+	result, err := dc.initializeDataset(ctx, repo, &gitserver.CommitFilesReq{}, "ns/n")
+	require.Nil(t, result)
+	require.ErrorIs(t, err, failure)
+	dc.mocks.gitServer.AssertNotCalled(t, "CommitFiles", mock.Anything, mock.Anything)
+}
+
+func TestInitializeDatasetPreservesCommitAndCleanupErrors(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dc := initializeTestDatasetComponent(ctx, t)
+	repo := &database.Repository{ID: 123, Path: "ns/n"}
+	dc.mocks.stores.DatasetMock().EXPECT().CreateAndUpdateRepoPath(ctx, mock.Anything, "ns/n").Return(&database.Dataset{Repository: repo}, nil)
+	commitErr, cleanupErr := errors.New("git unavailable"), errors.New("queue unavailable")
+	dc.mocks.gitServer.EXPECT().CommitFiles(ctx, mock.Anything).RunAndReturn(func(context.Context, gitserver.CommitFilesReq) error { cancel(); return commitErr })
+	dc.mocks.stores.RepoMock().EXPECT().DeleteRepo(mock.Anything, *repo).RunAndReturn(func(ctx context.Context, _ database.Repository) error {
+		require.NoError(t, ctx.Err())
+		return cleanupErr
+	})
+	result, err := dc.initializeDataset(ctx, repo, &gitserver.CommitFilesReq{}, "ns/n")
+	require.Nil(t, result)
+	require.ErrorIs(t, err, commitErr)
+	require.ErrorIs(t, err, cleanupErr)
 }

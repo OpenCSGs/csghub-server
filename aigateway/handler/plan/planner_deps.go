@@ -126,6 +126,17 @@ type ContentSafetyCheckRequest struct {
 	PromptText string
 	// TenantID is the namespace/user uuid the request is attributed to.
 	TenantID string
+	// Username is the caller's login name, recorded with security events.
+	Username string
+	// RequestID is the id security events are keyed by; see EvalRequestID.
+	RequestID string
+	// SecurityEval marks traffic from a security-evaluation job: the check
+	// records an allow row when it finds nothing, so the report can tell
+	// "checked and clean" from "write failed".
+	SecurityEval bool
+	// Reliable asks for the synchronous event write path; only trusted
+	// evaluation callers set it (see SecurityEvalReliable).
+	Reliable bool
 	// Task is the protocol task name (e.g. "chat", "responses").
 	Task string
 	// Streaming reports whether the request expects a streamed response.

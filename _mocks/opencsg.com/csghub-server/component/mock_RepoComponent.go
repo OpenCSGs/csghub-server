@@ -4747,6 +4747,65 @@ func (_c *MockRepoComponent_SendAssetManagementMsg_Call) RunAndReturn(run func(c
 	return _c
 }
 
+// SimReadyAssets provides a mock function with given fields: ctx, req
+func (_m *MockRepoComponent) SimReadyAssets(ctx context.Context, req *types.SimReadyAssetsReq) (*types.SimReadyAssetsResp, error) {
+	ret := _m.Called(ctx, req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for SimReadyAssets")
+	}
+
+	var r0 *types.SimReadyAssetsResp
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, *types.SimReadyAssetsReq) (*types.SimReadyAssetsResp, error)); ok {
+		return rf(ctx, req)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, *types.SimReadyAssetsReq) *types.SimReadyAssetsResp); ok {
+		r0 = rf(ctx, req)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*types.SimReadyAssetsResp)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, *types.SimReadyAssetsReq) error); ok {
+		r1 = rf(ctx, req)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockRepoComponent_SimReadyAssets_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'SimReadyAssets'
+type MockRepoComponent_SimReadyAssets_Call struct {
+	*mock.Call
+}
+
+// SimReadyAssets is a helper method to define mock.On call
+//   - ctx context.Context
+//   - req *types.SimReadyAssetsReq
+func (_e *MockRepoComponent_Expecter) SimReadyAssets(ctx interface{}, req interface{}) *MockRepoComponent_SimReadyAssets_Call {
+	return &MockRepoComponent_SimReadyAssets_Call{Call: _e.mock.On("SimReadyAssets", ctx, req)}
+}
+
+func (_c *MockRepoComponent_SimReadyAssets_Call) Run(run func(ctx context.Context, req *types.SimReadyAssetsReq)) *MockRepoComponent_SimReadyAssets_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(*types.SimReadyAssetsReq))
+	})
+	return _c
+}
+
+func (_c *MockRepoComponent_SimReadyAssets_Call) Return(_a0 *types.SimReadyAssetsResp, _a1 error) *MockRepoComponent_SimReadyAssets_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockRepoComponent_SimReadyAssets_Call) RunAndReturn(run func(context.Context, *types.SimReadyAssetsReq) (*types.SimReadyAssetsResp, error)) *MockRepoComponent_SimReadyAssets_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // SyncRepositoryPackage provides a mock function with given fields: ctx, repo, namespace, name, branch
 func (_m *MockRepoComponent) SyncRepositoryPackage(ctx context.Context, repo *database.Repository, namespace string, name string, branch string) error {
 	ret := _m.Called(ctx, repo, namespace, name, branch)

@@ -1,6 +1,8 @@
 package types
 
 import (
+	"encoding/json"
+	"errors"
 	"time"
 )
 
@@ -122,34 +124,186 @@ type BatchNotificationOperationReq struct {
 	MarkAll bool    `json:"mark_all"`
 }
 
+const (
+	ReminderStyleTemporary  = "temporary"
+	ReminderStylePersistent = "persistent"
+	PopupMuteToday          = "today"
+	PopupMuteForever        = "forever"
+)
+
+// PopupMute is one per-type popup suppression. mute_until is the exclusive
+// local-day end for "today"; "forever" stores null.
+type PopupMute struct {
+	NotificationType string     `json:"notification_type"`
+	MuteMode         string     `json:"mute_mode"`
+	MuteUntil        *time.Time `json:"mute_until"`
+}
+
+const (
+	SettingFieldSubNotificationType = "sub_notification_type"
+	SettingFieldEmailAddress        = "email_address"
+	SettingFieldEmailEnabled        = "is_email_notification_enabled"
+	SettingFieldMessageTTL          = "message_ttl"
+	SettingFieldPhoneNumber         = "phone_number"
+	SettingFieldSMSEnabled          = "is_sms_notification_enabled"
+	SettingFieldDoNotDisturbStart   = "do_not_disturb_start"
+	SettingFieldDoNotDisturbEnd     = "do_not_disturb_end"
+	SettingFieldDoNotDisturbEnabled = "is_do_not_disturb_enabled"
+	SettingFieldReminderStyle       = "reminder_style"
+	SettingFieldPopupMutes          = "popup_mutes"
+)
+
 type UpdateNotificationReq struct {
-	SubNotificationType        []string  `json:"sub_notification_type"`
-	EmailAddress               string    `json:"email_address"`
-	IsEmailNotificationEnabled bool      `json:"is_email_notification_enabled"`
-	MessageTTL                 int64     `json:"message_ttl"`
-	PhoneNumber                string    `json:"phone_number"`
-	IsSMSNotificationEnabled   bool      `json:"is_sms_notification_enabled"`
-	DoNotDisturbStart          string    `json:"do_not_disturb_start"`
-	DoNotDisturbEnd            string    `json:"do_not_disturb_end"`
-	DoNotDisturbStartTime      time.Time `json:"-"`
-	DoNotDisturbEndTime        time.Time `json:"-"`
-	IsDoNotDisturbEnabled      bool      `json:"is_do_not_disturb_enabled"`
-	Timezone                   string    `json:"timezone" binding:"required"`
+	SubNotificationType        []string        `json:"sub_notification_type"`
+	EmailAddress               string          `json:"email_address"`
+	IsEmailNotificationEnabled bool            `json:"is_email_notification_enabled"`
+	MessageTTL                 int64           `json:"message_ttl"`
+	PhoneNumber                string          `json:"phone_number"`
+	IsSMSNotificationEnabled   bool            `json:"is_sms_notification_enabled"`
+	DoNotDisturbStart          string          `json:"do_not_disturb_start"`
+	DoNotDisturbEnd            string          `json:"do_not_disturb_end"`
+	DoNotDisturbStartTime      time.Time       `json:"-"`
+	DoNotDisturbEndTime        time.Time       `json:"-"`
+	IsDoNotDisturbEnabled      bool            `json:"is_do_not_disturb_enabled"`
+	ReminderStyle              *string         `json:"reminder_style"`
+	PopupMutes                 *[]PopupMute    `json:"popup_mutes"`
+	Timezone                   string          `json:"timezone" binding:"required"`
+	tracked                    bool            `json:"-"`
+	present                    map[string]bool `json:"-"`
+}
+
+// UnmarshalJSON records which keys the client sent. Boolean and numeric
+// settings use zero values when omitted, so presence is the only way to tell
+// an explicit false from a field the client left out.
+func (req *UpdateNotificationReq) UnmarshalJSON(data []byte) error {
+	type plain UpdateNotificationReq
+	var decoded plain
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*req = UpdateNotificationReq(decoded)
+	req.tracked = true
+	req.present = make(map[string]bool, len(raw))
+	for key := range raw {
+		req.present[key] = true
+	}
+	return nil
+}
+
+// TracksJSONFields reports that this request was decoded from JSON and can
+// distinguish omitted fields from explicit zero values.
+func (req UpdateNotificationReq) TracksJSONFields() bool {
+	return req.tracked
+}
+
+// IncludesSetting reports whether the JSON object contained field.
+func (req UpdateNotificationReq) IncludesSetting(field string) bool {
+	return req.tracked && req.present[field]
+}
+
+// NeedsDoNotDisturbStart reports that the request writes the do-not-disturb
+// start time. JSON updates require it only when that key is present.
+func (req UpdateNotificationReq) NeedsDoNotDisturbStart() bool {
+	if req.tracked {
+		return req.IncludesSetting(SettingFieldDoNotDisturbStart)
+	}
+	return !req.UpdatesPopupPrefsOnly()
+}
+
+// NeedsDoNotDisturbEnd reports that the request writes the do-not-disturb end time.
+func (req UpdateNotificationReq) NeedsDoNotDisturbEnd() bool {
+	if req.tracked {
+		return req.IncludesSetting(SettingFieldDoNotDisturbEnd)
+	}
+	return !req.UpdatesPopupPrefsOnly()
+}
+
+// UpdatesPopupPrefsOnly reports a popup-preference write that omitted the
+// legacy settings. JSON presence decides the scope. In-process callers that
+// did not decode JSON still use zero values, because those values cannot
+// represent an explicit false.
+func (req UpdateNotificationReq) UpdatesPopupPrefsOnly() bool {
+	if req.tracked {
+		if !req.IncludesSetting(SettingFieldReminderStyle) && !req.IncludesSetting(SettingFieldPopupMutes) {
+			return false
+		}
+		for _, field := range []string{
+			SettingFieldSubNotificationType,
+			SettingFieldEmailAddress,
+			SettingFieldPhoneNumber,
+			SettingFieldMessageTTL,
+			SettingFieldEmailEnabled,
+			SettingFieldSMSEnabled,
+			SettingFieldDoNotDisturbEnabled,
+			SettingFieldDoNotDisturbStart,
+			SettingFieldDoNotDisturbEnd,
+		} {
+			if req.IncludesSetting(field) {
+				return false
+			}
+		}
+		return true
+	}
+	if req.ReminderStyle == nil && req.PopupMutes == nil {
+		return false
+	}
+	return req.SubNotificationType == nil &&
+		req.EmailAddress == "" &&
+		req.PhoneNumber == "" &&
+		req.MessageTTL == 0 &&
+		!req.IsEmailNotificationEnabled &&
+		!req.IsSMSNotificationEnabled &&
+		!req.IsDoNotDisturbEnabled &&
+		req.DoNotDisturbStart == "" &&
+		req.DoNotDisturbEnd == ""
+}
+
+// ValidatePopupPrefs rejects unknown reminder styles and mute entries.
+// Absent fields are valid because settings updates are partial.
+func (req UpdateNotificationReq) ValidatePopupPrefs() error {
+	if req.ReminderStyle != nil && *req.ReminderStyle != ReminderStyleTemporary && *req.ReminderStyle != ReminderStylePersistent {
+		return errors.New("reminder_style must be temporary or persistent")
+	}
+	if req.PopupMutes == nil {
+		return nil
+	}
+	for _, mute := range *req.PopupMutes {
+		if !NotificationType(mute.NotificationType).IsValid() {
+			return errors.New("invalid notification_type")
+		}
+		switch mute.MuteMode {
+		case PopupMuteForever:
+			// forever does not require mute_until; persistence clears it.
+		case PopupMuteToday:
+			if mute.MuteUntil == nil || mute.MuteUntil.IsZero() {
+				return errors.New("mute_until is required when mute_mode is today")
+			}
+		default:
+			return errors.New("mute_mode must be today or forever")
+		}
+	}
+	return nil
 }
 
 type NotificationSetting struct {
-	UserUUID                   string    `json:"user_uuid"`
-	SubNotificationType        []string  `json:"sub_notification_type"`
-	EmailAddress               string    `json:"email_address"`
-	IsEmailNotificationEnabled bool      `json:"is_email_notification_enabled"`
-	MessageTTL                 int64     `json:"message_ttl"`
-	PhoneNumber                string    `json:"phone_number"`
-	IsSMSNotificationEnabled   bool      `json:"is_sms_notification_enabled"`
-	DoNotDisturbStart          string    `json:"do_not_disturb_start"`
-	DoNotDisturbEnd            string    `json:"do_not_disturb_end"`
-	IsDoNotDisturbEnabled      bool      `json:"is_do_not_disturb_enabled"`
-	CreatedAt                  time.Time `json:"created_at"`
-	UpdatedAt                  time.Time `json:"updated_at"`
+	UserUUID                   string      `json:"user_uuid"`
+	SubNotificationType        []string    `json:"sub_notification_type"`
+	EmailAddress               string      `json:"email_address"`
+	IsEmailNotificationEnabled bool        `json:"is_email_notification_enabled"`
+	MessageTTL                 int64       `json:"message_ttl"`
+	PhoneNumber                string      `json:"phone_number"`
+	IsSMSNotificationEnabled   bool        `json:"is_sms_notification_enabled"`
+	DoNotDisturbStart          string      `json:"do_not_disturb_start"`
+	DoNotDisturbEnd            string      `json:"do_not_disturb_end"`
+	IsDoNotDisturbEnabled      bool        `json:"is_do_not_disturb_enabled"`
+	ReminderStyle              string      `json:"reminder_style"`
+	PopupMutes                 []PopupMute `json:"popup_mutes"`
+	CreatedAt                  time.Time   `json:"created_at"`
+	UpdatedAt                  time.Time   `json:"updated_at"`
 }
 
 type MailType string
@@ -343,11 +497,14 @@ type TemplateOutput struct {
 }
 
 type EmailRechargeSuccessNotification struct {
-	Email      string `json:"email"`
-	UserUUID   string `json:"user_uuid"`
-	Amount     string `json:"amount"`
-	Currency   string `json:"currency"`
-	PayChannel string `json:"pay_channel"`
+	Email          string `json:"email"`
+	UserUUID       string `json:"user_uuid"`
+	AccountUUID    string `json:"account_uuid,omitempty"`
+	AccountName    string `json:"account_name,omitempty"`
+	IsOrganization bool   `json:"is_organization,omitempty"`
+	Amount         string `json:"amount"`
+	Currency       string `json:"currency"`
+	PayChannel     string `json:"pay_channel"`
 }
 
 type EmailRechargeSuccessRemindNotification struct {
@@ -365,21 +522,23 @@ type EmailWeeklyRechargesNotification struct {
 }
 
 type EmailLLMLogSyncNotification struct {
-	Emails          []string `json:"emails"`
-	Date            string   `json:"date"`
-	Status          string   `json:"status"`
-	FileCount       int      `json:"file_count"`
-	SourceLineCount int64    `json:"source_line_count"`
-	DatasetRowCount int64    `json:"dataset_row_count"`
-	DataflowStarted bool     `json:"dataflow_started"`
-	DataflowJobID   string   `json:"dataflow_job_id"`
-	ArgoTaskID      string   `json:"argo_task_id"`
-	JobName         string   `json:"job_name"`
-	DataflowStatus  string   `json:"dataflow_status"`
-	Message         string   `json:"message"`
-	ErrorMessage    string   `json:"error_message"`
-	StartedAt       string   `json:"started_at"`
-	FinishedAt      string   `json:"finished_at"`
+	Emails          []string                 `json:"emails"`
+	Date            string                   `json:"date"`
+	Status          string                   `json:"status"`
+	SourceKind      string                   `json:"source_kind"`
+	SourceBucket    string                   `json:"source_bucket"`
+	SourceStatus    string                   `json:"source_status"`
+	Source          *LLMLogSyncSourceSummary `json:"source,omitempty"`
+	SourceError     string                   `json:"source_error"`
+	DataflowStarted bool                     `json:"dataflow_started"`
+	DataflowJobID   string                   `json:"dataflow_job_id"`
+	ArgoTaskID      string                   `json:"argo_task_id"`
+	JobName         string                   `json:"job_name"`
+	DataflowStatus  string                   `json:"dataflow_status"`
+	Message         string                   `json:"message"`
+	ErrorMessage    string                   `json:"error_message"`
+	StartedAt       string                   `json:"started_at"`
+	FinishedAt      string                   `json:"finished_at"`
 }
 
 type EmailLLMLogCuratedDataflowNotification struct {
@@ -391,9 +550,8 @@ type EmailLLMLogCuratedDataflowNotification struct {
 type SendLLMLogSyncMailInput struct {
 	Date            string
 	Status          string
-	FileCount       int
-	SourceLineCount int64
-	DatasetRowCount int64
+	Source          *LLMLogSyncSourceSummary
+	SourceError     string
 	DataflowStarted bool
 	DataflowJobID   string
 	ArgoTaskID      string
@@ -415,9 +573,12 @@ type SMSReq struct {
 }
 
 type EmailInvoiceCreatedNotification struct {
-	ReceiverEmail string `json:"receiver_email"`
-	UserUUID      string `json:"user_uuid"`
-	Amount        string `json:"amount"`
+	ReceiverEmail  string `json:"receiver_email"`
+	UserUUID       string `json:"user_uuid"`
+	AccountUUID    string `json:"account_uuid,omitempty"`
+	AccountName    string `json:"account_name,omitempty"`
+	IsOrganization bool   `json:"is_organization,omitempty"`
+	Amount         string `json:"amount"`
 }
 
 // EmailCSGLiteSubscribedNotification is the payload for the operations email

@@ -1,8 +1,10 @@
 package handler
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"testing"
 
@@ -118,6 +120,89 @@ func TestDataflowHandler_CreateDataflowWorkflow(t *testing.T) {
 
 		assert.Equal(t, http.StatusInternalServerError, tester.Response().Code)
 	})
+}
+
+func TestDataflowHandler_CreateDataflowWorkflowRedactsSecrets(t *testing.T) {
+	var logs bytes.Buffer
+	originalLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(originalLogger) })
+
+	tester := NewDataflowTester(t).WithHandleFunc(func(h *DataflowHandler) gin.HandlerFunc {
+		return h.CreateDataflowWorkflow
+	})
+
+	req := types.DataflowArgoJobReq{
+		ClusterID:   "test-cluster",
+		ArgoTaskID:  "df-task-1",
+		JobID:       "df-job-1",
+		JobName:     "test-job",
+		ResourceId:  100,
+		StorageSize: "10Gi",
+		Entrypoint:  "main",
+		Template: types.ArgoFlowTemplate{
+			Name:  "echo",
+			Image: "alpine:latest",
+			Env: map[string]string{
+				"STARHUB_SERVER_S3_ACCESS_KEY_ID":     "oss-access-key-id",
+				"STARHUB_SERVER_S3_ACCESS_KEY_SECRET": "oss-access-key-secret",
+				"OPENCSG_LLMLOG_BUCKET":               "llmlog-bucket",
+				"SOURCE_DATASET":                      "LogSource/agentichub_request_response",
+			},
+		},
+		AccessToken: "user-access-token",
+		DagTasks: []types.ArgoDagTask{
+			{ID: "task-1", Name: "task1", Template: "echo"},
+		},
+	}
+
+	tester.mocks.dfComp.EXPECT().CreateWorkflow(mock.Anything, &req).Return(nil, errors.New("creation failed"))
+	tester.WithBody(t, req)
+	tester.Execute()
+
+	assert.Equal(t, http.StatusInternalServerError, tester.Response().Code)
+
+	logged := logs.String()
+	assert.Contains(t, logged, "failed to create dataflow workflow")
+	assert.NotContains(t, logged, "oss-access-key-id")
+	assert.NotContains(t, logged, "oss-access-key-secret")
+	assert.NotContains(t, logged, "user-access-token")
+	// Non-secret values stay in the log so failures remain diagnosable.
+	assert.Contains(t, logged, "llmlog-bucket")
+	assert.Contains(t, logged, "LogSource/agentichub_request_response")
+	assert.Contains(t, logged, dataflowRedactedValue)
+}
+
+func TestRedactDataflowJobReq(t *testing.T) {
+	req := &types.DataflowArgoJobReq{
+		JobID: "df-job-1",
+		Template: types.ArgoFlowTemplate{Env: map[string]string{
+			"starhub_server_s3_access_key_id": "id-value",
+			"db_password":                     "password-value",
+			"client_credential":               "credential-value",
+			"openai_api_key":                  "openai-key-value",
+			"plain":                           "plain-value",
+		}},
+		AccessToken: "token-value",
+	}
+
+	redacted := redactDataflowJobReq(req)
+
+	assert.Equal(t, dataflowRedactedValue, redacted.Template.Env["starhub_server_s3_access_key_id"])
+	assert.Equal(t, dataflowRedactedValue, redacted.Template.Env["db_password"])
+	assert.Equal(t, dataflowRedactedValue, redacted.Template.Env["client_credential"])
+	assert.Equal(t, dataflowRedactedValue, redacted.Template.Env["openai_api_key"])
+	assert.Equal(t, "plain-value", redacted.Template.Env["plain"])
+	assert.Equal(t, dataflowRedactedValue, redacted.AccessToken)
+
+	// Redaction must not modify the request that was sent to the component.
+	assert.Equal(t, "id-value", req.Template.Env["starhub_server_s3_access_key_id"])
+	assert.Equal(t, "token-value", req.AccessToken)
+
+	empty := redactDataflowJobReq(&types.DataflowArgoJobReq{JobID: "df-job-2"})
+	assert.Nil(t, empty.Template.Env)
+	assert.Empty(t, empty.AccessToken)
+	assert.Equal(t, "df-job-2", empty.JobID)
 }
 
 func TestDataflowHandler_GetDataflowStatus(t *testing.T) {

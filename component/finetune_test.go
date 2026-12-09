@@ -400,6 +400,7 @@ func TestFinetuneComponent_ReadJobLogsNonStream(t *testing.T) {
 		}
 
 		mockUserSvcClient.EXPECT().GetUserByName(ctx, "testuser").Return(&types.User{
+			ID:         1,
 			UUID:       "testuser",
 			Roles:      []string{"super_admin"},
 			Admin:      true,
@@ -416,6 +417,7 @@ func TestFinetuneComponent_ReadJobLogsNonStream(t *testing.T) {
 		mockUserSvcClient.EXPECT().GetNameSpaceInfoByUUID(ctx, "testuser").Return(&rpc.Namespace{
 			UUID:   "testuser",
 			NSType: "user",
+			User:   rpc.User{ID: 1},
 		}, nil)
 
 		expectedLogs := &loki.LokiQueryResponse{}
@@ -459,6 +461,7 @@ func TestFinetuneComponent_ReadJobLogsNonStream(t *testing.T) {
 		}
 
 		mockUserSvcClient.EXPECT().GetUserByName(ctx, "testuser").Return(&types.User{
+			ID:         1,
 			UUID:       "testuser",
 			Roles:      []string{"super_admin"},
 			Admin:      true,
@@ -475,6 +478,7 @@ func TestFinetuneComponent_ReadJobLogsNonStream(t *testing.T) {
 		mockUserSvcClient.EXPECT().GetNameSpaceInfoByUUID(ctx, "testuser").Return(&rpc.Namespace{
 			UUID:   "testuser",
 			NSType: "user",
+			User:   rpc.User{ID: 1},
 		}, nil)
 
 		expectedErr := errors.New("failed to get logs")
@@ -503,6 +507,7 @@ func TestFinetuneComponent_ReadJobLogsInStream(t *testing.T) {
 		}
 
 		mockUserSvcClient.EXPECT().GetUserByName(ctx, "testuser").Return(&types.User{
+			ID:         1,
 			UUID:       "testuser",
 			Roles:      []string{"super_admin"},
 			Admin:      true,
@@ -519,6 +524,7 @@ func TestFinetuneComponent_ReadJobLogsInStream(t *testing.T) {
 		mockUserSvcClient.EXPECT().GetNameSpaceInfoByUUID(ctx, "testuser").Return(&rpc.Namespace{
 			UUID:   "testuser",
 			NSType: "user",
+			User:   rpc.User{ID: 1},
 		}, nil)
 
 		expectedReader := &deploy.MultiLogReader{}

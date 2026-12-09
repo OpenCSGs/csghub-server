@@ -3,6 +3,8 @@
 package accounting
 
 import (
+	"context"
+
 	"opencsg.com/csghub-server/common/types"
 )
 
@@ -30,7 +32,7 @@ func (ac *accountingClientImpl) RechargeAccountingUser(userID string, req types.
 	return nil, nil
 }
 
-func (ac *accountingClientImpl) PresentAccountingUser(userID string, req types.ActivityReq) (any, error) {
+func (ac *accountingClientImpl) PresentAccountingUser(_ context.Context, userID string, req types.ActivityReq) (any, error) {
 	return nil, nil
 }
 
@@ -130,7 +132,7 @@ func (ac *accountingClientImpl) TokenReportIndex(req types.TokenReportReq) (any,
 	return nil, nil
 }
 
-func (ac *accountingClientImpl) ListPresents(req types.PresentsIndexReq) (any, error) {
+func (ac *accountingClientImpl) ListPresents(_ context.Context, req types.PresentsIndexReq) (any, error) {
 	return nil, nil
 }
 

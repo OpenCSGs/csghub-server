@@ -160,7 +160,7 @@ func TestTagComponent_UpdateRepoTagsByCategory(t *testing.T) {
 	ctx := context.TODO()
 	tc := initializeTestTagComponent(ctx, t)
 
-	tc.mocks.stores.TagMock().EXPECT().AllCategories(ctx, types.DatasetTagScope).Return(
+	tc.mocks.stores.TagMock().EXPECT().AllCategories(ctx, types.DatasetTagScope, "").Return(
 		[]database.TagCategory{
 			{Name: "c", Scope: types.DatasetTagScope, AutoDetected: false},
 		}, nil,
@@ -185,7 +185,7 @@ func TestTagComponent_UpdateRepoTagsByCategory_AutoDetectedBlocked(t *testing.T)
 	ctx := context.TODO()
 	tc := initializeTestTagComponent(ctx, t)
 
-	tc.mocks.stores.TagMock().EXPECT().AllCategories(ctx, types.DatasetTagScope).Return(
+	tc.mocks.stores.TagMock().EXPECT().AllCategories(ctx, types.DatasetTagScope, "").Return(
 		[]database.TagCategory{
 			{Name: "framework", Scope: types.DatasetTagScope, AutoDetected: true},
 		}, nil,
@@ -201,20 +201,33 @@ func TestTagComponent_AllCategories(t *testing.T) {
 
 	t.Run("empty", func(t *testing.T) {
 		tc := initializeTestTagComponent(ctx, t)
-		tc.mocks.stores.TagMock().EXPECT().AllCategories(ctx, types.TagScope("")).Return([]database.TagCategory{}, nil)
+		tc.mocks.stores.TagMock().EXPECT().AllCategories(ctx, types.TagScope(""), "").Return([]database.TagCategory{}, nil)
 
-		categories, err := tc.AllCategories(ctx)
+		categories, err := tc.AllCategories(ctx, "")
 		require.Nil(t, err)
 		require.Equal(t, []types.RepoTagCategory{}, categories)
 	})
 
 	t.Run("preserve show_name", func(t *testing.T) {
 		tc := initializeTestTagComponent(ctx, t)
-		tc.mocks.stores.TagMock().EXPECT().AllCategories(ctx, types.TagScope("")).Return([]database.TagCategory{
+		tc.mocks.stores.TagMock().EXPECT().AllCategories(ctx, types.TagScope(""), "").Return([]database.TagCategory{
 			{ID: 1, Name: "test", ShowName: "测试中文名称", Scope: types.ModelTagScope, Enabled: true},
 		}, nil)
 
-		categories, err := tc.AllCategories(ctx)
+		categories, err := tc.AllCategories(ctx, "")
+		require.Nil(t, err)
+		require.Equal(t, []types.RepoTagCategory{
+			{ID: 1, Name: "test", ShowName: "测试中文名称", Scope: types.ModelTagScope, Enabled: true},
+		}, categories)
+	})
+
+	t.Run("pass search to store", func(t *testing.T) {
+		tc := initializeTestTagComponent(ctx, t)
+		tc.mocks.stores.TagMock().EXPECT().AllCategories(ctx, types.TagScope(""), "test").Return([]database.TagCategory{
+			{ID: 1, Name: "test", ShowName: "测试中文名称", Scope: types.ModelTagScope, Enabled: true},
+		}, nil)
+
+		categories, err := tc.AllCategories(ctx, "test")
 		require.Nil(t, err)
 		require.Equal(t, []types.RepoTagCategory{
 			{ID: 1, Name: "test", ShowName: "测试中文名称", Scope: types.ModelTagScope, Enabled: true},

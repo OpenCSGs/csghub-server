@@ -3,10 +3,13 @@ package database
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/uptrace/bun"
+	"github.com/uptrace/bun/driver/pgdriver"
 )
 
 const DefaultMessageTTL = 7 * 24 * time.Hour
@@ -28,6 +31,9 @@ type NotificationStore interface {
 	GetEmails(ctx context.Context, per, page int) ([]string, int, error)
 	UpdateSetting(ctx context.Context, setting *NotificationSetting) error
 	CreateSetting(ctx context.Context, setting *NotificationSetting) error
+	// MergeSetting locks one user's setting row, applies merge, and writes the result.
+	// Concurrent merges for the same user are serialized by the row lock.
+	MergeSetting(ctx context.Context, userUUID string, merge func(*NotificationSetting, bool) error) error
 
 	GetUnreadCount(ctx context.Context, uid string) (int64, error)
 	MarkAsRead(ctx context.Context, uid string, ids []int64) error
@@ -42,7 +48,7 @@ type NotificationStore interface {
 	CreateUserMessages(ctx context.Context, msgUUID string, userUUIDs []string) ([]NotificationUserMessageErrorLog, error)
 	CreateUserMessageErrorLog(ctx context.Context, msgUUID string, userUUID string, errorMsg string) error
 	ListNotificationMessages(ctx context.Context, params ListNotificationsParams) ([]NotificationUserMessageView, int, error)
-	GetUnNotifiedMessages(ctx context.Context, userUUID string, limit int) ([]NotificationUserMessageView, int, error)
+	GetUnNotifiedMessages(ctx context.Context, userUUID string, limit int, excludeTypes []string) ([]NotificationUserMessageView, int, error)
 	MarkAsNotified(ctx context.Context, userUUID string, msgUUIDs []string) error
 }
 
@@ -129,6 +135,78 @@ func (s *NotificationStoreImpl) UpdateSetting(ctx context.Context, setting *Noti
 		return fmt.Errorf("update notification setting failed,error:%w", err)
 	}
 	return nil
+}
+
+const notificationSettingMergeAttempts = 2
+
+// MergeSetting reads and writes one user's notification setting in a single
+// transaction. The merge callback sees the locked row, or a new row when the
+// user has no setting yet. A concurrent insert retries once so the second
+// writer merges into the committed row instead of failing the request.
+func (s *NotificationStoreImpl) MergeSetting(ctx context.Context, userUUID string, merge func(*NotificationSetting, bool) error) error {
+	if userUUID == "" {
+		return fmt.Errorf("user uuid is empty")
+	}
+	if merge == nil {
+		return fmt.Errorf("notification setting merge is empty")
+	}
+	var err error
+	for attempt := 0; attempt < notificationSettingMergeAttempts; attempt++ {
+		err = s.db.Operator.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+			setting, err := lockNotificationSetting(ctx, tx, userUUID)
+			if err != nil {
+				return err
+			}
+			isNew := setting == nil
+			if isNew {
+				setting = &NotificationSetting{UserUUID: userUUID}
+			}
+			if err = merge(setting, isNew); err != nil {
+				return err
+			}
+			if isNew {
+				_, err = tx.NewInsert().Model(setting).Exec(ctx)
+				return err
+			}
+			res, err := tx.NewUpdate().Model(setting).WherePK().Exec(ctx)
+			if err != nil {
+				return err
+			}
+			return assertAffectedOneRow(res, nil)
+		})
+		if err == nil || attempt == notificationSettingMergeAttempts-1 || !isNotificationSettingConflict(err) {
+			return err
+		}
+	}
+	return err
+}
+
+func lockNotificationSetting(ctx context.Context, core bun.IDB, userUUID string) (*NotificationSetting, error) {
+	var setting NotificationSetting
+	err := core.NewSelect().
+		Model(&setting).
+		Where("user_uuid = ?", userUUID).
+		For("UPDATE").
+		Scan(ctx)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &setting, nil
+}
+
+func isNotificationSettingConflict(err error) bool {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code == "23505"
+	}
+	var driverErr pgdriver.Error
+	if errors.As(err, &driverErr) {
+		return driverErr.Field('C') == "23505"
+	}
+	return false
 }
 
 // CreateSetting
@@ -428,13 +506,16 @@ func (s *NotificationStoreImpl) CreateUserMessageErrorLog(ctx context.Context, m
 	return nil
 }
 
-func (s *NotificationStoreImpl) GetUnNotifiedMessages(ctx context.Context, userUUID string, limit int) ([]NotificationUserMessageView, int, error) {
+func (s *NotificationStoreImpl) GetUnNotifiedMessages(ctx context.Context, userUUID string, limit int, excludeTypes []string) ([]NotificationUserMessageView, int, error) {
 	query := s.db.Operator.Core.NewSelect().
 		Model(&NotificationUserMessageView{}).
 		Where("user_uuid = ?", userUUID).
 		Where("is_notified = ?", false).
-		Order("priority DESC", "created_at DESC").
-		Where("expire_at > ?", time.Now()).
+		Where("expire_at > ?", time.Now())
+	if len(excludeTypes) > 0 {
+		query = query.Where("notification_type NOT IN (?)", bun.In(excludeTypes))
+	}
+	query = query.Order("priority DESC", "created_at DESC").
 		Limit(limit)
 
 	total, err := query.Count(ctx)
@@ -482,19 +563,28 @@ func (s *NotificationStoreImpl) GetEmails(ctx context.Context, per, page int) ([
 }
 
 type NotificationSetting struct {
-	UserUUID                   string        `bun:"column:user_uuid,pk,notnull"`
-	SubNotificationType        []string      `bun:"column:sub_notification_type"`
-	IsEmailNotificationEnabled bool          `bun:"column:is_email_notification_enabled,notnull,default:false"`
-	EmailAddress               string        `bun:"column:email_address"`
-	MessageTTL                 time.Duration `bun:"column:message_ttl,default:604800"`
-	IsSMSNotificationEnabled   bool          `bun:"column:is_sms_notification_enabled,notnull,default:false"`
-	PhoneNumber                string        `bun:"column:phone_number"`
-	DoNotDisturbStart          time.Time     `bun:"column:do_not_disturb_start,type:timestamp"`
-	DoNotDisturbEnd            time.Time     `bun:"column:do_not_disturb_end,type:timestamp"`
-	DoNotDisturbStartTime      time.Time     `bun:"column:do_not_disturb_start_time,type:time"`
-	DoNotDisturbEndTime        time.Time     `bun:"column:do_not_disturb_end_time,type:time"`
-	IsDoNotDisturbEnabled      bool          `bun:"column:is_do_not_disturb_enabled,notnull,default:false"`
+	UserUUID                   string                  `bun:"column:user_uuid,pk,notnull"`
+	SubNotificationType        []string                `bun:"column:sub_notification_type"`
+	IsEmailNotificationEnabled bool                    `bun:"column:is_email_notification_enabled,notnull,default:false"`
+	EmailAddress               string                  `bun:"column:email_address"`
+	MessageTTL                 time.Duration           `bun:"column:message_ttl,default:604800"`
+	IsSMSNotificationEnabled   bool                    `bun:"column:is_sms_notification_enabled,notnull,default:false"`
+	PhoneNumber                string                  `bun:"column:phone_number"`
+	DoNotDisturbStart          time.Time               `bun:"column:do_not_disturb_start,type:timestamp"`
+	DoNotDisturbEnd            time.Time               `bun:"column:do_not_disturb_end,type:timestamp"`
+	DoNotDisturbStartTime      time.Time               `bun:"column:do_not_disturb_start_time,type:time"`
+	DoNotDisturbEndTime        time.Time               `bun:"column:do_not_disturb_end_time,type:time"`
+	IsDoNotDisturbEnabled      bool                    `bun:"column:is_do_not_disturb_enabled,notnull,default:false"`
+	ReminderStyle              string                  `bun:"column:reminder_style,notnull,default:'temporary'"`
+	PopupMutes                 []NotificationPopupMute `bun:"column:popup_mutes,type:jsonb"`
 	times
+}
+
+// NotificationPopupMute is the stored per-type popup suppression.
+type NotificationPopupMute struct {
+	NotificationType string     `json:"notification_type"`
+	MuteMode         string     `json:"mute_mode"`
+	MuteUntil        *time.Time `json:"mute_until"`
 }
 
 type NotificationMessage struct {

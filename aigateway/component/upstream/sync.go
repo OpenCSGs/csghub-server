@@ -231,23 +231,21 @@ func (c *aiGatewayUpstreamSyncComponentImpl) computeURLAndHost(ctx context.Conte
 
 // mergeSyncOwnedMetadata rebuilds the sync-owned metadata fields
 // (InternalModelInfo, including Host) from the current deploy info while
-// preserving UI-configured fields (ResponsesChatAdapter, Protocol) that an
-// admin may have set on the existing upstream via the admin API. If the
-// existing metadata is nil, a fresh metadata object is created.
+// preserving settings configured through the admin API. If the existing
+// metadata is nil, a fresh metadata object is created.
 func (c *aiGatewayUpstreamSyncComponentImpl) mergeSyncOwnedMetadata(existing *commontypes.UpstreamMetadata, info *commontypes.DeployUpstreamInfo, hostOverride string) *commontypes.UpstreamMetadata {
-	var responsesChatAdapter *commontypes.ResponsesChatAdapter
-	var protocol string
+	var metadata commontypes.UpstreamMetadata
 	if existing != nil {
-		responsesChatAdapter = existing.ResponsesChatAdapter
-		protocol = existing.Protocol
+		metadata = *existing
 	}
+	metadata.HostOverride = ""
 	// Override protocol for engines that speak a fixed protocol: laya only
 	// serves systemone, and llama.cpp serves it for typed-decisions models.
 	// This intentionally breaks the "preserve admin-configured protocol"
 	// semantics for these engines: the endpoint physically cannot serve any
 	// other protocol, so any admin override is reverted on every re-sync.
 	if p := engineForcedProtocol(info); p != "" {
-		protocol = p
+		metadata.Protocol = p
 	} else if existing != nil && existing.InternalModelInfo != nil &&
 		existing.Protocol == string(aigatewaytypes.ProtocolSystemOne) &&
 		(engineLacksSystemOne(info) ||
@@ -261,13 +259,10 @@ func (c *aiGatewayUpstreamSyncComponentImpl) mergeSyncOwnedMetadata(existing *co
 		// Checking the current value keeps an admin override that was set after
 		// the last sync. Rows synced before InternalModelInfo existed keep the
 		// preserved value.
-		protocol = ""
+		metadata.Protocol = ""
 	}
-	return &commontypes.UpstreamMetadata{
-		InternalModelInfo:    c.buildInternalModelInfo(info, hostOverride),
-		ResponsesChatAdapter: responsesChatAdapter,
-		Protocol:             protocol,
-	}
+	metadata.InternalModelInfo = c.buildInternalModelInfo(info, hostOverride)
+	return &metadata
 }
 
 // DisableDeployTarget handles a "deploy stopped" event.

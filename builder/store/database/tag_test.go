@@ -975,11 +975,23 @@ func TestTagStore_Category_CURD(t *testing.T) {
 
 	ts := database.NewTagStoreWithDB(db)
 
-	categories, err := ts.AllCategories(ctx, "")
+	categories, err := ts.AllCategories(ctx, "", "")
 	require.Empty(t, err)
 	require.NotEmpty(t, categories)
 
 	total := len(categories)
+
+	byName, err := ts.AllCategories(ctx, "", "frame")
+	require.Empty(t, err)
+	require.Len(t, byName, 1)
+	require.Equal(t, "framework", byName[0].Name)
+
+	byShowName, err := ts.AllCategories(ctx, "", "许可证")
+	require.Empty(t, err)
+	require.Len(t, byShowName, 4)
+	for _, category := range byShowName {
+		require.Equal(t, "license", category.Name)
+	}
 
 	catetory, err := ts.CreateCategory(ctx, database.TagCategory{
 		Name:     "test-category",
@@ -1002,7 +1014,7 @@ func TestTagStore_Category_CURD(t *testing.T) {
 	require.Empty(t, err)
 	require.NotEmpty(t, catetory)
 
-	categories, err = ts.AllCategories(ctx, "")
+	categories, err = ts.AllCategories(ctx, "", "")
 	require.Empty(t, err)
 	require.NotEmpty(t, categories)
 	require.Equal(t, "test-category1", categories[0].Name)
@@ -1013,7 +1025,7 @@ func TestTagStore_Category_CURD(t *testing.T) {
 	err = ts.DeleteCategory(ctx, id)
 	require.Empty(t, err)
 
-	categories, err = ts.AllCategories(ctx, "")
+	categories, err = ts.AllCategories(ctx, "", "")
 	require.Empty(t, err)
 	require.Equal(t, total, len(categories))
 }
@@ -1247,6 +1259,15 @@ var sqlFixturesTag = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinition
   [31,"runmode","运行模式","mcp",true,false],
   [32,"publisher","发布者","mcp",true,false],
   [33,"task","任务","mcp",true,false],
+  [34,"license","许可证","mcp",true,false]
+]},
+{"sql":"SELECT \"tag_category\".\"id\", \"tag_category\".\"name\", \"tag_category\".\"show_name\", \"tag_category\".\"scope\", \"tag_category\".\"enabled\", \"tag_category\".\"auto_detected\" FROM \"tag_categories\" AS \"tag_category\" WHERE (name like '%frame%' OR show_name like '%frame%') ORDER BY \"id\"","columns_ref":"tagCategoriesFields_f3abc42","rows":[
+  [3,"framework","框架","model",true,true]
+]},
+{"sql":"SELECT \"tag_category\".\"id\", \"tag_category\".\"name\", \"tag_category\".\"show_name\", \"tag_category\".\"scope\", \"tag_category\".\"enabled\", \"tag_category\".\"auto_detected\" FROM \"tag_categories\" AS \"tag_category\" WHERE (name like '%许可证%' OR show_name like '%许可证%') ORDER BY \"id\"","columns_ref":"tagCategoriesFields_f3abc42","rows":[
+  [2,"license","许可证","model",true,false],
+  [5,"license","许可证","dataset",true,false],
+  [8,"license","许可证","code",true,false],
   [34,"license","许可证","mcp",true,false]
 ]},
 {"sql":"INSERT INTO \"tag_categories\" (\"id\", \"name\", \"show_name\", \"scope\", \"enabled\", \"auto_detected\") VALUES (DEFAULT, 'test-category', '测试分类', 'test-scope', TRUE, DEFAULT) RETURNING \"id\", \"auto_detected\"","columns":["id","auto_detected"],"rows":[[47,false]]},

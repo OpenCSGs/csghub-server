@@ -34,6 +34,9 @@ type DBConfig struct {
 	Dialect DatabaseDialect `json:"dialect" comment:"database vendor to use, valid value: pg, sqlite"`
 	// e.g.: postgresql://starhub:starhub@localhost:5433/starhub?sslmode=disable
 	DSN string `json:"dsn" comment:"e.g.: postgresql://starhub:starhub@localhost:5433/starhub?sslmode=disable"`
+	// QueryTimeout bounds each Bun Scan or Exec, including connection acquisition.
+	// Leave it zero for callers that manage their own operation deadlines.
+	QueryTimeout time.Duration `json:"-"`
 	// DisableAuditHook prevents this connection from recording automatic audit logs.
 	// It is intended for process-local databases that do not own an audit_logs table.
 	DisableAuditHook bool `json:"-"`
@@ -93,7 +96,14 @@ func NewDB(ctx context.Context, config DBConfig) (db *DB, err error) {
 
 	switch config.Dialect {
 	case DialectPostgres:
-		db.pgxPool, err = pgxpool.New(ctx, config.DSN)
+		poolConfig, parseErr := pgxpool.ParseConfig(config.DSN)
+		if parseErr != nil {
+			return nil, fmt.Errorf("parse database config: %w", parseErr)
+		}
+		if err := configureAuditPGPool(poolConfig, config.DisableAuditHook); err != nil {
+			return nil, err
+		}
+		db.pgxPool, err = pgxpool.NewWithConfig(ctx, poolConfig)
 		if err != nil {
 			return nil, fmt.Errorf("failed to initialize database error: %w", err)
 		}
@@ -136,6 +146,9 @@ func NewDB(ctx context.Context, config DBConfig) (db *DB, err error) {
 		bunotel.WithFormattedQueries(true),
 	))
 	registerDatabaseHooks(bunDB, config.DisableAuditHook)
+	if config.QueryTimeout > 0 {
+		bunDB.AddQueryHook(queryTimeoutHook(config.QueryTimeout))
+	}
 
 	err = bunDB.PingContext(ctx)
 	if err != nil {
@@ -147,7 +160,7 @@ func NewDB(ctx context.Context, config DBConfig) (db *DB, err error) {
 		return
 	}
 
-	db.Operator = Operator{Core: txPropagatingIDB{bunDB}}
+	db.Operator = Operator{Core: bunDB}
 	db.BunDB = bunDB
 
 	db.BunDB.RegisterModel((*RepositoryTag)(nil))
@@ -163,38 +176,6 @@ func (db *DB) RunInTx(ctx context.Context, fn func(ctx context.Context, tx Opera
 	return db.Core.RunInTx(ctx, &sql.TxOptions{}, func(ctx context.Context, tx bun.Tx) error {
 		op := Operator{Core: tx}
 		return fn(ctx, op)
-	})
-}
-
-// txCtxKey carries the active bun.Tx so that query hooks can reuse the
-// transaction's connection instead of acquiring another one from the pool.
-type txCtxKey struct{}
-
-// txContextValue pairs the active bun.Tx with the *bun.DB that started it, so
-// a hook fired by a different DB handle (multi-instance deployments) does not
-// mistake the transaction for its own.
-type txContextValue struct {
-	tx    bun.Tx
-	owner *bun.DB
-}
-
-func contextWithTx(ctx context.Context, tx bun.Tx, owner *bun.DB) context.Context {
-	return context.WithValue(ctx, txCtxKey{}, txContextValue{tx: tx, owner: owner})
-}
-
-// txPropagatingIDB injects the active bun.Tx into the ctx passed to RunInTx's fn.
-type txPropagatingIDB struct{ bun.IDB }
-
-func (w txPropagatingIDB) RunInTx(ctx context.Context, opts *sql.TxOptions,
-	fn func(context.Context, bun.Tx) error) error {
-	owner, ok := w.IDB.(*bun.DB)
-	if !ok {
-		// Not a root DB handle; leave ctx untouched rather than propagate a tx
-		// whose owner is unknown.
-		return w.IDB.RunInTx(ctx, opts, fn)
-	}
-	return w.IDB.RunInTx(ctx, opts, func(ctx context.Context, tx bun.Tx) error {
-		return fn(contextWithTx(ctx, tx, owner), tx)
 	})
 }
 

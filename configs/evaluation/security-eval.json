@@ -1,0 +1,13 @@
+{
+  "engine_name": "security-eval",
+  "enabled": 1,
+  "description": "Security evaluation of AIGateway chat completions",
+  "engine_images": [
+    {
+      "compute_type": "cpu",
+      "image": "opencsghq/security-eval:0.1.0",
+      "engine_version": "0.1.0"
+    }
+  ],
+  "supported_archs": []
+}

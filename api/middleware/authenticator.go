@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-gonic/gin"
@@ -126,8 +127,13 @@ func Authenticator(config *config.Config, authOpts ...AuthenticatorOption) gin.H
 // NewAuthenticator initializes shared clients once and returns a middleware builder.
 // Each middleware receives independent options; enabling API keys never changes another middleware.
 func NewAuthenticator(config *config.Config) func(...AuthenticatorOption) gin.HandlerFunc {
+	return NewAuthenticatorWithUserServiceTimeout(config, 0)
+}
+
+// NewAuthenticatorWithUserServiceTimeout bounds calls to the user service.
+func NewAuthenticatorWithUserServiceTimeout(config *config.Config, timeout time.Duration) func(...AuthenticatorOption) gin.HandlerFunc {
 	svcAddr := fmt.Sprintf("%s:%d", config.User.Host, config.User.Port)
-	userSvcClient := rpc.NewUserSvcHttpClient(svcAddr, rpc.AuthWithApiKey(config.APIToken))
+	userSvcClient := rpc.NewUserSvcHttpClientWithTimeout(svcAddr, timeout, rpc.AuthWithApiKey(config.APIToken))
 
 	redisClient, err := cache.NewCache(context.Background(), cache.RedisConfig{
 		Addr:     config.Redis.Endpoint,
@@ -233,6 +239,8 @@ func authenticateIdentity(c *gin.Context, cfg *config.Config, deps authenticator
 func abortAuthentication(c *gin.Context, err error) {
 	var remote *rpc.HTTPStatusError
 	switch {
+	case rpc.IsDependencyUnavailable(err):
+		httpbase.ServiceUnavailableError(c, errors.New("authentication service temporarily unavailable"))
 	case errors.Is(err, errorx.ErrAccountBanned):
 		httpbase.ForbiddenError(c, errorx.ErrAccountBanned)
 	case errors.Is(err, errorx.ErrInvalidAuthHeader), errors.Is(err, errorx.ErrUserNotFound), errors.Is(err, errorx.ErrDatabaseNoRows):
@@ -383,6 +391,7 @@ func setAccessTokenIdentity(c *gin.Context, user *types.CheckAccessTokenResp, to
 			httpbase.SetAuthType(c, httpbase.AuthTypeUserOrgApiKey)
 			httpbase.SetCurrentTokenName(c, user.TokenName)
 			httpbase.SetCurrentTokenID(c, user.ID)
+			httpbase.SetCurrentTokenType(c, user.TokenType)
 			return true
 		}
 	}

@@ -429,7 +429,8 @@ func TestCodeComponent_CreateWithGitURL(t *testing.T) {
 			req.SourceUrl == "https://github.com/test/test.git" &&
 			req.Username == "testuser" &&
 			req.AccessToken == "testpass" &&
-			req.RepoType == types.CodeRepo
+			req.RepoType == types.CodeRepo &&
+			req.AuthorizedRepositoryID == dbrepo.ID
 	})).Return(&database.Mirror{}, nil)
 
 	cc.mocks.gitServer.EXPECT().CommitFiles(ctx, gitserver.CommitFilesReq{}).Return(nil)

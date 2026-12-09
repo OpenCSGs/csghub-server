@@ -255,15 +255,11 @@ func (h *NotificationHandler) UpdateNotificationSetting(c *gin.Context) {
 		httpbase.BadRequestWithExt(c, errorx.ReqBodyFormat(err, nil))
 		return
 	}
-	if req.IsEmailNotificationEnabled && req.EmailAddress == "" {
-		slog.Error("Bad request format, email_address is required when is_email_notification_enabled is true", slog.Any("request", req))
-		httpbase.BadRequestWithExt(c, errorx.ReqBodyFormat(errors.New("email_address is required when is_email_notification_enabled is true"), nil))
-		return
-	}
-
-	if req.IsSMSNotificationEnabled && req.PhoneNumber == "" {
-		slog.Error("Bad request format, phone_number is required when is_sms_notification_enabled is true", slog.Any("request", req))
-		httpbase.BadRequestWithExt(c, errorx.ReqBodyFormat(errors.New("phone_number is required when is_sms_notification_enabled is true"), nil))
+	// Channel addresses are checked after the stored row is merged. Enabling
+	// email or SMS may omit the address when one is already saved.
+	if err := req.ValidatePopupPrefs(); err != nil {
+		slog.Error("Bad request format", slog.Any("request", req), slog.Any("error", err))
+		httpbase.BadRequestWithExt(c, errorx.ReqBodyFormat(err, nil))
 		return
 	}
 
@@ -274,21 +270,26 @@ func (h *NotificationHandler) UpdateNotificationSetting(c *gin.Context) {
 		return
 	}
 
-	startTime, err := time.ParseInLocation("15:04", req.DoNotDisturbStart, location)
-	if err != nil {
-		slog.Error("Bad request format, do_not_disturb_start is invalid, expected format HH:MM", slog.Any("request", req))
-		httpbase.BadRequestWithExt(c, errorx.ReqBodyFormat(errors.New("do_not_disturb_start is invalid, expected format HH:MM"), nil))
-		return
+	// Times are required only when this request writes them. A mute-only body,
+	// or a partial body that omits the keys, keeps the stored window.
+	if req.NeedsDoNotDisturbStart() {
+		startTime, err := time.ParseInLocation("15:04", req.DoNotDisturbStart, location)
+		if err != nil {
+			slog.Error("Bad request format, do_not_disturb_start is invalid, expected format HH:MM", slog.Any("request", req))
+			httpbase.BadRequestWithExt(c, errorx.ReqBodyFormat(errors.New("do_not_disturb_start is invalid, expected format HH:MM"), nil))
+			return
+		}
+		req.DoNotDisturbStartTime = time.Date(2000, 1, 1, startTime.Hour(), startTime.Minute(), 0, 0, time.UTC)
 	}
-	req.DoNotDisturbStartTime = time.Date(2000, 1, 1, startTime.Hour(), startTime.Minute(), 0, 0, time.UTC)
-
-	endTime, err := time.ParseInLocation("15:04", req.DoNotDisturbEnd, location)
-	if err != nil {
-		slog.Error("Bad request format, do_not_disturb_end is invalid, expected format HH:MM", slog.Any("request", req))
-		httpbase.BadRequestWithExt(c, errorx.ReqBodyFormat(errors.New("do_not_disturb_end is invalid, expected format HH:MM"), nil))
-		return
+	if req.NeedsDoNotDisturbEnd() {
+		endTime, err := time.ParseInLocation("15:04", req.DoNotDisturbEnd, location)
+		if err != nil {
+			slog.Error("Bad request format, do_not_disturb_end is invalid, expected format HH:MM", slog.Any("request", req))
+			httpbase.BadRequestWithExt(c, errorx.ReqBodyFormat(errors.New("do_not_disturb_end is invalid, expected format HH:MM"), nil))
+			return
+		}
+		req.DoNotDisturbEndTime = time.Date(2000, 1, 1, endTime.Hour(), endTime.Minute(), 0, 0, time.UTC)
 	}
-	req.DoNotDisturbEndTime = time.Date(2000, 1, 1, endTime.Hour(), endTime.Minute(), 0, 0, time.UTC)
 
 	if len(req.SubNotificationType) > 0 {
 		for _, t := range req.SubNotificationType {
@@ -306,6 +307,13 @@ func (h *NotificationHandler) UpdateNotificationSetting(c *gin.Context) {
 	}
 
 	if err := h.nmc.NotificationsSetting(c.Request.Context(), httpbase.GetCurrentUserUUID(c), req, location); err != nil {
+		if errors.Is(err, component.ErrInvalidDoNotDisturbPeriod) ||
+			errors.Is(err, component.ErrEmailAddressRequired) ||
+			errors.Is(err, component.ErrPhoneNumberRequired) {
+			slog.Error("Bad request format, notification setting is invalid", slog.Any("request", req), slog.Any("error", err))
+			httpbase.BadRequestWithExt(c, errorx.ReqBodyFormat(err, nil))
+			return
+		}
 		slog.Error("Failed to update notification setting", slog.Any("user_uuid", httpbase.GetCurrentUserUUID(c)), slog.Any("request", req), slog.Any("error", err))
 		httpbase.ServerError(c, err)
 		return

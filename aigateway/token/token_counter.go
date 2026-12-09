@@ -42,6 +42,8 @@ type Usage struct {
 	CachedPromptTokens        int64
 	CacheCreationPromptTokens int64
 	ReasoningTokens           int64
+	// PromptIncludesMediaTokens prevents a second charge for input media.
+	PromptIncludesMediaTokens bool
 	// multi-modal usage metadata
 	DataType   string
 	Resolution string

@@ -17,7 +17,8 @@ func TestDefaultRegistrySupportedEndpoints(t *testing.T) {
 		"https://api.example.com/v1/images/generations", "https://api.example.com/v1/images/edits",
 		"https://api.example.com/v1/audio/transcriptions", "https://api.example.com/v1/audio/speech",
 		"https://api.example.com/v1/audio/speech/batch", "https://api.example.com/v1/audio/voices",
-		"https://api.example.com/v1/video/generations",
+		"https://api.example.com/v1/video/generations", "https://api.example.com/v1/realtime",
+		"wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
 	} {
 		provider, ok := registry.Find(endpoint)
 		require.True(t, ok, endpoint)
@@ -49,6 +50,7 @@ func TestDefaultRegistryExecutionPolicies(t *testing.T) {
 		{endpoint: "https://api.example.com/v1/audio/speech/batch", inferenceTimeout: defaultSampleTimeout, multimodal: true},
 		{endpoint: "https://api.example.com/v1/audio/voices", inferenceTimeout: defaultSampleTimeout, multimodal: true},
 		{endpoint: "https://api.example.com/v1/video/generations", inferenceTimeout: defaultSampleTimeout, multimodal: true},
+		{endpoint: "wss://dashscope.aliyuncs.com/api-ws/v1/realtime", inferenceTimeout: realtimeHandshakeTimeout},
 	}
 	for _, test := range tests {
 		provider, ok := registry.Find(test.endpoint)
@@ -68,7 +70,7 @@ func TestDefaultRegistryRejectsUnsupportedEndpoints(t *testing.T) {
 	for _, endpoint := range []string{
 		"https://api.example.com/messages", "https://api.example.com/v1/messages/count_tokens",
 		"https://bedrock.example.com/model/claude/invoke", "https://api.example.com/v1/ocr",
-		"api.example.com/v1/messages",
+		"api.example.com/v1/messages", "https://api.example.com/v1/realtime/events",
 	} {
 		_, ok := registry.Find(endpoint)
 		require.False(t, ok, endpoint)

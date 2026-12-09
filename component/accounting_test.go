@@ -84,12 +84,14 @@ func TestAccountingComponent_ListMeteringsByUserIDAndTime(t *testing.T) {
 		UserUUID:    "uuid",
 	}
 	ac.mocks.userSvcClient.EXPECT().GetUserByName(ctx, "user").Return(&types.User{
+		ID:    1,
 		UUID:  "uuid",
 		Roles: []string{},
 	}, nil)
 	ac.mocks.userSvcClient.EXPECT().GetNameSpaceInfoByUUID(ctx, "uuid").Return(&rpc.Namespace{
 		UUID:   "uuid",
 		NSType: string(database.UserNamespace),
+		User:   rpc.User{ID: 1},
 	}, nil)
 	ac.mocks.accountingClient.EXPECT().ListMeteringsByUserIDAndTime(req).Return(
 		"", nil,

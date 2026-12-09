@@ -704,7 +704,6 @@ func TestEditionDeprecatedRoutes(t *testing.T) {
 		"GET /admin/cluster/workflows",
 		"GET /models/org/repo/serverless/1/benchmarks",
 		"GET /models/org/repo/serverless/1/benchmarks/2",
-		"GET /admin/audit_logs",
 		"POST /admin/dataset/org/repo/industry_tags/scan",
 	}
 	if config.Edition == "saas" {
@@ -795,6 +794,9 @@ func TestAdminRemainingSharedRoutesRequirePlatformAdmin(t *testing.T) {
 		parts := strings.Split(strings.TrimPrefix(route.Path, "/api/v1/admin/"), "/")
 		permission := types.AdminPermission(parts[0] + "/" + parts[1])
 		permissions := []types.AdminPermission{permission}
+		if permission == types.AdminAPIGatewayCommercialAPI {
+			permissions[0] = types.AdminAPIGatewayCommercialAPIRead
+		}
 		// Only the four recipient selectors are shared with subscription
 		// administration, which reaches them through either token plan module.
 		switch route.Path {
@@ -1288,6 +1290,16 @@ func TestAdminAcademyRoutesAuthorization(t *testing.T) {
 		{http.MethodGet, "/user_permission/courses", "/api/v1/academy/admin/courses", types.AdminAcademyUserPermission},
 		{http.MethodGet, "/user_permission/course_grants", "/api/v1/academy/admin/users", types.AdminAcademyUserPermission},
 		{http.MethodPost, "/user_permission/users/user-uuid/permissions", "/api/v1/academy/admin/users/user-uuid/permissions", types.AdminAcademyUserPermission},
+		{http.MethodGet, "/hackathon/hackathons", "/api/v1/academy/admin/hackathons", types.AdminAcademyHackathon},
+		{http.MethodPost, "/hackathon/hackathons", "/api/v1/academy/admin/hackathons", types.AdminAcademyHackathon},
+		{http.MethodPut, "/hackathon/hackathons/hackathon-1", "/api/v1/academy/admin/hackathons/hackathon-1", types.AdminAcademyHackathon},
+		{http.MethodDelete, "/hackathon/hackathons/hackathon-1", "/api/v1/academy/admin/hackathons/hackathon-1", types.AdminAcademyHackathon},
+		{http.MethodGet, "/hackathon/hackathons/hackathon-1/submissions", "/api/v1/academy/admin/hackathons/hackathon-1/submissions", types.AdminAcademyHackathon},
+		{http.MethodGet, "/hackathon/hackathons/hackathon-1/invitations", "/api/v1/academy/admin/hackathons/hackathon-1/invitations", types.AdminAcademyHackathon},
+		{http.MethodGet, "/hackathon/hackathons/hackathon-1/invitations/statistics", "/api/v1/academy/admin/hackathons/hackathon-1/invitations/statistics", types.AdminAcademyHackathon},
+		{http.MethodGet, "/hackathon/hackathons/hackathon-1/registrations", "/api/v1/academy/admin/hackathons/hackathon-1/registrations", types.AdminAcademyHackathon},
+		{http.MethodPost, "/hackathon/hackathons/hackathon-1/submissions/submission-1/judge", "/api/v1/academy/admin/hackathons/hackathon-1/submissions/submission-1/judge", types.AdminAcademyHackathon},
+		{http.MethodGet, "/hackathon/hackathons/hackathon-1/registrations/export", "/api/v1/academy/admin/hackathons/hackathon-1/registrations/export", types.AdminAcademyHackathon},
 	}
 	engine := gin.New()
 	var mc middleware.MiddlewareCollection
@@ -1330,7 +1342,7 @@ func TestAdminAcademyRoutesAuthorization(t *testing.T) {
 	})
 	require.Len(t, engine.Routes(), len(routes))
 	for _, route := range routes {
-		for _, grant := range []string{"", "*", string(types.AdminAcademyCourse), string(types.AdminAcademyCollection), string(types.AdminAcademyUserPermission), string(types.AdminAssetModel)} {
+		for _, grant := range []string{"", "*", string(types.AdminAcademyCourse), string(types.AdminAcademyCollection), string(types.AdminAcademyUserPermission), string(types.AdminAcademyHackathon), string(types.AdminAssetModel)} {
 			for _, loggedIn := range []bool{false, true} {
 				t.Run(route.method+route.path+grant+strconv.FormatBool(loggedIn), func(t *testing.T) {
 					forwarded = false

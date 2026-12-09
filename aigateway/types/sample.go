@@ -13,6 +13,16 @@ const (
 	SampleKindInference SampleKind = "inference"
 )
 
+// IsSampleSuccessStatus reports whether a protocol sample succeeded: a 2xx
+// HTTP response, or 101 Switching Protocols for a WebSocket handshake probe
+// (realtime upstreams).
+func IsSampleSuccessStatus(statusCode int) bool {
+	if statusCode == http.StatusSwitchingProtocols {
+		return true
+	}
+	return statusCode >= http.StatusOK && statusCode < http.StatusMultipleChoices
+}
+
 // SampleInput contains shared values that protocol-specific sample providers
 // use to construct a request.
 type SampleInput struct {

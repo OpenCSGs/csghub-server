@@ -928,12 +928,12 @@ func (h *healthCheckerImpl) performSampleCheck(ctx context.Context, upstream *da
 		result.Error = execution.Error.Error()
 		return outcome
 	}
-	if execution.StatusCode >= 200 && execution.StatusCode < 300 {
+	if types.IsSampleSuccessStatus(execution.StatusCode) {
 		result.Healthy = true
 	} else {
 		result.Healthy = false
 		result.Error = fmt.Sprintf("HTTP %d, url: %s, response: %s", execution.StatusCode, execution.Request.Endpoint, string(execution.ResponseBody))
-		log.WarnContext(ctx, "Health check sample failed with non-2xx status",
+		log.WarnContext(ctx, "Health check sample failed with non-success status",
 			"status_code", execution.StatusCode,
 			"url", execution.Request.Endpoint,
 			"response", string(execution.ResponseBody))
@@ -968,6 +968,7 @@ func (h *healthCheckerImpl) updateHealthState(ctx context.Context, result *types
 		threshold = 3
 	}
 	latencyThreshold := h.config.Config.HealthRules.LatencyThresholdForDegraded
+	checkedAt := result.Timestamp.Truncate(time.Microsecond)
 	oldHealthState := ""
 	var persistedLastCheckedAt time.Time
 	existingState, err := h.healthStore.MutateByUpstreamID(ctx, database.AIGatewayUpstreamHealthStateMutation{
@@ -978,7 +979,7 @@ func (h *healthCheckerImpl) updateHealthState(ctx context.Context, result *types
 				return errors.New("mutate health state: nil state")
 			}
 			oldHealthState = state.HealthState
-			if !state.LastCheckAt.IsZero() && !result.Timestamp.After(state.LastCheckAt) {
+			if !state.LastCheckAt.IsZero() && !checkedAt.After(state.LastCheckAt) {
 				persistedLastCheckedAt = state.LastCheckAt
 				return errStaleHealthCheckResult
 			}

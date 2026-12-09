@@ -54,6 +54,7 @@ type ProviderRequest struct {
 	// must record them instead of the empty request values.
 	BilledSize    string
 	BilledSeconds int64
+	InputMedia    *types.InputMediaCounts
 }
 
 type ProviderResponse struct {

@@ -227,20 +227,24 @@ func TestRetryWriterTTFTMs(t *testing.T) {
 	startTime := time.Now()
 
 	// Test nil writer
-	require.Equal(t, int64(0), retryWriterTTFTMs(nil, startTime))
+	require.Equal(t, int64(0), retryWriterTTFTMs(nil, startTime, true))
 
 	// Test writer with zero firstWriteAt
 	downstream := newTestRetryResponseWriter()
 	writer := newChatRetryResponseWriter(downstream)
-	require.Equal(t, int64(0), retryWriterTTFTMs(writer, startTime))
+	require.Equal(t, int64(0), retryWriterTTFTMs(writer, startTime, true))
 
 	// Test writer with firstWriteAt
 	time.Sleep(10 * time.Millisecond) // Add a small delay to ensure TTFT > 0
 	_, err := writer.Write([]byte("first token"))
 	require.NoError(t, err)
-	ttftMs := retryWriterTTFTMs(writer, startTime)
+	ttftMs := retryWriterTTFTMs(writer, startTime, true)
 	require.Greater(t, ttftMs, int64(0))
 	require.Less(t, ttftMs, int64(1000)) // Should be less than 1 second
+
+	// Non-streaming requests never report TTFT: their single body write
+	// happens after the upstream finished, so it is the whole latency.
+	require.Equal(t, int64(0), retryWriterTTFTMs(writer, startTime, false))
 }
 
 // TestResolveProxyPathFromModelEndpoint pins the proxy-path contract of the

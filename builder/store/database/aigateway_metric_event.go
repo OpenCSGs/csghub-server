@@ -122,6 +122,9 @@ func (s *aigatewayMetricEventStoreImpl) applyListFilters(query types.AIGatewayMe
 	if query.Model != "" {
 		q = q.Where("ame.model = ?", query.Model)
 	}
+	if query.Provider != "" {
+		q = q.Where("ame.provider = ?", query.Provider)
+	}
 	if query.RequestModel != "" {
 		q = q.Where("ame.request_model = ?", query.RequestModel)
 	}

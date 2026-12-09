@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/openai/openai-go/v3"
 	"opencsg.com/csghub-server/aigateway/handler/streamdecoder"
+	"opencsg.com/csghub-server/aigateway/token"
 	"opencsg.com/csghub-server/aigateway/types"
 )
 
@@ -179,21 +180,22 @@ type toChatResponseWriter struct {
 	header        http.Header
 
 	// Stream state machine.
-	msgID            string
-	started          bool
-	textBlockIdx     int
-	textStarted      bool
-	textDone         bool
-	thinkingBlockIdx int
-	thinkingStarted  bool
-	toolCallStates   map[int]*toChatToolCallState
-	nextBlockIdx     int
-	inputTokens      int64
-	outputTokens     int64
-	cacheReadTokens  int64
-	reasoningTokens  int64
-	finishReason     string
-	hasRefusal       bool
+	msgID                     string
+	started                   bool
+	textBlockIdx              int
+	textStarted               bool
+	textDone                  bool
+	thinkingBlockIdx          int
+	thinkingStarted           bool
+	toolCallStates            map[int]*toChatToolCallState
+	nextBlockIdx              int
+	inputTokens               int64
+	outputTokens              int64
+	cacheReadTokens           int64
+	reasoningTokens           int64
+	promptIncludesMediaTokens bool
+	finishReason              string
+	hasRefusal                bool
 	// lastToolCall is the call that unindexed argument fragments continue.
 	lastToolCall *toChatToolCallState
 	// unindexedToolCalls counts calls opened without a tool_calls[].index; they
@@ -441,6 +443,7 @@ func (w *toChatResponseWriter) Finalize() error {
 	var chatResp types.ChatCompletion
 	if jsonErr := json.Unmarshal(w.bodyBuf.Bytes(), &chatResp); jsonErr == nil {
 		w.reasoningTokens = chatResp.Usage.CompletionTokensDetails.ReasoningTokens
+		w.promptIncludesMediaTokens = token.ChatUsageIncludesMediaTokens(chatResp.Usage)
 		// Feed the recorder with the full ChatCompletion before conversion.
 		if w.recorder != nil {
 			w.recorder.Completion(chatResp)
@@ -473,6 +476,7 @@ func (w *toChatResponseWriter) Usage() tokenUsage {
 		CachedPromptTokens:        w.cacheReadTokens,
 		CacheCreationPromptTokens: 0,
 		ReasoningTokens:           w.reasoningTokens,
+		PromptIncludesMediaTokens: w.promptIncludesMediaTokens,
 	}
 }
 
@@ -486,7 +490,7 @@ func (w *toChatResponseWriter) handleChatStreamChunk(data []byte) {
 			Delta        map[string]interface{} `json:"delta"`
 			FinishReason *string                `json:"finish_reason"`
 		} `json:"choices"`
-		Usage *chatStreamUsage `json:"usage"`
+		Usage *openai.CompletionUsage `json:"usage"`
 	}
 	if err := json.Unmarshal(data, &chunk); err != nil {
 		slog.Debug("chat stream chunk parse error", slog.String("error", err.Error()), slog.String("data", string(data)))
@@ -520,12 +524,13 @@ func (w *toChatResponseWriter) handleChatStreamChunk(data []byte) {
 	if chunk.Usage != nil {
 		w.inputTokens = chunk.Usage.PromptTokens
 		w.outputTokens = chunk.Usage.CompletionTokens
-		if chunk.Usage.PromptTokensDetails != nil {
+		if chunk.Usage.JSON.PromptTokensDetails.Valid() {
 			w.cacheReadTokens = chunk.Usage.PromptTokensDetails.CachedTokens
 		}
-		if chunk.Usage.CompletionTokensDetails != nil {
+		if chunk.Usage.JSON.CompletionTokensDetails.Valid() {
 			w.reasoningTokens = chunk.Usage.CompletionTokensDetails.ReasoningTokens
 		}
+		w.promptIncludesMediaTokens = w.promptIncludesMediaTokens || token.ChatUsageIncludesMediaTokens(*chunk.Usage)
 	}
 
 	if len(chunk.Choices) == 0 {
@@ -638,18 +643,6 @@ func (w *toChatResponseWriter) toolCallState(tcMap map[string]any) *toChatToolCa
 	return state
 }
 
-// chatStreamUsage is the usage payload of a Chat SSE chunk.
-type chatStreamUsage struct {
-	PromptTokens        int64 `json:"prompt_tokens"`
-	CompletionTokens    int64 `json:"completion_tokens"`
-	PromptTokensDetails *struct {
-		CachedTokens int64 `json:"cached_tokens"`
-	} `json:"prompt_tokens_details"`
-	CompletionTokensDetails *struct {
-		ReasoningTokens int64 `json:"reasoning_tokens"`
-	} `json:"completion_tokens_details"`
-}
-
 func (w *toChatResponseWriter) writeTextDelta(text string) {
 	if text == "" {
 		return
@@ -680,7 +673,7 @@ func buildChunkFromChatStreamData(id string, choices []struct {
 	Index        int                    `json:"index"`
 	Delta        map[string]interface{} `json:"delta"`
 	FinishReason *string                `json:"finish_reason"`
-}, usage *chatStreamUsage) types.ChatCompletionChunk {
+}, usage *openai.CompletionUsage) types.ChatCompletionChunk {
 	c := types.ChatCompletionChunk{
 		ID: id,
 	}

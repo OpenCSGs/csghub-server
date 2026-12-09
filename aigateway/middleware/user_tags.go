@@ -4,11 +4,13 @@ package middleware
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 
 	"github.com/gin-gonic/gin"
 	"opencsg.com/csghub-server/api/httpbase"
 	"opencsg.com/csghub-server/builder/store/database"
+	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 )
 
@@ -60,9 +62,8 @@ func (r *dbUserPriorityResolver) UserPriority(ctx context.Context, userUUID stri
 //
 // Failure policy: resolution failures are logged and leave the caller
 // unrestricted. This is availability-first on purpose — the same database
-// outage already fails the model lookup itself, so the window where a
-// restricted caller would be over-admitted is the window where inference
-// cannot be resolved anyway.
+// outage already fails the model lookup itself. A timeout aborts the request
+// immediately to avoid waiting again on the model lookup.
 func NewUserTagsMiddleware(resolver UserPriorityResolver) gin.HandlerFunc {
 	return func(ctx *gin.Context) {
 		userUUID := httpbase.GetCurrentUserUUID(ctx)
@@ -71,6 +72,12 @@ func NewUserTagsMiddleware(resolver UserPriorityResolver) gin.HandlerFunc {
 			return
 		}
 		priority, restricted, err := resolver.UserPriority(ctx.Request.Context(), userUUID)
+		if errorx.IsDependencyTimeout(err) {
+			slog.WarnContext(ctx.Request.Context(), "timed out resolving user priority", "error", err)
+			httpbase.ServiceUnavailableError(ctx, errors.New("user priority lookup temporarily unavailable"))
+			ctx.Abort()
+			return
+		}
 		if err != nil {
 			slog.WarnContext(ctx.Request.Context(), "failed to resolve user priority, treating caller as unrestricted",
 				slog.String("user_uuid", userUUID), slog.Any("error", err))

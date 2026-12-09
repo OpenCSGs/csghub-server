@@ -44,13 +44,13 @@ func NewSpeechHandler(openai *OpenAIHandlerImpl) *SpeechHandlerImpl {
 
 // Speech handles POST /v1/audio/speech.
 // @Summary      Generate speech from text
-// @Description  Sends an OpenAI-compatible text-to-speech request to the backend model and returns audio
+// @Description  Sends an OpenAI-compatible text-to-speech request to the backend model and returns audio. Without stream_format the response is one complete audio body. With stream_format="audio" the configured encoding is streamed as chunked audio (audio/mpeg, audio/wav, audio/pcm, ...) and the end of the body marks completion. With stream_format="sse" (or the legacy stream=true alias) the response is text/event-stream carrying speech.audio.delta (base64 audio chunks), speech.audio.done (usage and duration) and speech.audio.error events. voice accepts a preset name or a custom voice object {"id":"..."}; instructions, speed and response_format are forwarded to the backend. Closing the client connection cancels the gateway request to the backend.
 // @Tags         AIGateway
 // @Accept       json
-// @Produce      audio/wav
+// @Produce      audio/wav,audio/mpeg,audio/pcm,text/event-stream
 // @Param        request body  types.SpeechRequest true "Speech generation request"
-// @Success      200  {file}  binary "Audio data"
-// @Failure      400  {object}  error "Bad request or sensitive input"
+// @Success      200  {file}  binary "Audio data or streaming response"
+// @Failure      400  {object}  error "Bad request, unsupported parameter or sensitive input"
 // @Failure      404  {object}  error "Model not found"
 // @Failure      500  {object}  error "Internal server error"
 // @Router       /v1/audio/speech [post]
@@ -179,19 +179,24 @@ func (h *speechPipelineHandler) Extract(c *gin.Context) (*types.RequestMetadata,
 		}})
 		return nil, fmt.Errorf("model and input cannot be empty")
 	}
-
-	isSSE := req.Stream || strings.EqualFold(req.StreamFormat, "sse")
+	if err := validateSpeechRequest(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": types.Error{
+			Code: types.ErrCodeInvalidRequest, Message: err.Error(), Type: types.ErrTypeInvalidRequest,
+		}})
+		return nil, err
+	}
 
 	return &types.RequestMetadata{
-		Protocol:      string(types.ProtocolChat),
-		Task:          "speech",
-		Model:         req.Model,
-		TenantID:      nsUUID,
-		UserID:        username,
-		PriorityScope: httpbase.GetAPIKeyPriorityScope(c),
-		Streaming:     isSSE,
-		Headers:       c.Request.Header,
-		ParsedBody:    &speechParsedBody{IsBatch: false, Req: &req},
+		Protocol:          string(types.ProtocolChat),
+		Task:              "speech",
+		Model:             req.Model,
+		TenantID:          nsUUID,
+		UserID:            username,
+		PriorityScope:     httpbase.GetAPIKeyPriorityScope(c),
+		Streaming:         req.StreamFormat != nil && *req.StreamFormat == speechStreamFormatSSE,
+		ResponseStreaming: req.StreamFormat != nil,
+		Headers:           c.Request.Header,
+		ParsedBody:        &speechParsedBody{IsBatch: false, Req: &req},
 	}, nil
 }
 
@@ -222,7 +227,6 @@ func (h *speechPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetad
 	var traceMetadata map[string]any
 	var inputTextForSafety string
 	var marshalReq any
-	isSSE := meta.Streaming
 
 	if parsed.IsBatch {
 		inputTexts := parsed.BatchReq.InputTexts()
@@ -233,11 +237,7 @@ func (h *speechPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetad
 		marshalReq = parsed.BatchReq
 	} else {
 		inputTextForSafety = parsed.Req.Input
-		traceMetadata = map[string]any{
-			"aigateway.audio.voice":           parsed.Req.Voice,
-			"aigateway.audio.response_format": parsed.Req.ResponseFormat,
-			"aigateway.audio.stream_format":   parsed.Req.StreamFormat,
-		}
+		traceMetadata = speechTraceMetadata(parsed.Req)
 		marshalReq = parsed.Req
 	}
 
@@ -295,7 +295,11 @@ func (h *speechPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetad
 		return nil
 	}
 
-	rp, err := newArchiveProxy(mt.Target, proxy.WithoutAcceptEncoding())
+	proxyOptions := []proxy.ReverseProxyOption{proxy.WithoutAcceptEncoding()}
+	if !parsed.IsBatch && meta.MetricsStreaming() {
+		proxyOptions = append(proxyOptions, proxy.WithFlushInterval(-1))
+	}
+	rp, err := newArchiveProxy(mt.Target, proxyOptions...)
 	if err != nil {
 		finishModalGenerationTraceWithError(generationRecorder, err, types.TraceErrUpstreamUnavailable)
 		slog.ErrorContext(ctx, "failed to create reverse proxy", slog.Any("error", err))
@@ -344,6 +348,7 @@ func (h *speechPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetad
 		statusCode = rw.StatusCode()
 	}
 
+	tokenID := httpbase.GetCurrentTokenID(c)
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -373,15 +378,28 @@ func (h *speechPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetad
 		}
 
 		if isSuccessfulStatus(statusCode) && usage != nil {
-			tokenID := httpbase.GetCurrentTokenID(c)
 			if err := h.handler.openaiComponent.RecordUsageFromTokenUsage(usageCtx, nsUUID, mt.Model, mt.ModelName, usage, tokenID); err != nil {
 				slog.ErrorContext(usageCtx, "failed to record audio speech usage", slog.Any("error", err))
 			}
 		}
 	}()
 
-	_ = isSSE // isSSE is used for metrics in the old handler but not critical here
 	return nil
+}
+
+func speechTraceMetadata(req *types.SpeechRequest) map[string]any {
+	metadata := make(map[string]any, 3)
+	var preset string
+	if len(req.Voice) > 0 && json.Unmarshal(req.Voice, &preset) == nil && preset != "" {
+		metadata["aigateway.audio.voice"] = preset
+	}
+	if req.ResponseFormat != nil {
+		metadata["aigateway.audio.response_format"] = *req.ResponseFormat
+	}
+	if req.StreamFormat != nil {
+		metadata["aigateway.audio.stream_format"] = *req.StreamFormat
+	}
+	return metadata
 }
 
 // --- Error handling ---

@@ -26,6 +26,12 @@ type CreateMirrorReq struct {
 	// SkipSourcePath skips setting HFPath/MSPath/GithubPath on the repository.
 	// Used for user-created code/skill repos where auto-generated descriptions are not desired.
 	SkipSourcePath bool `json:"-"`
+	// AuthorizedRepositoryID binds the creation-time authorization to the exact
+	// repository written by the caller. When non-zero, the mirror is attached
+	// without a repository admin check only if the resolved repository has this
+	// ID; a different repository at the same path is rejected. Internal-only and
+	// never bound from a request body.
+	AuthorizedRepositoryID int64 `json:"-"`
 }
 
 // MirrorFromSaasReq identifies an existing repository and the user requesting a SaaS mirror sync.

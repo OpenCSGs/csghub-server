@@ -1397,15 +1397,22 @@ func (s *serviceComponentImpl) PurgeService(ctx context.Context, req types.Purge
 	ksvc, err := cluster.KnativeClient.ServingV1().Services(s.k8sNameSpace).
 		Get(ctx, req.SvcName, metav1.GetOptions{})
 	if err != nil {
-		k8serr := new(k8serrors.StatusError)
-		if errors.As(err, &k8serr) {
-			if k8serr.Status().Code == http.StatusNotFound {
-				slog.Info("service not exist", slog.String("svc_name", req.SvcName), slog.Any("k8s_err", k8serr))
-			}
+		if !k8serrors.IsNotFound(err) {
+			slog.Error("cannot get service info, abort service purge", slog.String("svc_name", req.SvcName), slog.Any("error", err))
+			resp.Code = -1
+			resp.Message = "failed to get service status"
+			return &resp, fmt.Errorf("cannot get service info, error: %v", err)
 		}
-		slog.Error("cannot get service info, skip service purge", slog.String("svc_name", req.SvcName), slog.Any("error", err))
-	} else {
-		// 1 delete service
+		slog.Info("service not exist", slog.String("svc_name", req.SvcName), slog.Any("k8s_err", err))
+	} else if ksvc != nil {
+		// 1 clean up workset pod before removing the Knative service so retries retain its annotations
+		err = s.RemoveWorkset(ctx, *cluster, ksvc)
+		if err != nil {
+			resp.Code = -1
+			resp.Message = "failed to remove workset pod"
+			return &resp, fmt.Errorf("failed to remove workset pod, error: %v", err)
+		}
+		// 2 delete service
 		err = s.removeServiceForcely(ctx, cluster, req.SvcName)
 		if err != nil {
 			resp.Code = -1
@@ -1413,21 +1420,14 @@ func (s *serviceComponentImpl) PurgeService(ctx context.Context, req types.Purge
 			return &resp, fmt.Errorf("failed to remove service, error: %v", err)
 		}
 	}
-	// 2 clean up pvc
+	// 3 clean up pvc
 	if cluster.StorageClass != "" && req.DeployType == types.FinetuneType {
 		err = cluster.Client.CoreV1().PersistentVolumeClaims(s.k8sNameSpace).Delete(ctx, req.SvcName, metav1.DeleteOptions{})
-		if err != nil {
+		if err != nil && !k8serrors.IsNotFound(err) {
 			resp.Code = -1
 			resp.Message = "failed to remove pvc"
 			return &resp, fmt.Errorf("failed to remove pvc, error: %v", err)
 		}
-	}
-	// 3 clean up workset pod
-	err = s.RemoveWorkset(ctx, *cluster, ksvc)
-	if err != nil {
-		resp.Code = -1
-		resp.Message = "failed to remove workset pod"
-		return &resp, fmt.Errorf("failed to remove workset pod, error: %v", err)
 	}
 	// service, pvc and workset are all removed now: report freed capacity so
 	// it becomes visible without waiting for the next periodic heartbeat

@@ -2,6 +2,7 @@ package component
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"opencsg.com/csghub-server/builder/git/gitserver"
+	"opencsg.com/csghub-server/builder/git/gitserver/gitaly"
 	"opencsg.com/csghub-server/builder/rebac"
 	"opencsg.com/csghub-server/builder/rpc"
 	"opencsg.com/csghub-server/builder/store/database"
@@ -158,7 +160,7 @@ func (c *datasetComponentImpl) Create(ctx context.Context, req *types.CreateData
 	req.Readme = generateReadmeData(req.License)
 	req.Nickname = nickname
 
-	req.CommitFiles = []types.CommitFile{
+	defaultCommitFiles := []types.CommitFile{
 		{
 			Content: req.Readme,
 			Path:    types.ReadmeFileName,
@@ -168,23 +170,19 @@ func (c *datasetComponentImpl) Create(ctx context.Context, req *types.CreateData
 			Path:    types.GitattributesFileName,
 		},
 	}
+	req.CommitFiles = mergeCommitFiles(defaultCommitFiles, req.CommitFiles)
+	if err := validateInitialDatasetFiles(req.CommitFiles); err != nil {
+		return nil, err
+	}
 	_, dbRepo, commitFilesReq, err := c.repoComponent.CreateRepo(ctx, req.CreateRepoReq)
 	if err != nil {
 		return nil, err
 	}
 
-	dbDataset := database.Dataset{
-		Repository:   dbRepo,
-		RepositoryID: dbRepo.ID,
-	}
-
-	repoPath := path.Join(req.Namespace, req.Name)
-	dataset, err := c.datasetStore.CreateAndUpdateRepoPath(ctx, dbDataset, repoPath)
+	dataset, err := c.initializeDataset(ctx, dbRepo, commitFilesReq, path.Join(req.Namespace, req.Name))
 	if err != nil {
-		return nil, fmt.Errorf("failed to create database dataset, cause: %w", err)
+		return nil, err
 	}
-
-	_ = c.gitServer.CommitFiles(ctx, *commitFilesReq)
 
 	for _, tag := range dataset.Repository.Tags {
 		tags = append(tags, types.RepoTag{
@@ -208,6 +206,7 @@ func (c *datasetComponentImpl) Create(ctx context.Context, req *types.CreateData
 		Downloads:            dataset.Repository.DownloadCount,
 		Path:                 dataset.Repository.Path,
 		RepositoryID:         dataset.RepositoryID,
+		DefaultBranch:        dataset.Repository.DefaultBranch,
 		Repository:           common.BuildCloneInfo(c.config, dataset.Repository),
 		Private:              dataset.Repository.Private,
 		License:              dataset.Repository.License,
@@ -234,12 +233,70 @@ func (c *datasetComponentImpl) Create(ctx context.Context, req *types.CreateData
 			Operation: types.OperationCreate,
 			UserUUID:  dbRepo.User.UUID,
 		}
-		if err = c.repoComponent.SendAssetManagementMsg(notificationCtx, repoNotificationReq); err != nil {
+		if err := c.repoComponent.SendAssetManagementMsg(notificationCtx, repoNotificationReq); err != nil {
 			slog.Error("failed to send asset management notification message", slog.Any("req", repoNotificationReq), slog.Any("err", err))
 		}
 	}()
 
 	return resDataset, nil
+}
+
+// validateInitialDatasetFiles rejects LFS references before creating any resources:
+// a new dataset cannot yet own an uploaded LFS object.
+func validateInitialDatasetFiles(files []types.CommitFile) error {
+	for _, file := range files {
+		content, err := base64.StdEncoding.DecodeString(encodeCommitFileContent(file))
+		if err != nil {
+			return errorx.BadRequest(fmt.Errorf("invalid content for %s: %w", file.Path, err), nil)
+		}
+		if _, err := gitaly.ReadPointerFromBuffer(content); err == nil {
+			return errorx.BadRequest(fmt.Errorf("initial dataset file %s is an LFS pointer; upload LFS objects after creating the dataset", file.Path), nil)
+		}
+	}
+	return nil
+}
+
+// initializeDataset reports success only after the initial commit succeeds.
+// On Git failure, the published record is soft-deleted and durable cleanup is
+// queued using its real namespace ownership and immutable Gitaly path.
+func (c *datasetComponentImpl) initializeDataset(ctx context.Context, repo *database.Repository, commit *gitserver.CommitFilesReq, repoPath string) (*database.Dataset, error) {
+	dataset, err := c.datasetStore.CreateAndUpdateRepoPath(ctx, database.Dataset{Repository: repo, RepositoryID: repo.ID}, repoPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create database dataset: %w", err)
+	}
+	if commit == nil {
+		return dataset, nil
+	}
+	if err := c.gitServer.CommitFiles(ctx, *commit); err != nil {
+		commitErr := fmt.Errorf("commit initial dataset files: %w", err)
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if cleanupErr := c.repoStore.DeleteRepo(cleanupCtx, *dataset.Repository); cleanupErr != nil {
+			return nil, errors.Join(commitErr, fmt.Errorf("clean up failed dataset repository %d: %w", repo.ID, cleanupErr))
+		}
+		return nil, commitErr
+	}
+	return dataset, nil
+}
+
+// mergeCommitFiles combines generated files with caller-provided files. A
+// caller file replaces a generated file with the same path so callers can
+// override the default README or .gitattributes content.
+func mergeCommitFiles(defaultFiles, callerFiles []types.CommitFile) []types.CommitFile {
+	merged := slices.Clone(defaultFiles)
+	positions := make(map[string]int, len(merged)+len(callerFiles))
+	for i, file := range merged {
+		positions[file.Path] = i
+	}
+	for _, file := range callerFiles {
+		if i, ok := positions[file.Path]; ok {
+			merged[i] = file
+			continue
+		}
+		positions[file.Path] = len(merged)
+		merged = append(merged, file)
+	}
+	return merged
 }
 
 func (c *datasetComponentImpl) validateDatasetUpdate(ctx context.Context, req *types.UpdateDatasetReq) error {
