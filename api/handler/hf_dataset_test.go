@@ -57,21 +57,14 @@ func TestHFDatasetHandler_DatasetTree(t *testing.T) {
 			code: http.StatusNotFound, errorCode: "EntryNotFound", errorMessage: `data does not exist on "main"`,
 		},
 		{
-			// The non-recursive branch builds the tree from ListLastCommitsForTree and
-			// GetBlobs, and surfaces a missing path as the same git-file-not-found error.
 			name: "missing path non-recursive", path: "/data", recursive: false, err: gitFileNotFoundError(),
 			code: http.StatusNotFound, errorCode: "EntryNotFound", errorMessage: `data does not exist on "main"`,
 		},
 		{
-			// A missing revision fails while listing the last commits, which the builder
-			// reports as git-commit-not-found.
 			name: "missing revision non-recursive", path: "/", ref: "dev", recursive: false, err: gitCommitNotFoundError(),
 			code: http.StatusNotFound, errorCode: "RevisionNotFound", errorMessage: "Invalid rev id: dev",
 		},
 		{
-			// gitaly fails while listing the last commits, so a missing revision on a
-			// non-root path cannot be told apart from a missing path; it is reported as
-			// EntryNotFound rather than 500.
 			name: "missing revision non-recursive with path", path: "/data", recursive: false, err: gitCommitNotFoundError(),
 			code: http.StatusNotFound, errorCode: "EntryNotFound", errorMessage: `data does not exist on "main"`,
 		},
@@ -96,12 +89,13 @@ func TestHFDatasetHandler_DatasetTree(t *testing.T) {
 				WithParam("path_in_repo", c.path).
 				WithQuery("recursive", strconv.FormatBool(c.recursive))
 
-			tester.dc.EXPECT().GetDatasetTree(tester.Ctx(), types.PathReq{
+			tester.dc.EXPECT().GetDatasetTree(tester.Ctx(), types.GetTreeRequest{
 				Namespace: "ns",
 				Name:      "n",
 				Ref:       ref,
-				Path:      c.path,
+				Path:      strings.TrimLeft(c.path, "/"),
 				Recursive: c.recursive,
+				Limit:     types.MaxFileTreeSize,
 			}).Return(nil, c.err)
 
 			tester.Execute()
@@ -119,22 +113,42 @@ func TestHFDatasetHandler_DatasetTree(t *testing.T) {
 func TestHFDatasetHandler_DatasetTreeSuccess(t *testing.T) {
 	tester := NewHFDatasetTester(t)
 	tester.Handler(tester.handler.DatasetTree)
-	tester.WithParam("ref", "main").
-		WithParam("path_in_repo", "/data").
-		WithQuery("recursive", "true")
-
-	tree := []types.HFDSPathInfo{{Type: "file", Path: "data/a.jsonl", Size: 3, OID: "sha"}}
-	tester.dc.EXPECT().GetDatasetTree(tester.Ctx(), types.PathReq{
-		Namespace: "ns",
-		Name:      "n",
-		Ref:       "main",
-		Path:      "/data",
-		Recursive: true,
-	}).Return(tree, nil)
+	tester.WithParam("ref", "main").WithParam("path_in_repo", "/data").
+		WithKV("branch_mapped", "master").WithQuery("limit", "99999")
+	tester.dc.EXPECT().GetDatasetTree(tester.Ctx(), types.GetTreeRequest{
+		Namespace: "ns", Name: "n", Ref: "master", Path: "data", Limit: types.MaxFileTreeSize,
+	}).Return(&types.GetRepoFileTreeResp{Files: []*types.File{
+		{Type: "file", Path: "data/a.jsonl", Size: 3, SHA: "sha"},
+		{Type: "dir", Path: "data/sub", SHA: "tree"},
+	}}, nil)
 
 	tester.Execute()
+	require.Equal(t, http.StatusOK, tester.Response().Code)
+	require.Empty(t, tester.Response().Header().Get("Link"))
+	require.JSONEq(t, `[
+		{"type":"file","path":"data/a.jsonl","size":3,"oid":"sha"},
+		{"type":"directory","path":"data/sub","size":0,"oid":"tree"}
+	]`, tester.Response().Body.String())
+}
 
-	tester.ResponseEqSimple(t, http.StatusOK, tree)
+func TestHFDatasetHandler_DatasetTreeInvalidLimit(t *testing.T) {
+	tester := NewHFDatasetTester(t)
+	tester.Handler(tester.handler.DatasetTree)
+	tester.WithParam("ref", "main").WithQuery("limit", "0")
+	tester.Execute()
+	require.Equal(t, http.StatusBadRequest, tester.Response().Code)
+}
+
+func TestHFDatasetHandler_DatasetTreeEmptyPage(t *testing.T) {
+	tester := NewHFDatasetTester(t)
+	tester.Handler(tester.handler.DatasetTree)
+	tester.WithParam("ref", "main")
+	tester.dc.EXPECT().GetDatasetTree(tester.Ctx(), types.GetTreeRequest{
+		Namespace: "ns", Name: "n", Ref: "main", Limit: types.MaxFileTreeSize,
+	}).Return(&types.GetRepoFileTreeResp{}, nil)
+	tester.Execute()
+	require.Equal(t, http.StatusOK, tester.Response().Code)
+	require.JSONEq(t, `[]`, tester.Response().Body.String())
 }
 
 func TestHFTreeNotFound(t *testing.T) {
