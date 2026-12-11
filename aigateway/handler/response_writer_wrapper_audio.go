@@ -94,9 +94,9 @@ func (rw *nonStreamAudioResponseWriter) captureText(data []byte) {
 		Usage    struct {
 			PromptTokens     *int64   `json:"prompt_tokens"`
 			CompletionTokens *int64   `json:"completion_tokens"`
-			InputTokens      int64    `json:"input_tokens"`
-			OutputTokens     int64    `json:"output_tokens"`
-			TotalTokens      int64    `json:"total_tokens"`
+			InputTokens      *int64   `json:"input_tokens"`
+			OutputTokens     *int64   `json:"output_tokens"`
+			TotalTokens      *int64   `json:"total_tokens"`
 			Seconds          *float64 `json:"seconds"`
 		} `json:"usage"`
 	}
@@ -104,18 +104,32 @@ func (rw *nonStreamAudioResponseWriter) captureText(data []byte) {
 		rw.captureDuration(resp.Usage.Seconds, resp.Duration)
 		// OpenAI transcribe models report usage as input_tokens/output_tokens.
 		// Read them only when the prompt/completion fields are absent.
-		promptTokens := resp.Usage.InputTokens
+		var promptTokens, completionTokens, totalTokens int64
+		if resp.Usage.InputTokens != nil {
+			promptTokens = *resp.Usage.InputTokens
+		}
 		if resp.Usage.PromptTokens != nil {
 			promptTokens = *resp.Usage.PromptTokens
 		}
-		completionTokens := resp.Usage.OutputTokens
+		if resp.Usage.OutputTokens != nil {
+			completionTokens = *resp.Usage.OutputTokens
+		}
 		if resp.Usage.CompletionTokens != nil {
 			completionTokens = *resp.Usage.CompletionTokens
 		}
-		if resp.Usage.TotalTokens > 0 || promptTokens > 0 || completionTokens > 0 {
+		if resp.Usage.TotalTokens != nil {
+			totalTokens = *resp.Usage.TotalTokens
+		}
+		// A report with any token field present (even all zeros) is authoritative,
+		// unless it carries negative counts, which are invalid and ignored.
+		hasUsage := resp.Usage.InputTokens != nil || resp.Usage.OutputTokens != nil ||
+			resp.Usage.PromptTokens != nil || resp.Usage.CompletionTokens != nil ||
+			resp.Usage.TotalTokens != nil
+		validUsage := promptTokens >= 0 && completionTokens >= 0 && totalTokens >= 0
+		if hasUsage && validUsage {
 			duration, _ := rw.DurationSeconds()
 			rw.tokenCounter.SetUsage(token.Usage{
-				TotalTokens:      resp.Usage.TotalTokens,
+				TotalTokens:      totalTokens,
 				PromptTokens:     promptTokens,
 				CompletionTokens: completionTokens,
 				DataType:         string(commontypes.DataTypeAudio),
