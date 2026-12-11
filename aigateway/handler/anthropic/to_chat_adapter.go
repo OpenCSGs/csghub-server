@@ -251,8 +251,9 @@ func (w *toChatResponseWriter) Write(data []byte) (int, error) {
 		return len(data), nil
 	}
 	for _, event := range events {
-		if event.Type == "error" {
-			// Upstream sent an SSE error event mid-stream.
+		if event.Type == "error" || isChatStreamErrorChunk(event.Data) {
+			// Upstream sent an SSE error event mid-stream, either as an
+			// `event: error` line or as a bare `data: {"error":...}` chunk.
 			w.streamFailed = true
 			w.streamErrStatus = http.StatusInternalServerError
 			w.streamErrBody = event.Data
@@ -477,6 +478,28 @@ func (w *toChatResponseWriter) Usage() tokenUsage {
 		CacheCreationPromptTokens: 0,
 		ReasoningTokens:           w.reasoningTokens,
 		PromptIncludesMediaTokens: w.promptIncludesMediaTokens,
+	}
+}
+
+// isChatStreamErrorChunk reports whether a Chat SSE chunk carries an upstream
+// error. OpenAI-style upstreams send mid-stream errors as data-only events,
+// without an "event: error" line.
+func isChatStreamErrorChunk(data []byte) bool {
+	var payload struct {
+		Error any `json:"error"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return false
+	}
+	switch value := payload.Error.(type) {
+	case nil:
+		return false
+	case string:
+		return value != ""
+	case map[string]any:
+		return len(value) > 0
+	default:
+		return false
 	}
 }
 
