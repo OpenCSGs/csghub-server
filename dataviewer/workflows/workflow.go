@@ -27,6 +27,7 @@ func BuildDataViewerRunWorker(tc temporal.Client, cfg *config.Config, act DataVi
 	wr.RegisterActivity(act.BeginViewerJob)
 	wr.RegisterActivity(act.GetCardFromReadme)
 	wr.RegisterActivity(act.ScanRepoFiles)
+	wr.RegisterActivity(act.SelectRepoDataType)
 	wr.RegisterActivity(act.DetermineCardData)
 	wr.RegisterActivity(act.CheckIfNeedRebuild)
 	wr.RegisterActivity(act.CreateParquetBranch)
@@ -112,14 +113,17 @@ func runWorkFlow(sessionCtx workflow.Context, updateWorkflow dvCom.WorkflowUpdat
 		return false, fmt.Errorf("run data viewer activity GetCardFromReadme error: %w", err)
 	}
 
-	var repoDataType dvCom.RepoDataType
-
-	if len(repoFileClass.ParquetFiles) > 0 {
-		repoDataType = RepoParquetData
-	} else if len(repoFileClass.JsonlFiles) > 0 {
-		repoDataType = RepoJsonData
-	} else if len(repoFileClass.CsvFiles) > 0 {
-		repoDataType = RepoCsvData
+	// Histories without the version marker must retain the inventory-based selection.
+	repoDataType := selectRepoDataType(repoFileClass, nil)
+	if workflow.GetVersion(sessionCtx, "dataviewer-declared-format", workflow.DefaultVersion, 1) == 1 {
+		// Matching card globs against the inventory can be slow, so it runs in an activity.
+		err = workflow.ExecuteActivity(sessionCtx, DataViewerActivity.SelectRepoDataType, dvCom.SelectRepoDataTypeReq{
+			Card:  definedCardData,
+			Class: repoFileClass,
+		}).Get(sessionCtx, &repoDataType)
+		if err != nil {
+			return false, fmt.Errorf("run data viewer activity SelectRepoDataType error: %w", err)
+		}
 	}
 
 	var computedCardData dvCom.CardData

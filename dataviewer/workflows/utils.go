@@ -34,31 +34,52 @@ func TransferFileObject(file *dvCom.RepoFile, subsetName, splitName string) dvCo
 }
 
 func GetPatternFileList(path interface{}) []string {
-	if path == nil {
+	switch value := path.(type) {
+	case string:
+		return []string{value}
+	case []string:
+		return value
+	case []interface{}:
+		var files []string
+		for _, entry := range value {
+			if pattern, ok := entry.(string); ok {
+				files = append(files, pattern)
+			}
+		}
+		return files
+	default:
 		return []string{}
 	}
-	var (
-		files []string
-	)
-	if slice, ok := path.([]interface{}); ok {
-		for _, v := range slice {
-			files = append(files, v.(string))
-		}
-	} else if slice, ok := path.([]string); ok {
-		files = slice
-	} else {
-		files = []string{path.(string)}
-	}
-	return files
 }
 
 func ConvertRealFiles(splitFiles []string, filePaths []string, targetFiles map[string]*dvCom.RepoFile, subsetName, splitName string) []dvCom.FileObject {
 	var phyFiles []dvCom.FileObject
+	matchRepoFiles(splitFiles, filePaths, targetFiles, func(file *dvCom.RepoFile) bool {
+		phyFiles = append(phyFiles, TransferFileObject(file, subsetName, splitName))
+		return true
+	})
+	slog.Debug("convert real files", slog.Any("splitFiles", splitFiles), slog.Any("phyFiles", phyFiles))
+	return phyFiles
+}
+
+// HasMatchingFile reports whether any pattern resolves to a file in targetFiles,
+// stopping at the first match.
+func HasMatchingFile(splitFiles []string, filePaths []string, targetFiles map[string]*dvCom.RepoFile) bool {
+	found := false
+	matchRepoFiles(splitFiles, filePaths, targetFiles, func(*dvCom.RepoFile) bool {
+		found = true
+		return false
+	})
+	return found
+}
+
+// matchRepoFiles calls visit for every file matched by splitFiles until visit returns false.
+func matchRepoFiles(splitFiles []string, filePaths []string, targetFiles map[string]*dvCom.RepoFile, visit func(*dvCom.RepoFile) bool) {
 	for _, filePattern := range splitFiles {
 		if !strings.Contains(filePattern, dvCom.WILDCARD) || !doublestar.ValidatePathPattern(filePattern) {
 			file, exists := targetFiles[filePattern]
-			if exists {
-				phyFiles = append(phyFiles, TransferFileObject(file, subsetName, splitName))
+			if exists && !visit(file) {
+				return
 			}
 			continue
 		}
@@ -70,14 +91,12 @@ func ConvertRealFiles(splitFiles []string, filePaths []string, targetFiles map[s
 			}
 			if match {
 				file, exists := targetFiles[path]
-				if exists {
-					phyFiles = append(phyFiles, TransferFileObject(file, subsetName, splitName))
+				if exists && !visit(file) {
+					return
 				}
 			}
 		}
 	}
-	slog.Debug("convert real files", slog.Any("splitFiles", splitFiles), slog.Any("phyFiles", phyFiles))
-	return phyFiles
 }
 
 func GetCardDataMD5(finalCardData dvCom.CardData) string {
