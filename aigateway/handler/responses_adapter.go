@@ -91,6 +91,22 @@ func responsesToChatRequestResolved(ctx context.Context, req *types.ResponsesReq
 	if req.TopP != nil && *req.TopP == 0 {
 		mergeChatRawJSON(chatReq, "top_p", 0)
 	}
+	// ChatCompletionRequest has no typed fields for these OpenAI chat
+	// parameters. MarshalJSON emits only the struct and RawJSON, so a value
+	// left off here never reaches the upstream. Direct /v1/chat/completions
+	// already keeps the same keys through RawBody. Unset strings stay absent.
+	if req.ServiceTier != "" {
+		mergeChatRawJSON(chatReq, "service_tier", req.ServiceTier)
+	}
+	if req.PromptCacheKey != "" {
+		mergeChatRawJSON(chatReq, "prompt_cache_key", req.PromptCacheKey)
+	}
+	if req.PromptCacheRetention != "" {
+		mergeChatRawJSON(chatReq, "prompt_cache_retention", req.PromptCacheRetention)
+	}
+	if req.SafetyIdentifier != "" {
+		mergeChatRawJSON(chatReq, "safety_identifier", req.SafetyIdentifier)
+	}
 	// Chat Completions returns token log probabilities only when logprobs is
 	// true. Responses asks for them with include "message.output_text.logprobs".
 	// top_logprobs only sets how many alternatives to return; chat still
@@ -1268,6 +1284,10 @@ func chatResponseToResponsesWithToolAliases(data []byte, publicModel string, too
 	}
 	msg := chat.Choices[0].Message
 	if len(msg.ToolCalls) > 0 {
+		// The stream writer emits commentary and the call together. A
+		// non-stream message can carry both; returning here used to drop
+		// Content, so output_text and the message item never appeared.
+		// Same "msg_<output index>" shape as the stream writer.
 		if msg.Content != "" {
 			appendResponsesOutputText(resp, data, msg.Content, fmt.Sprintf("msg_%d", len(resp.Output)))
 		}
