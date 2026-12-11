@@ -58,3 +58,26 @@ func TestImageEditProxyPath(t *testing.T) {
 	require.Equal(t, "/v1/images/edits", imageEditProxyPath("https://api.example.com/v1/images/edits"))
 	require.Equal(t, "", imageEditProxyPath(strings.Repeat("%", 3)))
 }
+
+func TestHasImageEditFile(t *testing.T) {
+	build := func(field string) *multipart.Form {
+		var buf bytes.Buffer
+		w := multipart.NewWriter(&buf)
+		if field != "" {
+			part, err := w.CreateFormFile(field, "input.png")
+			require.NoError(t, err)
+			_, err = part.Write([]byte("png-bytes"))
+			require.NoError(t, err)
+		}
+		require.NoError(t, w.Close())
+		req, err := http.NewRequest(http.MethodPost, "/v1/images/edits", &buf)
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", w.FormDataContentType())
+		require.NoError(t, req.ParseMultipartForm(maxImageEditMultipartMemory))
+		return req.MultipartForm
+	}
+	require.True(t, hasImageEditFile(build("image")))
+	require.True(t, hasImageEditFile(build("image[]")))
+	require.False(t, hasImageEditFile(build("")))
+	require.False(t, hasImageEditFile(nil))
+}
