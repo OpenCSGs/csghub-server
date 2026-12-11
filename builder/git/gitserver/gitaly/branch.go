@@ -167,7 +167,6 @@ func (c *Client) CreateBranch(ctx context.Context, req gitserver.CreateBranchReq
 		Updates: []*gitalypb.UpdateReferencesRequest_Update{
 			{
 				Reference:   []byte("refs/heads/" + req.BranchName),
-				OldObjectId: []byte(strings.Repeat("0", len(req.CommitID))),
 				NewObjectId: []byte(req.CommitID),
 			},
 		},
@@ -189,10 +188,8 @@ func (c *Client) CreateBranch(ctx context.Context, req gitserver.CreateBranchReq
 
 	_, err = client.CloseAndRecv()
 	if err != nil {
-		for _, detail := range status.Convert(err).Details() {
-			if detail, ok := detail.(*gitalypb.UpdateReferencesError); ok && detail.GetReferenceStateMismatch() != nil {
-				return errorx.ErrAlreadyExists
-			}
+		if req.CreateOnly && c.branchCreateConflict(ctx, createBranchReq.GetRepository(), req.BranchName, err) {
+			return errorx.ErrAlreadyExists
 		}
 		return errorx.CreateBranchFailed(err, errorx.Ctx().
 			Set("repo_type", req.RepoType).
@@ -202,6 +199,33 @@ func (c *Client) CreateBranch(ctx context.Context, req gitserver.CreateBranchReq
 		)
 	}
 	return nil
+}
+
+func (c *Client) branchCreateConflict(ctx context.Context, repo *gitalypb.Repository, branch string, err error) bool {
+	rpcStatus := status.Convert(err)
+	for _, detail := range rpcStatus.Details() {
+		if update, ok := detail.(*gitalypb.UpdateReferencesError); ok && update.GetReferenceStateMismatch() != nil {
+			return true
+		}
+	}
+
+	// Gitaly v16 can wrap Git's existing-ref error without any RPC details.
+	switch rpcStatus.Code() {
+	case codes.Unknown, codes.Internal, codes.AlreadyExists:
+		if !strings.HasSuffix(rpcStatus.Message(), "reference already exists") {
+			return false
+		}
+	default:
+		return false
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	resp, err := c.refClient.FindBranch(ctx, &gitalypb.FindBranchRequest{
+		Repository: repo,
+		Name:       []byte(branch),
+	})
+	return err == nil && resp.GetBranch() != nil
 }
 
 func (c *Client) SetDefaultBranch(ctx context.Context, req gitserver.SetDefaultBranchReq) error {

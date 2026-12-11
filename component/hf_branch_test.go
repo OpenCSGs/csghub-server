@@ -46,7 +46,7 @@ func TestCreateHFBranch(t *testing.T) {
 				if tt.commit.ID != "" {
 					c.mocks.gitServer.EXPECT().CreateBranch(ctx, gitserver.CreateBranchReq{
 						RepoType: req.RepoType, Namespace: req.Namespace, Name: req.Name, ExpectedRepoID: repo.ID,
-						BranchName: req.Branch, CommitID: tt.commit.ID,
+						BranchName: req.Branch, CommitID: tt.commit.ID, CreateOnly: true,
 					}).Return(tt.create).Once()
 				}
 			}

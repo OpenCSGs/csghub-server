@@ -47,7 +47,7 @@ func (c *repoComponentImpl) CreateHFBranch(ctx context.Context, req types.HFCrea
 	}
 	return c.git.CreateBranch(ctx, gitserver.CreateBranchReq{
 		RepoType: req.RepoType, Namespace: req.Namespace, Name: req.Name,
-		ExpectedRepoID: repo.ID, BranchName: req.Branch, CommitID: commit.ID,
+		ExpectedRepoID: repo.ID, BranchName: req.Branch, CommitID: commit.ID, CreateOnly: true,
 	})
 }
 
