@@ -1317,23 +1317,29 @@ func createMappingRoutes(
 			hfModelAPIGroup := hfAPIGroup.Group("/models")
 			{
 				// compatible with HF model info api, used for sdk like this:  huggingface_hub.model_info(repo_id, revision)
-				hfModelAPIGroup.GET("/:namespace/:name/revision/:ref", middleware.RepoMapping(types.ModelRepo), modelHandler.SDKModelInfo)
+				hfModelAPIGroup.GET("/:namespace/:name/revision/*refPath", hfRevisionParam("ref"), middleware.RepoMapping(types.ModelRepo), modelHandler.SDKModelInfo)
 				hfModelAPIGroup.GET("/:namespace/:name", middleware.RepoMapping(types.ModelRepo), modelHandler.SDKModelInfo)
-				hfModelAPIGroup.POST("/:namespace/:name/preupload/:revision", middleware.RepoMapping(types.ModelRepo), repoCommonHandler.PreuploadHF)
-				hfModelAPIGroup.POST("/:namespace/:name/commit/:revision", middleware.RepoMapping(types.ModelRepo), repoCommonHandler.CommitFilesHF)
+				if group == "/hf" || group == "/csg" {
+					hfModelAPIGroup.POST("/:namespace/:name/branch/*branchName", middlewareCollection.Auth.NeedLogin, middleware.RepoMapping(types.ModelRepo), repoCommonHandler.HFCreateBranch)
+				}
+				hfModelAPIGroup.POST("/:namespace/:name/preupload/*revisionPath", hfRevisionParam("revision"), middleware.RepoMapping(types.ModelRepo), repoCommonHandler.PreuploadHF)
+				hfModelAPIGroup.POST("/:namespace/:name/commit/*revisionPath", hfRevisionParam("revision"), middleware.RepoMapping(types.ModelRepo), repoCommonHandler.CommitFilesHF)
 				hfModelAPIGroup.GET("/:namespace/:name/tree/:ref/*path_in_repo", middleware.RepoMapping(types.ModelRepo), modelHandler.SDKModelTree)
 
 			}
 			hfDSAPIGroup := hfAPIGroup.Group("/datasets")
 			{
 				// compatible with HF dataset info api, used for sdk like this: huggingface_hub.dataset_info(repo_id, revision)
-				hfDSAPIGroup.GET("/:namespace/:name/revision/:ref", middleware.RepoMapping(types.DatasetRepo), repoCommonHandler.SDKListFiles)
+				hfDSAPIGroup.GET("/:namespace/:name/revision/*refPath", hfRevisionParam("ref"), middleware.RepoMapping(types.DatasetRepo), repoCommonHandler.SDKListFiles)
 				hfDSAPIGroup.GET("/:namespace/:name", middleware.RepoMapping(types.DatasetRepo), repoCommonHandler.SDKListFiles)
 				hfDSAPIGroup.POST("/:namespace/:name/paths-info/:ref", middleware.RepoMapping(types.DatasetRepo), hfdsHandler.DatasetPathsInfo)
 				hfDSAPIGroup.GET("/:namespace/:name/tree/:ref/*path_in_repo", middleware.RepoMapping(types.DatasetRepo), hfdsHandler.DatasetTree)
 				hfDSAPIGroup.GET("/:namespace/:name/resolve/:ref/.huggingface.yaml", middleware.RepoMapping(types.DatasetRepo), hfdsHandler.HandleHFYaml)
-				hfDSAPIGroup.POST("/:namespace/:name/preupload/:revision", middleware.RepoMapping(types.DatasetRepo), repoCommonHandler.PreuploadHF)
-				hfDSAPIGroup.POST("/:namespace/:name/commit/:revision", middleware.RepoMapping(types.DatasetRepo), repoCommonHandler.CommitFilesHF)
+				if group == "/hf" || group == "/csg" {
+					hfDSAPIGroup.POST("/:namespace/:name/branch/*branchName", middlewareCollection.Auth.NeedLogin, middleware.RepoMapping(types.DatasetRepo), repoCommonHandler.HFCreateBranch)
+				}
+				hfDSAPIGroup.POST("/:namespace/:name/preupload/*revisionPath", hfRevisionParam("revision"), middleware.RepoMapping(types.DatasetRepo), repoCommonHandler.PreuploadHF)
+				hfDSAPIGroup.POST("/:namespace/:name/commit/*revisionPath", hfRevisionParam("revision"), middleware.RepoMapping(types.DatasetRepo), repoCommonHandler.CommitFilesHF)
 			}
 			hfSpaceAPIGroup := hfAPIGroup.Group("/spaces")
 			{

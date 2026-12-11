@@ -1621,6 +1621,53 @@ func (_c *MockRepoComponent_CreateFork_Call) RunAndReturn(run func(context.Conte
 	return _c
 }
 
+// CreateHFBranch provides a mock function with given fields: ctx, req
+func (_m *MockRepoComponent) CreateHFBranch(ctx context.Context, req types.HFCreateBranchReq) error {
+	ret := _m.Called(ctx, req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for CreateHFBranch")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(context.Context, types.HFCreateBranchReq) error); ok {
+		r0 = rf(ctx, req)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// MockRepoComponent_CreateHFBranch_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'CreateHFBranch'
+type MockRepoComponent_CreateHFBranch_Call struct {
+	*mock.Call
+}
+
+// CreateHFBranch is a helper method to define mock.On call
+//   - ctx context.Context
+//   - req types.HFCreateBranchReq
+func (_e *MockRepoComponent_Expecter) CreateHFBranch(ctx interface{}, req interface{}) *MockRepoComponent_CreateHFBranch_Call {
+	return &MockRepoComponent_CreateHFBranch_Call{Call: _e.mock.On("CreateHFBranch", ctx, req)}
+}
+
+func (_c *MockRepoComponent_CreateHFBranch_Call) Run(run func(ctx context.Context, req types.HFCreateBranchReq)) *MockRepoComponent_CreateHFBranch_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(types.HFCreateBranchReq))
+	})
+	return _c
+}
+
+func (_c *MockRepoComponent_CreateHFBranch_Call) Return(_a0 error) *MockRepoComponent_CreateHFBranch_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MockRepoComponent_CreateHFBranch_Call) RunAndReturn(run func(context.Context, types.HFCreateBranchReq) error) *MockRepoComponent_CreateHFBranch_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // CreateRepo provides a mock function with given fields: ctx, req
 func (_m *MockRepoComponent) CreateRepo(ctx context.Context, req types.CreateRepoReq) (*gitserver.CreateRepoResp, *database.Repository, *gitserver.CommitFilesReq, error) {
 	ret := _m.Called(ctx, req)
