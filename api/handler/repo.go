@@ -152,73 +152,53 @@ func parseIndustryScanRepoType(raw string) (types.RepositoryType, error) {
 // @Tags         Repository
 // @Accept       json
 // @Produce      json
-// @Param        req body types.CreateRepoReq true  "create repo request"
+// @Param        req body hfCreateRepoRequest true "create repo request"
 // @Success      200  {object}  types.Response{} "OK"
 // @Failure      400  {object}  types.APIBadRequest "Bad request"
+// @Failure      403  {object}  types.Response{} "Forbidden"
 // @Failure      500  {object}  types.APIInternalServerError "Internal server error"
 // @Router       /repos/create [post]
 func (h *RepoHandler) CreateRepo(ctx *gin.Context) {
-	userName := httpbase.GetCurrentUser(ctx)
-	var req *types.CreateRepoReq
-	if err := ctx.ShouldBindJSON(&req); err != nil {
-		slog.ErrorContext(ctx.Request.Context(), "Bad request format", "error", err)
+	var body hfCreateRepoRequest
+	if err := ctx.ShouldBindJSON(&body); err != nil || body.Name == "" {
+		httpbase.BadRequest(ctx, "invalid repository creation request")
+		return
+	}
+	req, err := body.repoRequest(httpbase.GetCurrentUser(ctx))
+	if err != nil {
 		httpbase.BadRequest(ctx, err.Error())
 		return
 	}
-	if req.RepoType == "" {
-		req.RepoType = types.ModelRepo
-	}
 
-	req.Username = userName
-	req.Namespace = userName
 	stdCtx := common.GinContextToStdContext(ctx)
+	var resp any
 	switch req.RepoType {
 	case types.ModelRepo:
-		modelReq := &types.CreateModelReq{
-			CreateRepoReq: *req,
-		}
-		resp, err := h.m.Create(stdCtx, modelReq)
-		if err != nil {
-			if errors.Is(err, errorx.ErrRepoAlreadyExist) || errors.Is(err, errorx.ErrSpaceNameAlreadyExist) || strings.Contains(err.Error(), "duplicate key") {
-				resp := &types.Model{
-					URL: fmt.Sprintf("%s/%s", req.Namespace, req.Name),
-				}
-				ctx.JSON(http.StatusConflict, resp)
-				return
-			}
-			slog.ErrorContext(stdCtx, "Failed to create model repo", slog.String("repo_type", string(req.RepoType)), slog.Any("error", err), slog.Any("req", req))
-			httpbase.ServerError(ctx, err)
-			return
-		}
-		ctx.JSON(http.StatusOK, resp)
+		resp, err = h.m.Create(stdCtx, &types.CreateModelReq{CreateRepoReq: req})
 	case types.DatasetRepo:
-		datasetReq := &types.CreateDatasetReq{
-			CreateRepoReq: *req,
-		}
-		resp, err := h.d.Create(stdCtx, datasetReq)
-		if err != nil {
-			if errors.Is(err, errorx.ErrBadRequest) {
-				httpbase.BadRequestWithExt(ctx, err)
-				return
-			}
-
-			if errors.Is(err, errorx.ErrRepoAlreadyExist) || errors.Is(err, errorx.ErrSpaceNameAlreadyExist) || strings.Contains(err.Error(), "duplicate key") {
-				resp := &types.Dataset{
-					URL: fmt.Sprintf("%s/%s", req.Namespace, req.Name),
-				}
-				ctx.JSON(http.StatusConflict, resp)
-				return
-			}
-			slog.ErrorContext(stdCtx, "Failed to create dataset repo", slog.String("repo_type", string(req.RepoType)), slog.Any("error", err), slog.Any("req", req))
-			httpbase.ServerError(ctx, err)
-			return
-		}
-		ctx.JSON(http.StatusOK, resp)
+		resp, err = h.d.Create(stdCtx, &types.CreateDatasetReq{CreateRepoReq: req})
 	default:
-		// Unsupported repo type
-		slog.ErrorContext(stdCtx, "Unsupported repo type", slog.String("repo_type", string(req.RepoType)))
 		httpbase.BadRequest(ctx, fmt.Sprintf("Unsupported repo type: %s", req.RepoType))
 		return
+	}
+
+	switch {
+	case err == nil:
+		ctx.JSON(http.StatusOK, resp)
+	case errors.Is(err, errorx.ErrForbidden):
+		httpbase.ForbiddenError(ctx, err)
+	case req.RepoType == types.DatasetRepo && errors.Is(err, errorx.ErrBadRequest):
+		httpbase.BadRequestWithExt(ctx, err)
+	case errors.Is(err, errorx.ErrRepoAlreadyExist), errors.Is(err, errorx.ErrSpaceNameAlreadyExist), strings.Contains(err.Error(), "duplicate key"):
+		repoPath := fmt.Sprintf("%s/%s", req.Namespace, req.Name)
+		if req.RepoType == types.DatasetRepo {
+			ctx.JSON(http.StatusConflict, &types.Dataset{URL: repoPath})
+		} else {
+			ctx.JSON(http.StatusConflict, &types.Model{URL: repoPath})
+		}
+	default:
+		slog.ErrorContext(stdCtx, "Failed to create repository", "repo_type", req.RepoType, "namespace", req.Namespace, "name", req.Name, "error", err)
+		httpbase.ServerError(ctx, err)
 	}
 }
 
