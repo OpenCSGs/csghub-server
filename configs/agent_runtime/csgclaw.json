@@ -1,8 +1,8 @@
 {
   "agent_type": "csgclaw",
-  "version": "v0.12.0-beta.4",
-  "image": "opencsghq/csgclaw-server-sandbox:2026112804",
-  "image_digest": "sha256:84b36c89f2bb733821819d3a9a300a3cc27f7600c70cd4126e450d76f3592220",
+  "version": "v0.12.0-beta.6",
+  "image": "opencsghq/csgclaw-server-sandbox:2026120401",
+  "image_digest": "sha256:7e25c618d774a26d3854daf0d7d1b5c60f221e6db5b892e2a0f0dbaddf1f26d5",
   "port": 18080,
   "command": [
     "/usr/bin/tini",
@@ -22,8 +22,8 @@
     "SKILLS_POLL_INTERVAL": "600"
   },
   "custom_ui": {
-    "url": "https://opencsg-public-resource.oss-cn-beijing.aliyuncs.com/agentichub/agent-ui-framework/v1.0.5/bundle.tar.gz",
-    "sha256": "856d0060d59e1fe27e5917dcf95c2bcc7652cdf4d0bf40877fc89194f9c35025",
+    "url": "https://opencsg-public-resource.oss-cn-beijing.aliyuncs.com/agentichub/agent-ui-framework/v1.0.6/bundle.tar.gz",
+    "sha256": "5e88fed8c367927d3d408d57d98488b2a7cd528898b75daacc0f3c5ef4d6e94e",
     "sdk": "gradio"
   }
 }

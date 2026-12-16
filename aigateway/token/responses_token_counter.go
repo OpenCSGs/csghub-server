@@ -220,11 +220,13 @@ func responsesUsageToTokenUsage(usage *types.ResponsesUsage) *Usage {
 		return nil
 	}
 	tokenUsage := &Usage{
-		PromptTokens:     responsesInputTokenCount(usage),
-		CompletionTokens: responsesOutputTokenCount(usage),
-		TotalTokens:      usage.TotalTokens,
+		PromptTokens:              responsesInputTokenCount(usage),
+		CompletionTokens:          responsesOutputTokenCount(usage),
+		TotalTokens:               usage.TotalTokens,
+		PromptIncludesMediaTokens: usage.PromptIncludesMediaTokens,
 	}
 	if usage.InputTokensDetails != nil {
+		tokenUsage.PromptIncludesMediaTokens = tokenUsage.PromptIncludesMediaTokens || usage.InputTokensDetails.IncludesMediaTokens()
 		tokenUsage.CachedPromptTokens = usage.InputTokensDetails.CachedTokens
 		tokenUsage.CacheCreationPromptTokens = usage.InputTokensDetails.CachedCreationTokens
 	}
@@ -255,7 +257,8 @@ func responsesInputTokenCount(usage *types.ResponsesUsage) int64 {
 		usage.InputTokensDetails.CachedCreationTokens +
 		usage.InputTokensDetails.TextTokens +
 		usage.InputTokensDetails.AudioTokens +
-		usage.InputTokensDetails.ImageTokens
+		usage.InputTokensDetails.ImageTokens +
+		usage.InputTokensDetails.VideoTokens
 }
 
 func responsesOutputTokenCount(usage *types.ResponsesUsage) int64 {

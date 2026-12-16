@@ -21,7 +21,7 @@ type InvitationStore interface {
 	ListInvitationActivities(ctx context.Context, req types.InvitationActivityFilter) ([]InvitationActivity, int, error)
 	GetInvitationActivityByInviteeUUID(ctx context.Context, inviteeUUID string) (*InvitationActivity, error)
 	CreateInvitationActivity(ctx context.Context, req types.CreateInvitationActivityReq) (types.CreateInvitationActivityResult, error)
-	UpdateInviteeStatus(ctx context.Context, inviteeUUID string, status types.InvitationActivityStatus) error
+	UpdateInviteeStatus(ctx context.Context, inviteeUUID string, status types.InvitationActivityStatus) (bool, error)
 	AwardCreditToInviter(ctx context.Context, activityID int64) error
 	ExpireStaleInviterAward(ctx context.Context, activityID int64) error
 }
@@ -184,7 +184,9 @@ func (s *InvitationStoreImpl) CreateInvitationActivity(ctx context.Context, req 
 
 		inviterStatus := types.InvitationActivityStatusPending
 		pendingCredit := req.InviterCreditAmount
-		inviteeStatus := types.InvitationActivityStatusAwarded
+		// The invitee reward is confirmed by the caller after accounting grants
+		// it; until then the row stays pending so a retry can resume it.
+		inviteeStatus := types.InvitationActivityStatusPending
 
 		// A closed inviter activity creates no reward obligation, so the reward
 		// limit it protects does not apply and the invitation is still recorded.
@@ -291,33 +293,37 @@ func inviterRewardSlotAvailable(ctx context.Context, db bun.IDB, inviterUUID str
 	return true, nil
 }
 
-// UpdateInviteeStatus records the outcome of the immediate invitee reward.
-// That outcome is independent of the deferred inviter reward: the inviter row
-// may already be expired (the inviter activity is closed), awarded, or failed
-// when the invitee award fails. Filtering on inviter_status would silently skip
-// the update and leave an uncredited invitee marked as awarded.
-// invitee_uuid is unique, so it identifies the row on its own.
-func (s *InvitationStoreImpl) UpdateInviteeStatus(ctx context.Context, inviteeUUID string, status types.InvitationActivityStatus) error {
-	return s.db.RunInTx(ctx, func(ctx context.Context, tx Operator) error {
-		var activity InvitationActivity
-		err := tx.Core.NewSelect().Model(&activity).
-			Where("invitee_uuid = ?", inviteeUUID).
-			Scan(ctx)
-		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil
-			}
-			return err
-		}
-		if err := assertAffectedOneRow(tx.Core.NewUpdate().Model((*InvitationActivity)(nil)).
-			Where("id = ?", activity.ID).
-			Set("invitee_status = ?", status).
-			Set("updated_at = now()").
-			Exec(ctx)); err != nil {
-			return err
-		}
-		return nil
-	})
+// UpdateInviteeStatus records the outcome of the immediate invitee reward and
+// reports whether this call changed the row. An unsettled reward (pending or
+// failed) can move to any outcome, so a late failure of a concurrent attempt
+// cannot reopen a settled reward and only one attempt wins the move to
+// awarded. A gift confirmed by accounting is authoritative: awarded may also
+// replace no_activity or expired, which a concurrent attempt can write while
+// the grant is still in flight. The outcome is independent of the deferred
+// inviter reward, so the row is not filtered on inviter_status. invitee_uuid
+// is unique, so it identifies the row on its own.
+func (s *InvitationStoreImpl) UpdateInviteeStatus(ctx context.Context, inviteeUUID string, status types.InvitationActivityStatus) (bool, error) {
+	from := []types.InvitationActivityStatus{
+		types.InvitationActivityStatusPending,
+		types.InvitationActivityStatusFailed,
+	}
+	if status == types.InvitationActivityStatusAwarded {
+		from = append(from, types.InvitationActivityStatusNoActivity, types.InvitationActivityStatusExpired)
+	}
+	res, err := s.db.Core.NewUpdate().Model((*InvitationActivity)(nil)).
+		Where("invitee_uuid = ?", inviteeUUID).
+		Where("invitee_status IN (?)", bun.In(from)).
+		Set("invitee_status = ?", status).
+		Set("updated_at = now()").
+		Exec(ctx)
+	if err != nil {
+		return false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected == 1, nil
 }
 
 func (s *InvitationStoreImpl) AwardCreditToInviter(ctx context.Context, activityID int64) error {

@@ -162,6 +162,9 @@ type UpstreamMetadata struct {
 	// Protocol is an explicit upstream protocol declaration (chat/responses/messages/systemone).
 	// When set, it overrides URL-based protocol inference.
 	Protocol string `json:"protocol,omitempty"`
+	// InputMediaBilledSeparately confirms that the serving upstream excludes
+	// input media from usage already charged by the configured output or token SKUs.
+	InputMediaBilledSeparately bool `json:"input_media_billed_separately,omitempty"`
 	// SeedanceReferenceProfile declares the capability of an opaque Ark endpoint ID.
 	SeedanceReferenceProfile string `json:"seedance_reference_profile,omitempty"`
 }
@@ -226,11 +229,12 @@ func (m *UpstreamMetadata) UnmarshalJSON(data []byte) error {
 // This keeps API responses backward-compatible with UI clients that expect
 // the nested shape, even though the struct field is named ResponsesChatAdapter.
 type nestedMetadata struct {
-	InternalModelInfo        *InternalModelInfo `json:"internal_model_info,omitempty"`
-	HostOverride             string             `json:"host_override,omitempty"`
-	Protocol                 string             `json:"protocol,omitempty"`
-	Responses                *nestedResponses   `json:"responses,omitempty"`
-	SeedanceReferenceProfile string             `json:"seedance_reference_profile,omitempty"`
+	InternalModelInfo          *InternalModelInfo `json:"internal_model_info,omitempty"`
+	HostOverride               string             `json:"host_override,omitempty"`
+	Protocol                   string             `json:"protocol,omitempty"`
+	Responses                  *nestedResponses   `json:"responses,omitempty"`
+	InputMediaBilledSeparately bool               `json:"input_media_billed_separately,omitempty"`
+	SeedanceReferenceProfile   string             `json:"seedance_reference_profile,omitempty"`
 }
 
 type nestedResponses struct {
@@ -247,10 +251,11 @@ func (m UpstreamMetadata) MarshalJSON() ([]byte, error) {
 		hostOverride = m.InternalModelInfo.Host
 	}
 	out := nestedMetadata{
-		InternalModelInfo:        m.InternalModelInfo,
-		HostOverride:             hostOverride,
-		Protocol:                 m.Protocol,
-		SeedanceReferenceProfile: m.SeedanceReferenceProfile,
+		InternalModelInfo:          m.InternalModelInfo,
+		HostOverride:               hostOverride,
+		Protocol:                   m.Protocol,
+		InputMediaBilledSeparately: m.InputMediaBilledSeparately,
+		SeedanceReferenceProfile:   m.SeedanceReferenceProfile,
 	}
 	if m.ResponsesChatAdapter != nil {
 		out.Responses = &nestedResponses{ChatAdapter: m.ResponsesChatAdapter}
@@ -342,11 +347,12 @@ type UpstreamConfig struct {
 	// is the low-priority channel. Callers whose user priority is lower than
 	// an upstream's priority never route to it.
 	Priority int `json:"priority"`
-	// SupportedEndpoints maps a protocol (chat / responses / messages) to an
-	// optional per-protocol endpoint URL. An empty value means the protocol
-	// is served by the main URL field (full URL as-is, or base URL with the
-	// protocol path appended). A missing key means the protocol is not
-	// declared; routing falls back to URL inference and legacy adapters.
+	// SupportedEndpoints maps a protocol (chat / responses / messages /
+	// systemone / realtime / decisions) to an optional per-protocol endpoint
+	// URL. An empty value means the protocol is served by the main URL field
+	// (full URL as-is, or base URL with the protocol path appended). A missing
+	// key means the protocol is not declared; routing falls back to URL
+	// inference and legacy adapters.
 	SupportedEndpoints map[ApiFormat]string `json:"supported_endpoints,omitempty"`
 	// CapacityPolicy controls per-upstream capacity limits (concurrency, RPM, TPM, queue).
 	CapacityPolicy *CapacityPolicy   `json:"capacity_policy,omitempty"`
@@ -940,6 +946,10 @@ type SearchLLMConfig struct {
 	// (external LLMs) and gateway model listings keep their historical
 	// ordering.
 	AvailableFirst bool `json:"available_first"`
+	// IsAvailable filters by the same SQL availability predicate used for
+	// available-first ordering and the admin list's is_available field.
+	// Nil leaves availability unfiltered.
+	IsAvailable *bool `json:"is_available"`
 }
 
 // GatewayModelListQuery carries the aigateway /v1/models list filters that
@@ -1028,6 +1038,7 @@ type AIGatewayMetricEventQuery struct {
 	StartTime    time.Time `json:"start_time"`     // required, bucket_time >= StartTime
 	EndTime      time.Time `json:"end_time"`       // required, bucket_time <= EndTime
 	Model        string    `json:"model"`          // optional exact match (upstream model)
+	Provider     string    `json:"provider"`       // optional exact match (upstream provider)
 	RequestModel string    `json:"request_model"`  // optional exact match (requested model)
 	StatusCode   int       `json:"status_code"`    // optional exact match, 0 means all
 	Username     string    `json:"username"`       // optional exact match
@@ -1241,7 +1252,8 @@ type CheckUpstreamReq struct {
 type CheckUpstreamResult struct {
 	// Request is the masked request summary (url, method, headers, body).
 	Request string `json:"request"`
-	// OK indicates whether the upstream returned a 2xx status code.
+	// OK indicates whether the upstream returned a success status: 2xx, or
+	// 101 for a WebSocket handshake (realtime upstreams).
 	OK bool `json:"ok"`
 	// Status is the HTTP status code returned by the upstream.
 	Status int `json:"status"`

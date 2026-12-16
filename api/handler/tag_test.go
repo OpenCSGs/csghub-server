@@ -699,7 +699,7 @@ func TestTagHandler_AllCategories(t *testing.T) {
 	ginContext.Request = req
 
 	tagComp := mockcom.NewMockTagComponent(t)
-	tagComp.EXPECT().AllCategories(ginContext.Request.Context()).Return(categories, nil)
+	tagComp.EXPECT().AllCategories(ginContext.Request.Context(), "").Return(categories, nil)
 
 	tagHandler, err := NewTestTagHandler(tagComp)
 	require.Nil(t, err)
@@ -716,6 +716,26 @@ func TestTagHandler_AllCategories(t *testing.T) {
 	require.Equal(t, "", resp.Code)
 	require.Equal(t, "OK", resp.Msg)
 	require.NotNil(t, resp.Data)
+}
+
+func TestTagHandler_AllCategories_WithSearch(t *testing.T) {
+	categories := []types.RepoTagCategory{{ID: 1, Name: "test1", ShowName: "测试分类", Scope: types.TagScope("scope")}}
+
+	req := httptest.NewRequest("get", "/tags/categories?search=test", nil)
+
+	hr := httptest.NewRecorder()
+	ginContext, _ := gin.CreateTestContext(hr)
+	ginContext.Request = req
+
+	tagComp := mockcom.NewMockTagComponent(t)
+	tagComp.EXPECT().AllCategories(ginContext.Request.Context(), "test").Return(categories, nil)
+
+	tagHandler, err := NewTestTagHandler(tagComp)
+	require.Nil(t, err)
+
+	tagHandler.AllCategories(ginContext)
+
+	require.Equal(t, http.StatusOK, hr.Code)
 }
 
 func TestTagHandler_CreateCategory(t *testing.T) {

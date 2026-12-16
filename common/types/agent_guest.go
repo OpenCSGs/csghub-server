@@ -40,3 +40,18 @@ type SharedSandboxProxyRequest struct {
 	APIPath string
 	GuestID string
 }
+
+// PublicSandboxProxyRequest describes a logged-in caller's request to a sandbox
+// API, for admitting non-owners of public instances.
+type PublicSandboxProxyRequest struct {
+	UserUUID    string
+	SandboxName string
+	Method      string
+	// APIPath is the decoded sandbox API path below the sandbox base URL.
+	APIPath string
+	// EscapedPath is the request's escaped URL path, used to reject encoded
+	// separators that APIPath no longer shows.
+	EscapedPath string
+	// Upgrade is set for protocol upgrade requests such as WebSocket.
+	Upgrade bool
+}

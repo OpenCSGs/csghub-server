@@ -56,6 +56,9 @@ var (
 func (h *Handler) Extract(c *gin.Context) (*types.RequestMetadata, error) {
 	username := httpbase.GetCurrentUser(c)
 	nsUUID := httpbase.GetCurrentNamespaceUUID(c)
+	// Resolve the security-evaluation identity before the control headers are
+	// stripped: the Planner must see the same request id the chat path uses.
+	plan.ResolveSecurityEvalState(c)
 
 	req := &types.AnthropicMessagesRequest{RetainRoutingBody: h.RetainRoutingBody}
 	if err := c.BindJSON(req); err != nil {
@@ -66,6 +69,11 @@ func (h *Handler) Extract(c *gin.Context) (*types.RequestMetadata, error) {
 		writeBadRequest(c, err.Error())
 		return nil, err
 	}
+
+	// The evaluation control headers are gateway metadata; the upstream must
+	// never see them (a chained gateway would re-record, strict upstreams may
+	// reject unknown headers).
+	plan.StripSecurityEvalHeaders(c)
 
 	return &types.RequestMetadata{
 		Protocol:      string(types.ProtocolMessages),
@@ -185,7 +193,9 @@ func (h *Handler) Execute(c *gin.Context, meta *types.RequestMetadata, p *types.
 	if sw, ok := adapted.Writer.(statusProvider); ok {
 		statusCode = sw.StatusCode()
 	}
-	h.runPostProcessAsync(c.Request.Context(), postProcessInput{
+	request, _ := meta.ParsedBody.(*types.AnthropicMessagesRequest)
+	usageCtx := types.WithMessagesInputMedia(c.Request.Context(), p.ModelTarget.Upstream, request)
+	h.runPostProcessAsync(usageCtx, postProcessInput{
 		NSUUID:          meta.TenantID,
 		TokenID:         httpbase.GetCurrentTokenID(c),
 		Model:           p.ModelTarget.Model,

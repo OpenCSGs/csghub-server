@@ -3065,6 +3065,36 @@ func TestResponsesToChatRequestKeepsZeroSamplingParams(t *testing.T) {
 	})
 }
 
+func TestResponsesToChatRequestForwardsServiceTierAndCacheParams(t *testing.T) {
+	marshal := func(t *testing.T, body string) map[string]any {
+		var req types.ResponsesRequest
+		require.NoError(t, json.Unmarshal([]byte(body), &req))
+		chatReq, err := responsesToChatRequest(context.Background(), &req, "model", nil)
+		require.NoError(t, err)
+		data, err := json.Marshal(chatReq)
+		require.NoError(t, err)
+		var got map[string]any
+		require.NoError(t, json.Unmarshal(data, &got))
+		return got
+	}
+
+	t.Run("set values are forwarded", func(t *testing.T) {
+		got := marshal(t, `{"model":"model","input":"hi","service_tier":"flex","prompt_cache_key":"sess-1","prompt_cache_retention":"24h","safety_identifier":"user-9"}`)
+		require.Equal(t, "flex", got["service_tier"])
+		require.Equal(t, "sess-1", got["prompt_cache_key"])
+		require.Equal(t, "24h", got["prompt_cache_retention"])
+		require.Equal(t, "user-9", got["safety_identifier"])
+	})
+
+	t.Run("unset stays absent", func(t *testing.T) {
+		got := marshal(t, `{"model":"model","input":"hi"}`)
+		require.NotContains(t, got, "service_tier")
+		require.NotContains(t, got, "prompt_cache_key")
+		require.NotContains(t, got, "prompt_cache_retention")
+		require.NotContains(t, got, "safety_identifier")
+	})
+}
+
 func TestResponsesToChatRequestForwardsTopLogprobs(t *testing.T) {
 	marshal := func(t *testing.T, body string) map[string]any {
 		var req types.ResponsesRequest
@@ -3237,14 +3267,15 @@ func TestChatResponseToResponsesMapsMixedToolCallLogprobs(t *testing.T) {
 	resp, err := chatResponseToResponses([]byte(`{
 		"choices":[{
 			"message":{"role":"assistant","content":"Checking","tool_calls":[
-				{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"}}
+				{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"}},
+				{"id":"call_2","type":"function","function":{"name":"report","arguments":"{}"}}
 			]},
 			"logprobs":{"content":[{"token":"Checking","logprob":-0.1,"top_logprobs":[{"token":"Looking","logprob":-0.5}]}]}
 		}]
 	}`), "public-model")
 	require.NoError(t, err)
 	require.Equal(t, "Checking", resp.OutputText)
-	require.Len(t, resp.Output, 2)
+	require.Len(t, resp.Output, 3)
 	require.Equal(t, "msg_0", resp.Output[0].ID)
 	require.Equal(t, "message", resp.Output[0].Type)
 	require.Len(t, resp.Output[0].Content, 1)
@@ -3254,4 +3285,6 @@ func TestChatResponseToResponsesMapsMixedToolCallLogprobs(t *testing.T) {
 	require.JSONEq(t, `[{"token":"Checking","logprob":-0.1,"top_logprobs":[{"token":"Looking","logprob":-0.5}]}]`, string(part.Logprobs))
 	require.Equal(t, "function_call", resp.Output[1].Type)
 	require.Equal(t, "lookup", resp.Output[1].Name)
+	require.Equal(t, "function_call", resp.Output[2].Type)
+	require.Equal(t, "report", resp.Output[2].Name)
 }

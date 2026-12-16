@@ -19,6 +19,8 @@ func TestAdminRoleDefinitionValidation(t *testing.T) {
 		{"operator", []AdminPermission{AdminAccountAdminSetUser}, false},
 		{"operator", []AdminPermission{AdminAccountAdminSetRole, AdminAccountUserRead}, false},
 		{"operator", []AdminPermission{AdminAccountAdminSetRole, AdminAccountAdminRead}, true},
+		{"commercial_reader", []AdminPermission{AdminAPIGatewayCommercialAPIRead}, true},
+		{"commercial_logs", []AdminPermission{AdminAPIGatewayCommercialLogs}, true},
 		{"risk", []AdminPermission{AdminAccountUserRiskControl}, true},
 		{"1reader", []AdminPermission{}, false},
 		{"personal_user", []AdminPermission{AdminPermissionAll}, false},

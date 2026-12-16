@@ -222,7 +222,7 @@ func (c *codeComponentImpl) Create(ctx context.Context, req *types.CreateCodeReq
 		_ = c.gitServer.CommitFiles(ctx, *commitFilesReq)
 	}
 
-	if err := c.createMirrorIfNeeded(ctx, req); err != nil {
+	if err := c.createMirrorIfNeeded(ctx, req, dbRepo.ID); err != nil {
 		return nil, err
 	}
 
@@ -833,7 +833,7 @@ func decompressTarGzForCode(reader io.Reader) ([]types.CommitFile, error) {
 	return commitFiles, nil
 }
 
-func (c *codeComponentImpl) createMirrorIfNeeded(ctx context.Context, req *types.CreateCodeReq) error {
+func (c *codeComponentImpl) createMirrorIfNeeded(ctx context.Context, req *types.CreateCodeReq, repositoryID int64) error {
 	if req.GitURL == "" {
 		return nil
 	}
@@ -849,6 +849,10 @@ func (c *codeComponentImpl) createMirrorIfNeeded(ctx context.Context, req *types
 		SyncLfs:        true,
 		Priority:       types.ASAPMirrorPriority,
 		SkipSourcePath: true, // user-created code repos should not set source paths
+		// CreateRepo already authorized the caller for the target namespace. Bind
+		// that authorization to the repository just written so a path reused by
+		// another repository cannot receive this mirror.
+		AuthorizedRepositoryID: repositoryID,
 	}
 
 	_, err := c.mirrorComponent.CreateMirror(ctx, mirrorReq)

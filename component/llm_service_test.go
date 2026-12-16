@@ -276,10 +276,11 @@ func TestLLMServiceComponent_IndexLLMConfig(t *testing.T) {
 		AvailableFirst: true,
 	}
 	dbLLMConfig := &database.LLMConfig{
-		ID:        123,
-		ModelName: "new-model",
-		Type:      666,
-		Enabled:   true,
+		ID:          123,
+		ModelName:   "new-model",
+		Type:        666,
+		Enabled:     true,
+		IsAvailable: true,
 	}
 	stores.LLMConfigMock().EXPECT().Index(ctx, per, page, expectedSearch).Return([]*database.LLMConfig{dbLLMConfig}, 1, nil)
 	res, total, err := mc.IndexLLMConfig(ctx, per, page, search)
@@ -287,6 +288,31 @@ func TestLLMServiceComponent_IndexLLMConfig(t *testing.T) {
 	require.NotNil(t, res)
 	require.Equal(t, []*types.LLMConfig{{ID: 123, ModelName: "new-model", OfficialName: "new-model", Type: 666, Types: []int{2, 8, 16}, Enabled: true, IsAvailable: true, Upstreams: []types.UpstreamConfig{}}}, res)
 	require.Equal(t, total, 1)
+}
+
+func TestLLMServiceComponent_IndexLLMConfig_WithIsAvailable(t *testing.T) {
+	ctx := context.TODO()
+	stores := tests.NewMockStores(t)
+	mc := &llmServiceComponentImpl{
+		llmConfigStore:    stores.LLMConfig,
+		promptPrefixStore: stores.PromptPrefix,
+	}
+	isAvailable := false
+	search := &types.SearchLLMConfig{IsAvailable: &isAvailable}
+	expectedSearch := &types.SearchLLMConfig{IsAvailable: &isAvailable, AvailableFirst: true}
+	dbLLMConfig := &database.LLMConfig{
+		ID:        321,
+		ModelName: "unavailable-model",
+		Type:      16,
+		Enabled:   true,
+	}
+	stores.LLMConfigMock().EXPECT().Index(ctx, 10, 1, expectedSearch).Return([]*database.LLMConfig{dbLLMConfig}, 1, nil)
+	res, total, err := mc.IndexLLMConfig(ctx, 10, 1, search)
+	require.Nil(t, err)
+	require.Equal(t, 1, total)
+	require.Len(t, res, 1)
+	require.Equal(t, int64(321), res[0].ID)
+	require.False(t, res[0].IsAvailable)
 }
 
 func TestLLMServiceComponent_IndexLLMConfig_RejectsInvalidTypes(t *testing.T) {

@@ -125,7 +125,15 @@ func (s *llmServiceComponentImpl) IndexLLMConfig(ctx context.Context, per, page 
 	llmConfigs := make([]*types.LLMConfig, 0, len(dbLLMConfigs))
 	for _, cfg := range dbLLMConfigs {
 		upstreams := buildUpstreamConfigs(cfg.Upstreams)
-		isAvailable, reason := computeLLMAvailability(upstreams)
+		_, reason := computeLLMAvailability(upstreams)
+		// Index selected is_available on the same snapshot as the page and the
+		// total. Recomputing it from the later relation load would let a newer
+		// health state disagree with both. The reason still describes the
+		// upstreams returned for display, and is cleared when that flag is set
+		// so the two cannot contradict each other.
+		if cfg.IsAvailable {
+			reason = ""
+		}
 		llmConfigs = append(llmConfigs, &types.LLMConfig{
 			ID:                 cfg.ID,
 			ModelName:          cfg.ModelName,
@@ -142,7 +150,7 @@ func (s *llmServiceComponentImpl) IndexLLMConfig(ctx context.Context, per, page 
 			ModelSizeB:         cfg.ModelSizeB,
 			AccessPolicy:       cfg.AccessPolicy,
 			RateLimit:          cfg.RateLimit,
-			IsAvailable:        cfg.Enabled && isAvailable,
+			IsAvailable:        cfg.IsAvailable,
 			AvailabilityReason: reason,
 			CreatedAt:          cfg.CreatedAt,
 			UpdatedAt:          cfg.UpdatedAt,
@@ -642,15 +650,26 @@ func normalizeSupportedEndpoints(endpoints map[types.ApiFormat]string) map[types
 	return out
 }
 
+// routableApiFormatNames returns the accepted supported_endpoints keys in
+// their canonical order for validation errors and API documentation.
+func routableApiFormatNames() string {
+	names := make([]string, 0, len(types.RoutableApiFormats))
+	for _, format := range types.RoutableApiFormats {
+		names = append(names, string(format))
+	}
+	return strings.Join(names, ", ")
+}
+
 // validateAPIFormat checks the declared per-protocol endpoints
-// (supported_endpoints). Keys must be valid protocol names; values must be
-// empty (the main URL serves that protocol) or a valid http(s) URL.
+// (supported_endpoints). Keys must be routable protocol names; values must be
+// empty (the main URL serves that protocol) or a valid http(s) URL — ws(s) is
+// also accepted for the realtime WebSocket protocol.
 //
 // Two mode rules mirror the Edit Upstream dialog:
 //   - base-URL mode (!fullURL): the main URL must end at the version path —
 //     a URL ending in a recognizable protocol resource path (/chat/completions,
-//     /responses, /messages, /anthropic) is rejected, because the gateway
-//     would append the protocol path to it and produce a broken target.
+//     /responses, /messages, /realtime, /anthropic) is rejected, because the
+//     gateway would append the protocol path to it and produce a broken target.
 //     (Legacy backfilled rows carry is_full_url=true for such URLs, so they
 //     stay valid.)
 //   - full-URL mode: the main URL serves exactly one protocol and always
@@ -679,7 +698,7 @@ func validateAPIFormat(upstreamURL string, fullURL bool, endpoints map[types.Api
 	for key, value := range endpoints {
 		format := key.Normalized()
 		if !format.Routable() {
-			return fmt.Errorf("%w: supported_endpoints keys must be one of chat, responses, messages, realtime", ErrInvalidLLMConfig)
+			return fmt.Errorf("%w: supported_endpoints keys must be one of %s", ErrInvalidLLMConfig, routableApiFormatNames())
 		}
 		v := strings.TrimSpace(value)
 		if v == "" {

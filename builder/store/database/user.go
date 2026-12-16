@@ -14,6 +14,7 @@ import (
 
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect"
+	"github.com/uptrace/bun/schema"
 	"opencsg.com/csghub-server/builder/rebac"
 	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
@@ -44,6 +45,7 @@ type UserStore interface {
 	IsExistByUUID(ctx context.Context, uuid string) (bool, error)
 	FindByGitAccessToken(ctx context.Context, token string, options ...types.UserQueryOption) (*User, error)
 	FindByUUID(ctx context.Context, uuid string, options ...types.UserQueryOption) (*User, error)
+	FindByNamespaceID(ctx context.Context, namespaceID int64) (*User, error)
 	// CheckAccountIdentity checks current account state using this Store's database.
 	CheckAccountIdentity(ctx context.Context, uuid string) error
 	DeleteUserAndRelations(ctx context.Context, input User, req types.CloseAccountReq) error
@@ -940,7 +942,7 @@ func (s *UserStoreImpl) GetActiveUserCount(ctx context.Context) (int, error) {
 
 // DeleteUserAndRelations protects active administrators and records permission cleanup before permanent deletion.
 func (s *UserStoreImpl) DeleteUserAndRelations(ctx context.Context, input User, req types.CloseAccountReq) error {
-	return s.deleteUserAndRelations(ctx, input, req, false)
+	return s.deleteUserAndRelations(ctx, input, req, schema.QueryWithArgs{})
 }
 
 // External subject identifiers are scoped to their provider.
@@ -954,9 +956,8 @@ func closedSSOSubjectQuery(db bun.IDB, provider, uuid string) *bun.SelectQuery {
 
 var errClosureNotDue = errors.New("account closure retention has not expired")
 
-const expiredAccountClosure = "login_frozen AND closure_requested_at <= CURRENT_TIMESTAMP - INTERVAL '2160 hours'"
-
-func (s *UserStoreImpl) deleteUserAndRelations(ctx context.Context, input User, req types.CloseAccountReq, expiredOnly bool) (err error) {
+func (s *UserStoreImpl) deleteUserAndRelations(ctx context.Context, input User, req types.CloseAccountReq, expiry schema.QueryWithArgs) (err error) {
+	expiredOnly := !expiry.IsZero()
 	exists, err := s.IsExistWithDeleted(ctx, input.Username)
 	if err != nil {
 		return fmt.Errorf("error checking if user exists: %v", err)
@@ -979,7 +980,7 @@ func (s *UserStoreImpl) deleteUserAndRelations(ctx context.Context, input User, 
 		if expiredOnly {
 			var closed User
 			err := tx.NewSelect().Model(&closed).Column("uuid", "reg_provider").
-				WhereAllWithDeleted().Where("id = ? AND uuid = ? AND username = ?", input.ID, input.UUID, input.Username).Where(expiredAccountClosure).Scan(ctx)
+				WhereAllWithDeleted().Where("id = ? AND uuid = ? AND username = ?", input.ID, input.UUID, input.Username).Where("?", expiry).Scan(ctx)
 			if errors.Is(err, sql.ErrNoRows) {
 				return errClosureNotDue
 			}
@@ -1627,4 +1628,16 @@ func WithResourceStopJobs(store UserStore, jobs ResourceStopJobClient) UserStore
 	concrete := store.(*UserStoreImpl)
 	concrete.resourceStopJobs = jobs
 	return concrete
+}
+
+func (s *UserStoreImpl) FindByNamespaceID(ctx context.Context, namespaceID int64) (*User, error) {
+	var user User
+	err := s.db.Operator.Core.NewSelect().
+		Model(&user).
+		Where("namespace_id = ?", namespaceID).
+		Scan(ctx)
+	if err != nil {
+		return nil, errorx.HandleDBError(err, errorx.Ctx().Set("namespace_id", namespaceID))
+	}
+	return &user, nil
 }

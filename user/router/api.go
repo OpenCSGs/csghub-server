@@ -98,6 +98,7 @@ func NewRouter(config *config.Config) (*gin.Engine, error) {
 		//namespace
 		apiV1Group.GET("/namespace/:path", needAPIKey, nsCtrl.GetInfo)
 		apiV1Group.GET("/namespace/uuid/:uuid", needAPIKey, nsCtrl.GetInfoByUUID)
+		internalGroup.GET("/namespace/uuid/:uuid/notification-recipients", nsCtrl.GetNotificationRecipients)
 		//jwt
 		jwtGroup.POST("/token", needAPIKey, jwtHandler.Create)
 		jwtGroup.GET("/:token", needAPIKey, jwtHandler.Verify)

@@ -250,12 +250,14 @@ func TestEvaluationComponent_CheckEvaluationLogPermission(t *testing.T) {
 		UserUUID: "uuid1",
 	}, nil)
 	mockUserSvc.EXPECT().GetUserByName(ctx, "user1").Return(&types.User{
+		ID:       1,
 		UUID:     "uuid1",
 		Username: "user1",
 	}, nil)
 	mockUserSvc.EXPECT().GetNameSpaceInfoByUUID(ctx, "uuid1").Return(&rpc.Namespace{
 		UUID:   "uuid1",
 		NSType: "user",
+		User:   rpc.User{ID: 1},
 	}, nil)
 
 	allow, wf, err := c.checkEvaluationLogPermission(ctx, types.EvaluationLogReq{CurrentUser: "user1", ID: 1})
@@ -505,6 +507,7 @@ func TestEvaluationComponent_ReadJobLogsNonStream(t *testing.T) {
 	c.config.LogCollector.LineSeparator = "\n"
 
 	mockUserSvc.EXPECT().GetUserByName(ctx, "user1").Return(&types.User{
+		ID:       1,
 		UUID:     "uuid1",
 		Username: "user1",
 	}, nil)
@@ -517,6 +520,7 @@ func TestEvaluationComponent_ReadJobLogsNonStream(t *testing.T) {
 	mockUserSvc.EXPECT().GetNameSpaceInfoByUUID(ctx, "uuid1").Return(&rpc.Namespace{
 		UUID:   "uuid1",
 		NSType: "user",
+		User:   rpc.User{ID: 1},
 	}, nil)
 	mockDeployer.EXPECT().GetWorkflowLogsNonStream(ctx, mock.Anything, mock.Anything).Return(&loki.LokiQueryResponse{}, nil)
 
@@ -531,6 +535,7 @@ func TestEvaluationComponent_ReadJobLogsInStream(t *testing.T) {
 	mockUserSvc := c.userSvcClient.(*mockrpc.MockUserSvcClient)
 
 	mockUserSvc.EXPECT().GetUserByName(ctx, "user1").Return(&types.User{
+		ID:       1,
 		UUID:     "uuid1",
 		Username: "user1",
 	}, nil)
@@ -543,6 +548,7 @@ func TestEvaluationComponent_ReadJobLogsInStream(t *testing.T) {
 	mockUserSvc.EXPECT().GetNameSpaceInfoByUUID(ctx, "uuid1").Return(&rpc.Namespace{
 		UUID:   "uuid1",
 		NSType: "user",
+		User:   rpc.User{ID: 1},
 	}, nil)
 	mockDeployer.EXPECT().GetWorkflowLogsInStream(ctx, mock.Anything, mock.Anything).Return(&deploy.MultiLogReader{}, nil)
 

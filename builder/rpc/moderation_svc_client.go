@@ -33,6 +33,14 @@ type CheckResult struct {
 	PolicyRevision *int64 `json:"policy_revision,omitempty"`
 	IsSensitive    bool   `json:"is_sensitive"`
 	Reason         string `json:"reason"`
+	// Pending marks a verdict that is not authoritative yet: the check runs in
+	// the background and its real outcome is applied to the response later.
+	// Callers must not record a pending result as "checked and clean".
+	Pending bool `json:"-"`
+	// Skipped marks a verdict that was never produced because the input
+	// exceeded the moderation limits. Callers must not record it as "checked
+	// and clean" either.
+	Skipped bool `json:"-"`
 }
 
 type ModerationSvcHttpClient struct {

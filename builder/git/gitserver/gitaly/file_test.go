@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -1143,4 +1144,84 @@ func TestGetBlobInfoExcludesSubmoduleFromLFSCandidates(t *testing.T) {
 	require.Equal(t, int64(42), files[0].Size)
 	require.False(t, files[1].Lfs)
 	require.Equal(t, "missing-submodule-commit", files[1].SHA)
+}
+
+func TestGitalyFile_GetTreeUnpagedBatchesMetadata(t *testing.T) {
+	tester := newGitalyTester(t)
+	tester.timeout = 5 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	repo := &gitalypb.Repository{StorageName: "st", RelativePath: "datasets_ns/n.git"}
+	tester.mocks.repoStore.EXPECT().FindByPath(mock.Anything, types.DatasetRepo, "ns", "n").
+		Return(&database.Repository{ID: 1}, nil)
+
+	const batchSize = 256
+	entries := make([]*gitalypb.TreeEntry, 8*batchSize+1)
+	for i := range entries {
+		entries[i] = &gitalypb.TreeEntry{Path: []byte(fmt.Sprintf("file-%03d", i))}
+	}
+	tester.mocks.commitClient.EXPECT().GetTreeEntries(mock.Anything, &gitalypb.GetTreeEntriesRequest{
+		Repository: repo, Revision: []byte("snapshot"), Path: []byte("."),
+		Sort: gitalypb.GetTreeEntriesRequest_TREES_FIRST, Recursive: true,
+	}).RunAndReturn(func(ctx context.Context, _ *gitalypb.GetTreeEntriesRequest, _ ...grpc.CallOption) (gitalypb.CommitService_GetTreeEntriesClient, error) {
+		got, ok := ctx.Deadline()
+		require.True(t, ok)
+		require.Equal(t, deadline, got)
+		return &MockGrpcStreamClient[*gitalypb.GetTreeEntriesResponse]{
+			data: []*gitalypb.GetTreeEntriesResponse{{Entries: entries}},
+		}, nil
+	}).Once()
+
+	secondBatchReturned := make(chan struct{})
+	for start := 0; start < len(entries); start += batchSize {
+		batch := entries[start:min(start+batchSize, len(entries))]
+		var paths []*gitalypb.GetBlobsRequest_RevisionPath
+		var blobs []*gitalypb.GetBlobsResponse
+		for i, entry := range batch {
+			paths = append(paths, &gitalypb.GetBlobsRequest_RevisionPath{Revision: "snapshot", Path: entry.Path})
+			blob := &gitalypb.GetBlobsResponse{Path: entry.Path, Type: gitalypb.ObjectType_BLOB, Size: 1024}
+			if i == 0 {
+				blob.Oid, blob.Size = fmt.Sprint(start), 128
+			}
+			blobs = append(blobs, blob)
+		}
+		tester.mocks.blobClient.EXPECT().GetLFSPointers(mock.Anything, &gitalypb.GetLFSPointersRequest{
+			Repository: repo, BlobIds: []string{fmt.Sprint(start)},
+		}).Return(&MockGrpcStreamClient[*gitalypb.GetLFSPointersResponse]{
+			data: []*gitalypb.GetLFSPointersResponse{{LfsPointers: []*gitalypb.LFSPointer{{
+				Oid:  fmt.Sprint(start),
+				Data: []byte("version https://git-lfs.github.com/spec/v1\noid sha256:" + strings.Repeat("a", 64) + "\nsize 9000\n"),
+			}}}},
+		}, nil).Once()
+		tester.mocks.blobClient.EXPECT().GetBlobs(mock.Anything, &gitalypb.GetBlobsRequest{
+			Repository: repo, RevisionPaths: paths,
+		}).RunAndReturn(func(ctx context.Context, _ *gitalypb.GetBlobsRequest, _ ...grpc.CallOption) (gitalypb.BlobService_GetBlobsClient, error) {
+			switch start {
+			case 0:
+				select {
+				case <-secondBatchReturned:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			case batchSize:
+				close(secondBatchReturned)
+			}
+			return &MockGrpcStreamClient[*gitalypb.GetBlobsResponse]{data: blobs}, nil
+		}).Once()
+	}
+
+	result, err := tester.GetTree(ctx, types.GetTreeRequest{
+		RepoType: types.DatasetRepo, Namespace: "ns", Name: "n", Ref: "snapshot", Recursive: true, Unpaged: true,
+	})
+	require.NoError(t, err)
+	require.Len(t, result.Files, len(entries))
+	for i, file := range result.Files {
+		require.Equal(t, string(entries[i].Path), file.Path)
+		if i%batchSize == 0 {
+			require.True(t, file.Lfs)
+			require.Equal(t, strings.Repeat("a", 64), file.LfsSHA256)
+			require.EqualValues(t, 9000, file.Size)
+		}
+	}
 }

@@ -12,6 +12,7 @@ import (
 	responsespkg "opencsg.com/csghub-server/aigateway/handler/responses"
 
 	"github.com/openai/openai-go/v3"
+	"opencsg.com/csghub-server/aigateway/token"
 	"opencsg.com/csghub-server/aigateway/types"
 	commontypes "opencsg.com/csghub-server/common/types"
 )
@@ -89,6 +90,22 @@ func responsesToChatRequestResolved(ctx context.Context, req *types.ResponsesReq
 	}
 	if req.TopP != nil && *req.TopP == 0 {
 		mergeChatRawJSON(chatReq, "top_p", 0)
+	}
+	// ChatCompletionRequest has no typed fields for these OpenAI chat
+	// parameters. MarshalJSON emits only the struct and RawJSON, so a value
+	// left off here never reaches the upstream. Direct /v1/chat/completions
+	// already keeps the same keys through RawBody. Unset strings stay absent.
+	if req.ServiceTier != "" {
+		mergeChatRawJSON(chatReq, "service_tier", req.ServiceTier)
+	}
+	if req.PromptCacheKey != "" {
+		mergeChatRawJSON(chatReq, "prompt_cache_key", req.PromptCacheKey)
+	}
+	if req.PromptCacheRetention != "" {
+		mergeChatRawJSON(chatReq, "prompt_cache_retention", req.PromptCacheRetention)
+	}
+	if req.SafetyIdentifier != "" {
+		mergeChatRawJSON(chatReq, "safety_identifier", req.SafetyIdentifier)
 	}
 	// Chat Completions returns token log probabilities only when logprobs is
 	// true. Responses asks for them with include "message.output_text.logprobs".
@@ -1225,9 +1242,10 @@ func chatResponseToResponses(data []byte, publicModel string) (*types.ResponsesR
 // accounting does not lose it.
 func responsesUsageFromChat(usage openai.CompletionUsage) *types.ResponsesUsage {
 	resp := &types.ResponsesUsage{
-		InputTokens:  usage.PromptTokens,
-		OutputTokens: usage.CompletionTokens,
-		TotalTokens:  usage.TotalTokens,
+		PromptIncludesMediaTokens: token.ChatUsageIncludesMediaTokens(usage),
+		InputTokens:               usage.PromptTokens,
+		OutputTokens:              usage.CompletionTokens,
+		TotalTokens:               usage.TotalTokens,
 	}
 	if cached := usage.PromptTokensDetails.CachedTokens; cached > 0 {
 		resp.InputTokensDetails = &types.ResponsesInputTokenDetails{CachedTokens: cached}
@@ -1266,6 +1284,10 @@ func chatResponseToResponsesWithToolAliases(data []byte, publicModel string, too
 	}
 	msg := chat.Choices[0].Message
 	if len(msg.ToolCalls) > 0 {
+		// The stream writer emits commentary and the call together. A
+		// non-stream message can carry both; returning here used to drop
+		// Content, so output_text and the message item never appeared.
+		// Same "msg_<output index>" shape as the stream writer.
 		if msg.Content != "" {
 			appendResponsesOutputText(resp, data, msg.Content, fmt.Sprintf("msg_%d", len(resp.Output)))
 		}
@@ -1274,23 +1296,6 @@ func chatResponseToResponsesWithToolAliases(data []byte, publicModel string, too
 		toolCallStatus := "completed"
 		if resp.Status == "incomplete" {
 			toolCallStatus = "incomplete"
-		}
-		// The stream writer emits commentary and the call together. A
-		// non-stream message can carry both; returning here used to drop
-		// Content, so output_text and the message item never appeared.
-		if text := msg.Content; text != "" {
-			resp.OutputText = text
-			resp.Output = append(resp.Output, types.ResponsesOutputItem{
-				// Same "msg_<output index>" shape as the stream writer.
-				ID:     fmt.Sprintf("msg_%d", len(resp.Output)),
-				Type:   "message",
-				Status: "completed",
-				Role:   "assistant",
-				Content: []types.ResponsesContentPart{{
-					Type: "output_text",
-					Text: text,
-				}},
-			})
 		}
 		for _, call := range msg.ToolCalls {
 			identity := toolAliases.identity(call.Function.Name)

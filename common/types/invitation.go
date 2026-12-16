@@ -117,6 +117,22 @@ type AwardCreditToInviteeReq struct {
 	RegisterAt  time.Time `json:"register_at" binding:"required"`
 }
 
+// RetryInviteeAwardsReq selects one page of due invitee award tasks: tasks
+// with an id above AfterID, at most Limit of them.
+type RetryInviteeAwardsReq struct {
+	AfterID int64
+	Limit   int
+}
+
+// RetryInviteeAwardsResult reports one page of retried invitee award tasks.
+// NextAfterID continues the scan while MorePages is true.
+type RetryInviteeAwardsResult struct {
+	NextAfterID int64
+	MorePages   bool
+	Succeeded   int
+	Failed      int
+}
+
 type AwardCreditToInviterReq struct {
 	ActivityID int64 `json:"activity_id" binding:"required"`
 }
