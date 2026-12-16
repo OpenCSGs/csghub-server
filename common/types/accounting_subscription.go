@@ -60,6 +60,27 @@ func (s BillingStatus) IsValid() bool {
 	}
 }
 
+// PaidSubscriberPeriod bounds bill creation times using [StartTime, EndTime).
+type PaidSubscriberPeriod struct {
+	StartTime time.Time `form:"start_time" binding:"required"`
+	EndTime   time.Time `form:"end_time" binding:"required,gtfield=StartTime"`
+}
+
+// PaidSubscriber summarizes one personal account's settled subscription bills in the selected period.
+type PaidSubscriber struct {
+	UserUUID      string    `json:"user_uuid"`
+	Username      string    `json:"username"`
+	Email         string    `json:"email"`
+	Phone         string    `json:"phone"`
+	PhoneArea     string    `json:"phone_area"`
+	RegisteredAt  time.Time `json:"registered_at"`
+	LastPaidAt    time.Time `json:"last_paid_at"`
+	ResourceID    string    `json:"resource_id"`
+	PeriodStart   time.Time `json:"period_start"`
+	PeriodEnd     time.Time `json:"period_end"`
+	SettledAmount float64   `json:"settled_amount"` // Sum of bill amounts in hundredths, including bonus balance.
+}
+
 type SubscriptionUpdateReq struct {
 	CurrentUser string                       `json:"-"`
 	UserUUID    string                       `json:"-"` // target user or org uuid

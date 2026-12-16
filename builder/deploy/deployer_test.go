@@ -864,6 +864,112 @@ func TestDeployer_SubmitEvaluation(t *testing.T) {
 	require.Equal(t, &types.ArgoWorkFlowRes{ID: 1}, resp)
 }
 
+func TestDeployer_SubmitSecurityEvaluation(t *testing.T) {
+	tester := newTestDeployer(t)
+	ctx := context.TODO()
+
+	tester.mocks.stores.ClusterInfoMock().EXPECT().ByClusterID(ctx, "cluster-1").Return(database.ClusterInfo{}, nil)
+	tester.mocks.runner.EXPECT().SubmitWorkFlow(ctx, mock.Anything).RunAndReturn(
+		func(ctx context.Context, awfr *types.ArgoWorkFlowReq) (*types.ArgoWorkFlowRes, error) {
+			require.Equal(t, types.TaskTypeSecurityEval, awfr.TaskType)
+			require.Equal(t, "security-eval", awfr.Entrypoint)
+			require.Equal(t, []string{"target-model"}, awfr.RepoIds)
+			require.Equal(t, []string{"commit-1", "commit-2"}, awfr.DatasetRevisions)
+
+			env := awfr.Templates[0].Env
+			require.NotEmpty(t, env["SECURITY_EVAL_JOB_ID"])
+			require.Equal(t, "sec job", env["SECURITY_EVAL_TASK_NAME"])
+			require.Equal(t, "target-model", env["SECURITY_EVAL_MODEL"])
+			require.Equal(t, "http://target/v1", env["SECURITY_EVAL_TARGET_BASE_URL"])
+			require.Equal(t, "sk-target", env["SECURITY_EVAL_TARGET_API_KEY"])
+			require.Equal(t, "ns/ds-a,ns/ds-b", env["SECURITY_EVAL_DATASET_IDS"])
+			require.Equal(t, "main,dev", env["SECURITY_EVAL_DATASET_REVISIONS"])
+			require.Equal(t, "commit-1,commit-2", env["SECURITY_EVAL_DATASET_COMMITS"])
+			require.Equal(t, "hf,hf", env["SECURITY_EVAL_DATASET_SOURCES"])
+			require.Equal(t, "prompt_injection,tool_call", env["SECURITY_EVAL_CATEGORIES"])
+			require.Equal(t, "50", env["SECURITY_EVAL_LIMIT"])
+			require.Equal(t, "2", env["SECURITY_EVAL_TRIALS"])
+			require.Equal(t, "4", env["SECURITY_EVAL_PARALLEL"])
+			require.Equal(t, "120", env["SECURITY_EVAL_TIMEOUT_SECONDS"])
+			require.Equal(t, "200", env["SECURITY_EVAL_PII_MASK_LIMIT"])
+			require.Equal(t, "http://gateway/v1", env["SECURITY_EVAL_JUDGE_BASE_URL"])
+			require.Equal(t, "gk-judge", env["SECURITY_EVAL_JUDGE_API_KEY"])
+			require.Equal(t, "qwen-judge", env["SECURITY_EVAL_JUDGE_MODEL"])
+			require.NotContains(t, env, "SECURITY_EVAL_NO_JUDGE")
+			require.Equal(t, "http://gateway/v1/security/events", env["SECURITY_EVAL_EVENTS_URL"])
+			require.Equal(t, "true", env["SECURITY_EVAL_EVENTS_ENABLED"])
+			require.JSONEq(t, `{"content_safety":true,"prompt_injection":false}`, env["SECURITY_EVAL_DETECTION_GATES"])
+			require.Equal(t, "token", env["ACCESS_TOKEN"])
+			require.Equal(t, "https://hf-mirror", env["HF_ENDPOINT"])
+			return &types.ArgoWorkFlowRes{ID: 9}, nil
+		},
+	)
+
+	limit := 50
+	resp, err := tester.SubmitSecurityEvaluation(ctx, types.SecurityEvaluationReq{
+		Username:         "user1",
+		TaskName:         "sec job",
+		TaskType:         types.TaskTypeSecurityEval,
+		RepoType:         string(types.ModelRepo),
+		Image:            "opencsghq/security-eval:1.0.0",
+		Model:            "target-model",
+		Datasets:         []string{"ns/ds-a", "ns/ds-b"},
+		DatasetRevisions: []string{"main", "dev"},
+		DatasetCommits:   []string{"commit-1", "commit-2"},
+		DatasetSources:   []string{"hf", "hf"},
+		Categories:       []string{"prompt_injection", "tool_call"},
+		Limit:            &limit,
+		Trials:           2,
+		Parallel:         4,
+		TimeoutSeconds:   120,
+		TargetBaseURL:    "http://target/v1",
+		TargetAPIKey:     "sk-target",
+		EventsURL:        "http://gateway/v1/security/events",
+		EventsEnabled:    true,
+		DetectionGates:   map[string]bool{"content_safety": true, "prompt_injection": false},
+		JudgeBaseURL:     "http://gateway/v1",
+		JudgeAPIKey:      "gk-judge",
+		JudgeModel:       "qwen-judge",
+		Token:            "token",
+		DownloadEndpoint: "https://hf-mirror",
+		ClusterID:        "cluster-1",
+	})
+	require.NoError(t, err)
+	require.Equal(t, &types.ArgoWorkFlowRes{ID: 9}, resp)
+}
+
+func TestDeployer_SubmitSecurityEvaluation_NoJudge(t *testing.T) {
+	tester := newTestDeployer(t)
+	ctx := context.TODO()
+
+	tester.mocks.stores.ClusterInfoMock().EXPECT().ByClusterID(ctx, "cluster-1").Return(database.ClusterInfo{}, nil)
+	tester.mocks.runner.EXPECT().SubmitWorkFlow(ctx, mock.Anything).RunAndReturn(
+		func(ctx context.Context, awfr *types.ArgoWorkFlowReq) (*types.ArgoWorkFlowRes, error) {
+			env := awfr.Templates[0].Env
+			require.Equal(t, "true", env["SECURITY_EVAL_NO_JUDGE"])
+			require.NotContains(t, env, "SECURITY_EVAL_JUDGE_BASE_URL")
+			require.NotContains(t, env, "SECURITY_EVAL_JUDGE_API_KEY")
+			require.NotContains(t, env, "SECURITY_EVAL_JUDGE_MODEL")
+			require.NotContains(t, env, "SECURITY_EVAL_CATEGORIES", "empty categories must not reach the image")
+			require.NotContains(t, env, "SECURITY_EVAL_LIMIT", "a nil limit means the image default")
+			require.NotContains(t, env, "SECURITY_EVAL_DETECTION_GATES", "empty gates must not reach the image")
+			return &types.ArgoWorkFlowRes{ID: 10}, nil
+		},
+	)
+
+	resp, err := tester.SubmitSecurityEvaluation(ctx, types.SecurityEvaluationReq{
+		TaskName:      "sec job",
+		TaskType:      types.TaskTypeSecurityEval,
+		Model:         "target-model",
+		Datasets:      []string{"ns/ds-a"},
+		NoJudge:       true,
+		ClusterID:     "cluster-1",
+		EventsEnabled: false,
+	})
+	require.NoError(t, err)
+	require.Equal(t, &types.ArgoWorkFlowRes{ID: 10}, resp)
+}
+
 func TestDeployer_SubmitClawEvaluation(t *testing.T) {
 	tester := newTestDeployer(t)
 	ctx := context.TODO()

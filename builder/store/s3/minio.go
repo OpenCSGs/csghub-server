@@ -121,7 +121,7 @@ func uploadAndValidate(ctx context.Context, client MinioClient, bucketName, obje
 		tmpName = S3_TMP_DIR + uuid.NewString()
 		oid = strings.Join(strings.Split(rawName, "/"), "")
 	} else {
-		tmpName = objectName
+		tmpName = S3_TMP_DIR + uuid.NewString()
 		oid = strings.Join(strings.Split(objectName, "/")[4:], "")
 	}
 
@@ -143,10 +143,6 @@ func uploadAndValidate(ctx context.Context, client MinioClient, bucketName, obje
 	if err != nil {
 		return info, err
 	}
-	if strings.HasPrefix(objectName, "repos/") {
-		return info, nil
-	}
-
 	defer func() {
 		func() {
 			err := client.RemoveObject(ctx, bucketName, tmpName, minio.RemoveObjectOptions{})

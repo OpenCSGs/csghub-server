@@ -1,0 +1,36 @@
+ARG PYTHON_IMAGE=docker.m.daocloud.io/python:3.11-slim
+
+FROM ${PYTHON_IMAGE}
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1
+
+WORKDIR /workspace
+
+RUN sed -i 's|http://deb.debian.org/debian-security|https://mirrors.aliyun.com/debian-security|g' /etc/apt/sources.list.d/* 2>/dev/null || true \
+    && sed -i 's|http://deb.debian.org/debian|https://mirrors.aliyun.com/debian|g' /etc/apt/sources.list.d/* 2>/dev/null || true \
+    && apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        dumb-init \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN pip install --no-cache-dir \
+        csghub-sdk==0.7.2 \
+        minio \
+        oss2 \
+        openpyxl \
+        pandas \
+        pyarrow \
+        requests \
+        -i https://mirrors.aliyun.com/pypi/simple/ \
+        --trusted-host mirrors.aliyun.com
+
+COPY ./security-eval/ /etc/csghub/
+COPY ./evalscope/download.py /etc/csghub/download.py
+COPY ./evalscope/upload_files.py /etc/csghub/upload_files.py
+RUN chmod +x /etc/csghub/start.sh
+
+ENTRYPOINT ["/usr/bin/dumb-init", "--"]
+CMD ["/etc/csghub/start.sh"]

@@ -257,17 +257,25 @@ func (c *notificationComponentImpl) PollNewNotifications(ctx context.Context, us
 		return nil, err
 	}
 
-	messages, total, err := c.storage.GetUnNotifiedMessages(ctx, userUUID, limit)
+	now := time.Now()
+	var excludeTypes []string
+	if setting != nil {
+		excludeTypes = activePopupMuteTypes(setting.PopupMutes, now, location)
+	}
+	messages, total, err := c.storage.GetUnNotifiedMessages(ctx, userUUID, limit, excludeTypes)
 	if err != nil {
 		return nil, err
 	}
 
 	if total > limit {
-		nextPollTime = time.Now().Add(10 * time.Second)
+		nextPollTime = now.Add(10 * time.Second)
 	} else {
-		nextPollTime = time.Now().Add(1 * time.Minute)
+		nextPollTime = now.Add(1 * time.Minute)
 	}
 
+	// Muted rows stay unnotified so they can surface after the mute expires.
+	// Excluding them from the query keeps other types inside the poll limit.
+	messages = withoutMutedMessages(setting, messages, now, location)
 	if len(messages) == 0 {
 		return &types.NewNotifications{
 			NextPollTime: nextPollTime,
@@ -275,18 +283,9 @@ func (c *notificationComponentImpl) PollNewNotifications(ctx context.Context, us
 		}, nil
 	}
 
-	msgUUIDs := make([]string, len(messages))
-	for i, msg := range messages {
-		msgUUIDs[i] = msg.MsgUUID
-	}
-
-	if err := c.storage.MarkAsNotified(ctx, userUUID, msgUUIDs); err != nil {
-		return nil, err
-	}
-
 	if setting != nil && setting.IsDoNotDisturbEnabled {
-		now := time.Now().In(location)
-		currentTimeInLocal := time.Date(2000, 1, 1, now.Hour(), now.Minute(), now.Second(), 0, location)
+		localNow := now.In(location)
+		currentTimeInLocal := time.Date(2000, 1, 1, localNow.Hour(), localNow.Minute(), localNow.Second(), 0, location)
 
 		startTime := setting.DoNotDisturbStartTime
 		startTimeInLocal := time.Date(2000, 1, 1, startTime.Hour(), startTime.Minute(), 0, 0, location)
@@ -300,14 +299,21 @@ func (c *notificationComponentImpl) PollNewNotifications(ctx context.Context, us
 					Data:         result,
 				}, nil
 			}
-		} else {
-			if currentTimeInLocal.After(startTimeInLocal) && currentTimeInLocal.Before(endTimeInLocal) {
-				return &types.NewNotifications{
-					NextPollTime: nextPollTime,
-					Data:         result,
-				}, nil
-			}
+		} else if currentTimeInLocal.After(startTimeInLocal) && currentTimeInLocal.Before(endTimeInLocal) {
+			return &types.NewNotifications{
+				NextPollTime: nextPollTime,
+				Data:         result,
+			}, nil
 		}
+	}
+
+	msgUUIDs := make([]string, len(messages))
+	for i, msg := range messages {
+		msgUUIDs[i] = msg.MsgUUID
+	}
+
+	if err := c.storage.MarkAsNotified(ctx, userUUID, msgUUIDs); err != nil {
+		return nil, err
 	}
 
 	for _, item := range messages {
@@ -407,57 +413,21 @@ func (c *notificationComponentImpl) DeleteNotifications(ctx context.Context, uid
 }
 
 func (c *notificationComponentImpl) NotificationsSetting(ctx context.Context, uid string, req types.UpdateNotificationReq, location *time.Location) error {
-	setting, err := c.storage.GetSetting(ctx, uid)
-	if err != nil {
-		return err
-	}
-	isNew := false
-	if setting == nil {
-		setting = &database.NotificationSetting{
-			UserUUID:            uid,
-			SubNotificationType: req.SubNotificationType,
-			MessageTTL:          database.DefaultMessageTTL,
+	return c.storage.MergeSetting(ctx, uid, func(setting *database.NotificationSetting, isNew bool) error {
+		if isNew {
+			setting.UserUUID = uid
+			setting.SubNotificationType = types.NotificationTypeAll()
+			setting.MessageTTL = database.DefaultMessageTTL
 		}
-		isNew = true
-	}
-
-	setting.SubNotificationType = req.SubNotificationType
-
-	if req.IsEmailNotificationEnabled {
-		if req.EmailAddress == "" {
-			return fmt.Errorf("email address is empty")
+		if err := applyNotificationUpdate(setting, req); err != nil {
+			return err
 		}
-	}
-
-	if req.EmailAddress != "" {
-		setting.EmailAddress = req.EmailAddress
-	}
-
-	setting.IsEmailNotificationEnabled = req.IsEmailNotificationEnabled
-	if req.IsSMSNotificationEnabled {
-		if req.PhoneNumber == "" {
-			return fmt.Errorf("phone number is empty")
+		if err := validateMergedDoNotDisturb(setting, req); err != nil {
+			return err
 		}
-	}
-
-	if req.PhoneNumber != "" {
-		setting.PhoneNumber = req.PhoneNumber
-	}
-
-	setting.IsSMSNotificationEnabled = req.IsSMSNotificationEnabled
-
-	setting.IsDoNotDisturbEnabled = req.IsDoNotDisturbEnabled
-	setting.DoNotDisturbStartTime = req.DoNotDisturbStartTime
-	setting.DoNotDisturbEndTime = req.DoNotDisturbEndTime
-
-	if req.MessageTTL > 0 {
-		setting.MessageTTL = time.Duration(req.MessageTTL)
-	}
-
-	if isNew {
-		return c.storage.CreateSetting(ctx, setting)
-	}
-	return c.storage.UpdateSetting(ctx, setting)
+		ensurePopupPrefDefaults(setting)
+		return nil
+	})
 }
 
 func (c *notificationComponentImpl) GetNotificationSetting(ctx context.Context, uid string, location *time.Location) (*types.NotificationSetting, error) {
@@ -470,6 +440,8 @@ func (c *notificationComponentImpl) GetNotificationSetting(ctx context.Context, 
 			UserUUID:            uid,
 			SubNotificationType: types.NotificationTypeAll(),
 			MessageTTL:          int64(database.DefaultMessageTTL),
+			ReminderStyle:       types.ReminderStyleTemporary,
+			PopupMutes:          []types.PopupMute{},
 		}, nil
 	}
 
@@ -489,16 +461,25 @@ func (c *notificationComponentImpl) GetNotificationSetting(ctx context.Context, 
 		DoNotDisturbStart:          startTimeInLocal.Format("15:04"),
 		DoNotDisturbEnd:            endTimeInLocal.Format("15:04"),
 		IsDoNotDisturbEnabled:      setting.IsDoNotDisturbEnabled,
+		ReminderStyle:              normalizeReminderStyle(setting.ReminderStyle),
+		PopupMutes:                 visiblePopupMutes(setting.PopupMutes, time.Now(), location),
 		CreatedAt:                  setting.CreatedAt,
 		UpdatedAt:                  setting.UpdatedAt,
 	}, nil
 }
 
+const (
+	dedupKeyCleanupTimeout = 3 * time.Second
+	// Atomically delete the deduplication key only if it still holds this claim's token.
+	releaseDedupKeyScript = `if redis.call("GET", KEYS[1]) == ARGV[1] then return redis.call("DEL", KEYS[1]) end return 0`
+)
+
 func (c *notificationComponentImpl) PublishMessage(ctx context.Context, message types.ScenarioMessage) error {
 	if handled, err := c.publishEditionMessage(ctx, message); handled {
 		return err
 	}
-	isDuplicate, err := c.deDuplicateMessage(ctx, message)
+	claimToken := uuid.New().String()
+	msgHashKey, isDuplicate, err := c.deDuplicateMessage(ctx, message, claimToken)
 	if err != nil {
 		return fmt.Errorf("failed to check message deduplication: %w", err)
 	}
@@ -507,9 +488,17 @@ func (c *notificationComponentImpl) PublishMessage(ctx context.Context, message 
 		return nil
 	}
 
-	message.MsgUUID = uuid.New().String()
+	message.MsgUUID = claimToken
 	message.CreatedAt = time.Now()
 
+	if err := c.publishToQueue(message); err != nil {
+		c.releaseDeduplicateKey(ctx, msgHashKey, claimToken)
+		return err
+	}
+	return nil
+}
+
+func (c *notificationComponentImpl) publishToQueue(message types.ScenarioMessage) error {
 	switch message.Priority {
 	case types.MessagePriorityHigh:
 		slog.Info("publish message to high priority queue", slog.Any("msg_uuid", message.MsgUUID))
@@ -527,20 +516,32 @@ func (c *notificationComponentImpl) PublishMessage(ctx context.Context, message 
 	return nil
 }
 
-func (c *notificationComponentImpl) deDuplicateMessage(ctx context.Context, message types.ScenarioMessage) (bool, error) {
+func (c *notificationComponentImpl) releaseDeduplicateKey(ctx context.Context, msgHashKey, claimToken string) {
+	if msgHashKey == "" || claimToken == "" {
+		return
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dedupKeyCleanupTimeout)
+	defer cancel()
+	if _, err := c.redis.RunScript(cleanupCtx, releaseDedupKeyScript, []string{msgHashKey}, claimToken); err != nil {
+		slog.WarnContext(cleanupCtx, "failed to release message deduplication key after publish failure",
+			slog.String("key", msgHashKey), slog.Any("error", err))
+	}
+}
+
+func (c *notificationComponentImpl) deDuplicateMessage(ctx context.Context, message types.ScenarioMessage, claimToken string) (string, bool, error) {
 	msg, err := json.Marshal(message)
 	if err != nil {
-		return false, fmt.Errorf("failed to marshal message: %w", err)
+		return "", false, fmt.Errorf("failed to marshal message: %w", err)
 	}
 
 	msgHashKey := fmt.Sprintf("notification:msg_hash_key:%x", xxhash.Sum64(msg))
-	set, err := c.redis.SetNX(ctx, msgHashKey, "", time.Duration(c.conf.Notification.DeduplicateWindow)*time.Second)
+	set, err := c.redis.SetNX(ctx, msgHashKey, claimToken, time.Duration(c.conf.Notification.DeduplicateWindow)*time.Second)
 	if err != nil {
-		return false, fmt.Errorf("failed to check/set message hash key: %w", err)
+		return "", false, fmt.Errorf("failed to check/set message hash key: %w", err)
 	}
 	if !set {
-		return true, nil
+		return msgHashKey, true, nil
 	}
 
-	return false, nil
+	return msgHashKey, false, nil
 }

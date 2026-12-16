@@ -126,36 +126,40 @@ func TestSubscriptionLicenseRenewalAndCancellation(t *testing.T) {
 	sqlFixturesAccountSubscriptionLicense.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
-		phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
-		phase4DB := newFixtureStoreDB(t, sqlFixturesAccountSubscriptionLicense)
 		for _, balance := range []float64{1000, 5000} {
 			fixtureCases = append(fixtureCases, testutil.SQLFixtureCase{Name: fmt.Sprint(balance), Run: func() {
-				f := newSubscriptionLicenseFixtureWithDB(t, phase4DB, testutil.NewSQLFixtureUUID(t.Name()+"/subscription"), balance)
-				ctx := context.Background()
-				sub, _, err := f.store.CreateOrUpdate(ctx, f.req)
-				require.NoError(t, err)
-				original := f.license(t, sub)
-				sub.LastPeriodEnd = time.Now().Add(-time.Hour)
-				sub.LastPeriodStart = sub.LastPeriodEnd.AddDate(0, -1, 0)
-				sub.StartAt = sub.LastPeriodStart
-				sub, err = f.store.Update(ctx, *sub)
-				require.NoError(t, err)
-				stale := *sub
-				require.NoError(t, f.store.Renew(ctx, sub, types.SubscriptionRenewReq{EventUUID: phase4UUID(), License: f.req.License}))
-				license := f.license(t, sub)
-				require.Equal(t, original.ID, license.ID)
-				if balance == 1000 {
-					require.Equal(t, types.SubscriptionStatusCanceled, sub.Status)
-					require.Equal(t, original.ExpireTime, license.ExpireTime)
-					return
-				}
-				require.WithinDuration(t, sub.LastPeriodEnd, license.ExpireTime, time.Millisecond)
-				require.ErrorIs(t, f.store.Renew(ctx, &stale, types.SubscriptionRenewReq{EventUUID: phase4UUID(), License: f.req.License}), database.ErrSubscriptionRenewalSkipped)
-				f.req.ResourceID = types.SubscriptionFree
-				f.req.EventUUID = phase4UUID()
-				_, _, err = f.store.CreateOrUpdate(ctx, f.req)
-				require.NoError(t, err)
-				require.Equal(t, license.ExpireTime, f.license(t, sub).ExpireTime)
+				synctest.Test(t, func(t *testing.T) {
+					// Keep the captured renewal period in the future for the stale attempt.
+					time.Sleep(time.Until(time.Date(2026, time.November, 4, 18, 43, 41, 0, time.UTC)))
+					phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
+					phase4DB := newFixtureStoreDB(t, sqlFixturesAccountSubscriptionLicense)
+					f := newSubscriptionLicenseFixtureWithDB(t, phase4DB, testutil.NewSQLFixtureUUID(t.Name()+"/subscription"), balance)
+					ctx := context.Background()
+					sub, _, err := f.store.CreateOrUpdate(ctx, f.req)
+					require.NoError(t, err)
+					original := f.license(t, sub)
+					sub.LastPeriodEnd = time.Now().Add(-time.Hour)
+					sub.LastPeriodStart = sub.LastPeriodEnd.AddDate(0, -1, 0)
+					sub.StartAt = sub.LastPeriodStart
+					sub, err = f.store.Update(ctx, *sub)
+					require.NoError(t, err)
+					stale := *sub
+					require.NoError(t, f.store.Renew(ctx, sub, types.SubscriptionRenewReq{EventUUID: phase4UUID(), License: f.req.License}))
+					license := f.license(t, sub)
+					require.Equal(t, original.ID, license.ID)
+					if balance == 1000 {
+						require.Equal(t, types.SubscriptionStatusCanceled, sub.Status)
+						require.Equal(t, original.ExpireTime, license.ExpireTime)
+						return
+					}
+					require.WithinDuration(t, sub.LastPeriodEnd, license.ExpireTime, time.Millisecond)
+					require.ErrorIs(t, f.store.Renew(ctx, &stale, types.SubscriptionRenewReq{EventUUID: phase4UUID(), License: f.req.License}), database.ErrSubscriptionRenewalSkipped)
+					f.req.ResourceID = types.SubscriptionFree
+					f.req.EventUUID = phase4UUID()
+					_, _, err = f.store.CreateOrUpdate(ctx, f.req)
+					require.NoError(t, err)
+					require.Equal(t, license.ExpireTime, f.license(t, sub).ExpireTime)
+				})
 			}})
 		}
 

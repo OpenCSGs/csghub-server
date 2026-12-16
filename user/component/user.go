@@ -231,6 +231,16 @@ func (c *userComponentImpl) checkUserConflictsInDB(ctx context.Context, username
 		return errorx.UsernameExists(username)
 	}
 
+	// The namespace path is shared by users and organizations, so an active
+	// namespace (for example an organization) also reserves the username.
+	exists, err = c.nsStore.Exists(ctx, username)
+	if err != nil {
+		return fmt.Errorf("failed to check namespace existence: %w", err)
+	}
+	if exists {
+		return errorx.UsernameExists(username)
+	}
+
 	// Check email existence if email is provided
 	if email != "" {
 		user, err := c.userStore.FindByEmail(ctx, email)
@@ -488,6 +498,19 @@ func (c *userComponentImpl) canChangeUserName(ctx context.Context, user, opuser 
 	}
 	if u.ID > 0 {
 		return false, fmt.Sprintf("new username '%s' already exists", newUserName)
+	}
+
+	// The namespace path is shared by users and organizations, so an active
+	// namespace (for example an organization) also reserves the username.
+	// Resolve the owner instead of a plain existence check: a case-only
+	// rename lower-matches the user's own personal namespace, which the
+	// exact-match lookup in FindByPath returns first.
+	if ns, err := c.nsStore.FindByPath(ctx, newUserName); err == nil {
+		if ns.NamespaceType != database.UserNamespace || ns.UserID != user.ID {
+			return false, fmt.Sprintf("new username '%s' already exists", newUserName)
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return false, "failed to check new username existence in namespaces"
 	}
 
 	if !c.IsSSOUser(user.RegProvider) {

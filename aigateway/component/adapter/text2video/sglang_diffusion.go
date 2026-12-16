@@ -84,7 +84,7 @@ func (a *SGLangDiffusionAdapter) BuildCreateRequest(ctx context.Context, model *
 	if input.IsMultipart || input.Request.InputReference != nil {
 		return nil, &RequestValidationError{Message: "selected model does not support input_reference"}
 	}
-	body, err := a.buildCreateBody(model, input.Request)
+	body, media, err := a.buildCreateBody(model, input.Request)
 	if err != nil {
 		return nil, err
 	}
@@ -95,6 +95,7 @@ func (a *SGLangDiffusionAdapter) BuildCreateRequest(ctx context.Context, model *
 		ContentType:   "application/json",
 		BilledSize:    input.Request.Size,
 		BilledSeconds: input.Request.Seconds,
+		InputMedia:    media,
 	}
 	if providerReq.BilledSize == "" {
 		providerReq.BilledSize = sglangDiffusionDefaultSize
@@ -111,28 +112,31 @@ func (a *SGLangDiffusionAdapter) BuildCreateRequest(ctx context.Context, model *
 // because MiniMax-H3 generates from target while pricing and metering read
 // size and seconds. The gateway model ID is dropped because the engine serves
 // a single local model.
-func (a *SGLangDiffusionAdapter) buildCreateBody(model *types.Model, req types.VideoGenerationRequest) ([]byte, error) {
+func (a *SGLangDiffusionAdapter) buildCreateBody(model *types.Model, req types.VideoGenerationRequest) ([]byte, *types.InputMediaCounts, error) {
 	payload := map[string]any{}
 	if len(req.RawJSON) > 0 {
 		if err := json.Unmarshal(req.RawJSON, &payload); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if _, ok := payload["target"]; ok {
-		return nil, &RequestValidationError{Message: "SGLang Diffusion video backend derives target from size and seconds; set those instead"}
+		return nil, nil, &RequestValidationError{Message: "SGLang Diffusion video backend derives target from size and seconds; set those instead"}
 	}
+	var media *types.InputMediaCounts
 	conditions, hasConditions := payload["conditions"]
 	if hasConditions {
-		if err := validateSGLangDiffusionConditions(conditions); err != nil {
-			return nil, err
+		counts, err := countSGLangDiffusionConditionImages(conditions)
+		if err != nil {
+			return nil, nil, err
 		}
+		media = &counts
 	}
 	payload["prompt"] = req.Prompt
 	if _, ok := payload["task"]; !ok {
 		payload["task"] = sglangDiffusionDefaultTask
 		if hasConditions {
 			if !isSGLangDiffusionReferenceOnlyModel(model) {
-				return nil, &RequestValidationError{Message: "task is required with conditions on this model, such as fl2va or ref2va"}
+				return nil, nil, &RequestValidationError{Message: "task is required with conditions on this model, such as fl2va or ref2va"}
 			}
 			payload["task"] = sglangDiffusionReferenceTask
 		}
@@ -149,7 +153,7 @@ func (a *SGLangDiffusionAdapter) buildCreateBody(model *types.Model, req types.V
 	if req.Size != "" {
 		width, height, ok := parseOpenAIVideoSize(req.Size)
 		if !ok {
-			return nil, &RequestValidationError{Message: fmt.Sprintf("SGLang Diffusion video backend requires size in {width}x{height} format, got %q", req.Size)}
+			return nil, nil, &RequestValidationError{Message: fmt.Sprintf("SGLang Diffusion video backend requires size in {width}x{height} format, got %q", req.Size)}
 		}
 		payload["width"] = width
 		payload["height"] = height
@@ -157,7 +161,8 @@ func (a *SGLangDiffusionAdapter) buildCreateBody(model *types.Model, req types.V
 		target["aspect_ratio"] = nearestSGLangDiffusionAspectRatio(width, height)
 	}
 	payload["target"] = target
-	return json.Marshal(payload)
+	body, err := json.Marshal(payload)
+	return body, media, err
 }
 
 // isSGLangDiffusionReferenceOnlyModel matches FastH3 Omni the way SGLang's own
@@ -169,25 +174,30 @@ func isSGLangDiffusionReferenceOnlyModel(model *types.Model) bool {
 	return strings.Contains(strings.NewReplacer("-", "", "_", "").Replace(strings.ToLower(model.CSGHubModelID)), "fasth3omni")
 }
 
-// validateSGLangDiffusionConditions only admits public references, because the
+// countSGLangDiffusionConditionImages counts the images in the validated
+// conditions forwarded to SGLang. Only public references are admitted because the
 // engine fetches uri values from inside the cluster and also reads them as
 // paths on its own filesystem.
-func validateSGLangDiffusionConditions(conditions any) error {
+func countSGLangDiffusionConditionImages(conditions any) (types.InputMediaCounts, error) {
+	var counts types.InputMediaCounts
 	list, ok := conditions.([]any)
 	if !ok {
-		return &RequestValidationError{Message: "conditions must be an array"}
+		return counts, &RequestValidationError{Message: "conditions must be an array"}
 	}
 	for _, item := range list {
 		condition, ok := item.(map[string]any)
 		if !ok {
-			return &RequestValidationError{Message: "each condition must be an object"}
+			return types.InputMediaCounts{}, &RequestValidationError{Message: "each condition must be an object"}
 		}
 		uri, _ := condition["uri"].(string)
 		if err := common.ValidatePublicURL(uri); err != nil {
-			return &RequestValidationError{Message: "each condition requires a public http or https uri: " + err.Error()}
+			return types.InputMediaCounts{}, &RequestValidationError{Message: "each condition requires a public http or https uri: " + err.Error()}
+		}
+		if kind, _ := condition["type"].(string); kind == "image" {
+			counts.Images++
 		}
 	}
-	return nil
+	return counts, nil
 }
 
 func nearestSGLangDiffusionAspectRatio(width, height int) string {

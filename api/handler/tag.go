@@ -213,12 +213,13 @@ func (t *TagsHandler) DeleteTag(ctx *gin.Context) {
 // @Tags         Tag
 // @Accept       json
 // @Produce      json
+// @Param        search query string false "search on name and show_name fields"
 // @Success      200  {object}  types.Response{data=[]types.RepoTagCategory} "categores"
 // @Failure      400  {object}  types.APIBadRequest "Bad request"
 // @Failure      500  {object}  types.APIInternalServerError "Internal server error"
 // @Router       /tags/categories [get]
 func (t *TagsHandler) AllCategories(ctx *gin.Context) {
-	categories, err := t.tag.AllCategories(ctx.Request.Context())
+	categories, err := t.tag.AllCategories(ctx.Request.Context(), ctx.Query("search"))
 	if err != nil {
 		slog.ErrorContext(ctx.Request.Context(), "Failed to load categories", slog.Any("error", err))
 		httpbase.ServerError(ctx, err)

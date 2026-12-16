@@ -63,20 +63,21 @@ type toResponsesResponseWriter struct {
 	header        http.Header
 
 	// Stream state machine.
-	msgID               string
-	started             bool
-	nextBlockIdx        int
-	textBlockIdx        int
-	textStarted         bool
-	thinkingBlockIdx    int
-	thinkingStarted     bool
-	toolCallStates      map[string]*toResponsesToolCallState
-	inputTokens         int64
-	outputTokens        int64
-	cacheReadTokens     int64
-	cacheCreationTokens int64
-	reasoningTokens     int64
-	stopReason          string
+	msgID                     string
+	started                   bool
+	nextBlockIdx              int
+	textBlockIdx              int
+	textStarted               bool
+	thinkingBlockIdx          int
+	thinkingStarted           bool
+	toolCallStates            map[string]*toResponsesToolCallState
+	inputTokens               int64
+	outputTokens              int64
+	cacheReadTokens           int64
+	cacheCreationTokens       int64
+	reasoningTokens           int64
+	promptIncludesMediaTokens bool
+	stopReason                string
 
 	// Structured output check; replyText accumulates the streamed text.
 	schema    *outputSchema
@@ -332,6 +333,7 @@ func (w *toResponsesResponseWriter) Finalize() error {
 	// from the clamped usage exposed to the client.
 	if resp.Usage != nil {
 		w.inputTokens = resp.Usage.InputTokens
+		w.promptIncludesMediaTokens = resp.Usage.InputTokensDetails.IncludesMediaTokens()
 	}
 	w.outputTokens = int64(result.Usage.OutputTokens)
 	w.cacheReadTokens = int64(result.Usage.CacheReadInputTokens)
@@ -372,6 +374,7 @@ func (w *toResponsesResponseWriter) Usage() tokenUsage {
 		CachedPromptTokens:        w.cacheReadTokens,
 		CacheCreationPromptTokens: w.cacheCreationTokens,
 		ReasoningTokens:           w.reasoningTokens,
+		PromptIncludesMediaTokens: w.promptIncludesMediaTokens,
 	}
 }
 
@@ -552,12 +555,9 @@ func (w *toResponsesResponseWriter) handleResponsesStreamEvent(eventType string,
 				Status            string          `json:"status"`
 				IncompleteDetails json.RawMessage `json:"incomplete_details"`
 				Usage             *struct {
-					InputTokens        int64 `json:"input_tokens"`
-					OutputTokens       int64 `json:"output_tokens"`
-					InputTokensDetails *struct {
-						CachedTokens         int64 `json:"cached_tokens"`
-						CachedCreationTokens int64 `json:"cached_creation_tokens"`
-					} `json:"input_tokens_details"`
+					InputTokens         int64                             `json:"input_tokens"`
+					OutputTokens        int64                             `json:"output_tokens"`
+					InputTokensDetails  *types.ResponsesInputTokenDetails `json:"input_tokens_details"`
 					OutputTokensDetails *struct {
 						ReasoningTokens int64 `json:"reasoning_tokens"`
 					} `json:"output_tokens_details"`
@@ -571,6 +571,7 @@ func (w *toResponsesResponseWriter) handleResponsesStreamEvent(eventType string,
 				if event.Response.Usage.InputTokensDetails != nil {
 					w.cacheReadTokens = event.Response.Usage.InputTokensDetails.CachedTokens
 					w.cacheCreationTokens = event.Response.Usage.InputTokensDetails.CachedCreationTokens
+					w.promptIncludesMediaTokens = w.promptIncludesMediaTokens || event.Response.Usage.InputTokensDetails.IncludesMediaTokens()
 				}
 				if event.Response.Usage.OutputTokensDetails != nil {
 					w.reasoningTokens = event.Response.Usage.OutputTokensDetails.ReasoningTokens

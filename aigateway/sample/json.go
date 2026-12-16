@@ -51,7 +51,7 @@ func modelsL7Request(route string) requestFactory {
 		}
 		return &types.SampleRequest{
 			Method:   http.MethodGet,
-			Endpoint: baseURL + "/models",
+			Endpoint: httpSampleEndpoint(baseURL + "/models"),
 			Headers:  cloneSampleHeaders(input.Headers),
 		}, nil
 	}

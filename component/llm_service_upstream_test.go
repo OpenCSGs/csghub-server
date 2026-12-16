@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 	mockdatabase "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/aigateway/sample"
@@ -384,6 +385,47 @@ func TestLLMServiceComponent_CheckUpstream_Responses(t *testing.T) {
 	require.Contains(t, result.Content, "resp")
 }
 
+func TestLLMServiceComponent_CheckUpstream_Realtime(t *testing.T) {
+	var gotModel string
+	done := make(chan struct{})
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The probe dials ws://<upstream>/v1/realtime?model=<upstream model>.
+		gotModel = r.URL.Query().Get("model")
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err == nil {
+			_ = conn.Close()
+		}
+		close(done)
+	}))
+	defer srv.Close()
+
+	ctx := context.TODO()
+	upstreamStore := mockdatabase.NewMockUpstreamStore(t)
+	upstreamStore.EXPECT().GetByID(ctx, int64(45)).Return(&database.Upstream{
+		ID:        45,
+		URL:       srv.URL + "/v1/realtime",
+		ModelName: "qwen3-asr-flash-realtime",
+		SupportedEndpoints: map[types.ApiFormat]string{
+			types.ApiFormatRealtime: "",
+		},
+	}, nil)
+
+	mc := &llmServiceComponentImpl{
+		upstreamStore:  upstreamStore,
+		sampleRegistry: sample.NewDefaultRegistry(),
+	}
+	result, err := mc.CheckUpstream(ctx, &types.CheckUpstreamReq{ID: 45})
+	<-done
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Equal(t, "qwen3-asr-flash-realtime", gotModel)
+	// A successful WebSocket upgrade is 101 Switching Protocols, not 2xx.
+	require.Equal(t, http.StatusSwitchingProtocols, result.Status)
+	require.True(t, result.OK)
+	require.Contains(t, result.Content, "realtime.handshake")
+}
+
 func TestLLMServiceComponent_CheckUpstream_UnsupportedEndpoint(t *testing.T) {
 	ctx := context.TODO()
 	upstreamStore := mockdatabase.NewMockUpstreamStore(t)
@@ -506,6 +548,23 @@ func TestValidateAPIFormat(t *testing.T) {
 		require.NoError(t, validateAPIFormat("https://vpc.example.com/compatible-mode/apps/anthropic", false, map[types.ApiFormat]string{"messages": ""}))
 		// Full-URL mode is exempt: that is exactly what the toggle is for.
 		require.NoError(t, validateAPIFormat("https://api.example.com/v1/chat/completions", true, map[types.ApiFormat]string{"chat": ""}))
+	})
+
+	t.Run("realtime accepts WebSocket endpoint overrides", func(t *testing.T) {
+		require.NoError(t, validateAPIFormat("https://dashscope.aliyuncs.com/api-ws/v1", false, map[types.ApiFormat]string{"realtime": ""}))
+		require.NoError(t, validateAPIFormat("https://dashscope.aliyuncs.com/api-ws/v1", false, map[types.ApiFormat]string{
+			"realtime": "wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
+		}))
+		require.NoError(t, validateAPIFormat("https://dashscope.aliyuncs.com/api-ws/v1", false, map[types.ApiFormat]string{
+			"realtime": "https://dashscope.aliyuncs.com/api-ws/v1/realtime",
+		}))
+		require.Error(t, validateAPIFormat("https://dashscope.aliyuncs.com/api-ws/v1", false, map[types.ApiFormat]string{
+			"realtime": "ftp://dashscope.aliyuncs.com/api-ws/v1/realtime",
+		}))
+		// A base URL must not end with the realtime resource path; the full
+		// URL mode is the complete-endpoint form.
+		require.Error(t, validateAPIFormat("https://dashscope.aliyuncs.com/api-ws/v1/realtime", false, nil))
+		require.NoError(t, validateAPIFormat("https://dashscope.aliyuncs.com/api-ws/v1/realtime", true, map[types.ApiFormat]string{"realtime": ""}))
 	})
 
 	t.Run("full URL cannot serve responses from the main URL", func(t *testing.T) {

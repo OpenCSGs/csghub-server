@@ -287,7 +287,6 @@ func NewDatasetComponent(config *config.Config) (DatasetComponent, error) {
 	c := &datasetComponentImpl{
 		tagStore:               database.NewTagStore(),
 		datasetStore:           database.NewDatasetStore(),
-		repoStore:              database.NewRepoStore(),
 		namespaceStore:         database.NewNamespaceStore(),
 		userStore:              database.NewUserStore(),
 		userLikesStore:         database.NewUserLikesStore(),
@@ -296,11 +295,13 @@ func NewDatasetComponent(config *config.Config) (DatasetComponent, error) {
 		lfsMetaObjectStore:     database.NewLfsMetaObjectStore(),
 		extendDatasetImpl:      extendDatasetImpl{},
 	}
-	var err error
-	c.repoComponent, err = NewRepoComponentImpl(config)
+	repoComponent, err := NewRepoComponentImpl(config)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create repo component, error: %w", err)
 	}
+	c.repoComponent = repoComponent
+	// Reuse the store with transactional deletion and permission job producers.
+	c.repoStore = repoComponent.repoStore
 	c.sensitiveComponent, err = NewSensitiveComponent(config)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create sensitive component, error: %w", err)

@@ -94,6 +94,63 @@ func TestGetNameSpaceInfoByUUID_Failure(t *testing.T) {
 	assert.Nil(t, ns)
 }
 
+func TestGetNamespaceNotificationRecipients_Success(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v1/internal/namespace/uuid/org-ns-uuid/notification-recipients", r.URL.Path)
+		assert.Equal(t, "", r.URL.RawQuery)
+		assert.Equal(t, http.MethodGet, r.Method)
+
+		resp := httpbase.R{
+			Msg:  "OK",
+			Data: []string{"admin-a", "admin-b"},
+		}
+		err := json.NewEncoder(w).Encode(resp)
+		assert.NoError(t, err)
+	}))
+	defer server.Close()
+
+	client := setupTestClient(server)
+
+	recipients, err := client.GetNamespaceNotificationRecipients(context.Background(), "org-ns-uuid", "")
+	require.NoError(t, err)
+	require.Equal(t, []string{"admin-a", "admin-b"}, recipients)
+}
+
+func TestGetNamespaceNotificationRecipients_WithOperatorUUID(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v1/internal/namespace/uuid/org-ns-uuid/notification-recipients", r.URL.Path)
+		assert.Equal(t, "op-user-1", r.URL.Query().Get("operator_uuid"))
+		assert.Equal(t, http.MethodGet, r.Method)
+
+		resp := httpbase.R{
+			Msg:  "OK",
+			Data: []string{"op-user-1"},
+		}
+		err := json.NewEncoder(w).Encode(resp)
+		assert.NoError(t, err)
+	}))
+	defer server.Close()
+
+	client := setupTestClient(server)
+
+	recipients, err := client.GetNamespaceNotificationRecipients(context.Background(), "org-ns-uuid", "op-user-1")
+	require.NoError(t, err)
+	require.Equal(t, []string{"op-user-1"}, recipients)
+}
+
+func TestGetNamespaceNotificationRecipients_Failure(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer server.Close()
+
+	client := setupTestClient(server)
+
+	recipients, err := client.GetNamespaceNotificationRecipients(context.Background(), "org-ns-uuid", "")
+	require.Error(t, err)
+	require.Nil(t, recipients)
+}
+
 func TestGetUserInfo_Success(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/api/v1/user/test-user?current_user=visitor", r.URL.String())

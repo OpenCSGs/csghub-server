@@ -61,6 +61,7 @@ type Deployer interface {
 	CheckResourceAvailable(ctx context.Context, clusterId string, orderDetailID int64, hardWare *types.HardWare) (bool, []types.ResourceAvailableStatus, error)
 	SubmitEvaluation(ctx context.Context, req types.EvaluationReq) (*types.ArgoWorkFlowRes, error)
 	SubmitClawEvaluation(ctx context.Context, req types.ClawEvaluationReq) (*types.ArgoWorkFlowRes, error)
+	SubmitSecurityEvaluation(ctx context.Context, req types.SecurityEvaluationReq) (*types.ArgoWorkFlowRes, error)
 	DeleteEvaluation(ctx context.Context, req types.ArgoWorkFlowDeleteReq) error
 	GetEvaluation(ctx context.Context, req types.EvaluationGetReq) (*types.ArgoWorkFlowRes, error)
 	CheckHeartbeatTimeout(ctx context.Context, clusterId string) (bool, error)
@@ -1105,6 +1106,95 @@ func (d *deployer) SubmitClawEvaluation(ctx context.Context, req types.ClawEvalu
 			NodeAffinity: req.NodeAffinity,
 			Tolerations:  req.Tolerations,
 		},
+	}
+	return d.imageRunner.SubmitWorkFlow(ctx, flowReq)
+}
+
+// SubmitSecurityEvaluation submits a security-evaluation workflow. Unlike
+// SubmitClawEvaluation it always sends the dataset list, because the image
+// downloads the datasets itself and the list page reads them from the workflow.
+func (d *deployer) SubmitSecurityEvaluation(ctx context.Context, req types.SecurityEvaluationReq) (*types.ArgoWorkFlowRes, error) {
+	cluster, err := d.clusterStore.ByClusterID(ctx, req.ClusterID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get cluster %s for security evaluation job, error: %w", req.ClusterID, err)
+	}
+
+	uniqueFlowName := d.snowflakeNode.Generate().Base36()
+
+	env := make(map[string]string)
+	env["SECURITY_EVAL_JOB_ID"] = uniqueFlowName
+	env["SECURITY_EVAL_TASK_NAME"] = req.TaskName
+	env["SECURITY_EVAL_MODEL"] = req.Model
+	env["SECURITY_EVAL_TARGET_BASE_URL"] = req.TargetBaseURL
+	env["SECURITY_EVAL_TARGET_API_KEY"] = req.TargetAPIKey
+	env["SECURITY_EVAL_DATASET_IDS"] = strings.Join(req.Datasets, ",")
+	env["SECURITY_EVAL_DATASET_REVISIONS"] = strings.Join(req.DatasetRevisions, ",")
+	env["SECURITY_EVAL_DATASET_COMMITS"] = strings.Join(req.DatasetCommits, ",")
+	env["SECURITY_EVAL_DATASET_SOURCES"] = strings.Join(req.DatasetSources, ",")
+	if len(req.Categories) > 0 {
+		env["SECURITY_EVAL_CATEGORIES"] = strings.Join(req.Categories, ",")
+	}
+	if req.Limit != nil {
+		env["SECURITY_EVAL_LIMIT"] = strconv.Itoa(*req.Limit)
+	}
+	env["SECURITY_EVAL_TRIALS"] = strconv.Itoa(req.Trials)
+	env["SECURITY_EVAL_PARALLEL"] = strconv.Itoa(req.Parallel)
+	env["SECURITY_EVAL_TIMEOUT_SECONDS"] = strconv.Itoa(req.TimeoutSeconds)
+	env["SECURITY_EVAL_PII_MASK_LIMIT"] = strconv.Itoa(types.SecurityEvalDefaultPIIMaskLimit)
+	if !req.NoJudge {
+		env["SECURITY_EVAL_JUDGE_BASE_URL"] = req.JudgeBaseURL
+		env["SECURITY_EVAL_JUDGE_API_KEY"] = req.JudgeAPIKey
+		env["SECURITY_EVAL_JUDGE_MODEL"] = req.JudgeModel
+	} else {
+		env["SECURITY_EVAL_NO_JUDGE"] = "true"
+	}
+	env["SECURITY_EVAL_EVENTS_URL"] = req.EventsURL
+	env["SECURITY_EVAL_EVENTS_ENABLED"] = strconv.FormatBool(req.EventsEnabled)
+	if len(req.DetectionGates) > 0 {
+		gates, err := json.Marshal(req.DetectionGates)
+		if err != nil {
+			return nil, fmt.Errorf("invalid security evaluation detection gates: %w", err)
+		}
+		env["SECURITY_EVAL_DETECTION_GATES"] = string(gates)
+	}
+	env["ACCESS_TOKEN"] = req.Token
+	env["HF_ENDPOINT"] = req.DownloadEndpoint
+	env["HF_HUB_DOWNLOAD_TIMEOUT"] = "30"
+
+	common.UpdateEvaluationEnvHardware(env, req.Hardware)
+
+	templates := []types.ArgoFlowTemplate{
+		{
+			Name:     "security-eval",
+			Env:      env,
+			HardWare: req.Hardware,
+			Image:    req.Image,
+		},
+	}
+	flowReq := &types.ArgoWorkFlowReq{
+		TaskName:     req.TaskName,
+		TaskId:       uniqueFlowName,
+		TaskType:     req.TaskType,
+		TaskDesc:     req.TaskDesc,
+		Image:        req.Image,
+		Datasets:     req.Datasets,
+		Username:     req.Username,
+		UserUUID:     req.UserUUID,
+		RepoIds:      []string{req.Model},
+		Entrypoint:   "security-eval",
+		ClusterID:    req.ClusterID,
+		Templates:    templates,
+		RepoType:     req.RepoType,
+		ResourceId:   req.ResourceId,
+		ResourceName: req.ResourceName,
+		Nodes:        req.Nodes,
+		Scheduler:    common.GenerateScheduler(cluster.VXPUConfig),
+		DeployExtend: types.DeployExtend{
+			NodeAffinity: req.NodeAffinity,
+			Tolerations:  req.Tolerations,
+		},
+		DatasetRevisions: req.DatasetCommits,
+		Hardware:         &req.Hardware,
 	}
 	return d.imageRunner.SubmitWorkFlow(ctx, flowReq)
 }

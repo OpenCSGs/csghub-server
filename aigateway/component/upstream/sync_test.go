@@ -127,8 +127,9 @@ func TestSyncRunningDeploy_ExistingUpstream_PreservesAdminConfiguredMetadata(t *
 		SourceID:    100,
 		Enabled:     true,
 		Metadata: &commontypes.UpstreamMetadata{
-			ResponsesChatAdapter: adapter,
-			Protocol:             "responses",
+			ResponsesChatAdapter:       adapter,
+			Protocol:                   "responses",
+			InputMediaBilledSeparately: true,
 		},
 	}
 	mockUpstream.EXPECT().GetBySourceID(ctx, commontypes.UpstreamSourceCSGHubDeploy, int64(100)).Return(existing, nil)
@@ -145,7 +146,8 @@ func TestSyncRunningDeploy_ExistingUpstream_PreservesAdminConfiguredMetadata(t *
 		}
 		// Admin-configured fields preserved across re-sync.
 		return u.Metadata.ResponsesChatAdapter == adapter &&
-			u.Metadata.Protocol == "responses"
+			u.Metadata.Protocol == "responses" &&
+			u.Metadata.InputMediaBilledSeparately
 	})).Return(nil)
 
 	err := comp.SyncRunningDeploy(ctx, info)
