@@ -11,6 +11,36 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// TestAccountClosureRetentionConfig verifies defaults, overrides, and invalid retention periods.
+func TestAccountClosureRetentionConfig(t *testing.T) {
+	previousFile := configFile
+	SetConfigFile("")
+	t.Cleanup(func() { SetConfigFile(previousFile) })
+	const key = "OPENCSG_USER_SERVER_ACCOUNT_CLOSURE_RETENTION_DAYS"
+	t.Setenv(key, "")
+	require.NoError(t, os.Unsetenv(key))
+	cfg, err := loadConfig()
+	require.NoError(t, err)
+	require.EqualValues(t, 90, cfg.User.AccountClosureRetentionDays)
+
+	path := filepath.Join(t.TempDir(), "retention.toml")
+	require.NoError(t, os.WriteFile(path, []byte("[user]\naccount_closure_retention_days = 30\n"), 0o600))
+	SetConfigFile(path)
+	cfg, err = loadConfig()
+	require.NoError(t, err)
+	require.EqualValues(t, 30, cfg.User.AccountClosureRetentionDays)
+
+	t.Setenv(key, "7")
+	cfg, err = loadConfig()
+	require.NoError(t, err)
+	require.EqualValues(t, 7, cfg.User.AccountClosureRetentionDays)
+	for _, invalid := range []string{"0", "-1"} {
+		t.Setenv(key, invalid)
+		_, err = loadConfig()
+		require.Error(t, err)
+	}
+}
+
 func TestInvitationCreditScheduleConfig(t *testing.T) {
 	previousFile := configFile
 	SetConfigFile("")

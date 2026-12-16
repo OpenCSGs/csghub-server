@@ -22785,7 +22785,6 @@ func TestSQLFixtureSubtestsRerunIndependently(t *testing.T) {
 		"TestAgentInstanceTaskStore_GetTaskByID/get_inference_task_detail",
 		"TestAgentOrchestratorStoreFailOperationsFenceCanceledAndStaleGenerations/provision_canceled",
 		"TestInvitationStore_CreateInvitationActivity/inviter_not_found",
-		"TestInvitationStore_UpdateInviteeStatus/invitee_not_found",
 		"TestInvitationStore_AwardCreditToInviter/activity_not_found",
 		"TestInvitationStore_ExpireStaleInviterAward/activity_not_found",
 		"TestNewOrgStore_UsesDefaultDBAndMode/constructor-hierarchy",

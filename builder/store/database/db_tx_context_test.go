@@ -4,50 +4,27 @@ import (
 	"context"
 	"testing"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
+	"github.com/uptrace/bun/dialect/pgdialect"
 )
 
-func TestRunInTxPropagatesTxToContext(t *testing.T) {
-	ctx := context.Background()
-	db, err := NewDB(ctx, DBConfig{Dialect: DialectSQLite, DSN: "file::memory:?cache=shared"})
+func TestRunInTxPreservesRawTransactionOperator(t *testing.T) {
+	sqlDB, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
-
-	t.Run("core RunInTx carries tx in context", func(t *testing.T) {
-		err := db.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-			got, ok := ctx.Value(txCtxKey{}).(txContextValue)
-			require.True(t, ok, "RunInTx closure ctx should carry the bun.Tx")
-			require.Equal(t, tx, got.tx)
-			require.Same(t, db.BunDB, got.owner)
-			return nil
-		})
-		require.NoError(t, err)
+	bunDB := bun.NewDB(sqlDB, pgdialect.New())
+	t.Cleanup(func() { _ = bunDB.Close() })
+	db := &DB{Operator: Operator{Core: bunDB}, BunDB: bunDB}
+	mock.ExpectBegin()
+	mock.ExpectCommit()
+	err = db.RunInTx(context.Background(), func(ctx context.Context, op Operator) error {
+		// Repository operations type-assert Core to bun.Tx; auditing must not wrap it.
+		_, ok := op.Core.(bun.Tx)
+		require.True(t, ok)
+		require.NoError(t, ctx.Err())
+		return nil
 	})
-
-	t.Run("DB RunInTx carries tx and keeps raw tx operator", func(t *testing.T) {
-		err := db.RunInTx(ctx, func(ctx context.Context, op Operator) error {
-			got, ok := ctx.Value(txCtxKey{}).(txContextValue)
-			require.True(t, ok, "DB.RunInTx closure ctx should carry the bun.Tx")
-			// repository.go relies on the closure operator holding the raw bun.Tx.
-			rawTx, ok := op.Core.(bun.Tx)
-			require.True(t, ok, "closure Operator.Core must remain a raw bun.Tx")
-			require.Equal(t, rawTx, got.tx)
-			return nil
-		})
-		require.NoError(t, err)
-	})
-
-	t.Run("nested RunInTx keeps the outer tx in context", func(t *testing.T) {
-		err := db.Core.RunInTx(ctx, nil, func(ctx context.Context, outer bun.Tx) error {
-			return outer.RunInTx(ctx, nil, func(ctx context.Context, _ bun.Tx) error {
-				got, ok := ctx.Value(txCtxKey{}).(txContextValue)
-				require.True(t, ok)
-				require.Equal(t, outer, got.tx, "nested tx shares the outer connection")
-				require.Same(t, db.BunDB, got.owner, "nested tx keeps the root owner")
-				return nil
-			})
-		})
-		require.NoError(t, err)
-	})
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
 }

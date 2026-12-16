@@ -125,8 +125,13 @@ const (
 	CSGHubAgentAuthModeHeader      = "X-CSGHub-Agent-Auth-Mode"
 	CSGHubAgentKindHeader          = "X-CSGHub-Agent-Kind"
 	CSGHubAgentGuestMaxCountHeader = "X-CSGHub-Agent-Guest-Max-Count"
-	CSGHubAgentAuthModeAnonymous   = "anonymous"
-	CSGHubAgentAuthModeUserToken   = "user-token"
+	// CSGHubAgentSandboxURLHeader is the signed-in sandbox proxy base for a
+	// runtime agent; the UI sends non-chat agent API calls there, under
+	// /api/v1/agents/{CSGHubAgentSandboxAgentNameHeader}/...
+	CSGHubAgentSandboxURLHeader       = "X-CSGHub-Agent-Sandbox-URL"
+	CSGHubAgentSandboxAgentNameHeader = "X-CSGHub-Agent-Sandbox-Agent-Name"
+	CSGHubAgentAuthModeAnonymous      = "anonymous"
+	CSGHubAgentAuthModeUserToken      = "user-token"
 
 	// CSGHubGuestIDHeader carries a client-generated UUIDv4 for anonymous
 	// logical-agent execution on the shared-sandbox responses path.
@@ -282,11 +287,11 @@ type AgentInstance struct {
 	TemplateConfig        *AgentInstanceTemplateConfig       `json:"template_config,omitempty"`
 	TemplateConfiguration *AgentTemplateConfigurationPreview `json:"template_configuration,omitempty"`
 	DesiredPublic         *bool                              `json:"desired_public,omitempty"`
-	Name                  *string                            `json:"name"`                                  // Instance name
-	Type                  *string                            `json:"type"`                                  // Possible values: langflow, agno, code, etc.
-	Description           *string                            `json:"description" binding:"omitempty"`       // Instance description
-	TemplateID            *int64                             `json:"template_id" binding:"omitempty,gte=1"` // Associated with the id in the template table
-	UserUUID              *string                            `json:"-"`                                     // Will be set from HTTP header using httpbase.GetCurrentUserUUID
+	Name                  *string                            `json:"name"`                                    // Instance name
+	Type                  *string                            `json:"type"`                                    // Possible values: langflow, agno, code, etc.
+	Description           *string                            `json:"description" binding:"omitempty,max=500"` // Instance description
+	TemplateID            *int64                             `json:"template_id" binding:"omitempty,gte=1"`   // Associated with the id in the template table
+	UserUUID              *string                            `json:"-"`                                       // Will be set from HTTP header using httpbase.GetCurrentUserUUID
 	WorkerName            string                             `json:"worker_name,omitempty"`
 	BuiltinTemplateID     string                             `json:"-"`
 	Endpoint              string                             `json:"endpoint,omitempty"`
@@ -321,7 +326,7 @@ type CreateAgentInstanceRequest struct {
 	WorkerName              string                          `json:"worker_name,omitempty"`
 	CredentialMode          string                          `json:"credential_mode,omitempty"`
 	Name                    *string                         `json:"name"`
-	Description             *string                         `json:"description,omitempty"`
+	Description             *string                         `json:"description,omitempty" binding:"omitempty,max=500"`
 	Type                    *string                         `json:"type"`
 	ContentID               *string                         `json:"content_id,omitempty"` // Generated for logical agents when omitted.
 	Public                  *bool                           `json:"public"`
@@ -642,7 +647,7 @@ type AgentUISpace struct {
 type UpdateAgentInstanceRequest struct {
 	AutoSuspend *bool           `json:"auto_suspend,omitempty"`
 	Name        *string         `json:"name,omitempty"`
-	Description *string         `json:"description,omitempty"`
+	Description *string         `json:"description,omitempty" binding:"omitempty,max=500"`
 	Public      *bool           `json:"public,omitempty"`
 	Metadata    *map[string]any `json:"metadata,omitempty"`
 	// Relay reports the CSGRelay registration minted for this instance's
@@ -1124,25 +1129,30 @@ type AgentMCPServerListItem struct {
 
 // AgentMCPServerDetail represents a complete MCP server with all configuration details
 type AgentMCPServerDetail struct {
-	ID              string         `json:"id"` // String ID (format: "builtin:{id}" or "user:{id}")
-	Name            string         `json:"name"`
-	Description     string         `json:"description"`
-	UserUUID        string         `json:"user_uuid"`
-	Owner           string         `json:"owner"`
-	Avatar          string         `json:"avatar"`
-	Protocol        string         `json:"protocol,omitempty"`
-	URL             string         `json:"url,omitempty"`
-	Headers         map[string]any `json:"headers,omitempty"`
-	Env             map[string]any `json:"env,omitempty"`
-	BuiltIn         bool           `json:"built_in"`
-	NeedInstall     bool           `json:"need_install"`
-	Installed       bool           `json:"installed"`
-	Status          string         `json:"status,omitempty"`            // Connection status: 'connected', 'error'
-	Capabilities    map[string]any `json:"capabilities,omitempty"`      // Cached capabilities from capabilities table
-	LastInspectedAt *time.Time     `json:"last_inspected_at,omitempty"` // Last inspection time
-	IsPinned        bool           `json:"is_pinned"`                   // Whether the MCP server is pinned by the user
-	CreatedAt       time.Time      `json:"created_at"`
-	UpdatedAt       time.Time      `json:"updated_at"`
+	ID          string `json:"id"` // String ID (format: "builtin:{id}" or "user:{id}")
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	UserUUID    string `json:"user_uuid"`
+	Owner       string `json:"owner"`
+	Avatar      string `json:"avatar"`
+	Protocol    string `json:"protocol,omitempty"`
+	URL         string `json:"url,omitempty"`
+	// MCPService and RequiresAccessToken describe how a Space-hosted MCP is
+	// reached through the platform proxy. They are inputs to template
+	// serialization only and are deliberately excluded from API responses.
+	MCPService          string         `json:"-"`
+	RequiresAccessToken bool           `json:"-"`
+	Headers             map[string]any `json:"headers,omitempty"`
+	Env                 map[string]any `json:"env,omitempty"`
+	BuiltIn             bool           `json:"built_in"`
+	NeedInstall         bool           `json:"need_install"`
+	Installed           bool           `json:"installed"`
+	Status              string         `json:"status,omitempty"`            // Connection status: 'connected', 'error'
+	Capabilities        map[string]any `json:"capabilities,omitempty"`      // Cached capabilities from capabilities table
+	LastInspectedAt     *time.Time     `json:"last_inspected_at,omitempty"` // Last inspection time
+	IsPinned            bool           `json:"is_pinned"`                   // Whether the MCP server is pinned by the user
+	CreatedAt           time.Time      `json:"created_at"`
+	UpdatedAt           time.Time      `json:"updated_at"`
 }
 
 // AgentMCPServerStatus represents cached status for an MCP server

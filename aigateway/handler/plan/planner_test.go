@@ -534,6 +534,34 @@ func TestPlan_MetricsEnricher_CalledOnSuccess(t *testing.T) {
 	assert.True(t, enricher.isStream)
 }
 
+// TestPlan_MetricsEnricher_ResponseStreaming covers responses that stream by
+// format (speech stream_format="audio") without the protocol stream flag.
+func TestPlan_MetricsEnricher_ResponseStreaming(t *testing.T) {
+	enricher := &stubMetricsEnricher{}
+	target := makeResolvedTarget("http://upstream/v1/messages", "")
+	p := NewPlanner(PlannerDeps{
+		ModelResolver:   &mockModelResolver{target: target},
+		BalanceChecker:  &mockBalanceChecker{},
+		ContentSafety:   &mockContentSafetyChecker{},
+		MetricsEnricher: enricher,
+	})
+
+	meta := &types.RequestMetadata{
+		Protocol:          string(types.ProtocolMessages),
+		Task:              "messages",
+		UserID:            "user1",
+		Model:             "test-model",
+		TenantID:          "ns-123",
+		Streaming:         false,
+		ResponseStreaming: true,
+	}
+
+	_, err := p.Plan(newTestGinContext(), meta)
+	require.NoError(t, err)
+	assert.True(t, enricher.called)
+	assert.True(t, enricher.isStream)
+}
+
 func TestPlan_MetricsEnricher_CalledOnResolveError(t *testing.T) {
 	enricher := &stubMetricsEnricher{}
 	p := NewPlanner(PlannerDeps{

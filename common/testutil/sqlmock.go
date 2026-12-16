@@ -929,10 +929,12 @@ func sqlFixtureSubtestCommand(ctx context.Context, name string) *exec.Cmd {
 
 // CheckSQLFixtureSubtestReruns executes selected scenarios without their siblings.
 // Reusing the compiled binary preserves build tags; every child has bounded execution and cleanup.
+// Each scenario runs in its own child process, so the children run in parallel.
 func CheckSQLFixtureSubtestReruns(t *testing.T, names []string) {
 	t.Helper()
 	for _, name := range names {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			ctx, cancel := sqlFixtureSubtestContext(t)
 			defer cancel()
 			cmd := sqlFixtureSubtestCommand(ctx, name)

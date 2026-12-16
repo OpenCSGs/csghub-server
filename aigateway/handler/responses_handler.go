@@ -108,6 +108,9 @@ func (h *responsesPipelineHandler) Extract(c *gin.Context) (*types.RequestMetada
 	username := httpbase.GetCurrentUser(c)
 	nsUUID := httpbase.GetCurrentNamespaceUUID(c)
 	owner := responsesOwnerBinding(c)
+	// Resolve the security-evaluation identity before the control headers are
+	// stripped: the Planner must see the same request id the chat path uses.
+	plan.ResolveSecurityEvalState(c)
 
 	req := &types.ResponsesRequest{RetainRoutingBody: h.handler.retainAutoRoutingBody}
 	if err := c.BindJSON(req); err != nil {
@@ -138,6 +141,11 @@ func (h *responsesPipelineHandler) Extract(c *gin.Context) (*types.RequestMetada
 	if upstreamResponseID != "" {
 		req.PreviousResponseID = upstreamResponseID
 	}
+
+	// The evaluation control headers are gateway metadata; the upstream must
+	// never see them (a chained gateway would re-record, strict upstreams may
+	// reject unknown headers).
+	plan.StripSecurityEvalHeaders(c)
 
 	return &types.RequestMetadata{
 		Protocol:      string(types.ProtocolResponses),
@@ -176,6 +184,7 @@ func (h *responsesPipelineHandler) Execute(c *gin.Context, meta *types.RequestMe
 	}
 
 	mt := modelTargetToResolved(p.ModelTarget)
+	ctx = types.WithResponsesInputMedia(ctx, mt.Upstream, req.Input)
 
 	// Responses-specific routing (native vs chat-adapter).  This is separate
 	// from the Planner's protocol routing — the Planner handles the general

@@ -375,6 +375,7 @@ func (h *imagePipelineHandler) executeEditImage(c *gin.Context, ctx context.Cont
 	}
 
 	rp.ServeHTTP(w, c.Request, proxyToApi, mt.Host)
+	ctx = types.WithGenerationInputMedia(ctx, types.InputMediaCounts{Images: len(parsed.Form.File["image"]) + len(parsed.Form.File["image[]"])})
 	h.finishImageTrace(c, ctx, nsUUID, mt, imageWrapper, imageCounter, generationRecorder)
 	return nil
 }

@@ -94,7 +94,7 @@ func TestAsyncGenerationServiceInspectAndMeterPublishesCompletedEvent(t *testing
 		ResourceID:   "resource-id",
 		ResourceName: "model-name",
 		CustomerID:   "customer-id",
-		Extra:        `{"prompt":"make a video"}`,
+		Extra:        `{"prompt":"make a video","prompt_image_count":"1","prompt_video_count":"1","prompt_audio_count":"1"}`,
 	}
 	store := &fakeAIGenerationStore{
 		publishGeneration: database.AIGeneration{
@@ -135,7 +135,7 @@ func TestAsyncGenerationServiceInspectAndMeterPublishesCompletedEvent(t *testing
 	require.Equal(t, "user-uuid", meteringEvent.UserUUID)
 	require.Equal(t, int64(3), meteringEvent.Value)
 	require.Equal(t, commontypes.CountNumberType, meteringEvent.ValueType)
-	require.JSONEq(t, `{"prompt":"make a video"}`, meteringEvent.Extra)
+	require.JSONEq(t, `{"prompt":"make a video","prompt_image_count":"1","prompt_video_count":"1","prompt_audio_count":"1"}`, meteringEvent.Extra)
 }
 
 type fakeAIGenerationStore struct {

@@ -181,3 +181,32 @@ func TestNewMinioCore_ExpressEndpointPreserved(t *testing.T) {
 	require.Contains(t, u.Host, "s3express")
 	require.NotContains(t, u.Host, "dualstack")
 }
+
+func TestUploadAndValidateRejectsIncorrectMigratedLFSContent(t *testing.T) {
+	client := s3.NewMockClient(t)
+	oid := fmt.Sprintf("%x", sha256.Sum256([]byte("correct")))
+	key := "repos/aa/bb/repo/" + oid
+	tmp := mock.MatchedBy(func(key string) bool { return strings.HasPrefix(key, S3_TMP_DIR) })
+	client.EXPECT().PutObject(mock.Anything, "bucket", tmp, mock.Anything, int64(7), mock.Anything).RunAndReturn(func(_ context.Context, _, _ string, reader io.Reader, _ int64, _ minio.PutObjectOptions) (minio.UploadInfo, error) {
+		_, err := io.Copy(io.Discard, reader)
+		return minio.UploadInfo{Size: 7}, err
+	}).Once()
+	client.EXPECT().RemoveObject(mock.Anything, "bucket", tmp, mock.Anything).Return(nil).Once()
+	_, err := uploadAndValidate(context.Background(), client, "bucket", key, strings.NewReader("invalid"), 7)
+	require.ErrorContains(t, err, "sha256")
+}
+
+func TestUploadAndValidatePromotesVerifiedMigratedLFSContent(t *testing.T) {
+	client := s3.NewMockClient(t)
+	oid := fmt.Sprintf("%x", sha256.Sum256([]byte("correct")))
+	key := "repos/aa/bb/repo/" + oid
+	tmp := mock.MatchedBy(func(key string) bool { return strings.HasPrefix(key, S3_TMP_DIR) })
+	client.EXPECT().PutObject(mock.Anything, "bucket", tmp, mock.Anything, int64(7), mock.Anything).RunAndReturn(func(_ context.Context, _, _ string, reader io.Reader, _ int64, _ minio.PutObjectOptions) (minio.UploadInfo, error) {
+		_, err := io.Copy(io.Discard, reader)
+		return minio.UploadInfo{Size: 7}, err
+	}).Once()
+	client.EXPECT().CopyObject(mock.Anything, minio.CopyDestOptions{Bucket: "bucket", Object: key}, mock.Anything).Return(minio.UploadInfo{}, nil).Once()
+	client.EXPECT().RemoveObject(mock.Anything, "bucket", tmp, mock.Anything).Return(nil).Once()
+	_, err := uploadAndValidate(context.Background(), client, "bucket", key, strings.NewReader("correct"), 7)
+	require.NoError(t, err)
+}

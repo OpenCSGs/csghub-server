@@ -200,6 +200,13 @@ func adminPermissionCandidates(required ...types.AdminPermission) ([]string, err
 			continue
 		}
 		switch permission {
+		case types.AdminAPIGatewayCommercialLogs:
+			// Commercial API readers can view logs; logs-only grants do not imply config access.
+			add(string(types.AdminAPIGatewayCommercialAPIRead))
+			add(string(types.AdminAPIGatewayCommercialAPI))
+		case types.AdminAPIGatewayCommercialAPIRead:
+			add(string(permission))
+			permission = types.AdminAPIGatewayCommercialAPI
 		case types.AdminAccountUserRead:
 			add(string(types.AdminAccountUserBan))
 			add(string(types.AdminAccountUserDelete))

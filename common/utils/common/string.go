@@ -79,3 +79,21 @@ func AllocStringPtr(s string) *string {
 	*ptr = s
 	return ptr
 }
+
+// DedupeNonEmptyStrings trims whitespace and removes empty or duplicate entries while preserving order.
+func DedupeNonEmptyStrings(values []string) []string {
+	seen := make(map[string]struct{}, len(values))
+	result := make([]string, 0, len(values))
+	for _, raw := range values {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if _, exists := seen[trimmed]; exists {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		result = append(result, trimmed)
+	}
+	return result
+}

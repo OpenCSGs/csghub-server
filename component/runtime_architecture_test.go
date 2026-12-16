@@ -733,6 +733,36 @@ func TestGetEvaluationDatasetJsonFilesFromDeploymentPaths(t *testing.T) {
 	require.Equal(t, "evalscope-datasets.json", filepath.Base(commandFiles[0]))
 }
 
+// TestEvaluationEngineConfigIncludesAscend310PImage pins the Ascend 310P
+// evaluation image: the framework is shared, so the npu entry is what makes the
+// framework selectable on 310P resources and what the runner deploys.
+func TestEvaluationEngineConfigIncludesAscend310PImage(t *testing.T) {
+	chdirToServerCommand(t)
+
+	configFiles, err := getJsonfiles("evaluation")
+	require.NoError(t, err)
+	require.NotEmpty(t, configFiles)
+
+	var found bool
+	for _, configPath := range configFiles {
+		content, err := os.ReadFile(configPath)
+		require.NoError(t, err)
+
+		var engineConfig types.EngineConfig
+		require.NoError(t, json.Unmarshal(content, &engineConfig))
+
+		for _, image := range engineConfig.EngineImages {
+			if image.ComputeType != types.ComputeType("npu") || image.DriverVersion != "9.0.1" {
+				continue
+			}
+			require.Equal(t, "opencsghq/evalscope:1.11.1-npu-310p", image.Image)
+			require.Equal(t, "1.11.1", image.EngineVersion)
+			found = true
+		}
+	}
+	require.True(t, found, "evaluation configs must ship the Ascend 310P npu image")
+}
+
 func chdirToServerCommand(t *testing.T) {
 	t.Helper()
 	_, testFile, _, ok := runtime.Caller(0)

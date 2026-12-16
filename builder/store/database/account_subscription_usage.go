@@ -124,7 +124,9 @@ func UpdateSubscriptionUsage(ctx context.Context, tx bun.Tx, input AccountStatem
 			usage.Used += input.RegularValue
 		}
 		usage.ValueType = input.ValueType
-		res, err := tx.NewUpdate().Model(&usage).WherePK().Exec(ctx)
+		// Only this automatic consumption write is suppressed; manual corrections
+		// to the same table still produce audit events.
+		res, err := tx.NewUpdate().Model(&usage).WherePK().Exec(WithAuditSuppressed(ctx))
 		err = assertAffectedOneRow(res, err)
 		if err != nil {
 			return errorx.HandleDBError(err, errorx.Ctx().Set("update_sub_usage_user_uuid", input.UserUUID))

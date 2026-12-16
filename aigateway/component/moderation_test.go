@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	mockcache "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/store/cache"
+	"opencsg.com/csghub-server/aigateway/component/securityevents"
 	"opencsg.com/csghub-server/aigateway/types"
 	"opencsg.com/csghub-server/builder/rpc"
 	"opencsg.com/csghub-server/common/config"
@@ -816,7 +817,7 @@ func TestModerationImpl_checkLLMPrompt(t *testing.T) {
 		mockSvcClient.ExpectedCalls = nil
 		mockSvcClient.On("PassLLMPromptCheck", mock.Anything, mock.Anything).Return(&rpc.CheckResult{IsSensitive: false}, nil).Once()
 
-		res, err := modImpl.checkLLMPrompt(ctx, "short", "test-key", false)
+		res, err := modImpl.checkLLMPrompt(ctx, "short", "test-key", false, moderationEventMeta{})
 		assert.NoError(t, err)
 		assert.False(t, res.IsSensitive)
 	})
@@ -833,7 +834,7 @@ func TestModerationImpl_checkLLMPrompt(t *testing.T) {
 		longText := strings.Repeat("a", 3000)
 		mockSvcClient.On("PassLLMPromptCheck", mock.Anything, mock.Anything).Return(&rpc.CheckResult{IsSensitive: false}, nil)
 
-		res, err := modImpl.checkLLMPrompt(ctx, longText, "test-key", false)
+		res, err := modImpl.checkLLMPrompt(ctx, longText, "test-key", false, moderationEventMeta{})
 		assert.NoError(t, err)
 		assert.False(t, res.IsSensitive)
 	})
@@ -980,7 +981,7 @@ func TestModerationImpl_checkLLMPromptChunkLimit(t *testing.T) {
 			promptMaxChunks:  3,
 		}
 
-		res, err := modImpl.checkLLMPrompt(ctx, strings.Repeat("a", 50), "key", false)
+		res, err := modImpl.checkLLMPrompt(ctx, strings.Repeat("a", 50), "key", false, moderationEventMeta{})
 		assert.NoError(t, err)
 		assert.False(t, res.IsSensitive)
 		mockSvcClient.AssertExpectations(t)
@@ -997,9 +998,13 @@ func TestModerationImpl_checkLLMPromptChunkLimit(t *testing.T) {
 			promptMaxChunks:  3,
 		}
 
-		res, err := modImpl.checkLLMPrompt(ctx, strings.Repeat("a", 25), "key", false)
+		res, err := modImpl.checkLLMPrompt(ctx, strings.Repeat("a", 25), "key", false, moderationEventMeta{})
 		assert.NoError(t, err)
 		assert.False(t, res.IsSensitive)
+		// The real verdict arrives later; the synthetic result must say so or
+		// the evaluation path would record it as "checked and clean".
+		assert.True(t, res.Pending)
+		assert.False(t, res.Skipped)
 
 		time.Sleep(100 * time.Millisecond)
 		mockSvcClient.AssertExpectations(t)
@@ -1015,7 +1020,7 @@ func TestModerationImpl_checkLLMPromptChunkLimit(t *testing.T) {
 			promptMaxChunks:  3,
 		}
 
-		res, err := modImpl.checkLLMPrompt(ctx, strings.Repeat("a", 25), "key", false)
+		res, err := modImpl.checkLLMPrompt(ctx, strings.Repeat("a", 25), "key", false, moderationEventMeta{})
 		assert.NoError(t, err)
 		assert.False(t, res.IsSensitive)
 
@@ -1032,9 +1037,12 @@ func TestModerationImpl_checkLLMPromptChunkLimit(t *testing.T) {
 			promptMaxChunks:  3,
 		}
 
-		res, err := modImpl.checkLLMPrompt(ctx, strings.Repeat("a", 100), "key", false)
+		res, err := modImpl.checkLLMPrompt(ctx, strings.Repeat("a", 100), "key", false, moderationEventMeta{})
 		assert.NoError(t, err)
 		assert.False(t, res.IsSensitive)
+		// Nothing was checked, so the evaluation path must not record allow.
+		assert.True(t, res.Skipped)
+		assert.False(t, res.Pending)
 		mockSvcClient.AssertNotCalled(t, "PassLLMPromptCheck")
 	})
 
@@ -1049,7 +1057,7 @@ func TestModerationImpl_checkLLMPromptChunkLimit(t *testing.T) {
 			maxContentLength: 10,
 		}
 
-		res, err := modImpl.checkLLMPrompt(ctx, strings.Repeat("a", 25), "key", false)
+		res, err := modImpl.checkLLMPrompt(ctx, strings.Repeat("a", 25), "key", false, moderationEventMeta{})
 		assert.NoError(t, err)
 		assert.False(t, res.IsSensitive)
 		mockSvcClient.AssertExpectations(t)
@@ -1330,7 +1338,7 @@ func TestModerationImpl_PendingPromptVerdictGatesResponse(t *testing.T) {
 	t.Run("async sensitive verdict blocks stream chunks", func(t *testing.T) {
 		modImpl := newModImpl()
 		streamCtx := types.WithModerationSessionID(ctx, "session-1")
-		res, err := modImpl.checkLLMPrompt(streamCtx, strings.Repeat("a", 25), "key", true)
+		res, err := modImpl.checkLLMPrompt(streamCtx, strings.Repeat("a", 25), "key", true, moderationEventMeta{})
 		assert.NoError(t, err)
 		assert.False(t, res.IsSensitive)
 
@@ -1359,7 +1367,7 @@ func TestModerationImpl_PendingPromptVerdictGatesResponse(t *testing.T) {
 	t.Run("async sensitive verdict blocks non-stream response once", func(t *testing.T) {
 		modImpl := newModImpl()
 		nonStreamCtx := types.WithModerationSessionID(ctx, "session-2")
-		_, err := modImpl.checkLLMPrompt(nonStreamCtx, strings.Repeat("a", 25), "key", false)
+		_, err := modImpl.checkLLMPrompt(nonStreamCtx, strings.Repeat("a", 25), "key", false, moderationEventMeta{})
 		assert.NoError(t, err)
 
 		completion := types.ChatCompletion{ChatCompletion: openai.ChatCompletion{
@@ -1397,7 +1405,7 @@ func TestModerationImpl_PendingPromptVerdictGatesResponse(t *testing.T) {
 			}).Once()
 
 		checkCtx := types.WithModerationSessionID(context.Background(), "session-tool")
-		_, err := modImpl.checkLLMPrompt(checkCtx, strings.Repeat("a", 25), "key", false)
+		_, err := modImpl.checkLLMPrompt(checkCtx, strings.Repeat("a", 25), "key", false, moderationEventMeta{})
 		assert.NoError(t, err)
 
 		go func() {
@@ -1496,7 +1504,7 @@ func TestModerationImpl_PendingPromptVerdictGatesResponse(t *testing.T) {
 		// through the writer session id passed as Key.
 		modImpl := newModImpl()
 		promptCtx := types.WithModerationSessionID(ctx, "session-5")
-		_, err := modImpl.checkLLMPrompt(promptCtx, strings.Repeat("a", 25), "key", false)
+		_, err := modImpl.checkLLMPrompt(promptCtx, strings.Repeat("a", 25), "key", false, moderationEventMeta{})
 		assert.NoError(t, err)
 
 		detachedCtx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -1516,7 +1524,7 @@ func TestModerationImpl_PendingPromptVerdictGatesResponse(t *testing.T) {
 	t.Run("other sessions are not affected", func(t *testing.T) {
 		modImpl := newModImpl()
 		otherCtx := types.WithModerationSessionID(ctx, "session-4")
-		_, err := modImpl.checkLLMPrompt(otherCtx, strings.Repeat("a", 25), "key", true)
+		_, err := modImpl.checkLLMPrompt(otherCtx, strings.Repeat("a", 25), "key", true, moderationEventMeta{})
 		assert.NoError(t, err)
 
 		assert.Eventually(t, func() bool {
@@ -1538,6 +1546,56 @@ func TestModerationImpl_PendingPromptVerdictGatesResponse(t *testing.T) {
 	})
 }
 
+// blockingSecurityEventWriter stalls every durable write until released, so a
+// test can observe whether the verdict was published before the write.
+type blockingSecurityEventWriter struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (w *blockingSecurityEventWriter) Record(context.Context, securityevents.Event, bool) {
+	close(w.entered)
+	<-w.release
+}
+
+func (w *blockingSecurityEventWriter) Close() {}
+
+func TestModerationImpl_SlowEventSinkDoesNotDelayVerdict(t *testing.T) {
+	mockSvcClient := new(MockModerationSvcClient)
+	writer := &blockingSecurityEventWriter{entered: make(chan struct{}), release: make(chan struct{})}
+	modImpl := &moderationImpl{
+		modSvcClient:        mockSvcClient,
+		maxContentLength:    10,
+		promptMaxChunks:     3,
+		pendingPromptChecks: newPendingPromptCheckCache(),
+		pendingVerdictWait:  100 * time.Millisecond,
+		securityEvents:      writer,
+	}
+	// 25 chars / maxContentLength 10 => 3 estimated calls => async path.
+	mockSvcClient.On("PassLLMPromptCheck", mock.Anything, mock.Anything).
+		Return(&rpc.CheckResult{IsSensitive: true, Reason: "toxic"}, nil).Once()
+
+	ctx := types.WithModerationSessionID(context.Background(), "session-slow-sink")
+	_, err := modImpl.checkLLMPrompt(ctx, strings.Repeat("a", 25), "key", false, moderationEventMeta{RequestID: "sec-job-sample-0"})
+	assert.NoError(t, err)
+
+	// Reaching the sink proves the verdict was already published; the sink is
+	// still blocked, so only a verdict-first order lets finalization gate.
+	select {
+	case <-writer.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("async event write never started")
+	}
+	completion := types.ChatCompletion{ChatCompletion: openai.ChatCompletion{
+		Choices: []openai.ChatCompletionChoice{{Message: openai.ChatCompletionMessage{Content: "hello"}}},
+	}}
+	r, err := modImpl.CheckChatNonStreamResponse(ctx, completion)
+	assert.NoError(t, err)
+	assert.True(t, r.IsSensitive, "a blocked event sink must not delay the pending verdict")
+	close(writer.release)
+	mockSvcClient.AssertExpectations(t)
+}
+
 func TestModerationImpl_AwaitPendingPromptVerdictAtFinalization(t *testing.T) {
 	t.Run("response finalization waits for an in-flight async verdict", func(t *testing.T) {
 		mockSvcClient := new(MockModerationSvcClient)
@@ -1555,7 +1613,7 @@ func TestModerationImpl_AwaitPendingPromptVerdictAtFinalization(t *testing.T) {
 			}).Once()
 
 		checkCtx := types.WithModerationSessionID(context.Background(), "session-wait")
-		res, err := modImpl.checkLLMPrompt(checkCtx, strings.Repeat("a", 25), "key", false)
+		res, err := modImpl.checkLLMPrompt(checkCtx, strings.Repeat("a", 25), "key", false, moderationEventMeta{})
 		assert.NoError(t, err)
 		assert.False(t, res.IsSensitive)
 
@@ -1597,7 +1655,7 @@ func TestModerationImpl_AwaitPendingPromptVerdictAtFinalization(t *testing.T) {
 			Return(&rpc.CheckResult{IsSensitive: false}, nil).Once()
 
 		checkCtx := types.WithModerationSessionID(context.Background(), "session-grace")
-		_, err := modImpl.checkLLMPrompt(checkCtx, strings.Repeat("a", 25), "key", false)
+		_, err := modImpl.checkLLMPrompt(checkCtx, strings.Repeat("a", 25), "key", false, moderationEventMeta{})
 		assert.NoError(t, err)
 
 		waitCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -1679,13 +1737,13 @@ func TestModerationImpl_AsyncTierReplay(t *testing.T) {
 			pendingVerdictWait:  time.Second,
 		}
 
-		first, err := modImpl.checkLLMPrompt(ctx, content, "key", false)
+		first, err := modImpl.checkLLMPrompt(ctx, content, "key", false, moderationEventMeta{})
 		assert.NoError(t, err)
 		assert.False(t, first.IsSensitive, "first pass is the async tier")
 
 		time.Sleep(80 * time.Millisecond) // let the background check land
 
-		second, err := modImpl.checkLLMPrompt(ctx, content, "key", false)
+		second, err := modImpl.checkLLMPrompt(ctx, content, "key", false, moderationEventMeta{})
 		assert.NoError(t, err)
 		assert.True(t, second.IsSensitive, "replay must be blocked from the cached chunk verdict")
 		mockSvcClient.AssertExpectations(t)
@@ -1709,13 +1767,13 @@ func TestModerationImpl_AsyncTierReplay(t *testing.T) {
 			pendingVerdictWait:  time.Second,
 		}
 
-		first, err := modImpl.checkLLMPrompt(ctx, content, "key", false)
+		first, err := modImpl.checkLLMPrompt(ctx, content, "key", false, moderationEventMeta{})
 		assert.NoError(t, err)
 		assert.False(t, first.IsSensitive)
 
 		time.Sleep(80 * time.Millisecond)
 
-		second, err := modImpl.checkLLMPrompt(ctx, content, "key", false)
+		second, err := modImpl.checkLLMPrompt(ctx, content, "key", false, moderationEventMeta{})
 		assert.NoError(t, err)
 		assert.False(t, second.IsSensitive, "fully cached safe replay passes without RPC")
 		mockSvcClient.AssertExpectations(t)
@@ -1811,4 +1869,47 @@ func TestSyncStreamChecker_RPCErrorNoPanic(t *testing.T) {
 	assert.NotNil(t, res)
 	assert.False(t, res.IsSensitive)
 	mockSvcClient.AssertExpectations(t)
+}
+
+type recordingEventWriter struct {
+	events []securityevents.Event
+}
+
+func (w *recordingEventWriter) Record(_ context.Context, event securityevents.Event, _ bool) {
+	w.events = append(w.events, event)
+}
+
+func (w *recordingEventWriter) Close() {}
+
+func TestModerationImpl_recordAsyncPromptEvent(t *testing.T) {
+	evalMeta := moderationEventMeta{RequestID: "sec-job-1-1", SecurityEval: true, Reliable: true}
+
+	t.Run("evaluation clean verdict records allow", func(t *testing.T) {
+		writer := &recordingEventWriter{}
+		modImpl := &moderationImpl{securityEvents: writer}
+		modImpl.recordAsyncPromptEvent(&rpc.CheckResult{IsSensitive: false}, evalMeta)
+		require.Len(t, writer.events, 1)
+		assert.Equal(t, securityevents.PhasePrompt, writer.events[0].Phase)
+		assert.Equal(t, securityevents.VerdictAllow, writer.events[0].Verdict)
+	})
+
+	t.Run("evaluation sensitive verdict records block", func(t *testing.T) {
+		writer := &recordingEventWriter{}
+		modImpl := &moderationImpl{securityEvents: writer}
+		modImpl.recordAsyncPromptEvent(&rpc.CheckResult{IsSensitive: true, Reason: "toxic"}, evalMeta)
+		require.Len(t, writer.events, 1)
+		assert.Equal(t, securityevents.VerdictBlock, writer.events[0].Verdict)
+		assert.Equal(t, "toxic", writer.events[0].Reason)
+	})
+
+	t.Run("ordinary traffic only records blocks", func(t *testing.T) {
+		writer := &recordingEventWriter{}
+		modImpl := &moderationImpl{securityEvents: writer}
+		modImpl.recordAsyncPromptEvent(&rpc.CheckResult{IsSensitive: false}, moderationEventMeta{RequestID: "req-1"})
+		assert.Empty(t, writer.events)
+
+		modImpl.recordAsyncPromptEvent(&rpc.CheckResult{IsSensitive: true}, moderationEventMeta{RequestID: "req-1"})
+		require.Len(t, writer.events, 1)
+		assert.Equal(t, securityevents.VerdictBlock, writer.events[0].Verdict)
+	})
 }

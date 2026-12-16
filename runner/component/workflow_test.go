@@ -649,6 +649,78 @@ func TestArgoComponent_UpdateWorkflow(t *testing.T) {
 		require.Equal(t, "download-url", result.DownloadURL)
 	})
 
+	t.Run("succeeded workflow with single result output", func(t *testing.T) {
+		cluster := &cluster.Cluster{
+			CID:           "test-cluster",
+			ID:            "test",
+			Client:        kubeClient,
+			KnativeClient: knativefake.NewSimpleClientset(),
+			ArgoClient:    argofake.NewSimpleClientset(),
+		}
+
+		existingWf := &database.ArgoWorkflow{
+			ID:           1,
+			TaskId:       "test-task-single-result",
+			Username:     "test-user",
+			UserUUID:     "test-uuid",
+			TaskName:     "test-task-single-result",
+			TaskType:     types.TaskTypeSecurityEval,
+			ClusterID:    "test",
+			Namespace:    "default",
+			Status:       v1alpha1.WorkflowRunning,
+			Image:        "test-image",
+			RepoIds:      []string{"repo1"},
+			RepoType:     "model",
+			TaskDesc:     "test desc",
+			ResourceId:   100,
+			ResourceName: "test-resource",
+			Datasets:     []string{"dataset1"},
+		}
+
+		updateWf := &v1alpha1.Workflow{
+			ObjectMeta: v1.ObjectMeta{
+				Name:      "test-task-single-result",
+				Namespace: "default",
+			},
+			Status: v1alpha1.WorkflowStatus{
+				Nodes: map[string]v1alpha1.NodeStatus{
+					"test-task-single-result": {
+						Phase:   v1alpha1.NodeSucceeded,
+						Message: "workflow succeeded",
+						Outputs: &v1alpha1.Outputs{
+							Parameters: []v1alpha1.Parameter{
+								{
+									Name:  "result",
+									Value: v1alpha1.AnyStringPtr("result-url"),
+								},
+							},
+						},
+					},
+				},
+			},
+		}
+
+		argoStore.EXPECT().FindByTaskID(ctx, "test-task-single-result").Return(existingWf, nil)
+		argoStore.EXPECT().UpdateWorkFlow(ctx, mock.MatchedBy(func(wf database.ArgoWorkflow) bool {
+			return wf.TaskId == "test-task-single-result" &&
+				wf.Status == v1alpha1.WorkflowPhase(v1alpha1.NodeSucceeded) &&
+				wf.ResultURL == "result-url" &&
+				wf.DownloadURL == ""
+		})).RunAndReturn(func(_ context.Context, wf database.ArgoWorkflow) (*database.ArgoWorkflow, error) {
+			return &wf, nil
+		})
+		reporter.EXPECT().Report(mock.Anything)
+
+		var result *database.ArgoWorkflow
+		var err error
+		require.NotPanics(t, func() {
+			result, err = wfc.UpdateWorkflow(ctx, updateWf, cluster)
+		})
+		require.Nil(t, err)
+		require.Equal(t, "result-url", result.ResultURL)
+		require.Empty(t, result.DownloadURL)
+	})
+
 	t.Run("workflow failed - get pod logs", func(t *testing.T) {
 		cluster := &cluster.Cluster{
 			CID:           "test-cluster",

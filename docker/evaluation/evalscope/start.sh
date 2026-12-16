@@ -177,6 +177,12 @@ fi
 if [ -z "$EVALUATION_LIMIT" ]; then
     EVALUATION_LIMIT=10
 fi
+# Optional model args for the local model backend, e.g. precision=float16 on
+# hardware without bfloat16 support. Empty by default to keep existing behavior.
+model_args=()
+if [ -n "$EVALSCOPE_MODEL_ARGS" ]; then
+    model_args=(--model-args "$EVALSCOPE_MODEL_ARGS")
+fi
 jsonFiles=""
 runMap=""
 IFS=',' read -r -a model_repos <<< "$MODEL_IDS"
@@ -212,6 +218,7 @@ for index in "${!model_repos[@]}"; do
         --datasets $dataset_tasks \
         --dataset-args "$dataset_tasks_args" \
         --generation-config "$EVALSCOPE_GENERATION_CONFIG" \
+        "${model_args[@]}" \
         --limit "$EVALUATION_LIMIT"
     if [ $? -ne 0 ]; then
         echo "Evaluation failed for model $modelID revision $revision."

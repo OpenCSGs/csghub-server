@@ -711,6 +711,18 @@ func (s *historyArchiveStoreImpl) validateHistoryRollbackPreflight(ctx context.C
 	})
 }
 
+// historyRowContent compares the retained audit content across backfill/cutover.
+// The bearer scrub trigger intentionally removes this obsolete credential when
+// copying historical rows. All other columns, including snapshots, remain exact.
+// alias is a fixed SQL alias supplied by the callers below, never user input.
+func historyRowContent(table HistoryArchiveTable, alias string) string {
+	expression := "to_jsonb(" + alias + ")"
+	if table.SourceTable == "audit_logs" {
+		return "(" + expression + " - 'bearer_token')"
+	}
+	return expression
+}
+
 func validateHistoryRollbackEquality(ctx context.Context, tx bun.Tx, table HistoryArchiveTable) error {
 	backup := table.SourceTable + "_back"
 	var activeCount, backupCount int64
@@ -743,11 +755,12 @@ func validateHistoryRollbackEquality(ctx context.Context, tx bun.Tx, table Histo
 	var contentsDiffer bool
 	contentQuery := fmt.Sprintf(`SELECT EXISTS (
 		SELECT 1 FROM (
-			(SELECT to_jsonb(active_row) FROM %s AS active_row EXCEPT SELECT to_jsonb(backup_row) FROM %s AS backup_row)
+			(SELECT %s FROM %s AS active_row EXCEPT SELECT %s FROM %s AS backup_row)
 			UNION ALL
-			(SELECT to_jsonb(backup_row) FROM %s AS backup_row EXCEPT SELECT to_jsonb(active_row) FROM %s AS active_row)
+			(SELECT %s FROM %s AS backup_row EXCEPT SELECT %s FROM %s AS active_row)
 		) AS content_difference
-	)`, table.SourceTable, backup, backup, table.SourceTable)
+	)`, historyRowContent(table, "active_row"), table.SourceTable, historyRowContent(table, "backup_row"), backup,
+		historyRowContent(table, "backup_row"), backup, historyRowContent(table, "active_row"), table.SourceTable)
 	if err := tx.NewRaw(contentQuery).Scan(ctx, &contentsDiffer); err != nil {
 		return fmt.Errorf("compare row contents for %s: %w", table.SourceTable, err)
 	}
@@ -1047,8 +1060,8 @@ func validateHistoryCutoverState(ctx context.Context, tx bun.Tx, table HistoryAr
 		SELECT 1
 		FROM %s AS source_row
 		JOIN %s AS candidate_row USING (%s)
-		WHERE to_jsonb(source_row) IS DISTINCT FROM to_jsonb(candidate_row)
-	)`, table.SourceTable, table.PartitionedTable, keyColumn)
+		WHERE %s IS DISTINCT FROM %s
+	)`, table.SourceTable, table.PartitionedTable, keyColumn, historyRowContent(table, "source_row"), historyRowContent(table, "candidate_row"))
 	if err := tx.NewRaw(contentQuery).Scan(ctx, &contentsDiffer); err != nil {
 		return fmt.Errorf("compare row contents for %s: %w", table.SourceTable, err)
 	}

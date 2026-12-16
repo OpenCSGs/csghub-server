@@ -11,12 +11,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	deploybuilder "opencsg.com/csghub-server/builder/deploy"
 	"opencsg.com/csghub-server/builder/deploy/common"
 	bldmq "opencsg.com/csghub-server/builder/mq"
 	"opencsg.com/csghub-server/builder/rpc"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/config"
+	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 	runnerTypes "opencsg.com/csghub-server/runner/types"
 )
@@ -29,6 +31,9 @@ type kserviceExecutorImpl struct {
 	cfg                   *config.Config
 	deployTaskStore       database.DeployTaskStore
 	namespaceStore        database.NamespaceStore
+	userStore             database.UserStore
+	orgStore              database.OrgStore
+	memberStore           database.MemberStore
 	orchestratorStore     database.AgentOrchestratorStore
 	notificationSvcClient rpc.NotificationSvcClient
 	sandboxLookup         func(context.Context, string, string) (*runnerTypes.SandboxDetail, error)
@@ -43,6 +48,9 @@ func NewKServiceExecutor(config *config.Config) (KServiceExecutor, error) {
 		cfg:                   config,
 		deployTaskStore:       database.NewDeployTaskStore(),
 		namespaceStore:        database.NewNamespaceStore(),
+		userStore:             database.NewUserStore(),
+		orgStore:              database.NewOrgStore(config.IsHierarchicalOrganization(), nil),
+		memberStore:           database.NewMemberStore(),
 		orchestratorStore:     database.NewAgentOrchestratorStore(),
 		notificationSvcClient: notificationSvcClient,
 		sandboxLookup: func(ctx context.Context, clusterID, name string) (*runnerTypes.SandboxDetail, error) {
@@ -266,11 +274,138 @@ func (k *kserviceExecutorImpl) handleDeployDeleted(parentCtx context.Context, de
 	deploybuilder.PublishDeployUpstreamSyncEvent(ctx, bldmq.DeployUpstreamSyncDeleteSubject, deployID, nil)
 }
 
+func (k *kserviceExecutorImpl) resolveNotificationRecipient(ctx context.Context, deploy *database.Deploy) (string, error) {
+	if deploy == nil {
+		return "", nil
+	}
+
+	var user *database.User
+	if deploy.User != nil && strings.TrimSpace(deploy.User.UUID) != "" {
+		user = deploy.User
+	} else {
+		if deploy.UserID <= 0 {
+			return "", nil
+		}
+		if k.userStore == nil {
+			return "", fmt.Errorf("user store is required to resolve deploy trigger user %d", deploy.UserID)
+		}
+		found, err := k.userStore.FindByID(ctx, deploy.UserID)
+		if err != nil {
+			if errors.Is(err, errorx.ErrDatabaseNoRows) || errors.Is(err, sql.ErrNoRows) {
+				return "", nil
+			}
+			return "", fmt.Errorf("failed to find deploy trigger user %d: %w", deploy.UserID, err)
+		}
+		user = &found
+	}
+
+	recipientUUID := strings.TrimSpace(user.UUID)
+	if recipientUUID == "" || !user.DeletedAt.IsZero() || user.LoginFrozen || user.AccountStatus == types.AccountStatusBanned {
+		return "", nil
+	}
+
+	allowed, err := k.verifyDeployOwnerAccess(ctx, deploy, user)
+	if err != nil {
+		return "", err
+	}
+	if !allowed {
+		return "", nil
+	}
+
+	return recipientUUID, nil
+}
+
+func (k *kserviceExecutorImpl) verifyDeployOwnerAccess(ctx context.Context, deploy *database.Deploy, triggerUser *database.User) (bool, error) {
+	if k.namespaceStore == nil {
+		return true, nil
+	}
+
+	ns, skipCheck, err := k.resolveDeployOwnerNamespace(ctx, deploy, triggerUser)
+	if err != nil {
+		return false, err
+	}
+	if skipCheck {
+		return true, nil
+	}
+	if ns == nil {
+		return false, nil
+	}
+	if ns.NamespaceType != database.OrgNamespace {
+		return true, nil
+	}
+	if k.orgStore == nil || k.memberStore == nil {
+		return false, fmt.Errorf("organization and member stores are required to verify org deploy recipient")
+	}
+
+	org, err := k.orgStore.FindByNamespaceID(ctx, ns.ID)
+	if err != nil {
+		if errors.Is(err, errorx.ErrDatabaseNoRows) || errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, fmt.Errorf("failed to find deploy organization for namespace %d: %w", ns.ID, err)
+	}
+	if org == nil {
+		return false, nil
+	}
+
+	active, err := k.memberStore.IsActiveMemberByUserUUID(ctx, org.ID, strings.TrimSpace(triggerUser.UUID))
+	if err != nil {
+		return false, fmt.Errorf("failed to verify deploy recipient membership for org %d: %w", org.ID, err)
+	}
+	return active, nil
+}
+
+// resolveDeployOwnerNamespace distinguishes deploy records whose UserUUID stores
+// the trigger user's own UUID (e.g. legacy SaaS personal sandboxes, personal
+// notebooks/models) from records whose UserUUID stores a namespace UUID.
+func (k *kserviceExecutorImpl) resolveDeployOwnerNamespace(ctx context.Context, deploy *database.Deploy, triggerUser *database.User) (*database.Namespace, bool, error) {
+	recipientUUID := strings.TrimSpace(triggerUser.UUID)
+	username := strings.TrimSpace(triggerUser.Username)
+	nsUUID := strings.TrimSpace(deploy.UserUUID)
+	ownerNS := strings.TrimSpace(deploy.OwnerNamespace)
+
+	if nsUUID != "" && nsUUID != recipientUUID {
+		ns, err := k.namespaceStore.FindByUUID(ctx, nsUUID)
+		if err != nil {
+			if errors.Is(err, errorx.ErrDatabaseNoRows) || errors.Is(err, sql.ErrNoRows) {
+				return nil, false, nil
+			}
+			return nil, false, fmt.Errorf("failed to find deploy namespace %s: %w", nsUUID, err)
+		}
+		return &ns, false, nil
+	}
+
+	if ownerNS == "" || (username != "" && ownerNS == username) {
+		return nil, true, nil
+	}
+
+	ns, err := k.namespaceStore.FindByPath(ctx, ownerNS)
+	if err != nil {
+		if errors.Is(err, errorx.ErrDatabaseNoRows) || errors.Is(err, sql.ErrNoRows) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("failed to find deploy owner namespace %s: %w", ownerNS, err)
+	}
+	return &ns, false, nil
+}
+
 func (k *kserviceExecutorImpl) sendNotification(ctx context.Context, deploy *database.Deploy) error {
+	recipientUUID, err := k.resolveNotificationRecipient(ctx, deploy)
+	if err != nil {
+		return err
+	}
+	if recipientUUID == "" {
+		slog.WarnContext(ctx, "skip deploy notification: no active trigger user",
+			slog.Int64("deploy_id", deploy.ID),
+			slog.Int64("user_id", deploy.UserID))
+		return nil
+	}
+
 	payload, url := buildDeployNotification(deploy)
 
 	msg := types.NotificationMessage{
-		UserUUIDs:        []string{deploy.UserUUID},
+		MsgUUID:          uuid.New().String(),
+		UserUUIDs:        []string{recipientUUID},
 		NotificationType: types.NotificationDeploymentManagement,
 		ClickActionURL:   url,
 		Template:         string(types.MessageScenarioDeployment),
@@ -287,7 +422,7 @@ func (k *kserviceExecutorImpl) sendNotification(ctx context.Context, deploy *dat
 	}
 
 	var sendErr error
-	retryCount := k.cfg.Notification.NotificationRetryCount
+	retryCount := max(k.cfg.Notification.NotificationRetryCount, 1)
 	for i := range retryCount {
 		if sendErr = k.notificationSvcClient.Send(ctx, &notificationMsg); sendErr == nil {
 			break

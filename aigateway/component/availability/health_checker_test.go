@@ -273,14 +273,14 @@ func TestHealthChecker_UpdateHealthStateRejectsStaleRegularResultWithoutSideEffe
 		ID: 10, UpstreamID: 1, HealthState: string(types.HealthStateUnhealthy),
 		LastCheckAt: checkedAt, ConsecutiveFailures: 3, LastError: "new failure", LatencyMs: 100,
 	}
-	latestState := expectStatefulMultimodalHealthStore(t, store, 2, initial)
+	latestState := expectStatefulMultimodalHealthStore(t, store, 3, initial)
 	stateCache := mockavailability.NewMockStateCache(t)
 	circuitBreaker := newMockCircuitBreaker()
 	checker := &healthCheckerImpl{
 		healthStore: store, stateCache: stateCache, circuitBreaker: circuitBreaker,
 	}
 
-	for _, staleCheckedAt := range []time.Time{checkedAt.Add(-time.Minute), checkedAt} {
+	for _, staleCheckedAt := range []time.Time{checkedAt.Add(-time.Minute), checkedAt, checkedAt.Add(300 * time.Nanosecond)} {
 		persisted := checker.updateHealthState(context.Background(), &types.HealthCheckResult{
 			UpstreamID: 1, CheckType: types.HealthCheckTypeInference, Healthy: true,
 			Timestamp: staleCheckedAt,

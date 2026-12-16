@@ -27,7 +27,7 @@ type TagComponent interface {
 	GetTagByID(ctx context.Context, id int64) (*database.Tag, error)
 	UpdateTag(ctx context.Context, id int64, req types.UpdateTag) (*database.Tag, error)
 	DeleteTag(ctx context.Context, id int64) error
-	AllCategories(ctx context.Context) ([]types.RepoTagCategory, error)
+	AllCategories(ctx context.Context, search string) ([]types.RepoTagCategory, error)
 	CreateCategory(ctx context.Context, req types.CreateCategory) (*database.TagCategory, error)
 	UpdateCategory(ctx context.Context, req types.UpdateCategory, id int64) (*database.TagCategory, error)
 	DeleteCategory(ctx context.Context, id int64) error
@@ -240,7 +240,7 @@ func (c *tagComponentImpl) UpdateLibraryTags(ctx context.Context, tagScope types
 func (c *tagComponentImpl) UpdateRepoTagsByCategory(ctx context.Context, tagScope types.TagScope, repoID int64, category string, tagNames []string) error {
 	// Check if the category is auto-detected (not manually editable)
 	if category != "" {
-		categories, err := c.tagStore.AllCategories(ctx, tagScope)
+		categories, err := c.tagStore.AllCategories(ctx, tagScope, "")
 		if err != nil {
 			return fmt.Errorf("failed to get categories for scope `%s`, error: %w", tagScope, err)
 		}
@@ -364,8 +364,8 @@ func (c *tagComponentImpl) DeleteTag(ctx context.Context, id int64) error {
 	return nil
 }
 
-func (c *tagComponentImpl) AllCategories(ctx context.Context) ([]types.RepoTagCategory, error) {
-	dbTagCategory, err := c.tagStore.AllCategories(ctx, types.TagScope(""))
+func (c *tagComponentImpl) AllCategories(ctx context.Context, search string) ([]types.RepoTagCategory, error) {
+	dbTagCategory, err := c.tagStore.AllCategories(ctx, types.TagScope(""), search)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get all categories, error: %w", err)
 	}

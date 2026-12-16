@@ -15,6 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/openai/openai-go/v3"
 	"opencsg.com/csghub-server/aigateway/component"
+	"opencsg.com/csghub-server/aigateway/component/securityevents"
 	"opencsg.com/csghub-server/aigateway/token"
 	"opencsg.com/csghub-server/aigateway/types"
 	"opencsg.com/csghub-server/builder/compress"
@@ -29,7 +30,11 @@ type nonStreamResponseWriter struct {
 	// non-stream body check derives its moderation context from it so the
 	// per-request moderation session id travels along.
 	requestCtx context.Context
-	buffer     bytes.Buffer
+	// securityEvent records the response-side verdict; the bool guards
+	// against recording twice when the body is written in several chunks.
+	securityEvent         securityEventMeta
+	responseEventRecorded bool
+	buffer                bytes.Buffer
 }
 
 func newNonStreamResponseWriter(p ChatWriterParams) *nonStreamResponseWriter {
@@ -43,6 +48,7 @@ func newNonStreamResponseWriter(p ChatWriterParams) *nonStreamResponseWriter {
 		tokenCounter:        p.TokenCounter,
 		recorder:            p.Recorder,
 		requestCtx:          requestCtx,
+		securityEvent:       p.SecurityEvent,
 	}
 }
 
@@ -117,6 +123,7 @@ func (nsw *nonStreamResponseWriter) nonStreamWrite(originData []byte) (int, erro
 		slog.Error("NonStreamResponseWriter nonStreamWrite failed to call moderation service", slog.Any("err", err))
 		// Continue with original content if moderation service fails
 	} else if result != nil && result.IsSensitive {
+		nsw.recordResponseEvent(securityevents.VerdictBlock, result)
 		// Replace sensitive content with block message
 		slog.Debug("NonStreamResponseWriter nonStreamWrite checkresult is sensitive",
 			slog.Any("content", completion),
@@ -145,6 +152,10 @@ func (nsw *nonStreamResponseWriter) nonStreamWrite(originData []byte) (int, erro
 		return originLen, nsw.writeToInternal(compressedData)
 	}
 
+	if err == nil && result != nil {
+		nsw.recordResponseEvent(securityevents.VerdictAllow, nil)
+	}
+
 	// Step 7: Write original data to internal writer
 	return originLen, nsw.writeToInternal(nsw.buffer.Bytes())
 }
@@ -154,6 +165,15 @@ func (nsw *nonStreamResponseWriter) CheckChatNonStreamResponse(ctx context.Conte
 		return nil, nil
 	}
 	return nsw.moderationComponent.CheckChatNonStreamResponse(ctx, completion)
+}
+
+// recordResponseEvent writes at most one response-phase event per request.
+func (nsw *nonStreamResponseWriter) recordResponseEvent(verdict string, result *rpc.CheckResult) {
+	if nsw.responseEventRecorded {
+		return
+	}
+	nsw.responseEventRecorded = true
+	nsw.securityEvent.record(nsw.requestCtx, securityevents.PhaseResponse, verdict, result)
 }
 
 // writeToInternal encapsulates writing to the internal writer with error logging and buffer cleanup

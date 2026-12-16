@@ -13,6 +13,12 @@
       "image": "opencsghq/evalscope:1.11.1-cu130",
       "driver_version": "13.0",
       "engine_version": "1.11.1"
+    },
+    {
+      "compute_type": "npu",
+      "image": "opencsghq/evalscope:1.11.1-npu-310p",
+      "driver_version": "9.0.1",
+      "engine_version": "1.11.1"
     }
   ],
   "supported_archs": [
