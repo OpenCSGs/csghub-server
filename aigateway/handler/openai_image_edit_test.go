@@ -52,6 +52,44 @@ func TestRebuildImageEditMultipartBody(t *testing.T) {
 	require.Equal(t, "png-bytes", string(data))
 }
 
+func TestRebuildImageEditMultipartBodyKeepsImageArrayFiles(t *testing.T) {
+	contents := []string{"first-png", "second-png"}
+	var original bytes.Buffer
+	writer := multipart.NewWriter(&original)
+	for _, content := range contents {
+		part, err := writer.CreateFormFile("image[]", content+".png")
+		require.NoError(t, err)
+		_, err = part.Write([]byte(content))
+		require.NoError(t, err)
+	}
+	require.NoError(t, writer.Close())
+
+	req, err := http.NewRequest(http.MethodPost, "/v1/images/edits", &original)
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	require.NoError(t, req.ParseMultipartForm(maxImageEditMultipartMemory))
+
+	bodyReader, contentType, err := rebuildImageEditMultipartBody(req.MultipartForm, "downstream-model")
+	require.NoError(t, err)
+	defer bodyReader.Close()
+
+	rebuilt, err := http.NewRequest(http.MethodPost, "/v1/images/edits", bodyReader)
+	require.NoError(t, err)
+	rebuilt.Header.Set("Content-Type", contentType)
+	require.NoError(t, rebuilt.ParseMultipartForm(maxImageEditMultipartMemory))
+
+	files := rebuilt.MultipartForm.File["image[]"]
+	require.Len(t, files, len(contents))
+	for i, fh := range files {
+		file, err := fh.Open()
+		require.NoError(t, err)
+		data, err := io.ReadAll(file)
+		require.NoError(t, file.Close())
+		require.NoError(t, err)
+		require.Equal(t, contents[i], string(data))
+	}
+}
+
 func TestImageEditProxyPath(t *testing.T) {
 	require.Equal(t, "", imageEditProxyPath(""))
 	require.Equal(t, "/", imageEditProxyPath("https://svc.example.com"))
