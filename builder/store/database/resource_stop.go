@@ -13,11 +13,16 @@ import (
 	"opencsg.com/csghub-server/common/types"
 )
 
-// ResourceStopRequest carries a ban identifier and its captured target into the River transaction.
+// ResourceStopRequest carries a captured runtime and its ban record ID (zero for self-closure).
 // It is a queue payload, not a database model.
 type ResourceStopRequest struct {
 	StatusID int64
 	Target   types.ResourceStopTarget
+}
+
+// IsSelfClosure reports whether this stop request was queued by account self-closure rather than an admin ban.
+func (r ResourceStopRequest) IsSelfClosure() bool {
+	return r.StatusID == 0 && r.Target.UserUUID != ""
 }
 
 // ResourceStopJobClient inserts shutdown work using the caller's SQL transaction.
@@ -58,6 +63,9 @@ func enqueueAccountResourceStops(ctx context.Context, tx bun.Tx, uuid string, st
 					continue // The logical Agent's durable deletion cascade owns this runtime.
 				}
 				target = *agent
+			}
+			if target.UserUUID == "" {
+				target.UserUUID = uuid
 			}
 
 			var tasks []DeployTask
@@ -352,9 +360,12 @@ type ResourceStopStore struct{ db *DB }
 // NewResourceStopStore uses an explicitly supplied database connection.
 func NewResourceStopStore(db *DB) *ResourceStopStore { return &ResourceStopStore{db: db} }
 
-// StopOperator restores the ban operator shared by administrator stop audit logs.
+// StopOperator attributes self-closure to the user UUID and a ban to the administrator.
 // An absent operator falls back to the UUID retained by the status history.
 func (s *ResourceStopStore) StopOperator(ctx context.Context, r *ResourceStopRequest) (string, error) {
+	if r.IsSelfClosure() {
+		return r.Target.UserUUID, nil
+	}
 	var operator string
 	err := s.db.Core.NewSelect().TableExpr("user_status AS status").
 		ColumnExpr("COALESCE(NULLIF(operator.username, ''), status.operator_uuid)").

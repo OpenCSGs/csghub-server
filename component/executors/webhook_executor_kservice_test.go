@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -503,6 +504,8 @@ func TestKServiceExecutor_updateDeployStatus_triggerHandleDeployRunning(t *testi
 		ID:         int64(1),
 		Status:     common.Deploying, // old status is Deploying, event status is Running -> should trigger
 		SvcName:    event.ServiceName,
+		UserID:     10,
+		User:       &database.User{ID: 10, UUID: "user1"},
 		UserUUID:   "user1",
 		DeployName: "deploy1",
 		Type:       types.InferenceType,
@@ -573,6 +576,8 @@ func TestKServiceExecutor_updateDeployStatus_triggerHandleDeployRunningOnSleepin
 		ID:         int64(1),
 		Status:     common.Deploying, // old status is Deploying, event status is Sleeping -> should trigger
 		SvcName:    event.ServiceName,
+		UserID:     10,
+		User:       &database.User{ID: 10, UUID: "user1"},
 		UserUUID:   "user1",
 		DeployName: "deploy1",
 		Type:       types.InferenceType,
@@ -863,41 +868,389 @@ func containsClusterNode(clusterNode string, node string) bool {
 }
 
 func TestKServiceExecutor_sendNotification(t *testing.T) {
-	deploy := &database.Deploy{
-		ID:         1,
-		UserUUID:   "user1",
-		DeployName: "deploy1",
-		Type:       types.SpaceType,
-		GitPath:    "ns/n",
-		Status:     common.Running,
-	}
-	mockNotificationRpc := mockrpc.NewMockNotificationSvcClient(t)
-	var wg sync.WaitGroup
-	wg.Add(1)
-	mockNotificationRpc.EXPECT().Send(mock.Anything, mock.MatchedBy(func(req *types.MessageRequest) bool {
-		defer wg.Done()
-		if req.Scenario != types.MessageScenarioDeployment {
-			return false
+	t.Run("resolves active org member trigger user via userStore and verifies membership", func(t *testing.T) {
+		deploy := &database.Deploy{
+			ID:         1,
+			UserID:     42,
+			UserUUID:   "org-ns-uuid",
+			DeployName: "deploy1",
+			Type:       types.SpaceType,
+			GitPath:    "org/space1",
+			Status:     common.Running,
 		}
-		var msg types.NotificationMessage
-		if err := json.Unmarshal([]byte(req.Parameters), &msg); err != nil {
-			return false
-		}
-		return msg.UserUUIDs[0] == deploy.UserUUID &&
-			msg.NotificationType == types.NotificationDeploymentManagement &&
-			msg.ClickActionURL == fmt.Sprintf("/spaces/%s", deploy.GitPath) &&
-			msg.Template == string(types.MessageScenarioDeployment)
-	})).Return(nil)
+		mockUserStore := mockdb.NewMockUserStore(t)
+		mockUserStore.EXPECT().FindByID(mock.Anything, int64(42)).Return(database.User{
+			ID:   42,
+			UUID: "trigger-user-uuid",
+		}, nil).Once()
+		mockNamespaceStore := mockdb.NewMockNamespaceStore(t)
+		mockNamespaceStore.EXPECT().FindByUUID(mock.Anything, "org-ns-uuid").Return(database.Namespace{
+			ID:            20,
+			UUID:          "org-ns-uuid",
+			NamespaceType: database.OrgNamespace,
+		}, nil).Once()
+		mockOrgStore := mockdb.NewMockOrgStore(t)
+		mockOrgStore.EXPECT().FindByNamespaceID(mock.Anything, int64(20)).Return(&database.Organization{
+			ID:          200,
+			NamespaceID: 20,
+		}, nil).Once()
+		mockMemberStore := mockdb.NewMockMemberStore(t)
+		mockMemberStore.EXPECT().IsActiveMemberByUserUUID(mock.Anything, int64(200), "trigger-user-uuid").Return(true, nil).Once()
 
-	config := &config.Config{}
-	config.Notification.NotificationRetryCount = 3
-	d := &kserviceExecutorImpl{
-		cfg:                   config,
-		notificationSvcClient: mockNotificationRpc,
-	}
-	err := d.sendNotification(context.TODO(), deploy)
-	require.NoError(t, err)
-	wg.Wait()
+		mockNotificationRpc := mockrpc.NewMockNotificationSvcClient(t)
+		var wg sync.WaitGroup
+		wg.Add(1)
+		mockNotificationRpc.EXPECT().Send(mock.Anything, mock.MatchedBy(func(req *types.MessageRequest) bool {
+			defer wg.Done()
+			if req.Scenario != types.MessageScenarioDeployment {
+				return false
+			}
+			var msg types.NotificationMessage
+			if err := json.Unmarshal([]byte(req.Parameters), &msg); err != nil {
+				return false
+			}
+			return msg.MsgUUID != "" &&
+				len(msg.UserUUIDs) == 1 &&
+				msg.UserUUIDs[0] == "trigger-user-uuid" &&
+				msg.NotificationType == types.NotificationDeploymentManagement &&
+				msg.ClickActionURL == fmt.Sprintf("/spaces/%s", deploy.GitPath) &&
+				msg.Template == string(types.MessageScenarioDeployment)
+		})).Return(nil).Once()
+
+		cfg := &config.Config{}
+		cfg.Notification.NotificationRetryCount = 0 // verify zero retry count still sends once
+		d := &kserviceExecutorImpl{
+			cfg:                   cfg,
+			namespaceStore:        mockNamespaceStore,
+			userStore:             mockUserStore,
+			orgStore:              mockOrgStore,
+			memberStore:           mockMemberStore,
+			notificationSvcClient: mockNotificationRpc,
+		}
+		err := d.sendNotification(context.TODO(), deploy)
+		require.NoError(t, err)
+		wg.Wait()
+	})
+
+	t.Run("skips deploy notification when trigger user left organization, is frozen, banned, or soft-deleted", func(t *testing.T) {
+		mockUserStore := mockdb.NewMockUserStore(t)
+		mockUserStore.EXPECT().FindByID(mock.Anything, int64(42)).Return(database.User{
+			ID:   42,
+			UUID: "ex-member-uuid",
+		}, nil).Once()
+		mockUserStore.EXPECT().FindByID(mock.Anything, int64(43)).Return(database.User{
+			ID:          43,
+			UUID:        "frozen-user-uuid",
+			LoginFrozen: true,
+		}, nil).Once()
+		mockUserStore.EXPECT().FindByID(mock.Anything, int64(44)).Return(database.User{
+			ID:            44,
+			UUID:          "banned-user-uuid",
+			AccountStatus: types.AccountStatusBanned,
+		}, nil).Once()
+		mockNamespaceStore := mockdb.NewMockNamespaceStore(t)
+		mockNamespaceStore.EXPECT().FindByUUID(mock.Anything, "org-ns-uuid").Return(database.Namespace{
+			ID:            20,
+			UUID:          "org-ns-uuid",
+			NamespaceType: database.OrgNamespace,
+		}, nil).Once()
+		mockOrgStore := mockdb.NewMockOrgStore(t)
+		mockOrgStore.EXPECT().FindByNamespaceID(mock.Anything, int64(20)).Return(&database.Organization{
+			ID:          200,
+			NamespaceID: 20,
+		}, nil).Once()
+		mockMemberStore := mockdb.NewMockMemberStore(t)
+		mockMemberStore.EXPECT().IsActiveMemberByUserUUID(mock.Anything, int64(200), "ex-member-uuid").Return(false, nil).Once()
+
+		mockNotificationRpc := mockrpc.NewMockNotificationSvcClient(t)
+		cfg := &config.Config{}
+		cfg.Notification.NotificationRetryCount = 1
+		d := &kserviceExecutorImpl{
+			cfg:                   cfg,
+			namespaceStore:        mockNamespaceStore,
+			userStore:             mockUserStore,
+			orgStore:              mockOrgStore,
+			memberStore:           mockMemberStore,
+			notificationSvcClient: mockNotificationRpc,
+		}
+
+		require.NoError(t, d.sendNotification(context.TODO(), &database.Deploy{
+			ID:       10,
+			UserID:   42,
+			UserUUID: "org-ns-uuid",
+			Type:     types.InferenceType,
+		}))
+		require.NoError(t, d.sendNotification(context.TODO(), &database.Deploy{
+			ID:       11,
+			UserID:   43,
+			UserUUID: "personal-ns-uuid",
+			Type:     types.InferenceType,
+		}))
+		require.NoError(t, d.sendNotification(context.TODO(), &database.Deploy{
+			ID:       12,
+			UserID:   44,
+			UserUUID: "personal-ns-uuid",
+			Type:     types.InferenceType,
+		}))
+		require.NoError(t, d.sendNotification(context.TODO(), &database.Deploy{
+			ID:     13,
+			UserID: 45,
+			User: &database.User{
+				ID:        45,
+				UUID:      "deleted-preloaded-uuid",
+				DeletedAt: time.Now(),
+			},
+			UserUUID: "personal-ns-uuid",
+			Type:     types.InferenceType,
+		}))
+		mockNotificationRpc.AssertNotCalled(t, "Send", mock.Anything, mock.Anything)
+	})
+
+	t.Run("skips sending without broadcast when trigger user is missing or deleted", func(t *testing.T) {
+		mockUserStore := mockdb.NewMockUserStore(t)
+		mockUserStore.EXPECT().FindByID(mock.Anything, int64(99)).Return(database.User{}, sql.ErrNoRows).Once()
+		mockNotificationRpc := mockrpc.NewMockNotificationSvcClient(t)
+
+		cfg := &config.Config{}
+		cfg.Notification.NotificationRetryCount = 1
+		d := &kserviceExecutorImpl{
+			cfg:                   cfg,
+			userStore:             mockUserStore,
+			notificationSvcClient: mockNotificationRpc,
+		}
+		require.NoError(t, d.sendNotification(context.TODO(), &database.Deploy{
+			ID:       2,
+			UserID:   99,
+			UserUUID: "org-ns-uuid",
+			Type:     types.InferenceType,
+		}))
+		require.NoError(t, d.sendNotification(context.TODO(), &database.Deploy{
+			ID:       3,
+			UserID:   0,
+			UserUUID: "org-ns-uuid",
+			Type:     types.InferenceType,
+		}))
+		mockNotificationRpc.AssertNotCalled(t, "Send", mock.Anything, mock.Anything)
+	})
+
+	t.Run("returns error when user lookup fails", func(t *testing.T) {
+		mockUserStore := mockdb.NewMockUserStore(t)
+		mockUserStore.EXPECT().FindByID(mock.Anything, int64(43)).Return(database.User{}, errors.New("db error")).Once()
+		mockNotificationRpc := mockrpc.NewMockNotificationSvcClient(t)
+
+		cfg := &config.Config{}
+		cfg.Notification.NotificationRetryCount = 1
+		d := &kserviceExecutorImpl{
+			cfg:                   cfg,
+			userStore:             mockUserStore,
+			notificationSvcClient: mockNotificationRpc,
+		}
+		err := d.sendNotification(context.TODO(), &database.Deploy{
+			ID:       4,
+			UserID:   43,
+			UserUUID: "org-ns-uuid",
+		})
+		require.Error(t, err)
+		mockNotificationRpc.AssertNotCalled(t, "Send", mock.Anything, mock.Anything)
+	})
+
+	t.Run("preserves identical MsgUUID across retry attempts", func(t *testing.T) {
+		deploy := &database.Deploy{
+			ID:         5,
+			UserID:     44,
+			User:       &database.User{ID: 44, UUID: "trigger-retry-uuid"},
+			UserUUID:   "personal-ns-uuid",
+			DeployName: "deploy-retry",
+			Type:       types.InferenceType,
+			GitPath:    "user/model",
+		}
+		mockNamespaceStore := mockdb.NewMockNamespaceStore(t)
+		mockNamespaceStore.EXPECT().FindByUUID(mock.Anything, "personal-ns-uuid").Return(database.Namespace{
+			ID:            30,
+			UUID:          "personal-ns-uuid",
+			NamespaceType: database.UserNamespace,
+		}, nil).Once()
+
+		var seenMsgUUIDs []string
+		matchMsg := func(req *types.MessageRequest) bool {
+			var msg types.NotificationMessage
+			if err := json.Unmarshal([]byte(req.Parameters), &msg); err != nil || msg.MsgUUID == "" {
+				return false
+			}
+			return len(msg.UserUUIDs) == 1 && msg.UserUUIDs[0] == "trigger-retry-uuid"
+		}
+		recordMsgUUID := func(_ context.Context, req *types.MessageRequest) {
+			var msg types.NotificationMessage
+			require.NoError(t, json.Unmarshal([]byte(req.Parameters), &msg))
+			seenMsgUUIDs = append(seenMsgUUIDs, msg.MsgUUID)
+		}
+		mockNotificationRpc := mockrpc.NewMockNotificationSvcClient(t)
+		mockNotificationRpc.EXPECT().Send(mock.Anything, mock.MatchedBy(matchMsg)).Run(recordMsgUUID).Return(errors.New("transient")).Once()
+		mockNotificationRpc.EXPECT().Send(mock.Anything, mock.MatchedBy(matchMsg)).Run(recordMsgUUID).Return(nil).Once()
+
+		cfg := &config.Config{}
+		cfg.Notification.NotificationRetryCount = 2
+		d := &kserviceExecutorImpl{
+			cfg:                   cfg,
+			namespaceStore:        mockNamespaceStore,
+			notificationSvcClient: mockNotificationRpc,
+		}
+		require.NoError(t, d.sendNotification(context.Background(), deploy))
+		require.Len(t, seenMsgUUIDs, 2)
+		require.Equal(t, seenMsgUUIDs[0], seenMsgUUIDs[1])
+	})
+
+	t.Run("preserves notification for legacy personal sandbox when deploy UserUUID stores user UUID and U!=N", func(t *testing.T) {
+		deploy := &database.Deploy{
+			ID:             6,
+			UserID:         50,
+			UserUUID:       "sandbox-user-uuid",
+			OwnerNamespace: "",
+			DeployName:     "sandbox-1",
+			Type:           types.SandboxType,
+			Status:         common.Running,
+		}
+		mockUserStore := mockdb.NewMockUserStore(t)
+		mockUserStore.EXPECT().FindByID(mock.Anything, int64(50)).Return(database.User{
+			ID:       50,
+			UUID:     "sandbox-user-uuid",
+			Username: "alice",
+		}, nil).Once()
+		// Strict mock: must not query namespaceStore with trigger user UUID.
+		mockNamespaceStore := mockdb.NewMockNamespaceStore(t)
+		mockNotificationRpc := mockrpc.NewMockNotificationSvcClient(t)
+		mockNotificationRpc.EXPECT().Send(mock.Anything, mock.MatchedBy(func(req *types.MessageRequest) bool {
+			var msg types.NotificationMessage
+			if err := json.Unmarshal([]byte(req.Parameters), &msg); err != nil {
+				return false
+			}
+			return msg.MsgUUID != "" && len(msg.UserUUIDs) == 1 && msg.UserUUIDs[0] == "sandbox-user-uuid"
+		})).Return(nil).Once()
+
+		cfg := &config.Config{}
+		cfg.Notification.NotificationRetryCount = 1
+		d := &kserviceExecutorImpl{
+			cfg:                   cfg,
+			namespaceStore:        mockNamespaceStore,
+			userStore:             mockUserStore,
+			notificationSvcClient: mockNotificationRpc,
+		}
+		require.NoError(t, d.sendNotification(context.Background(), deploy))
+	})
+
+	t.Run("preserves notification for personal notebook when deploy UserUUID stores user UUID and OwnerNamespace matches username", func(t *testing.T) {
+		deploy := &database.Deploy{
+			ID:             7,
+			UserID:         51,
+			UserUUID:       "nb-user-uuid",
+			OwnerNamespace: "bob",
+			DeployName:     "nb-1",
+			Type:           types.NotebookType,
+			Status:         common.Running,
+		}
+		mockUserStore := mockdb.NewMockUserStore(t)
+		mockUserStore.EXPECT().FindByID(mock.Anything, int64(51)).Return(database.User{
+			ID:       51,
+			UUID:     "nb-user-uuid",
+			Username: "bob",
+		}, nil).Once()
+		mockNamespaceStore := mockdb.NewMockNamespaceStore(t)
+		mockNotificationRpc := mockrpc.NewMockNotificationSvcClient(t)
+		mockNotificationRpc.EXPECT().Send(mock.Anything, mock.MatchedBy(func(req *types.MessageRequest) bool {
+			var msg types.NotificationMessage
+			if err := json.Unmarshal([]byte(req.Parameters), &msg); err != nil {
+				return false
+			}
+			return msg.MsgUUID != "" && len(msg.UserUUIDs) == 1 && msg.UserUUIDs[0] == "nb-user-uuid"
+		})).Return(nil).Once()
+
+		cfg := &config.Config{}
+		cfg.Notification.NotificationRetryCount = 1
+		d := &kserviceExecutorImpl{
+			cfg:                   cfg,
+			namespaceStore:        mockNamespaceStore,
+			userStore:             mockUserStore,
+			notificationSvcClient: mockNotificationRpc,
+		}
+		require.NoError(t, d.sendNotification(context.Background(), deploy))
+	})
+
+	t.Run("verifies org membership via OwnerNamespace when deploy UserUUID equals trigger user UUID", func(t *testing.T) {
+		deploy := &database.Deploy{
+			ID:             8,
+			UserID:         52,
+			UserUUID:       "user-52-uuid",
+			OwnerNamespace: "org-alpha",
+			DeployName:     "space-1",
+			Type:           types.SpaceType,
+			Status:         common.Running,
+		}
+		mockUserStore := mockdb.NewMockUserStore(t)
+		mockUserStore.EXPECT().FindByID(mock.Anything, int64(52)).Return(database.User{
+			ID:       52,
+			UUID:     "user-52-uuid",
+			Username: "carol",
+		}, nil).Once()
+		mockNamespaceStore := mockdb.NewMockNamespaceStore(t)
+		mockNamespaceStore.EXPECT().FindByPath(mock.Anything, "org-alpha").Return(database.Namespace{
+			ID:            30,
+			Path:          "org-alpha",
+			NamespaceType: database.OrgNamespace,
+		}, nil).Once()
+		mockOrgStore := mockdb.NewMockOrgStore(t)
+		mockOrgStore.EXPECT().FindByNamespaceID(mock.Anything, int64(30)).Return(&database.Organization{
+			ID:          300,
+			NamespaceID: 30,
+		}, nil).Once()
+		mockMemberStore := mockdb.NewMockMemberStore(t)
+		mockMemberStore.EXPECT().IsActiveMemberByUserUUID(mock.Anything, int64(300), "user-52-uuid").Return(false, nil).Once()
+		mockNotificationRpc := mockrpc.NewMockNotificationSvcClient(t)
+
+		cfg := &config.Config{}
+		cfg.Notification.NotificationRetryCount = 1
+		d := &kserviceExecutorImpl{
+			cfg:                   cfg,
+			namespaceStore:        mockNamespaceStore,
+			userStore:             mockUserStore,
+			orgStore:              mockOrgStore,
+			memberStore:           mockMemberStore,
+			notificationSvcClient: mockNotificationRpc,
+		}
+		require.NoError(t, d.sendNotification(context.Background(), deploy))
+		mockNotificationRpc.AssertNotCalled(t, "Send", mock.Anything, mock.Anything)
+	})
+
+	t.Run("skips notification when external namespace UUID no longer exists", func(t *testing.T) {
+		deploy := &database.Deploy{
+			ID:             9,
+			UserID:         53,
+			UserUUID:       "deleted-org-ns-uuid",
+			OwnerNamespace: "deleted-org",
+			DeployName:     "space-deleted",
+			Type:           types.SpaceType,
+			Status:         common.Running,
+		}
+		mockUserStore := mockdb.NewMockUserStore(t)
+		mockUserStore.EXPECT().FindByID(mock.Anything, int64(53)).Return(database.User{
+			ID:       53,
+			UUID:     "user-53-uuid",
+			Username: "dave",
+		}, nil).Once()
+		mockNamespaceStore := mockdb.NewMockNamespaceStore(t)
+		mockNamespaceStore.EXPECT().FindByUUID(mock.Anything, "deleted-org-ns-uuid").Return(database.Namespace{}, sql.ErrNoRows).Once()
+		mockNotificationRpc := mockrpc.NewMockNotificationSvcClient(t)
+
+		cfg := &config.Config{}
+		cfg.Notification.NotificationRetryCount = 1
+		d := &kserviceExecutorImpl{
+			cfg:                   cfg,
+			namespaceStore:        mockNamespaceStore,
+			userStore:             mockUserStore,
+			notificationSvcClient: mockNotificationRpc,
+		}
+		require.NoError(t, d.sendNotification(context.Background(), deploy))
+		mockNotificationRpc.AssertNotCalled(t, "Send", mock.Anything, mock.Anything)
+	})
 }
 
 func TestKServiceExecutor_buildDeployNotification(t *testing.T) {
@@ -1120,6 +1473,8 @@ func TestKServiceExecutor_handleDeployRunning_skipsUpstreamSyncForNonSyncableTyp
 				Status:     common.Running,
 				SvcName:    "svc-test",
 				DeployName: "deploy1",
+				UserID:     10,
+				User:       &database.User{ID: 10, UUID: "user1"},
 				UserUUID:   "user1",
 				GitPath:    "ns/n",
 			})
@@ -1159,6 +1514,8 @@ func TestKServiceExecutor_handleDeployRunning_syncsUpstreamForSyncableTypes(t *t
 				Status:     common.Running,
 				SvcName:    "svc-test",
 				DeployName: "deploy1",
+				UserID:     10,
+				User:       &database.User{ID: 10, UUID: "user1"},
 				UserUUID:   "user1",
 				GitPath:    "ns/n",
 			})

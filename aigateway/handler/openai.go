@@ -25,6 +25,7 @@ import (
 	"opencsg.com/csghub-server/aigateway/component/adapter/text2image"
 	"opencsg.com/csghub-server/aigateway/component/adapter/text2video"
 	"opencsg.com/csghub-server/aigateway/component/availability"
+	"opencsg.com/csghub-server/aigateway/component/securityevents"
 	llmtrace "opencsg.com/csghub-server/aigateway/component/trace"
 	"opencsg.com/csghub-server/aigateway/handler/plan"
 	"opencsg.com/csghub-server/aigateway/handler/protocol"
@@ -37,6 +38,7 @@ import (
 	"opencsg.com/csghub-server/builder/store/cache"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/config"
+	"opencsg.com/csghub-server/common/errorx"
 	commonType "opencsg.com/csghub-server/common/types"
 	apicomp "opencsg.com/csghub-server/component"
 )
@@ -91,7 +93,15 @@ func NewOpenAIHandlerFromConfig(config *config.Config) (*OpenAIHandlerImpl, erro
 			return nil, err
 		}
 	}
+	securityEvents := securityevents.NewWriter(securityevents.Config{
+		Enabled:       config.AIGateway.SecurityEvents.Enabled,
+		BufferSize:    config.AIGateway.SecurityEvents.BufferSize,
+		RetentionDays: config.AIGateway.SecurityEvents.RetentionDays,
+		ReliableQPS:   config.AIGateway.SecurityEvents.ReliableQPS,
+		SyncTimeout:   time.Duration(config.AIGateway.SecurityEvents.SyncTimeoutMS) * time.Millisecond,
+	})
 	modComponent := component.NewModerationImplWithClient(config, modSvcClient, cacheClient)
+	setModerationSecurityEvents(modComponent, securityEvents)
 	clusterComp, err := apicomp.NewClusterComponent(config)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create cluster component, error: %w", err)
@@ -112,6 +122,7 @@ func NewOpenAIHandlerFromConfig(config *config.Config) (*OpenAIHandlerImpl, erro
 		storage:             storage,
 		whitelistRule:       whitelistRule,
 		aiGenerationStore:   aiGenerationStore,
+		securityEvents:      securityEvents,
 	})
 
 	if startGatewayPolicy != nil {
@@ -176,6 +187,7 @@ type openAIHandlerDeps struct {
 	storage             types.Storage
 	whitelistRule       database.RepositoryFileCheckRuleStore
 	aiGenerationStore   database.AIGenerationStore
+	securityEvents      securityevents.Writer
 }
 
 func newOpenAIHandler(deps openAIHandlerDeps) *OpenAIHandlerImpl {
@@ -192,12 +204,28 @@ func newOpenAIHandler(deps openAIHandlerDeps) *OpenAIHandlerImpl {
 		storage:                    deps.storage,
 		whitelistRule:              deps.whitelistRule,
 		aiGenerationStore:          deps.aiGenerationStore,
+		securityEvents:             deps.securityEvents,
 		sensitivePolicy:            component.NewSensitivePolicy(deps.modComponent, deps.whitelistRule),
 		piiMasker:                  newPIIMasker(deps.config),
 		ocrRegistry:                ocradapter.NewRegistry(),
 		llmLogPublisher:            component.NewLLMLogPublisher(deps.config.AIGateway.EnableLLMLogCompress),
 		sessionRouter:              router.NewSessionRouter(),
 		chatAttemptFailureReporter: noopChatAttemptFailureReporter{},
+	}
+}
+
+// setModerationSecurityEvents wires the security-event sink into the
+// moderation component so asynchronous prompt verdicts, which land after the
+// request returned, can still be recorded. The setter stays off the Moderation
+// interface to keep CE, tests and the generated mock unchanged.
+func setModerationSecurityEvents(mod component.Moderation, writer securityevents.Writer) {
+	if mod == nil || writer == nil {
+		return
+	}
+	if setter, ok := mod.(interface {
+		SetSecurityEventsWriter(securityevents.Writer)
+	}); ok {
+		setter.SetSecurityEventsWriter(writer)
 	}
 }
 
@@ -223,6 +251,9 @@ func (h *OpenAIHandlerImpl) Shutdown(ctx context.Context) error {
 	}
 	if h.llmTracer != nil {
 		shutdownErrors = append(shutdownErrors, h.llmTracer.Shutdown(ctx))
+	}
+	if h.securityEvents != nil {
+		h.securityEvents.Close()
 	}
 	return errors.Join(shutdownErrors...)
 }
@@ -281,6 +312,9 @@ type OpenAIHandlerImpl struct {
 	// inference. Nil when the edition or configuration has no accounting
 	// service, in which case the Planner skips the check.
 	tokenPlanQuotaChecker plan.TokenPlanQuotaChecker
+	// securityEvents persists content-safety verdicts for security
+	// evaluation. Nil in tests and CE, where recording is a no-op.
+	securityEvents securityevents.Writer
 }
 
 // ListModels godoc
@@ -378,16 +412,21 @@ func (h *OpenAIHandlerImpl) listModels(c *gin.Context, caller *commonType.Gatewa
 	})
 	if err != nil {
 		slog.ErrorContext(c.Request.Context(), "failed to get available models", "error", err.Error(), "current_user", currentUser)
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": types.Error{
-				Code:    types.ErrCodeInternalServer,
-				Message: "Failed to retrieve models",
-				Type:    types.ErrTypeServer,
-			}})
+		writeModelLookupError(c, err, "Failed to retrieve models")
 		return
 	}
 
 	c.PureJSON(http.StatusOK, resp)
+}
+
+func writeModelLookupError(c *gin.Context, err error, message string) {
+	status := http.StatusInternalServerError
+	apiError := types.Error{Code: types.ErrCodeInternalServer, Message: message, Type: types.ErrTypeServer}
+	if errorx.IsDependencyTimeout(err) {
+		status = http.StatusServiceUnavailable
+		apiError = types.Error{Code: types.ErrCodeModelUnavailable, Message: message, Type: types.ErrTypeServiceUnavailable}
+	}
+	c.JSON(status, gin.H{"error": apiError})
 }
 
 func isValidListModelsLLMType(llmType string) bool {
@@ -467,12 +506,7 @@ func (h *OpenAIHandlerImpl) GetModel(c *gin.Context) {
 	if err != nil {
 		slog.ErrorContext(c.Request.Context(), "failed to get model by id",
 			slog.String("model_id", modelID), slog.Any("error", err))
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": types.Error{
-				Code:    types.ErrCodeInternalServer,
-				Message: "Failed to retrieve model",
-				Type:    types.ErrTypeServer,
-			}})
+		writeModelLookupError(c, err, "Failed to retrieve model")
 		return
 	}
 	if model == nil {
@@ -595,6 +629,7 @@ func (h *OpenAIHandlerImpl) setupChatContext(
 	ginWriter gin.ResponseWriter,
 	traceID string,
 	nsUUID string,
+	securityEvent securityEventMeta,
 ) *chatContext {
 	tokenCounter := h.tokenCounterFactory.NewChat(token.CreateParam{
 		Endpoint: modelTarget.Target,
@@ -638,6 +673,7 @@ func (h *OpenAIHandlerImpl) setupChatContext(
 		TokenCounter:        tokenCounter,
 		Recorder:            logCapture,
 		RequestCtx:          ctx,
+		SecurityEvent:       securityEvent,
 	})
 
 	return &chatContext{
@@ -1192,9 +1228,12 @@ func retryWriterStatusCode(w *chatRetryResponseWriter) int {
 }
 
 // retryWriterTTFTMs safely computes TTFT (Time To First Token) in milliseconds.
-// Returns 0 if writer is nil or firstWriteAt is zero.
-func retryWriterTTFTMs(w *chatRetryResponseWriter, startTime time.Time) int64 {
-	if w == nil {
+// Returns 0 for non-streaming requests, a nil writer, or a zero firstWriteAt.
+// A non-streaming response is written in one shot after the upstream finished,
+// so its first write measures the whole latency rather than the first token
+// and must not be reported as TTFT.
+func retryWriterTTFTMs(w *chatRetryResponseWriter, startTime time.Time, stream bool) int64 {
+	if !stream || w == nil {
 		return 0
 	}
 	firstWriteAt := w.firstWriteAt

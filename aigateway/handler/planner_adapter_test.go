@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	mockcomp "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/aigateway/component"
+	"opencsg.com/csghub-server/aigateway/component/securityevents"
 	"opencsg.com/csghub-server/aigateway/handler/plan"
 	"opencsg.com/csghub-server/aigateway/types"
 	"opencsg.com/csghub-server/builder/rpc"
@@ -52,6 +53,57 @@ func TestModelTargetError_ImplementsCodedError(t *testing.T) {
 	assert.Equal(t, "model_unavailable", err2.ModelErrorCode())
 }
 
+func TestContentSafetyAdapter_RecordPromptEventSkipsNonAuthoritativeVerdicts(t *testing.T) {
+	req := plan.ContentSafetyCheckRequest{
+		Model:        &types.Model{BaseModel: types.BaseModel{ID: "guard-model"}},
+		SecurityEval: true,
+		RequestID:    "sec-job-1-1",
+	}
+	adapter := func(writer securityevents.Writer) *contentSafetyAdapter {
+		return &contentSafetyAdapter{handler: &OpenAIHandlerImpl{securityEvents: writer}}
+	}
+
+	for _, tc := range []struct {
+		name   string
+		result *rpc.CheckResult
+	}{
+		{name: "pending", result: &rpc.CheckResult{Pending: true}},
+		{name: "skipped", result: &rpc.CheckResult{Skipped: true}},
+	} {
+		t.Run(tc.name+" verdict is not recorded as allow", func(t *testing.T) {
+			writer := &recordingSecurityEvents{}
+			adapter(writer).recordPromptEvent(context.Background(), req, tc.result)
+			assert.Empty(t, writer.events)
+		})
+	}
+
+	t.Run("authoritative clean verdict is recorded as allow", func(t *testing.T) {
+		writer := &recordingSecurityEvents{}
+		adapter(writer).recordPromptEvent(context.Background(), req, &rpc.CheckResult{})
+		require.Len(t, writer.events, 1)
+		assert.Equal(t, securityevents.VerdictAllow, writer.events[0].Verdict)
+		assert.Equal(t, "sec-job-1-1", writer.events[0].RequestID)
+	})
+
+	t.Run("ordinary traffic still records only a block", func(t *testing.T) {
+		writer := &recordingSecurityEvents{}
+		ordinary := req
+		ordinary.SecurityEval = false
+		adapter(writer).recordPromptEvent(context.Background(), ordinary, &rpc.CheckResult{})
+		assert.Empty(t, writer.events)
+	})
+}
+
+type recordingSecurityEvents struct {
+	events []securityevents.Event
+}
+
+func (w *recordingSecurityEvents) Record(_ context.Context, event securityevents.Event, _ bool) {
+	w.events = append(w.events, event)
+}
+
+func (w *recordingSecurityEvents) Close() {}
+
 func TestContentSafetyAdapter_Check(t *testing.T) {
 	ctx := context.Background()
 	model := &types.Model{
@@ -79,7 +131,7 @@ func TestContentSafetyAdapter_Check(t *testing.T) {
 			t.Run(task, func(t *testing.T) {
 				policy := mockcomp.NewMockSensitivePolicy(t)
 				policy.EXPECT().
-					CheckResponsesSensitive(mock.Anything, model, "prompt text", "tenant", true, "openai").
+					CheckResponsesSensitive(mock.Anything, types.SensitiveCheckRequest{Model: model, PromptText: "prompt text", UserUUID: "tenant", Stream: true, Provider: "openai"}).
 					Return(true, &rpc.CheckResult{IsSensitive: true, Reason: "blocked"}, nil).Once()
 
 				adapter := &contentSafetyAdapter{policy: policy}
@@ -96,7 +148,7 @@ func TestContentSafetyAdapter_Check(t *testing.T) {
 			t.Run(task, func(t *testing.T) {
 				policy := mockcomp.NewMockSensitivePolicy(t)
 				policy.EXPECT().
-					CheckResponsesSensitive(mock.Anything, model, "prompt text", "tenant", true, "openai").
+					CheckResponsesSensitive(mock.Anything, types.SensitiveCheckRequest{Model: model, PromptText: "prompt text", UserUUID: "tenant", Stream: true, Provider: "openai"}).
 					Return(false, nil, nil).Once()
 
 				adapter := &contentSafetyAdapter{policy: policy}

@@ -147,7 +147,8 @@ type tokenUsage struct {
 	CachedPromptTokens        int64
 	CacheCreationPromptTokens int64
 	// ReasoningTokens is display-only: already included in CompletionTokens.
-	ReasoningTokens int64
+	ReasoningTokens           int64
+	PromptIncludesMediaTokens bool
 }
 
 func (u *tokenUsage) toUsage() *token.Usage {
@@ -161,6 +162,7 @@ func (u *tokenUsage) toUsage() *token.Usage {
 		CachedPromptTokens:        u.CachedPromptTokens,
 		CacheCreationPromptTokens: u.CacheCreationPromptTokens,
 		ReasoningTokens:           u.ReasoningTokens,
+		PromptIncludesMediaTokens: u.PromptIncludesMediaTokens,
 	}
 }
 

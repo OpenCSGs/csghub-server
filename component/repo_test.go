@@ -163,6 +163,37 @@ func TestRepoComponent_CreateRepo(t *testing.T) {
 
 }
 
+// TestEncodeCommitFileContent checks that create-time commit files are encoded
+// for the git server, honoring an explicit base64 encoding.
+func TestEncodeCommitFileContent(t *testing.T) {
+	tests := []struct {
+		name string
+		file types.CommitFile
+		want string
+	}{
+		{
+			name: "plain content is encoded",
+			file: types.CommitFile{Content: "{\"a\":1}\n"},
+			want: base64.StdEncoding.EncodeToString([]byte("{\"a\":1}\n")),
+		},
+		{
+			name: "base64 content is preserved",
+			file: types.CommitFile{Content: "eyJhIjoxfQo=", Encoding: "base64"},
+			want: "eyJhIjoxfQo=",
+		},
+		{
+			name: "base64 encoding is case insensitive",
+			file: types.CommitFile{Content: "eyJhIjoxfQo", Encoding: "BASE64"},
+			want: "eyJhIjoxfQo=",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, encodeCommitFileContent(tt.file))
+		})
+	}
+}
+
 // TestRepoComponentCreateForkWritesOwnerTuple verifies fork creation synchronizes the target namespace owner.
 func TestRepoComponentCreateForkWritesOwnerTuple(t *testing.T) {
 	ctx := context.Background()

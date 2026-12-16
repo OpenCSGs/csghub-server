@@ -89,6 +89,7 @@ func TestPlatformDataflowComponent_CreateJob(t *testing.T) {
 		}
 
 		user := &types.User{
+			ID:       1,
 			UUID:     "user-uuid-1",
 			Username: "testuser",
 		}
@@ -96,6 +97,7 @@ func TestPlatformDataflowComponent_CreateJob(t *testing.T) {
 			Path:   "testuser",
 			UUID:   "user-uuid-1",
 			NSType: string(database.UserNamespace),
+			User:   rpc.User{ID: 1, Username: "testuser"},
 		}
 
 		resource := &database.SpaceResource{
@@ -199,6 +201,7 @@ func TestPlatformDataflowComponent_CreateJob(t *testing.T) {
 		}
 
 		user := &types.User{
+			ID:       1,
 			UUID:     "user-uuid-1",
 			Username: "testuser",
 		}
@@ -206,6 +209,7 @@ func TestPlatformDataflowComponent_CreateJob(t *testing.T) {
 			Path:   "testuser",
 			UUID:   "user-uuid-1",
 			NSType: string(database.UserNamespace),
+			User:   rpc.User{ID: 1, Username: "testuser"},
 		}
 
 		c.mocks.userSvcClient.EXPECT().GetUserByName(ctx, req.Username).Return(user, nil)
@@ -229,6 +233,7 @@ func TestPlatformDataflowComponent_CreateJob(t *testing.T) {
 		}
 
 		user := &types.User{
+			ID:       1,
 			UUID:     "user-uuid-1",
 			Username: "testuser",
 		}
@@ -236,6 +241,7 @@ func TestPlatformDataflowComponent_CreateJob(t *testing.T) {
 			Path:   "testuser",
 			UUID:   "user-uuid-1",
 			NSType: string(database.UserNamespace),
+			User:   rpc.User{ID: 1, Username: "testuser"},
 		}
 
 		resource := &database.SpaceResource{
@@ -266,6 +272,7 @@ func TestPlatformDataflowComponent_CreateJob(t *testing.T) {
 		}
 
 		user := &types.User{
+			ID:       1,
 			UUID:     "user-uuid-1",
 			Username: "testuser",
 		}
@@ -273,6 +280,7 @@ func TestPlatformDataflowComponent_CreateJob(t *testing.T) {
 			Path:   "testuser",
 			UUID:   "user-uuid-1",
 			NSType: string(database.UserNamespace),
+			User:   rpc.User{ID: 1, Username: "testuser"},
 		}
 
 		resource := &database.SpaceResource{
@@ -305,6 +313,7 @@ func TestPlatformDataflowComponent_CreateJob(t *testing.T) {
 		}
 
 		user := &types.User{
+			ID:       1,
 			UUID:     "user-uuid-1",
 			Username: "testuser",
 		}
@@ -312,6 +321,7 @@ func TestPlatformDataflowComponent_CreateJob(t *testing.T) {
 			Path:   "testuser",
 			UUID:   "user-uuid-1",
 			NSType: string(database.UserNamespace),
+			User:   rpc.User{ID: 1, Username: "testuser"},
 		}
 
 		resource := &database.SpaceResource{
@@ -345,6 +355,7 @@ func TestPlatformDataflowComponent_CreateJob(t *testing.T) {
 		}
 
 		user := &types.User{
+			ID:       1,
 			UUID:     "user-uuid-1",
 			Username: "testuser",
 		}
@@ -352,6 +363,7 @@ func TestPlatformDataflowComponent_CreateJob(t *testing.T) {
 			Path:   "testuser",
 			UUID:   "user-uuid-1",
 			NSType: string(database.UserNamespace),
+			User:   rpc.User{ID: 1, Username: "testuser"},
 		}
 
 		resource := &database.SpaceResource{
@@ -460,6 +472,7 @@ func TestPlatformDataflowComponent_DeleteJob(t *testing.T) {
 		}
 
 		user := &types.User{
+			ID:       1,
 			UUID:     "user-uuid-1",
 			Username: "testuser",
 		}
@@ -467,6 +480,7 @@ func TestPlatformDataflowComponent_DeleteJob(t *testing.T) {
 			Path:   "testuser",
 			UUID:   "user-uuid-1",
 			NSType: string(database.UserNamespace),
+			User:   rpc.User{ID: 1, Username: "testuser"},
 		}
 
 		c.mocks.workflowStore.EXPECT().FindByTaskID(ctx, req.ArgoTaskID).Return(wf, nil)
@@ -537,6 +551,7 @@ func TestPlatformDataflowComponent_DeleteJob(t *testing.T) {
 		}
 
 		user := &types.User{
+			ID:       1,
 			UUID:     "user-uuid-1",
 			Username: "testuser",
 		}
@@ -544,6 +559,7 @@ func TestPlatformDataflowComponent_DeleteJob(t *testing.T) {
 			Path:   "testuser",
 			UUID:   "user-uuid-1",
 			NSType: string(database.UserNamespace),
+			User:   rpc.User{ID: 1, Username: "testuser"},
 		}
 
 		c.mocks.workflowStore.EXPECT().FindByTaskID(ctx, req.ArgoTaskID).Return(wf, nil)
@@ -573,6 +589,7 @@ func TestPlatformDataflowComponent_DeleteJob(t *testing.T) {
 		}
 
 		user := &types.User{
+			ID:       1,
 			UUID:     "user-uuid-1",
 			Username: "testuser",
 		}
@@ -580,6 +597,7 @@ func TestPlatformDataflowComponent_DeleteJob(t *testing.T) {
 			Path:   "testuser",
 			UUID:   "user-uuid-1",
 			NSType: string(database.UserNamespace),
+			User:   rpc.User{ID: 1, Username: "testuser"},
 		}
 
 		c.mocks.workflowStore.EXPECT().FindByTaskID(ctx, req.ArgoTaskID).Return(wf, nil)
@@ -643,6 +661,7 @@ func TestPlatformDataflowComponent_GetJob(t *testing.T) {
 		}
 
 		user := &types.User{
+			ID:       1,
 			UUID:     "user-uuid-1",
 			Username: "testuser",
 		}
@@ -650,6 +669,7 @@ func TestPlatformDataflowComponent_GetJob(t *testing.T) {
 			Path:   "testuser",
 			UUID:   "user-uuid-1",
 			NSType: string(database.UserNamespace),
+			User:   rpc.User{ID: 1, Username: "testuser"},
 		}
 
 		c.mocks.workflowStore.EXPECT().FindByTaskID(ctx, req.ArgoTaskID).Return(wf, nil)
@@ -743,7 +763,7 @@ func TestPlatformDataflowComponent_GetJob(t *testing.T) {
 		c.mocks.userSvcClient.EXPECT().GetNameSpaceInfoByUUID(ctx, req.NSUUID).Return(ns, nil)
 
 		resp, err := c.GetJob(ctx, req)
-		require.ErrorContains(t, err, "do not have permission")
+		require.ErrorContains(t, err, "AUTH-ERR-2")
 		require.Nil(t, resp)
 	})
 
@@ -814,7 +834,7 @@ func TestCheckUserOrOrgPermission(t *testing.T) {
 		c.mocks.userSvcClient.EXPECT().GetNameSpaceInfoByUUID(ctx, "target-uuid").Return(ns, nil)
 
 		result, err := checkOwnerOrOrgMemberPermission(ctx, c.userSvcClient, c.rebac, "admin", "target-uuid")
-		require.ErrorContains(t, err, "do not have permission")
+		require.ErrorContains(t, err, "AUTH-ERR-2")
 		require.NotNil(t, result)
 	})
 
@@ -822,6 +842,7 @@ func TestCheckUserOrOrgPermission(t *testing.T) {
 		c := newTestPlatformDataflowComponent(t)
 
 		user := &types.User{
+			ID:       1,
 			UUID:     "user-uuid-1",
 			Username: "testuser",
 		}
@@ -829,6 +850,7 @@ func TestCheckUserOrOrgPermission(t *testing.T) {
 			Path:   "testuser",
 			UUID:   "user-uuid-1",
 			NSType: string(database.UserNamespace),
+			User:   rpc.User{ID: 1, Username: "testuser"},
 		}
 
 		c.mocks.userSvcClient.EXPECT().GetUserByName(ctx, "testuser").Return(user, nil)
@@ -886,7 +908,7 @@ func TestCheckUserOrOrgPermission(t *testing.T) {
 
 		result, err := checkOwnerOrOrgMemberPermission(ctx, c.userSvcClient, c.rebac, "testuser", "other-uuid")
 		require.Error(t, err)
-		require.Contains(t, err.Error(), "do not have permission")
+		require.Contains(t, err.Error(), "AUTH-ERR-2")
 		require.NotNil(t, result)
 	})
 
@@ -914,7 +936,7 @@ func TestCheckUserOrOrgPermission(t *testing.T) {
 
 		result, err := checkOwnerOrOrgMemberPermission(ctx, c.userSvcClient, c.rebac, "testuser", "org-uuid-1")
 		require.Error(t, err)
-		require.Contains(t, err.Error(), "do not have permission")
+		require.Contains(t, err.Error(), "AUTH-ERR-2")
 		require.NotNil(t, result)
 	})
 }

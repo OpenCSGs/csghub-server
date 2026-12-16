@@ -515,14 +515,19 @@ func Test_lokiClient_GetLastReportedTimestamp_FallbackToTimeRangeQuery(t *testin
 // These tests verify the bug fix: GetLastReportedTimestamp extends the HTTP
 // client timeout via SetTimeout for the duration of the query, then restores
 // the default. Other operations (Health, Push, etc.) are unaffected and use
-// the default 10s timeout.
+// the default timeout.
 
 func Test_lokiClient_GetLastReportedTimestamp_ExtendsTimeoutForQuery(t *testing.T) {
-	// Server delays 12s on query_range, which exceeds the default 10s timeout.
-	// GetLastReportedTimestamp should extend the timeout so the query succeeds.
+	// The query is slower than the client's current timeout, so it only
+	// succeeds if GetLastReportedTimestamp extends the timeout. A short current
+	// timeout stands in for DefaultTimeout so the test does not wait 10s.
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/loki/api/v1/query_range" {
-			time.Sleep(12 * time.Second)
+			select {
+			case <-time.After(200 * time.Millisecond):
+			case <-r.Context().Done():
+				return
+			}
 			// Return empty result so both cache and fallback queries are exercised
 			w.WriteHeader(http.StatusOK)
 			fmt.Fprint(w, `{"status":"success","data":{"resultType":"streams","result":[]}}`)
@@ -532,37 +537,35 @@ func Test_lokiClient_GetLastReportedTimestamp_ExtendsTimeoutForQuery(t *testing.
 	}))
 	defer server.Close()
 
-	cfg := &config.Config{}
-	cfg.LogCollector.QueryLastReportTimeout = 15
-
-	sender, err := NewLokiClient(server.URL, types.ClientType("test-client"), cfg)
+	lc, err := loki.NewClient(server.URL)
 	require.NoError(t, err)
+	lc.SetTimeout(20 * time.Millisecond)
 
-	// GetLastReportedTimestamp should succeed because timeout is extended to 15s
+	sender := &lokiClient{
+		clientID:               types.ClientType("test-client"),
+		lokiClient:             lc,
+		maxStoreTimeDay:        7,
+		queryLastReportTimeout: 5,
+	}
+
 	result, err := sender.GetLastReportedTimestamp(context.Background())
 	require.NoError(t, err)
 	assert.True(t, result.IsZero(), "no previous logs, should return zero time")
 }
 
 func TestNewLokiClient_HealthUsesDefaultTimeout(t *testing.T) {
-	// Health check should use the default 10s timeout, not queryLastReportTimeout.
-	// Server delays 12s, which exceeds the default 10s but is within 300s.
-	// Health should fail because it uses the default timeout.
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(12 * time.Second)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer server.Close()
+	// Health must not apply queryLastReportTimeout: the mock fails the test on
+	// any SetTimeout call, so Ready runs with the client's default timeout.
+	mockClient := mock_loki.NewMockClient(t)
+	mockClient.EXPECT().Ready(mock.Anything).Return(nil).Once()
 
-	cfg := &config.Config{}
-	cfg.LogCollector.QueryLastReportTimeout = 300
+	sender := &lokiClient{
+		clientID:               types.ClientType("test-client"),
+		lokiClient:             mockClient,
+		queryLastReportTimeout: 300,
+	}
 
-	sender, err := NewLokiClient(server.URL, types.ClientType("test-client"), cfg)
-	require.NoError(t, err)
-
-	err = sender.Health(context.Background())
-	require.Error(t, err, "health check should fail with default 10s timeout")
-	assert.Contains(t, err.Error(), "deadline exceeded")
+	require.NoError(t, sender.Health(context.Background()))
 }
 
 func TestNewLokiClient_DefaultConfigUsesDefaultTimeout(t *testing.T) {

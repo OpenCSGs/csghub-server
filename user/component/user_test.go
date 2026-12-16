@@ -421,6 +421,9 @@ func TestUserComponent_UpdateByUUID_UpdateUserName(t *testing.T) {
 	mockUserStore.EXPECT().FindByUsername(mock.Anything, "new_user1").Return(database.User{}, nil)
 	mockUserStore.EXPECT().UpdateProfile(mock.Anything, user.ID, "user1", map[string]string{"username": "new_user1"}).Return(nil)
 
+	mockNamespaceStore := mockdb.NewMockNamespaceStore(t)
+	mockNamespaceStore.EXPECT().FindByPath(mock.Anything, "new_user1").Return(database.Namespace{}, sql.ErrNoRows)
+
 	ssomock := mockrpc.NewMockSSOInterface(t)
 	ssomock.EXPECT().IsExistByName(mock.Anything, "new_user1").Return(false, nil)
 
@@ -437,6 +440,7 @@ func TestUserComponent_UpdateByUUID_UpdateUserName(t *testing.T) {
 	phonec.EXPECT().NeedPhoneChange().Return(false)
 	uc := &userComponentImpl{
 		userStore:  mockUserStore,
+		nsStore:    mockNamespaceStore,
 		sso:        ssomock,
 		config:     config,
 		once:       &once,
@@ -453,6 +457,95 @@ func TestUserComponent_UpdateByUUID_UpdateUserName(t *testing.T) {
 	})
 	require.Nil(t, err)
 	ssomock.AssertNotCalled(t, "UpdateUserInfo", mock.Anything, mock.Anything)
+}
+
+// TestUserComponent_canChangeUserName_NamespaceConflict rejects a rename into a
+// name already reserved by an active namespace (for example an organization),
+// instead of failing later on the namespace path unique index.
+func TestUserComponent_canChangeUserName_NamespaceConflict(t *testing.T) {
+	mockUserStore := mockdb.NewMockUserStore(t)
+	user := database.User{ID: 1, UUID: "user1", Username: "user1", CanChangeUserName: true}
+	mockUserStore.EXPECT().FindByUsername(mock.Anything, "taken-org").Return(database.User{}, sql.ErrNoRows)
+
+	mockNamespaceStore := mockdb.NewMockNamespaceStore(t)
+	mockNamespaceStore.EXPECT().FindByPath(mock.Anything, "taken-org").Return(database.Namespace{
+		ID: 7, Path: "taken-org", UserID: 99, NamespaceType: database.OrgNamespace,
+	}, nil)
+
+	uc := &userComponentImpl{
+		userStore: mockUserStore,
+		nsStore:   mockNamespaceStore,
+	}
+
+	can, reason := uc.canChangeUserName(context.TODO(), user, user, "taken-org")
+	require.False(t, can)
+	require.Contains(t, reason, "new username 'taken-org' already exists")
+}
+
+// TestUserComponent_canChangeUserName_CaseOnlySelfRename allows a case-only
+// rename whose lookup resolves to the user's own personal namespace: the
+// case-insensitive namespace match must not reject APPLE -> Apple.
+func TestUserComponent_canChangeUserName_CaseOnlySelfRename(t *testing.T) {
+	mockUserStore := mockdb.NewMockUserStore(t)
+	user := database.User{ID: 1, UUID: "user1", Username: "APPLE", CanChangeUserName: true}
+	mockUserStore.EXPECT().FindByUsername(mock.Anything, "Apple").Return(database.User{}, sql.ErrNoRows)
+
+	mockNamespaceStore := mockdb.NewMockNamespaceStore(t)
+	mockNamespaceStore.EXPECT().FindByPath(mock.Anything, "Apple").Return(database.Namespace{
+		ID: 7, Path: "APPLE", UserID: 1, NamespaceType: database.UserNamespace,
+	}, nil)
+
+	uc := &userComponentImpl{
+		userStore: mockUserStore,
+		nsStore:   mockNamespaceStore,
+	}
+
+	can, reason := uc.canChangeUserName(context.TODO(), user, user, "Apple")
+	require.True(t, can)
+	require.Empty(t, reason)
+}
+
+// TestUserComponent_canChangeUserName_CaseVariantOwnedByOther rejects a rename
+// whose name only differs in case from another entity's active namespace.
+func TestUserComponent_canChangeUserName_CaseVariantOwnedByOther(t *testing.T) {
+	mockUserStore := mockdb.NewMockUserStore(t)
+	user := database.User{ID: 1, UUID: "user1", Username: "APPLE", CanChangeUserName: true}
+	mockUserStore.EXPECT().FindByUsername(mock.Anything, "Apple").Return(database.User{}, sql.ErrNoRows)
+
+	mockNamespaceStore := mockdb.NewMockNamespaceStore(t)
+	mockNamespaceStore.EXPECT().FindByPath(mock.Anything, "Apple").Return(database.Namespace{
+		ID: 7, Path: "apple", UserID: 99, NamespaceType: database.OrgNamespace,
+	}, nil)
+
+	uc := &userComponentImpl{
+		userStore: mockUserStore,
+		nsStore:   mockNamespaceStore,
+	}
+
+	can, reason := uc.canChangeUserName(context.TODO(), user, user, "Apple")
+	require.False(t, can)
+	require.Contains(t, reason, "new username 'Apple' already exists")
+}
+
+// TestUserComponent_canChangeUserName_NamespaceLookupError fails closed when
+// the namespace ownership lookup errors, instead of allowing a conflicting
+// rename to fail later on the namespace path unique index.
+func TestUserComponent_canChangeUserName_NamespaceLookupError(t *testing.T) {
+	mockUserStore := mockdb.NewMockUserStore(t)
+	user := database.User{ID: 1, UUID: "user1", Username: "user1", CanChangeUserName: true}
+	mockUserStore.EXPECT().FindByUsername(mock.Anything, "new_name").Return(database.User{}, sql.ErrNoRows)
+
+	mockNamespaceStore := mockdb.NewMockNamespaceStore(t)
+	mockNamespaceStore.EXPECT().FindByPath(mock.Anything, "new_name").Return(database.Namespace{}, errors.New("database connection error"))
+
+	uc := &userComponentImpl{
+		userStore: mockUserStore,
+		nsStore:   mockNamespaceStore,
+	}
+
+	can, reason := uc.canChangeUserName(context.TODO(), user, user, "new_name")
+	require.False(t, can)
+	require.Contains(t, reason, "failed to check new username existence in namespaces")
 }
 
 // TestUserComponent_UpdateByUUID_UpdateEmail updates only email even when unchanged local identity and phone are submitted.
@@ -1325,7 +1418,7 @@ func TestUserComponent_checkUserConflictsInDB(t *testing.T) {
 		name          string
 		username      string
 		email         string
-		mockSetup     func(*mockdb.MockUserStore)
+		mockSetup     func(*mockdb.MockUserStore, *mockdb.MockNamespaceStore)
 		expectedError error
 		expectError   bool
 	}{
@@ -1333,8 +1426,9 @@ func TestUserComponent_checkUserConflictsInDB(t *testing.T) {
 			name:     "no conflicts - username and email available",
 			username: "newuser",
 			email:    "newuser@example.com",
-			mockSetup: func(mockUserStore *mockdb.MockUserStore) {
+			mockSetup: func(mockUserStore *mockdb.MockUserStore, mockNamespaceStore *mockdb.MockNamespaceStore) {
 				mockUserStore.EXPECT().IsExist(mock.Anything, "newuser").Return(false, nil)
+				mockNamespaceStore.EXPECT().Exists(mock.Anything, "newuser").Return(false, nil)
 				mockUserStore.EXPECT().FindByEmail(mock.Anything, "newuser@example.com").Return(database.User{ID: 0}, sql.ErrNoRows)
 			},
 			expectedError: nil,
@@ -1344,8 +1438,9 @@ func TestUserComponent_checkUserConflictsInDB(t *testing.T) {
 			name:     "no conflicts - username available, no email provided",
 			username: "newuser",
 			email:    "",
-			mockSetup: func(mockUserStore *mockdb.MockUserStore) {
+			mockSetup: func(mockUserStore *mockdb.MockUserStore, mockNamespaceStore *mockdb.MockNamespaceStore) {
 				mockUserStore.EXPECT().IsExist(mock.Anything, "newuser").Return(false, nil)
+				mockNamespaceStore.EXPECT().Exists(mock.Anything, "newuser").Return(false, nil)
 			},
 			expectedError: nil,
 			expectError:   false,
@@ -1354,18 +1449,41 @@ func TestUserComponent_checkUserConflictsInDB(t *testing.T) {
 			name:     "username conflict",
 			username: "existinguser",
 			email:    "newuser@example.com",
-			mockSetup: func(mockUserStore *mockdb.MockUserStore) {
+			mockSetup: func(mockUserStore *mockdb.MockUserStore, _ *mockdb.MockNamespaceStore) {
 				mockUserStore.EXPECT().IsExist(mock.Anything, "existinguser").Return(true, nil)
 			},
 			expectedError: errorx.UsernameExists("existinguser"),
 			expectError:   true,
 		},
 		{
+			name:     "namespace conflict - name reserved by an active namespace",
+			username: "existingorg",
+			email:    "newuser@example.com",
+			mockSetup: func(mockUserStore *mockdb.MockUserStore, mockNamespaceStore *mockdb.MockNamespaceStore) {
+				mockUserStore.EXPECT().IsExist(mock.Anything, "existingorg").Return(false, nil)
+				mockNamespaceStore.EXPECT().Exists(mock.Anything, "existingorg").Return(true, nil)
+			},
+			expectedError: errorx.UsernameExists("existingorg"),
+			expectError:   true,
+		},
+		{
+			name:     "namespace check database error",
+			username: "newuser",
+			email:    "newuser@example.com",
+			mockSetup: func(mockUserStore *mockdb.MockUserStore, mockNamespaceStore *mockdb.MockNamespaceStore) {
+				mockUserStore.EXPECT().IsExist(mock.Anything, "newuser").Return(false, nil)
+				mockNamespaceStore.EXPECT().Exists(mock.Anything, "newuser").Return(false, errors.New("database connection error"))
+			},
+			expectedError: nil,
+			expectError:   true,
+		},
+		{
 			name:     "email conflict",
 			username: "newuser",
 			email:    "existing@example.com",
-			mockSetup: func(mockUserStore *mockdb.MockUserStore) {
+			mockSetup: func(mockUserStore *mockdb.MockUserStore, mockNamespaceStore *mockdb.MockNamespaceStore) {
 				mockUserStore.EXPECT().IsExist(mock.Anything, "newuser").Return(false, nil)
+				mockNamespaceStore.EXPECT().Exists(mock.Anything, "newuser").Return(false, nil)
 				mockUserStore.EXPECT().FindByEmail(mock.Anything, "existing@example.com").Return(database.User{ID: 123}, nil)
 			},
 			expectedError: errorx.EmailExists("existing@example.com"),
@@ -1375,7 +1493,7 @@ func TestUserComponent_checkUserConflictsInDB(t *testing.T) {
 			name:     "username check database error",
 			username: "newuser",
 			email:    "newuser@example.com",
-			mockSetup: func(mockUserStore *mockdb.MockUserStore) {
+			mockSetup: func(mockUserStore *mockdb.MockUserStore, _ *mockdb.MockNamespaceStore) {
 				mockUserStore.EXPECT().IsExist(mock.Anything, "newuser").Return(false, errors.New("database connection error"))
 			},
 			expectedError: nil,
@@ -1385,8 +1503,9 @@ func TestUserComponent_checkUserConflictsInDB(t *testing.T) {
 			name:     "email check database error",
 			username: "newuser",
 			email:    "newuser@example.com",
-			mockSetup: func(mockUserStore *mockdb.MockUserStore) {
+			mockSetup: func(mockUserStore *mockdb.MockUserStore, mockNamespaceStore *mockdb.MockNamespaceStore) {
 				mockUserStore.EXPECT().IsExist(mock.Anything, "newuser").Return(false, nil)
+				mockNamespaceStore.EXPECT().Exists(mock.Anything, "newuser").Return(false, nil)
 				mockUserStore.EXPECT().FindByEmail(mock.Anything, "newuser@example.com").Return(database.User{}, errors.New("database connection error"))
 			},
 			expectedError: nil,
@@ -1396,8 +1515,9 @@ func TestUserComponent_checkUserConflictsInDB(t *testing.T) {
 			name:     "email check returns ErrNoRows - no conflict",
 			username: "newuser",
 			email:    "newuser@example.com",
-			mockSetup: func(mockUserStore *mockdb.MockUserStore) {
+			mockSetup: func(mockUserStore *mockdb.MockUserStore, mockNamespaceStore *mockdb.MockNamespaceStore) {
 				mockUserStore.EXPECT().IsExist(mock.Anything, "newuser").Return(false, nil)
+				mockNamespaceStore.EXPECT().Exists(mock.Anything, "newuser").Return(false, nil)
 				mockUserStore.EXPECT().FindByEmail(mock.Anything, "newuser@example.com").Return(database.User{ID: 0}, sql.ErrNoRows)
 			},
 			expectedError: nil,
@@ -1407,8 +1527,9 @@ func TestUserComponent_checkUserConflictsInDB(t *testing.T) {
 			name:     "email check returns user with ID 0 - no conflict",
 			username: "newuser",
 			email:    "newuser@example.com",
-			mockSetup: func(mockUserStore *mockdb.MockUserStore) {
+			mockSetup: func(mockUserStore *mockdb.MockUserStore, mockNamespaceStore *mockdb.MockNamespaceStore) {
 				mockUserStore.EXPECT().IsExist(mock.Anything, "newuser").Return(false, nil)
+				mockNamespaceStore.EXPECT().Exists(mock.Anything, "newuser").Return(false, nil)
 				mockUserStore.EXPECT().FindByEmail(mock.Anything, "newuser@example.com").Return(database.User{ID: 0}, nil)
 			},
 			expectedError: nil,
@@ -1419,10 +1540,12 @@ func TestUserComponent_checkUserConflictsInDB(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			mockUserStore := mockdb.NewMockUserStore(t)
-			tt.mockSetup(mockUserStore)
+			mockNamespaceStore := mockdb.NewMockNamespaceStore(t)
+			tt.mockSetup(mockUserStore, mockNamespaceStore)
 
 			uc := &userComponentImpl{
 				userStore: mockUserStore,
+				nsStore:   mockNamespaceStore,
 			}
 
 			err := uc.checkUserConflictsInDB(context.Background(), tt.username, tt.email)

@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -58,6 +59,22 @@ func TestEvaluationHandler_Run(t *testing.T) {
 
 	tester.ResponseEq(t, 200, tester.OKText, &types.ArgoWorkFlowRes{ID: 1})
 
+}
+
+func TestEvaluationHandler_RunForbidden(t *testing.T) {
+	tester := NewEvaluationTester(t).WithHandleFunc(func(h *EvaluationHandler) gin.HandlerFunc {
+		return h.RunEvaluation
+	})
+	tester.WithUser()
+
+	tester.mocks.sensitive.EXPECT().CheckRequestV2(tester.Ctx(), &types.EvaluationReq{}).Return(true, nil)
+	tester.mocks.evaluation.EXPECT().CreateEvaluation(tester.Ctx(), types.EvaluationReq{
+		Username:       "u",
+		OwnerNamespace: "u",
+	}).Return(nil, errorx.ErrForbiddenMsg("no read permission on dataset"))
+	tester.WithBody(t, &types.EvaluationReq{}).Execute()
+
+	tester.ResponseEqCode(t, 403)
 }
 
 func TestEvaluationHandler_RunClawEvaluation(t *testing.T) {
@@ -264,4 +281,20 @@ func TestEvaluationHandler_GetLogs_InvalidID(t *testing.T) {
 	tester.Execute()
 
 	tester.ResponseEqCode(t, 400)
+}
+
+func TestEvaluationHandler_RunSecurityBadRequest(t *testing.T) {
+	tester := NewEvaluationTester(t).WithHandleFunc(func(h *EvaluationHandler) gin.HandlerFunc {
+		return h.RunEvaluation
+	})
+	tester.WithUser()
+
+	tester.mocks.sensitive.EXPECT().CheckRequestV2(tester.Ctx(), &types.EvaluationReq{}).Return(true, nil)
+	tester.mocks.evaluation.EXPECT().CreateEvaluation(tester.Ctx(), types.EvaluationReq{
+		Username:       "u",
+		OwnerNamespace: "u",
+	}).Return(nil, errorx.BadRequest(errors.New("security_eval.trials must be between 1 and 5"), nil))
+	tester.WithBody(t, &types.EvaluationReq{}).Execute()
+
+	tester.ResponseEqCode(t, http.StatusBadRequest)
 }

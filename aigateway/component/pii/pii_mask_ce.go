@@ -19,6 +19,6 @@ func NewPIIMasker(_ *config.Config, _ PIIRuleSource) PIIMasker {
 
 func (piiMaskerImpl) Enabled() bool { return false }
 
-func (piiMaskerImpl) MaskChatRequest(_ context.Context, _ *aitypes.ChatCompletionRequest) bool {
-	return false
+func (piiMaskerImpl) MaskChatRequest(_ context.Context, _ *aitypes.ChatCompletionRequest) MaskOutcome {
+	return MaskSkipped
 }

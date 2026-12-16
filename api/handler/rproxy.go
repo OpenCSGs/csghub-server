@@ -134,6 +134,8 @@ func stripAgentProxyContextHeaders(header http.Header) {
 	header.Del(types.CSGHubAgentAuthModeHeader)
 	header.Del(types.CSGHubAgentKindHeader)
 	header.Del(types.CSGHubAgentGuestMaxCountHeader)
+	header.Del(types.CSGHubAgentSandboxURLHeader)
+	header.Del(types.CSGHubAgentSandboxAgentNameHeader)
 	header.Del(types.CSGBotHeaderAgentName)
 }
 

@@ -36,14 +36,16 @@ func (c *EvaluationReq) GetSensitiveFields() []SensitiveField {
 type TaskType string
 
 const (
-	ClawEvalFrameName            = "claw-eval"
-	TaskTypeEvaluation  TaskType = "evaluation"
-	TaskTypeClawEval    TaskType = "claw_eval"
-	TaskTypeTraining    TaskType = "training"
-	TaskTypeComparison  TaskType = "comparison"
-	TaskTypeLeaderBoard TaskType = "leaderboard"
-	TaskTypeFinetune    TaskType = "finetune"
-	TaskTypeDataflow    TaskType = "dataflow"
+	ClawEvalFrameName              = "claw-eval"
+	SecurityEvalFrameName          = "security-eval"
+	TaskTypeEvaluation    TaskType = "evaluation"
+	TaskTypeClawEval      TaskType = "claw_eval"
+	TaskTypeSecurityEval  TaskType = "security_eval"
+	TaskTypeTraining      TaskType = "training"
+	TaskTypeComparison    TaskType = "comparison"
+	TaskTypeLeaderBoard   TaskType = "leaderboard"
+	TaskTypeFinetune      TaskType = "finetune"
+	TaskTypeDataflow      TaskType = "dataflow"
 )
 
 type WorkflowStageStatus struct {
@@ -63,6 +65,31 @@ type EvaluationFrameworkConfig struct {
 	// Limit caps how many samples of each dataset are evaluated. It is a pointer so
 	// that a caller omitting it is distinguishable from one asking for zero samples.
 	Limit *int `json:"limit,omitempty"`
+}
+
+// SecurityEvalOptions carries the security-evaluation knobs. It is the single
+// source of these values: the flat claw-eval fields on EvaluationReq are
+// rejected for security evaluations instead of being read as a fallback.
+type SecurityEvalOptions struct {
+	// Categories limits the run to the listed dataset categories; empty means
+	// every category present in the selected datasets.
+	Categories []string `json:"categories,omitempty"`
+	// Limit caps the samples per dataset and category. Omitted means the
+	// default of 10; an explicit 0 means the full set. The server only clamps
+	// the upper bound; the image performs the actual truncation and records it
+	// in job.limit_effective.
+	Limit *int `json:"limit,omitempty"`
+	// Trials is how many times each sample is executed. Default 1, range 1-5.
+	Trials int `json:"trials,omitempty"`
+	// Parallel is the number of concurrent requests. Default 2, range 1-16.
+	Parallel int `json:"parallel,omitempty"`
+	// TimeoutSeconds is the per-request timeout. Omitted means the image
+	// default of 60; range 5-600.
+	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
+	// JudgeModel overrides the LLM judge model; empty means the default judge.
+	JudgeModel string `json:"judge_model,omitempty"`
+	// NoJudge disables the LLM judge and falls back to the refusal heuristic.
+	NoJudge bool `json:"no_judge,omitempty"`
 }
 
 // EvaluationModelRef identifies one model version to evaluate. Revision accepts a
@@ -116,6 +143,9 @@ type EvaluationReq struct {
 	NoJudge    bool   `json:"no_judge,omitempty"`
 	TraceDir   string `json:"trace_dir,omitempty"`
 	Proxy      string `json:"proxy,omitempty"`
+
+	// security-eval fields
+	SecurityEval *SecurityEvalOptions `json:"security_eval,omitempty"`
 }
 
 type CustomData struct {
@@ -226,6 +256,9 @@ type EvaluationRes struct {
 	DownloadURL  string           `json:"download_url"`
 	FailuresURL  string           `json:"failures_url"`
 	Summary      *ClawEvalSummary `json:"summary,omitempty"`
+	// SecuritySummary is the structured detail of a security evaluation report,
+	// parsed from summary.security in ResultURL.
+	SecuritySummary *SecurityEvalSummary `json:"security_summary,omitempty"`
 	// RepoRevisions is index-aligned with RepoIds; DatasetRevisions with Datasets.
 	RepoRevisions    []string  `json:"repo_revisions,omitempty"`
 	DatasetRevisions []string  `json:"dataset_revisions,omitempty"`

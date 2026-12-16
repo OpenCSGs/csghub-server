@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"opencsg.com/csghub-server/aigateway/types"
 	"opencsg.com/csghub-server/builder/store/database"
 )
 
@@ -18,6 +19,11 @@ func (s *asyncGenerationService) publishMeteringEvent(ctx context.Context, gener
 	}
 	meteringEvent := *generation.MeteringMetadata
 	meteringEvent.Uuid = generation.EventUUID
+	extra, err := types.ApplyUpstreamGenerationInputMedia(meteringEvent.Extra, generation.ProviderMetadata)
+	if err != nil {
+		return fmt.Errorf("apply upstream input media to generation %d: %w", generation.ID, err)
+	}
+	meteringEvent.Extra = extra
 	eventData, err := json.Marshal(meteringEvent)
 	if err != nil {
 		return fmt.Errorf("marshal async generation metering event: %w", err)

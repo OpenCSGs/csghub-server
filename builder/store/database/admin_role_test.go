@@ -435,6 +435,10 @@ func TestAdminPermissionCandidates(t *testing.T) {
 		wantErr  bool
 	}{
 		{name: "empty list"},
+		{name: "commercial read accepts full access", required: []types.AdminPermission{types.AdminAPIGatewayCommercialAPIRead}, want: []string{"apigateway/commercial_api:read", "apigateway/commercial_api", "apigateway/*", "*"}},
+		{name: "commercial write excludes read and logs", required: []types.AdminPermission{types.AdminAPIGatewayCommercialAPI}, want: []string{"apigateway/commercial_api", "apigateway/*", "*"}},
+		{name: "commercial readers inherit logs", required: []types.AdminPermission{types.AdminAPIGatewayCommercialLogs}, want: []string{"apigateway/commercial_api:read", "apigateway/commercial_api", "apigateway/commercial_logs", "apigateway/*", "*"}},
+		{name: "logs route accepts read or logs", required: []types.AdminPermission{types.AdminAPIGatewayCommercialAPIRead, types.AdminAPIGatewayCommercialLogs}, want: []string{"apigateway/commercial_api:read", "apigateway/commercial_api", "apigateway/*", "apigateway/commercial_logs", "*"}},
 		{name: "user read includes all user actions", required: []types.AdminPermission{types.AdminAccountUserRead}, want: []string{"account/user:ban", "account/user:delete", "account/user:set_tags", "account/user:read", "account/user", "account/*", "*"}},
 		{name: "risk control requires its own menu grant", required: []types.AdminPermission{types.AdminAccountUserRiskControl}, want: []string{"account/user_risk_control", "account/*", "*"}},
 		{name: "setting tags accepts only its action or a parent grant", required: []types.AdminPermission{types.AdminAccountUserSetTags}, want: []string{"account/user:set_tags", "account/user", "account/*", "*"}},

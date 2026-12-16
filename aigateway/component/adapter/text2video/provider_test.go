@@ -222,6 +222,7 @@ func TestSeedanceAdapter_NormalizesVideoAPI(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
+	require.Equal(t, &types.InputMediaCounts{Images: 1}, providerReq.InputMedia)
 	require.Equal(t, "/api/v3/contents/generations/tasks", providerReq.Path)
 	require.JSONEq(t, `{
 		"model":"seedance-v1",

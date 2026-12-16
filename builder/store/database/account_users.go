@@ -22,7 +22,11 @@ type AccountUserStore interface {
 	ListAllByUserUUID(ctx context.Context, userUUID string) ([]AccountUser, error)
 	SetLowBalanceWarn(ctx context.Context, userUUID string, lowBalanceWarn float64) error
 	SetLowBalanceWarnAtNow(ctx context.Context, userUUID string) error
+	ClaimLowBalanceWarn(ctx context.Context, userUUID string, now time.Time, cooldown time.Duration) (bool, error)
+	ReleaseLowBalanceWarnClaim(ctx context.Context, userUUID string, claimedAt, restoreAt time.Time) error
 	UpdateNegativeBalanceWarnAt(ctx context.Context, userUUID string, warnAt time.Time) error
+	ClaimNegativeBalanceWarn(ctx context.Context, userUUID string, now time.Time) (bool, error)
+	ReleaseNegativeBalanceWarnClaim(ctx context.Context, userUUID string, claimedAt time.Time) error
 }
 
 func NewAccountUserStore() AccountUserStore {
@@ -113,6 +117,39 @@ func (am *accountUserStoreImpl) SetLowBalanceWarnAtNow(ctx context.Context, user
 	return nil
 }
 
+// ClaimLowBalanceWarn atomically stamps low_balance_warn_at if no alert was sent within cooldown.
+func (am *accountUserStoreImpl) ClaimLowBalanceWarn(ctx context.Context, userUUID string, now time.Time, cooldown time.Duration) (bool, error) {
+	cutoff := now.Add(-cooldown)
+	res, err := am.db.Core.NewUpdate().
+		Model((*AccountUser)(nil)).
+		Set("low_balance_warn_at = ?", now).
+		Where("user_uuid = ?", userUUID).
+		Where("(low_balance_warn_at IS NULL OR low_balance_warn_at = ? OR low_balance_warn_at < ?)", time.Time{}, cutoff).
+		Exec(ctx)
+	if err != nil {
+		return false, fmt.Errorf("failed to claim low balance warn for user %s: %w", userUUID, err)
+	}
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("failed to read low balance warn rows affected for user %s: %w", userUUID, err)
+	}
+	return rows > 0, nil
+}
+
+// ReleaseLowBalanceWarnClaim restores low_balance_warn_at only if the row still holds claimedAt.
+func (am *accountUserStoreImpl) ReleaseLowBalanceWarnClaim(ctx context.Context, userUUID string, claimedAt, restoreAt time.Time) error {
+	_, err := am.db.Core.NewUpdate().
+		Model((*AccountUser)(nil)).
+		Set("low_balance_warn_at = ?", restoreAt).
+		Where("user_uuid = ?", userUUID).
+		Where("low_balance_warn_at = ?", claimedAt).
+		Exec(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to release low balance warn claim for user %s: %w", userUUID, err)
+	}
+	return nil
+}
+
 func CheckUserAccount(ctx context.Context, tx bun.Tx, userUUID string) (*AccountUser, error) {
 	var acctUser AccountUser
 	err := tx.NewSelect().Model(&acctUser).Where("user_uuid = ?", userUUID).Scan(ctx, &acctUser)
@@ -146,6 +183,38 @@ func (am *accountUserStoreImpl) UpdateNegativeBalanceWarnAt(ctx context.Context,
 		Exec(ctx)
 	if err := assertAffectedOneRow(res, err); err != nil {
 		return fmt.Errorf("failed to update negative balance warnat for user %s: %w", userUUID, err)
+	}
+	return nil
+}
+
+// ClaimNegativeBalanceWarn atomically stamps negative_balance_warn_at only when it is unset.
+func (am *accountUserStoreImpl) ClaimNegativeBalanceWarn(ctx context.Context, userUUID string, now time.Time) (bool, error) {
+	res, err := am.db.Core.NewUpdate().
+		Model((*AccountUser)(nil)).
+		Set("negative_balance_warn_at = ?", now).
+		Where("user_uuid = ?", userUUID).
+		Where("(negative_balance_warn_at IS NULL OR negative_balance_warn_at = ?)", time.Time{}).
+		Exec(ctx)
+	if err != nil {
+		return false, fmt.Errorf("failed to claim negative balance warn for user %s: %w", userUUID, err)
+	}
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("failed to read negative balance warn rows affected for user %s: %w", userUUID, err)
+	}
+	return rows > 0, nil
+}
+
+// ReleaseNegativeBalanceWarnClaim clears negative_balance_warn_at only if the row still holds claimedAt.
+func (am *accountUserStoreImpl) ReleaseNegativeBalanceWarnClaim(ctx context.Context, userUUID string, claimedAt time.Time) error {
+	_, err := am.db.Core.NewUpdate().
+		Model((*AccountUser)(nil)).
+		Set("negative_balance_warn_at = ?", time.Time{}).
+		Where("user_uuid = ?", userUUID).
+		Where("negative_balance_warn_at = ?", claimedAt).
+		Exec(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to release negative balance warn claim for user %s: %w", userUUID, err)
 	}
 	return nil
 }

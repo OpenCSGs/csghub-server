@@ -2,11 +2,13 @@ package middleware
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
@@ -16,6 +18,7 @@ import (
 	mockrpc "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/rpc"
 	mockdb "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/api/httpbase"
+	"opencsg.com/csghub-server/builder/rpc"
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/types"
 )
@@ -92,6 +95,32 @@ func TestNewAuthenticatorOptionsAndInitialization(t *testing.T) {
 		}
 	}
 	require.Equal(t, initialCommands, redis.CommandCount(), "requests must reuse the initialized dependencies")
+}
+
+func TestAuthenticationReturns503WhenAPIKeyLookupTimesOut(t *testing.T) {
+	userService := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v1/token/key", r.URL.Path)
+		<-r.Context().Done()
+	}))
+	t.Cleanup(userService.Close)
+	address, err := url.Parse(userService.URL)
+	require.NoError(t, err)
+	port, err := strconv.Atoi(address.Port())
+	require.NoError(t, err)
+	cfg := &config.Config{APIToken: "system-key"}
+	cfg.User.Host, cfg.User.Port = address.Scheme+"://"+address.Hostname(), port
+	cfg.Redis.Endpoint = miniredis.RunT(t).Addr()
+
+	router := gin.New()
+	auth := NewAuthenticatorWithUserServiceTimeout(cfg, 50*time.Millisecond)
+	router.GET("/inference", auth(WithAPIKey), func(c *gin.Context) {
+		t.Error("request continued after key lookup timed out")
+	})
+	req := httptest.NewRequest(http.MethodGet, "/inference", nil)
+	req.Header.Set("Authorization", "Bearer key")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	require.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
 // TestAuthenticatorDoesNotAcceptInferenceKeys verifies API-server-style authentication stops keys
@@ -185,4 +214,12 @@ func TestInferenceAuthenticationPreservesIdentity(t *testing.T) {
 			require.Equal(t, http.StatusNoContent, res.Code, res.Body.String())
 		})
 	}
+}
+
+func TestAbortAuthenticationPreservesRemoteUnavailable(t *testing.T) {
+	w := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(w)
+	abortAuthentication(ctx, fmt.Errorf("verify token: %w", &rpc.HTTPStatusError{StatusCode: http.StatusServiceUnavailable}))
+	require.Equal(t, http.StatusServiceUnavailable, w.Code)
+	require.True(t, ctx.IsAborted())
 }

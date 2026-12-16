@@ -376,6 +376,10 @@ func TestRProxyHandler_CustomUIAuthenticationModes(t *testing.T) {
 		wantAuthorization string
 		wantCookie        string
 		wantGuestID       string
+		// kind defaults to logical; runtime agents also get a sandbox base.
+		kind                 types.AgentInstanceKind
+		wantSandboxURL       string
+		wantSandboxAgentName string
 	}{
 		{
 			name: "browser JWT session", authType: httpbase.AuthTypeJwt, userUUID: "user-uuid",
@@ -395,11 +399,24 @@ func TestRProxyHandler_CustomUIAuthenticationModes(t *testing.T) {
 			wantBaseURL: "https://gateway.example.com/v1/shared/sandboxes/s-a-11", wantAuthMode: types.CSGHubAgentAuthModeAnonymous,
 			wantAgentName: "manifest-agent", wantGuestID: "550e8400-e29b-41d4-a716-446655440000",
 		},
+		{
+			name: "runtime agent with browser JWT session gets sandbox base", authType: httpbase.AuthTypeJwt, userUUID: "user-uuid",
+			requestCookie: "opencsg_jwt_session=validated-session", kind: types.AgentInstanceKindRuntime,
+			wantBaseURL: "https://gateway.example.com/v1/agent/csgclaw", wantAuthMode: types.CSGHubAgentAuthModeUserToken,
+			wantAgentName: "my-agent", wantCookie: "opencsg_jwt_session=validated-session",
+			wantSandboxURL: "https://gateway.example.com/v1/sandboxes/my-agent", wantSandboxAgentName: "manifest-agent",
+		},
+		{
+			name: "runtime agent anonymous gets no sandbox base", authType: httpbase.AuthTypeAccessToken, userUUID: "user-uuid", accessToken: "access-token",
+			requestAuth: "Bearer access-token", kind: types.AgentInstanceKindRuntime,
+			wantBaseURL: "https://gateway.example.com/v1/shared/sandboxes/s-a-11", wantAuthMode: types.CSGHubAgentAuthModeAnonymous,
+			wantAgentName: "manifest-agent", wantGuestID: "550e8400-e29b-41d4-a716-446655440000",
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var gotOpenCSGBaseURL, gotBaseURL, gotAuthMode, gotAgentName, gotAuthorization, gotCookie, gotGuestID, gotRawQuery string
+			var gotOpenCSGBaseURL, gotBaseURL, gotAuthMode, gotAgentName, gotAuthorization, gotCookie, gotGuestID, gotRawQuery, gotSandboxURL, gotSandboxAgentName string
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				gotOpenCSGBaseURL = r.Header.Get(types.CSGHubBaseURLHeader)
 				gotBaseURL = r.Header.Get(types.CSGHubAgentBaseURLHeader)
@@ -409,6 +426,8 @@ func TestRProxyHandler_CustomUIAuthenticationModes(t *testing.T) {
 				gotCookie = r.Header.Get("Cookie")
 				gotGuestID = r.Header.Get(types.CSGHubGuestIDHeader)
 				gotRawQuery = r.URL.RawQuery
+				gotSandboxURL = r.Header.Get(types.CSGHubAgentSandboxURLHeader)
+				gotSandboxAgentName = r.Header.Get(types.CSGHubAgentSandboxAgentNameHeader)
 				w.WriteHeader(http.StatusOK)
 			}))
 			defer upstream.Close()
@@ -419,10 +438,16 @@ func TestRProxyHandler_CustomUIAuthenticationModes(t *testing.T) {
 			ctx.Request.Header.Set("Cookie", tt.requestCookie)
 			ctx.Request.Header.Set(types.CSGHubGuestIDHeader, "550e8400-e29b-41d4-a716-446655440000")
 			ctx.Request.Header.Set(types.CSGHubBaseURLHeader, "https://attacker.example")
+			ctx.Request.Header.Set(types.CSGHubAgentSandboxURLHeader, "https://attacker.example/sandbox")
+			ctx.Request.Header.Set(types.CSGHubAgentSandboxAgentNameHeader, "attacker-agent")
 			httpbase.SetAuthType(ctx, tt.authType)
 			httpbase.SetCurrentUserUUID(ctx, tt.userUUID)
 			httpbase.SetAccessToken(ctx, tt.accessToken)
 
+			kind := tt.kind
+			if kind == "" {
+				kind = types.AgentInstanceKindLogical
+			}
 			cfg := &config.Config{}
 			cfg.AIGateway.PublicAIGatewayURL = "https://gateway.example.com/v1/"
 			cfg.Frontend.URL = "https://opencsg.example.com/"
@@ -431,7 +456,7 @@ func TestRProxyHandler_CustomUIAuthenticationModes(t *testing.T) {
 				rproxyDeploy: &rproxyDeployComponentStub{deploy: &database.Deploy{Type: types.SandboxType, Status: deploycommon.Running}},
 				customUIComp: &customUIProxyComponentStub{matched: true, info: &types.AgentCustomUIProxyInfo{
 					AgentContentID: "my-agent", AgentName: "manifest-agent", ShareName: "s-a-11",
-					Kind: types.AgentInstanceKindLogical, SpaceSvcName: "ui-space", SpaceEndpoint: upstream.URL, Available: true,
+					Kind: kind, SpaceSvcName: "ui-space", SpaceEndpoint: upstream.URL, Available: true,
 				}},
 			}
 
@@ -445,6 +470,8 @@ func TestRProxyHandler_CustomUIAuthenticationModes(t *testing.T) {
 			require.Equal(t, tt.wantCookie, gotCookie)
 			require.Equal(t, tt.wantGuestID, gotGuestID)
 			require.Equal(t, "keep=1", gotRawQuery)
+			require.Equal(t, tt.wantSandboxURL, gotSandboxURL, "client-supplied sandbox URL never reaches the UI")
+			require.Equal(t, tt.wantSandboxAgentName, gotSandboxAgentName)
 		})
 	}
 }
@@ -486,7 +513,7 @@ func TestRProxyHandler_ExistingDeployDoesNotCheckAgentForCustomUI(t *testing.T) 
 }
 
 func TestRProxyHandler_OrdinaryDeployStripsAgentContextHeaders(t *testing.T) {
-	var upstreamCSGHubBaseURL, upstreamBaseURL, upstreamAuthMode, upstreamAgentKind, upstreamAgentName, upstreamGuestMaxCount, upstreamQuery string
+	var upstreamCSGHubBaseURL, upstreamBaseURL, upstreamAuthMode, upstreamAgentKind, upstreamAgentName, upstreamGuestMaxCount, upstreamQuery, upstreamSandboxURL, upstreamSandboxAgentName string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upstreamQuery = r.URL.RawQuery
 		upstreamCSGHubBaseURL = r.Header.Get(types.CSGHubBaseURLHeader)
@@ -495,6 +522,8 @@ func TestRProxyHandler_OrdinaryDeployStripsAgentContextHeaders(t *testing.T) {
 		upstreamAgentKind = r.Header.Get(types.CSGHubAgentKindHeader)
 		upstreamAgentName = r.Header.Get(types.CSGBotHeaderAgentName)
 		upstreamGuestMaxCount = r.Header.Get(types.CSGHubAgentGuestMaxCountHeader)
+		upstreamSandboxURL = r.Header.Get(types.CSGHubAgentSandboxURLHeader)
+		upstreamSandboxAgentName = r.Header.Get(types.CSGHubAgentSandboxAgentNameHeader)
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer upstream.Close()
@@ -511,6 +540,8 @@ func TestRProxyHandler_OrdinaryDeployStripsAgentContextHeaders(t *testing.T) {
 	ctx.Request.Header.Set(types.CSGHubAgentKindHeader, string(types.AgentInstanceKindLogical))
 	ctx.Request.Header.Set(types.CSGBotHeaderAgentName, "attacker-agent")
 	ctx.Request.Header.Set(types.CSGHubAgentGuestMaxCountHeader, "0")
+	ctx.Request.Header.Set(types.CSGHubAgentSandboxURLHeader, "https://attacker.example/sandbox")
+	ctx.Request.Header.Set(types.CSGHubAgentSandboxAgentNameHeader, "attacker-agent")
 
 	handler := &RProxyHandler{repoComp: repos, rproxyDeploy: &rproxyDeployComponentStub{deploy: deploy}, cfg: &config.Config{}}
 	handler.Proxy(ctx)
@@ -523,6 +554,8 @@ func TestRProxyHandler_OrdinaryDeployStripsAgentContextHeaders(t *testing.T) {
 	require.Empty(t, upstreamAgentKind)
 	require.Empty(t, upstreamAgentName)
 	require.Empty(t, upstreamGuestMaxCount)
+	require.Empty(t, upstreamSandboxURL)
+	require.Empty(t, upstreamSandboxAgentName)
 }
 
 type rproxyTestResponseWriter struct {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -293,6 +294,12 @@ func (e *HTTPStatusError) Error() string {
 
 // Unwrap preserves recognized business errors across service boundaries.
 func (e *HTTPStatusError) Unwrap() error { return e.cause }
+
+// IsDependencyUnavailable identifies a local dependency timeout or a remote 503.
+func IsDependencyUnavailable(err error) bool {
+	var status *HTTPStatusError
+	return errorx.IsDependencyTimeout(err) || (errors.As(err, &status) && status.StatusCode == http.StatusServiceUnavailable)
+}
 
 // responseStatusError preserves known business errors when both status and code match.
 func responseStatusError(resp *http.Response, path string) error {
