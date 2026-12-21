@@ -18,11 +18,18 @@ import (
 // protocol carries system messages inline).
 func buildChatCompletionsParams(call *upstreamCall, data types.LLMReqBody) openai.ChatCompletionNewParams {
 	params := openai.ChatCompletionNewParams{
-		Model:       shared.ChatModel(call.model),
-		Temperature: param.NewOpt(data.Temperature),
+		Model: shared.ChatModel(call.model),
+	}
+	reasoning := isOpenAIReasoningModel(call.model)
+	if !reasoning {
+		params.Temperature = param.NewOpt(data.Temperature)
 	}
 	if data.MaxTokens > 0 {
-		params.MaxTokens = param.NewOpt(int64(data.MaxTokens))
+		if reasoning {
+			params.MaxCompletionTokens = param.NewOpt(int64(data.MaxTokens))
+		} else {
+			params.MaxTokens = param.NewOpt(int64(data.MaxTokens))
+		}
 	}
 	for _, m := range data.Messages {
 		switch {
@@ -35,6 +42,26 @@ func buildChatCompletionsParams(call *upstreamCall, data types.LLMReqBody) opena
 		}
 	}
 	return params
+}
+
+// isOpenAIReasoningModel reports whether the model is an OpenAI reasoning
+// model (o-series, gpt-5 family). These models reject a non-default
+// temperature and, on the Chat Completions API, max_tokens in favor of
+// max_completion_tokens. gpt-5-chat variants are non-reasoning.
+func isOpenAIReasoningModel(model string) bool {
+	m := strings.ToLower(model)
+	if i := strings.LastIndex(m, "/"); i >= 0 {
+		m = m[i+1:]
+	}
+	if strings.HasPrefix(m, "gpt-5") {
+		return !strings.HasPrefix(m, "gpt-5-chat")
+	}
+	for _, p := range []string{"o1", "o3", "o4"} {
+		if m == p || strings.HasPrefix(m, p+"-") {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Client) chatViaChatCompletions(ctx context.Context, call *upstreamCall, data types.LLMReqBody) (string, error) {

@@ -237,3 +237,22 @@ func TestChatViaResponses_EnvCredentialNotLeaked(t *testing.T) {
 	assert.Empty(t, gotOrg)
 	assert.Empty(t, gotProject)
 }
+
+func TestBuildResponsesParams_ReasoningModelOmitsTemperature(t *testing.T) {
+	for model, reasoning := range map[string]bool{"gpt-4.1": false, "o3": true, "gpt-5-mini": true} {
+		t.Run(model, func(t *testing.T) {
+			params := buildResponsesParams(&upstreamCall{model: model}, types.LLMReqBody{
+				Messages: []types.LLMMessage{{Role: "user", Content: "hi"}},
+			})
+			raw, err := json.Marshal(params)
+			require.NoError(t, err)
+			var body map[string]any
+			require.NoError(t, json.Unmarshal(raw, &body))
+			if reasoning {
+				assert.NotContains(t, body, "temperature")
+			} else {
+				assert.Contains(t, body, "temperature")
+			}
+		})
+	}
+}

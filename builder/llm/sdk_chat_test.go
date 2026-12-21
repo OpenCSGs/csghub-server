@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -66,5 +67,41 @@ func TestChatWithUpstream_UndeclaredPassthroughStream(t *testing.T) {
 		assert.Equal(t, chunk, line)
 	case <-time.After(2 * time.Second):
 		t.Fatal("no chunk received from passthrough stream")
+	}
+}
+
+func TestBuildChatCompletionsParams_ReasoningModelOmitsSamplingParams(t *testing.T) {
+	cases := []struct {
+		model     string
+		reasoning bool
+	}{
+		{"gpt-4o", false},
+		{"gpt-5-chat-latest", false},
+		{"o1", true},
+		{"o3-mini", true},
+		{"o4-mini", true},
+		{"gpt-5", true},
+		{"gpt-5-mini", true},
+		{"openai/gpt-5-nano", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.model, func(t *testing.T) {
+			params := buildChatCompletionsParams(&upstreamCall{model: tc.model}, types.LLMReqBody{
+				Messages:  []types.LLMMessage{{Role: "user", Content: "hi"}},
+				MaxTokens: 100,
+			})
+			raw, err := json.Marshal(params)
+			require.NoError(t, err)
+			var body map[string]any
+			require.NoError(t, json.Unmarshal(raw, &body))
+			if tc.reasoning {
+				assert.NotContains(t, body, "temperature")
+				assert.NotContains(t, body, "max_tokens")
+				assert.InEpsilon(t, float64(100), body["max_completion_tokens"], 0.0001)
+			} else {
+				assert.Contains(t, body, "temperature")
+				assert.InEpsilon(t, float64(100), body["max_tokens"], 0.0001)
+			}
+		})
 	}
 }
