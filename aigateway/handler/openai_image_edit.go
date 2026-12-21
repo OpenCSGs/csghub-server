@@ -16,6 +16,13 @@ func hasMultipartFile(form *multipart.Form, key string) bool {
 	return len(form.File[key]) > 0
 }
 
+// hasImageEditFile reports whether the form carries at least one input image.
+// OpenAI clients send multiple images as repeated "image[]" parts, while a
+// single image uses "image"; both are accepted.
+func hasImageEditFile(form *multipart.Form) bool {
+	return hasMultipartFile(form, "image") || hasMultipartFile(form, "image[]")
+}
+
 func imageEditResponseFormat(form *multipart.Form) string {
 	if form != nil {
 		if values := form.Value["response_format"]; len(values) > 0 && strings.TrimSpace(values[0]) != "" {
