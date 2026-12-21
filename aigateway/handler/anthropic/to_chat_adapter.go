@@ -264,7 +264,13 @@ func (w *toChatResponseWriter) Write(data []byte) (int, error) {
 		if len(event.Data) == 0 || string(event.Data) == "[DONE]" {
 			continue
 		}
-		w.handleChatStreamChunk(event.Data)
+		if !w.handleChatStreamChunk(event.Data) {
+			// Upstream reported a mid-stream error as a data-only event.
+			w.streamFailed = true
+			w.streamErrStatus = http.StatusInternalServerError
+			w.streamErrBody = event.Data
+			return len(data), nil
+		}
 	}
 	return len(data), nil
 }
@@ -483,9 +489,33 @@ func (w *toChatResponseWriter) Usage() tokenUsage {
 	}
 }
 
+// isChatStreamError reports whether the "error" field of a Chat SSE chunk
+// carries an upstream error. The field is absent on regular chunks.
+func isChatStreamError(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var payload any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return false
+	}
+	switch value := payload.(type) {
+	case nil:
+		return false
+	case string:
+		return value != ""
+	case map[string]any:
+		return len(value) > 0
+	default:
+		return false
+	}
+}
+
 // handleChatStreamChunk processes a single Chat SSE chunk and emits
-// corresponding Anthropic Messages SSE events.
-func (w *toChatResponseWriter) handleChatStreamChunk(data []byte) {
+// corresponding Anthropic Messages SSE events. It returns false, without
+// emitting anything, if the chunk is an upstream error: OpenAI-style upstreams
+// send mid-stream errors as data-only events, without an "event: error" line.
+func (w *toChatResponseWriter) handleChatStreamChunk(data []byte) bool {
 	var chunk struct {
 		ID      string `json:"id"`
 		Choices []struct {
@@ -494,10 +524,16 @@ func (w *toChatResponseWriter) handleChatStreamChunk(data []byte) {
 			FinishReason *string                `json:"finish_reason"`
 		} `json:"choices"`
 		Usage *openai.CompletionUsage `json:"usage"`
+		Error json.RawMessage         `json:"error"`
 	}
-	if err := json.Unmarshal(data, &chunk); err != nil {
+	err := json.Unmarshal(data, &chunk)
+	// Checked before err: a type mismatch in another field still fills Error.
+	if isChatStreamError(chunk.Error) {
+		return false
+	}
+	if err != nil {
 		slog.Debug("chat stream chunk parse error", slog.String("error", err.Error()), slog.String("data", string(data)))
-		return
+		return true
 	}
 
 	// Feed the recorder a ChatCompletionChunk built from the parsed data.
@@ -537,7 +573,7 @@ func (w *toChatResponseWriter) handleChatStreamChunk(data []byte) {
 	}
 
 	if len(chunk.Choices) == 0 {
-		return
+		return true
 	}
 
 	choice := chunk.Choices[0]
@@ -616,6 +652,7 @@ func (w *toChatResponseWriter) handleChatStreamChunk(data []byte) {
 			}
 		}
 	}
+	return true
 }
 
 // toolCallState returns the state of the tool call a streamed delta belongs to.
