@@ -654,6 +654,63 @@ func (_c *MockDataViewerActivity_ScanRepoFiles_Call) RunAndReturn(run func(conte
 	return _c
 }
 
+// SelectRepoDataType provides a mock function with given fields: ctx, req
+func (_m *MockDataViewerActivity) SelectRepoDataType(ctx context.Context, req common.SelectRepoDataTypeReq) (common.RepoDataType, error) {
+	ret := _m.Called(ctx, req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for SelectRepoDataType")
+	}
+
+	var r0 common.RepoDataType
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, common.SelectRepoDataTypeReq) (common.RepoDataType, error)); ok {
+		return rf(ctx, req)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, common.SelectRepoDataTypeReq) common.RepoDataType); ok {
+		r0 = rf(ctx, req)
+	} else {
+		r0 = ret.Get(0).(common.RepoDataType)
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, common.SelectRepoDataTypeReq) error); ok {
+		r1 = rf(ctx, req)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockDataViewerActivity_SelectRepoDataType_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'SelectRepoDataType'
+type MockDataViewerActivity_SelectRepoDataType_Call struct {
+	*mock.Call
+}
+
+// SelectRepoDataType is a helper method to define mock.On call
+//   - ctx context.Context
+//   - req common.SelectRepoDataTypeReq
+func (_e *MockDataViewerActivity_Expecter) SelectRepoDataType(ctx interface{}, req interface{}) *MockDataViewerActivity_SelectRepoDataType_Call {
+	return &MockDataViewerActivity_SelectRepoDataType_Call{Call: _e.mock.On("SelectRepoDataType", ctx, req)}
+}
+
+func (_c *MockDataViewerActivity_SelectRepoDataType_Call) Run(run func(ctx context.Context, req common.SelectRepoDataTypeReq)) *MockDataViewerActivity_SelectRepoDataType_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(common.SelectRepoDataTypeReq))
+	})
+	return _c
+}
+
+func (_c *MockDataViewerActivity_SelectRepoDataType_Call) Return(_a0 common.RepoDataType, _a1 error) *MockDataViewerActivity_SelectRepoDataType_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockDataViewerActivity_SelectRepoDataType_Call) RunAndReturn(run func(context.Context, common.SelectRepoDataTypeReq) (common.RepoDataType, error)) *MockDataViewerActivity_SelectRepoDataType_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // UpdateCardData provides a mock function with given fields: ctx, cardReq
 func (_m *MockDataViewerActivity) UpdateCardData(ctx context.Context, cardReq common.UpdateCardReq) error {
 	ret := _m.Called(ctx, cardReq)

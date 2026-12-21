@@ -150,6 +150,11 @@ type ScanRepoFileReq struct {
 	MaxFileNum       int
 }
 
+type SelectRepoDataTypeReq struct {
+	Card  CardData
+	Class RepoFilesClass
+}
+
 type DetermineCardReq struct {
 	Card         CardData
 	Class        RepoFilesClass

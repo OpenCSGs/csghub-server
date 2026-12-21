@@ -34,6 +34,7 @@ type DataViewerActivity interface {
 	BeginViewerJob(ctx context.Context) error
 	GetCardFromReadme(ctx context.Context, req types.UpdateViewerReq) (*dvCom.CardData, error)
 	ScanRepoFiles(ctx context.Context, scanParam dvCom.ScanRepoFileReq) (*dvCom.RepoFilesClass, error)
+	SelectRepoDataType(ctx context.Context, req dvCom.SelectRepoDataTypeReq) (dvCom.RepoDataType, error)
 	DetermineCardData(ctx context.Context, determineParam dvCom.DetermineCardReq) (*dvCom.CardData, error)
 	CheckIfNeedRebuild(ctx context.Context, checkParam dvCom.CheckBuildReq) (bool, error)
 	CreateParquetBranch(ctx context.Context, req types.UpdateViewerReq) (string, error)
@@ -269,6 +270,50 @@ func (dva *dataViewerActivityImpl) fillUpCardData(card *dvCom.CardData, sortKeys
 		infos = append(infos, dvCom.DatasetInfo{ConfigName: conf.ConfigName, Splits: splits})
 	}
 	return &dvCom.CardData{Configs: configs, DatasetInfos: infos}
+}
+
+func (dva *dataViewerActivityImpl) SelectRepoDataType(ctx context.Context, req dvCom.SelectRepoDataTypeReq) (dvCom.RepoDataType, error) {
+	return selectRepoDataType(req.Class, req.Card.Configs), nil
+}
+
+// selectRepoDataType prefers formats referenced by the card, breaking ties and
+// falling back to the inventory in Parquet, JSON, CSV order.
+func selectRepoDataType(class dvCom.RepoFilesClass, configs []dvCom.ConfigData) dvCom.RepoDataType {
+	formats := []struct {
+		dataType dvCom.RepoDataType
+		files    map[string]*dvCom.RepoFile
+	}{
+		{RepoParquetData, class.ParquetFiles},
+		{RepoJsonData, class.JsonlFiles},
+		{RepoCsvData, class.CsvFiles},
+	}
+
+	var fallback dvCom.RepoDataType
+	for _, format := range formats {
+		if len(format.files) == 0 {
+			continue
+		}
+		if fallback == "" {
+			fallback = format.dataType
+		}
+		if len(configs) == 0 {
+			return fallback
+		}
+
+		paths := make([]string, 0, len(format.files))
+		for path := range format.files {
+			paths = append(paths, path)
+		}
+		sort.Strings(paths)
+		for _, config := range configs {
+			for _, split := range config.DataFiles {
+				if HasMatchingFile(GetPatternFileList(split.Path), paths, format.files) {
+					return format.dataType
+				}
+			}
+		}
+	}
+	return fallback
 }
 
 func (dva *dataViewerActivityImpl) DetermineCardData(ctx context.Context, determineParam dvCom.DetermineCardReq) (*dvCom.CardData, error) {
