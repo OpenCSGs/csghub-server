@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/openai/openai-go/v3"
 	"opencsg.com/csghub-server/aigateway/handler/streamdecoder"
+	"opencsg.com/csghub-server/aigateway/token"
 	"opencsg.com/csghub-server/aigateway/types"
 )
 
@@ -105,6 +106,9 @@ func messagesToChatRequest(req *types.AnthropicMessagesRequest, modelName string
 			return nil, fmt.Errorf("convert tool_choice: %w", err)
 		}
 		chatReq["tool_choice"] = converted
+		if toolChoiceDisablesParallelToolUse(req.ToolChoice) {
+			chatReq["parallel_tool_calls"] = false
+		}
 	}
 	// top_k is not a standard OpenAI Chat Completions parameter; it is
 	// intentionally dropped (the Responses adapter does the same).
@@ -179,21 +183,22 @@ type toChatResponseWriter struct {
 	header        http.Header
 
 	// Stream state machine.
-	msgID            string
-	started          bool
-	textBlockIdx     int
-	textStarted      bool
-	textDone         bool
-	thinkingBlockIdx int
-	thinkingStarted  bool
-	toolCallStates   map[int]*toChatToolCallState
-	nextBlockIdx     int
-	inputTokens      int64
-	outputTokens     int64
-	cacheReadTokens  int64
-	reasoningTokens  int64
-	finishReason     string
-	hasRefusal       bool
+	msgID                     string
+	started                   bool
+	textBlockIdx              int
+	textStarted               bool
+	textDone                  bool
+	thinkingBlockIdx          int
+	thinkingStarted           bool
+	toolCallStates            map[int]*toChatToolCallState
+	nextBlockIdx              int
+	inputTokens               int64
+	outputTokens              int64
+	cacheReadTokens           int64
+	reasoningTokens           int64
+	promptIncludesMediaTokens bool
+	finishReason              string
+	hasRefusal                bool
 	// lastToolCall is the call that unindexed argument fragments continue.
 	lastToolCall *toChatToolCallState
 	// unindexedToolCalls counts calls opened without a tool_calls[].index; they
@@ -259,7 +264,13 @@ func (w *toChatResponseWriter) Write(data []byte) (int, error) {
 		if len(event.Data) == 0 || string(event.Data) == "[DONE]" {
 			continue
 		}
-		w.handleChatStreamChunk(event.Data)
+		if !w.handleChatStreamChunk(event.Data) {
+			// Upstream reported a mid-stream error as a data-only event.
+			w.streamFailed = true
+			w.streamErrStatus = http.StatusInternalServerError
+			w.streamErrBody = event.Data
+			return len(data), nil
+		}
 	}
 	return len(data), nil
 }
@@ -441,6 +452,7 @@ func (w *toChatResponseWriter) Finalize() error {
 	var chatResp types.ChatCompletion
 	if jsonErr := json.Unmarshal(w.bodyBuf.Bytes(), &chatResp); jsonErr == nil {
 		w.reasoningTokens = chatResp.Usage.CompletionTokensDetails.ReasoningTokens
+		w.promptIncludesMediaTokens = token.ChatUsageIncludesMediaTokens(chatResp.Usage)
 		// Feed the recorder with the full ChatCompletion before conversion.
 		if w.recorder != nil {
 			w.recorder.Completion(chatResp)
@@ -473,12 +485,37 @@ func (w *toChatResponseWriter) Usage() tokenUsage {
 		CachedPromptTokens:        w.cacheReadTokens,
 		CacheCreationPromptTokens: 0,
 		ReasoningTokens:           w.reasoningTokens,
+		PromptIncludesMediaTokens: w.promptIncludesMediaTokens,
+	}
+}
+
+// isChatStreamError reports whether the "error" field of a Chat SSE chunk
+// carries an upstream error. The field is absent on regular chunks.
+func isChatStreamError(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var payload any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return false
+	}
+	switch value := payload.(type) {
+	case nil:
+		return false
+	case string:
+		return value != ""
+	case map[string]any:
+		return len(value) > 0
+	default:
+		return false
 	}
 }
 
 // handleChatStreamChunk processes a single Chat SSE chunk and emits
-// corresponding Anthropic Messages SSE events.
-func (w *toChatResponseWriter) handleChatStreamChunk(data []byte) {
+// corresponding Anthropic Messages SSE events. It returns false, without
+// emitting anything, if the chunk is an upstream error: OpenAI-style upstreams
+// send mid-stream errors as data-only events, without an "event: error" line.
+func (w *toChatResponseWriter) handleChatStreamChunk(data []byte) bool {
 	var chunk struct {
 		ID      string `json:"id"`
 		Choices []struct {
@@ -486,11 +523,17 @@ func (w *toChatResponseWriter) handleChatStreamChunk(data []byte) {
 			Delta        map[string]interface{} `json:"delta"`
 			FinishReason *string                `json:"finish_reason"`
 		} `json:"choices"`
-		Usage *chatStreamUsage `json:"usage"`
+		Usage *openai.CompletionUsage `json:"usage"`
+		Error json.RawMessage         `json:"error"`
 	}
-	if err := json.Unmarshal(data, &chunk); err != nil {
+	err := json.Unmarshal(data, &chunk)
+	// Checked before err: a type mismatch in another field still fills Error.
+	if isChatStreamError(chunk.Error) {
+		return false
+	}
+	if err != nil {
 		slog.Debug("chat stream chunk parse error", slog.String("error", err.Error()), slog.String("data", string(data)))
-		return
+		return true
 	}
 
 	// Feed the recorder a ChatCompletionChunk built from the parsed data.
@@ -520,16 +563,17 @@ func (w *toChatResponseWriter) handleChatStreamChunk(data []byte) {
 	if chunk.Usage != nil {
 		w.inputTokens = chunk.Usage.PromptTokens
 		w.outputTokens = chunk.Usage.CompletionTokens
-		if chunk.Usage.PromptTokensDetails != nil {
+		if chunk.Usage.JSON.PromptTokensDetails.Valid() {
 			w.cacheReadTokens = chunk.Usage.PromptTokensDetails.CachedTokens
 		}
-		if chunk.Usage.CompletionTokensDetails != nil {
+		if chunk.Usage.JSON.CompletionTokensDetails.Valid() {
 			w.reasoningTokens = chunk.Usage.CompletionTokensDetails.ReasoningTokens
 		}
+		w.promptIncludesMediaTokens = w.promptIncludesMediaTokens || token.ChatUsageIncludesMediaTokens(*chunk.Usage)
 	}
 
 	if len(chunk.Choices) == 0 {
-		return
+		return true
 	}
 
 	choice := chunk.Choices[0]
@@ -608,6 +652,7 @@ func (w *toChatResponseWriter) handleChatStreamChunk(data []byte) {
 			}
 		}
 	}
+	return true
 }
 
 // toolCallState returns the state of the tool call a streamed delta belongs to.
@@ -636,18 +681,6 @@ func (w *toChatResponseWriter) toolCallState(tcMap map[string]any) *toChatToolCa
 	}
 	w.lastToolCall = state
 	return state
-}
-
-// chatStreamUsage is the usage payload of a Chat SSE chunk.
-type chatStreamUsage struct {
-	PromptTokens        int64 `json:"prompt_tokens"`
-	CompletionTokens    int64 `json:"completion_tokens"`
-	PromptTokensDetails *struct {
-		CachedTokens int64 `json:"cached_tokens"`
-	} `json:"prompt_tokens_details"`
-	CompletionTokensDetails *struct {
-		ReasoningTokens int64 `json:"reasoning_tokens"`
-	} `json:"completion_tokens_details"`
 }
 
 func (w *toChatResponseWriter) writeTextDelta(text string) {
@@ -680,7 +713,7 @@ func buildChunkFromChatStreamData(id string, choices []struct {
 	Index        int                    `json:"index"`
 	Delta        map[string]interface{} `json:"delta"`
 	FinishReason *string                `json:"finish_reason"`
-}, usage *chatStreamUsage) types.ChatCompletionChunk {
+}, usage *openai.CompletionUsage) types.ChatCompletionChunk {
 	c := types.ChatCompletionChunk{
 		ID: id,
 	}

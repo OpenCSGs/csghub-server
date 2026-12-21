@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
 	"gitlab.com/gitlab-org/gitaly/v16/proto/go/gitalypb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -808,8 +810,15 @@ func isMissingRevision(ctx context.Context, client gitalypb.CommitServiceClient,
 }
 
 func (c *Client) GetTree(ctx context.Context, req types.GetTreeRequest) (*types.GetRepoFileTreeResp, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.treeTimeout)
-	defer cancel()
+	requestCtx := ctx
+	var cancel context.CancelFunc
+	if !req.Unpaged {
+		ctx, cancel = context.WithTimeout(ctx, c.treeTimeout)
+		defer cancel()
+	} else if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		ctx, cancel = context.WithTimeout(ctx, max(c.treeTimeout, c.timeout))
+		defer cancel()
+	}
 
 	req.Path = strings.TrimPrefix(req.Path, "/")
 
@@ -836,11 +845,13 @@ func (c *Client) GetTree(ctx context.Context, req types.GetTreeRequest) (*types.
 		Revision:   []byte(req.Ref),
 		Path:       []byte(req.Path),
 		Sort:       gitalypb.GetTreeEntriesRequest_TREES_FIRST,
-		PaginationParams: &gitalypb.PaginationParameter{
+		Recursive:  req.Recursive,
+	}
+	if !req.Unpaged {
+		gitalyReq.PaginationParams = &gitalypb.PaginationParameter{
 			PageToken: req.Cursor,
 			Limit:     int32(req.Limit),
-		},
-		Recursive: req.Recursive,
+		}
 	}
 
 	treeStream, err := c.commitClient.GetTreeEntries(ctx, gitalyReq)
@@ -881,6 +892,13 @@ func (c *Client) GetTree(ctx context.Context, req types.GetTreeRequest) (*types.
 		}
 	}
 
+	if req.Unpaged {
+		if cursor != "" {
+			return nil, errors.New("unpaged tree enumeration unexpectedly returned a cursor")
+		}
+		return c.unpagedTreeMetadata(requestCtx, repository, revisionPaths)
+	}
+
 	files, err := c.getBlobInfo(ctx, repository, revisionPaths)
 	if err != nil {
 		return nil, errorx.ErrGitGetBlobInfoFailed(err, errorx.Ctx())
@@ -889,6 +907,44 @@ func (c *Client) GetTree(ctx context.Context, req types.GetTreeRequest) (*types.
 		Files:  files,
 		Cursor: cursor,
 	}, nil
+}
+
+// unpagedTreeMetadata keeps blob and LFS metadata RPCs bounded for large trees.
+func (c *Client) unpagedTreeMetadata(ctx context.Context, repo *gitalypb.Repository, paths []*gitalypb.GetBlobsRequest_RevisionPath) (*types.GetRepoFileTreeResp, error) {
+	const batchSize = 256
+	const parallelBatches = 8
+	batches := make([][]*types.File, (len(paths)+batchSize-1)/batchSize)
+	group, groupCtx := errgroup.WithContext(ctx)
+	group.SetLimit(parallelBatches)
+	index := 0
+	for batch := range slices.Chunk(paths, batchSize) {
+		if groupCtx.Err() != nil {
+			break
+		}
+		batchIndex := index
+		index++
+		group.Go(func() error {
+			batchCtx, cancel := context.WithTimeout(groupCtx, max(c.treeTimeout, c.timeout))
+			defer cancel()
+			files, err := c.getBlobInfo(batchCtx, repo, batch)
+			if err != nil {
+				return errorx.ErrGitGetBlobInfoFailed(err, errorx.Ctx())
+			}
+			batches[batchIndex] = files
+			return nil
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	tree := &types.GetRepoFileTreeResp{Files: make([]*types.File, 0, len(paths))}
+	for _, files := range batches {
+		tree.Files = append(tree.Files, files...)
+	}
+	return tree, nil
 }
 
 func (c *Client) GetLogsTree(ctx context.Context, req types.GetLogsTreeRequest) (*types.LogsTreeResp, error) {

@@ -32,6 +32,9 @@ const (
 	ReasoningTokenNum    = "reasoning_token_num"
 	OwnerType            = "owner_type"
 	ConsumeApiKey        = "api_key"
+	PromptImageCount     = "prompt_image_count"
+	PromptVideoCount     = "prompt_video_count"
+	PromptAudioCount     = "prompt_audio_count"
 	CompletionDataType   = "completion_data_type"
 	CompletionResolution = "completion_resolution"
 	CompletionDuration   = "completion_duration"
@@ -127,6 +130,12 @@ var (
 	SKUCompletionToken      SKUKind = 5 // Token-based billing of completion
 	SKUPromptMultiModal     SKUKind = 6 // Multi Model LLM Prompt for image/audio/video
 	SKUCompletionMultiModal SKUKind = 7 // Multi Model LLM completion for image/audio/video
+)
+
+const (
+	SKUPromptImage SKUKind = 8
+	SKUPromptVideo SKUKind = 9
+	SKUPromptAudio SKUKind = 10
 )
 
 type SkuStatus int

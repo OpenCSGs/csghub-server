@@ -19,18 +19,6 @@ LLM log sync {{.status}} for {{.date}}{{if .is_staging}} [staging]{{end}}
                             <td style="padding:8px 12px;border-bottom:1px solid #d8dee4;font-weight:600;">{{.status}}</td>
                         </tr>
                         <tr>
-                            <td style="width:220px;padding:8px 12px;border-bottom:1px solid #d8dee4;color:#57606a;">Discovered source objects</td>
-                            <td style="padding:8px 12px;border-bottom:1px solid #d8dee4;">{{.file_count}}</td>
-                        </tr>
-                        <tr>
-                            <td style="width:220px;padding:8px 12px;border-bottom:1px solid #d8dee4;color:#57606a;">Source log lines</td>
-                            <td style="padding:8px 12px;border-bottom:1px solid #d8dee4;">{{.source_line_count}}</td>
-                        </tr>
-                        <tr>
-                            <td style="width:220px;padding:8px 12px;border-bottom:1px solid #d8dee4;color:#57606a;">Dataset rows</td>
-                            <td style="padding:8px 12px;border-bottom:1px solid #d8dee4;">{{.dataset_row_count}}</td>
-                        </tr>
-                        <tr>
                             <td style="width:220px;padding:8px 12px;border-bottom:1px solid #d8dee4;color:#57606a;">Started at</td>
                             <td style="padding:8px 12px;border-bottom:1px solid #d8dee4;">{{.started_at}}</td>
                         </tr>
@@ -38,7 +26,45 @@ LLM log sync {{.status}} for {{.date}}{{if .is_staging}} [staging]{{end}}
                             <td style="width:220px;padding:8px 12px;border-bottom:1px solid #d8dee4;color:#57606a;">Finished at</td>
                             <td style="padding:8px 12px;border-bottom:1px solid #d8dee4;">{{.finished_at}}</td>
                         </tr>
+        {{if .source_status}}
+        {{if .source_prefix}}
+                        <tr>
+                            <td style="width:220px;padding:8px 12px;border-bottom:1px solid #d8dee4;color:#57606a;">Source prefix</td>
+                            <td style="padding:8px 12px;border-bottom:1px solid #d8dee4;">{{.source_prefix}}</td>
+                        </tr>
+        {{end}}
+                        <tr>
+                            <td style="width:220px;padding:8px 12px;border-bottom:1px solid #d8dee4;color:#57606a;">Source status</td>
+                            <td style="padding:8px 12px;border-bottom:1px solid #d8dee4;">{{.source_status}}{{if .source_truncated}} (listing truncated){{end}}</td>
+                        </tr>
+        {{if .source_total_text}}
+                        <tr>
+                            <td style="width:220px;padding:8px 12px;border-bottom:1px solid #d8dee4;color:#57606a;">Source objects</td>
+                            <td style="padding:8px 12px;border-bottom:1px solid #d8dee4;">{{.source_total_text}}</td>
+                        </tr>
+                        <tr>
+                            <td style="width:220px;padding:8px 12px;border-bottom:1px solid #d8dee4;color:#57606a;">Chat log objects</td>
+                            <td style="padding:8px 12px;border-bottom:1px solid #d8dee4;">{{.source_chat_text}}</td>
+                        </tr>
+                        <tr>
+                            <td style="width:220px;padding:8px 12px;border-bottom:1px solid #d8dee4;color:#57606a;">HTTP archive objects</td>
+                            <td style="padding:8px 12px;border-bottom:1px solid #d8dee4;">{{.source_archive_text}}</td>
+                        </tr>
+        {{end}}
+        {{end}}
+        {{if .source_error}}
+                        <tr>
+                            <td style="width:220px;padding:8px 12px;border-bottom:1px solid #d8dee4;color:#57606a;">Source inspection</td>
+                            <td style="padding:8px 12px;border-bottom:1px solid #d8dee4;">{{.source_error}}</td>
+                        </tr>
+        {{end}}
         {{if .dataflow_started}}
+        {{if .source_kind}}
+                        <tr>
+                            <td style="width:220px;padding:8px 12px;border-bottom:1px solid #d8dee4;color:#57606a;">Dataflow source</td>
+                            <td style="padding:8px 12px;border-bottom:1px solid #d8dee4;">{{if eq .source_kind "oss"}}OSS{{else}}{{.source_kind}}{{end}}{{if .source_bucket}} ({{.source_bucket}}){{end}}</td>
+                        </tr>
+        {{end}}
                         <tr>
                             <td style="width:220px;padding:8px 12px;border-bottom:1px solid #d8dee4;color:#57606a;">Dataflow job ID</td>
                             <td style="padding:8px 12px;border-bottom:1px solid #d8dee4;">{{.dataflow_job_id}}</td>
@@ -59,13 +85,13 @@ LLM log sync {{.status}} for {{.date}}{{if .is_staging}} [staging]{{end}}
                             <td style="width:220px;padding:8px 12px;border-bottom:1px solid #d8dee4;color:#57606a;">Dataflow status</td>
                             <td style="padding:8px 12px;border-bottom:1px solid #d8dee4;">{{.dataflow_status}}</td>
                         </tr>
+        {{end}}
                     </table>
+        {{if .dataflow_started}}
         {{if .message}}
                     <h3 style="margin:20px 0 8px;font-size:15px;color:#24292f;">Message</h3>
                     <div style="padding:12px;background:#f6f8fa;border:1px solid #d0d7de;border-radius:6px;white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Consolas,'Liberation Mono',Menlo,monospace;font-size:13px;color:#24292f;">{{.message}}</div>
         {{end}}
-        {{else}}
-                    </table>
         {{end}}
         {{if .error_message}}
                     <h3 style="margin:20px 0 8px;font-size:15px;color:#cf222e;">Error</h3>

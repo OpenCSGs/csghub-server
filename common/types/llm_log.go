@@ -45,19 +45,30 @@ type LLMLogRequest struct {
 	Stream   bool
 }
 
-type LLMLogSyncFilesResult struct {
-	SourceLineCount int64
-	DatasetRowCount int64
+const (
+	LLMLogSourceStatusAvailable   = "available"
+	LLMLogSourceStatusEmpty       = "empty"
+	LLMLogSourceStatusUnavailable = "unavailable"
+)
+
+// LLMLogSyncSourceSummary is a point-in-time snapshot of the OSS objects the
+// curated dataflow reads for one date. Chat logs and HTTP archives live under
+// the same date prefix and are counted separately.
+type LLMLogSyncSourceSummary struct {
+	Bucket             string `json:"bucket"`
+	Prefix             string `json:"prefix"`
+	ChatObjectCount    int64  `json:"chat_object_count"`
+	ChatBytes          int64  `json:"chat_bytes"`
+	ArchiveObjectCount int64  `json:"archive_object_count"`
+	ArchiveBytes       int64  `json:"archive_bytes"`
+	// Truncated reports that the listing stopped at its object cap.
+	Truncated bool `json:"truncated"`
 }
 
-// LLMLogSyncByDateInput keeps source inventories inside the executing Activity.
-type LLMLogSyncByDateInput struct {
-	Date        string
-	ArchiveOnly bool
+func (s LLMLogSyncSourceSummary) ObjectCount() int64 {
+	return s.ChatObjectCount + s.ArchiveObjectCount
 }
 
-// LLMLogSyncByDateResult has a bounded size independent of the source file count.
-type LLMLogSyncByDateResult struct {
-	FileCount int
-	LLMLogSyncFilesResult
+func (s LLMLogSyncSourceSummary) TotalBytes() int64 {
+	return s.ChatBytes + s.ArchiveBytes
 }

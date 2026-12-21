@@ -96,11 +96,11 @@ func TestNotificationsSetting(t *testing.T) {
 		}
 
 		// Expectation: setting exists, so UpdateSetting will be called
-		db.EXPECT().GetSetting(ctx, uid).Return(setting, nil)
-		db.EXPECT().UpdateSetting(ctx, mock.Anything).RunAndReturn(func(ctx context.Context, s *database.NotificationSetting) error {
-			assert.Equal(t, req.SubNotificationType, s.SubNotificationType)
-			assert.Equal(t, req.EmailAddress, s.EmailAddress)
-			assert.Equal(t, req.IsEmailNotificationEnabled, s.IsEmailNotificationEnabled)
+		db.EXPECT().MergeSetting(ctx, uid, mock.Anything).RunAndReturn(func(ctx context.Context, userUUID string, merge func(*database.NotificationSetting, bool) error) error {
+			assert.NoError(t, merge(setting, false))
+			assert.Equal(t, req.SubNotificationType, setting.SubNotificationType)
+			assert.Equal(t, req.EmailAddress, setting.EmailAddress)
+			assert.Equal(t, req.IsEmailNotificationEnabled, setting.IsEmailNotificationEnabled)
 			return nil
 		})
 
@@ -122,12 +122,13 @@ func TestNotificationsSetting(t *testing.T) {
 		location, _ := time.LoadLocation("Asia/Shanghai")
 
 		// Expectation: no setting found, so CreateSetting will be called
-		db.EXPECT().GetSetting(ctx, uid).Return(nil, nil)
-		db.EXPECT().CreateSetting(ctx, mock.Anything).RunAndReturn(func(ctx context.Context, s *database.NotificationSetting) error {
-			assert.Equal(t, uid, s.UserUUID)
-			assert.Equal(t, req.SubNotificationType, s.SubNotificationType)
-			assert.Equal(t, req.EmailAddress, s.EmailAddress)
-			assert.Equal(t, req.IsEmailNotificationEnabled, s.IsEmailNotificationEnabled)
+		db.EXPECT().MergeSetting(ctx, uid, mock.Anything).RunAndReturn(func(ctx context.Context, userUUID string, merge func(*database.NotificationSetting, bool) error) error {
+			setting := &database.NotificationSetting{UserUUID: userUUID}
+			assert.NoError(t, merge(setting, true))
+			assert.Equal(t, uid, setting.UserUUID)
+			assert.Equal(t, req.SubNotificationType, setting.SubNotificationType)
+			assert.Equal(t, req.EmailAddress, setting.EmailAddress)
+			assert.Equal(t, req.IsEmailNotificationEnabled, setting.IsEmailNotificationEnabled)
 			return nil
 		})
 
@@ -199,7 +200,7 @@ func TestPollNewNotifications(t *testing.T) {
 
 	// Set up expectations
 	db.EXPECT().GetSetting(ctx, userUUID).Return(setting, nil)
-	db.EXPECT().GetUnNotifiedMessages(ctx, userUUID, limit).Return(messages, total, nil)
+	db.EXPECT().GetUnNotifiedMessages(ctx, userUUID, limit, []string(nil)).Return(messages, total, nil)
 	db.EXPECT().MarkAsNotified(ctx, userUUID, []string{"msg-uuid-1"}).Return(nil)
 
 	// Execute the function
@@ -226,13 +227,19 @@ func TestPollNewNotifications_DoNotDisturbEnabled(t *testing.T) {
 	userUUID := "test-uuid"
 	limit := 10
 
-	// Mock notification setting with do-not-disturb enabled
+	location, err := time.LoadLocation("Asia/Shanghai")
+	assert.NoError(t, err)
+	localNow := time.Now().In(location)
+	quietStart := localNow.Add(-time.Hour)
+	quietEnd := localNow.Add(time.Hour)
+
+	// Mock notification setting with do-not-disturb covering the current minute.
 	setting := &database.NotificationSetting{
 		UserUUID:              userUUID,
 		SubNotificationType:   []string{"system", "comment"},
 		IsDoNotDisturbEnabled: true,
-		DoNotDisturbStartTime: time.Date(2000, 1, 1, 22, 0, 0, 0, time.UTC), // 10 PM
-		DoNotDisturbEndTime:   time.Date(2000, 1, 1, 8, 0, 0, 0, time.UTC),  // 8 AM
+		DoNotDisturbStartTime: time.Date(2000, 1, 1, quietStart.Hour(), quietStart.Minute(), 0, 0, time.UTC),
+		DoNotDisturbEndTime:   time.Date(2000, 1, 1, quietEnd.Hour(), quietEnd.Minute(), 0, 0, time.UTC),
 	}
 
 	// Mock un-notified messages
@@ -256,21 +263,15 @@ func TestPollNewNotifications_DoNotDisturbEnabled(t *testing.T) {
 
 	total := 1
 
-	// Set up expectations
+	// Quiet hours suppress the popup without consuming the message.
 	db.EXPECT().GetSetting(ctx, userUUID).Return(setting, nil)
-	db.EXPECT().GetUnNotifiedMessages(ctx, userUUID, limit).Return(messages, total, nil)
-	db.EXPECT().MarkAsNotified(ctx, userUUID, []string{"msg-uuid-1"}).Return(nil)
+	db.EXPECT().GetUnNotifiedMessages(ctx, userUUID, limit, []string(nil)).Return(messages, total, nil)
 
-	// Execute the function
-	location, _ := time.LoadLocation("Asia/Shanghai")
 	result, err := nmc.PollNewNotifications(ctx, userUUID, limit, location)
 
-	// Assertions - during do-not-disturb hours, should return empty data
 	assert.NoError(t, err)
 	assert.NotNil(t, result)
-	// The result should be empty because it's during do-not-disturb hours
-	// (assuming the test runs during night hours)
-	// assert.Len(t, result.Data, 0)
+	assert.Empty(t, result.Data)
 }
 
 func TestPollNewNotifications_NoSetting(t *testing.T) {
@@ -304,7 +305,7 @@ func TestPollNewNotifications_NoSetting(t *testing.T) {
 
 	// Set up expectations - no setting found
 	db.EXPECT().GetSetting(ctx, userUUID).Return(nil, nil)
-	db.EXPECT().GetUnNotifiedMessages(ctx, userUUID, limit).Return(messages, total, nil)
+	db.EXPECT().GetUnNotifiedMessages(ctx, userUUID, limit, []string(nil)).Return(messages, total, nil)
 	db.EXPECT().MarkAsNotified(ctx, userUUID, []string{"msg-uuid-1"}).Return(nil)
 
 	// Execute the function
@@ -340,7 +341,7 @@ func TestPollNewNotifications_EmptyMessages(t *testing.T) {
 
 	// Set up expectations
 	db.EXPECT().GetSetting(ctx, userUUID).Return(setting, nil)
-	db.EXPECT().GetUnNotifiedMessages(ctx, userUUID, limit).Return(messages, total, nil)
+	db.EXPECT().GetUnNotifiedMessages(ctx, userUUID, limit, []string(nil)).Return(messages, total, nil)
 
 	location, _ := time.LoadLocation("Asia/Shanghai")
 	result, err := nmc.PollNewNotifications(ctx, userUUID, limit, location)
@@ -519,8 +520,21 @@ func TestPublishMessage(t *testing.T) {
 
 		mq := mockmq.NewMockMessageQueue(t)
 
+		var claimedKey, claimedToken string
 		cache := mockcache.NewMockRedisClient(t)
-		cache.EXPECT().SetNX(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(true, nil)
+		cache.EXPECT().SetNX(mock.Anything, mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
+			func(_ context.Context, key, val string, _ time.Duration) (bool, error) {
+				claimedKey, claimedToken = key, val
+				return true, nil
+			},
+		).Once()
+		cache.EXPECT().RunScript(mock.Anything, releaseDedupKeyScript, mock.Anything, mock.Anything).RunAndReturn(
+			func(_ context.Context, _ string, keys []string, args ...any) (any, error) {
+				assert.Equal(t, []string{claimedKey}, keys)
+				assert.Equal(t, []any{claimedToken}, args)
+				return int64(1), nil
+			},
+		).Once()
 
 		db := mockdb.NewMockNotificationStore(t)
 		nmc := NewMockNotificationComponent(config, db, mq, cache)
@@ -534,19 +548,33 @@ func TestPublishMessage(t *testing.T) {
 		err := nmc.PublishMessage(ctx, msg)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "unsupported priority")
+		assert.NotEmpty(t, claimedToken)
 	})
 
-	t.Run("queue publish error should return error", func(t *testing.T) {
+	t.Run("queue publish error should return error and release deduplication key", func(t *testing.T) {
 		config := &config.Config{}
 		config.Notification.DeduplicateWindow = 1
 
 		mq := mockmq.NewMockMessageQueue(t)
 		mq.EXPECT().PublishHighPriorityMsg(mock.Anything).RunAndReturn(func(msg types.ScenarioMessage) error {
 			return errors.New("queue error")
-		})
+		}).Once()
 
+		var claimedKey, claimedToken string
 		cache := mockcache.NewMockRedisClient(t)
-		cache.EXPECT().SetNX(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(true, nil)
+		cache.EXPECT().SetNX(mock.Anything, mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
+			func(_ context.Context, key, val string, _ time.Duration) (bool, error) {
+				claimedKey, claimedToken = key, val
+				return true, nil
+			},
+		).Once()
+		cache.EXPECT().RunScript(mock.Anything, releaseDedupKeyScript, mock.Anything, mock.Anything).RunAndReturn(
+			func(_ context.Context, _ string, keys []string, args ...any) (any, error) {
+				assert.Equal(t, []string{claimedKey}, keys)
+				assert.Equal(t, []any{claimedToken}, args)
+				return int64(1), nil
+			},
+		).Once()
 
 		db := mockdb.NewMockNotificationStore(t)
 		nmc := NewMockNotificationComponent(config, db, mq, cache)
@@ -560,6 +588,137 @@ func TestPublishMessage(t *testing.T) {
 		err := nmc.PublishMessage(ctx, msg)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "failed to publish message to high priority queue")
+		assert.NotEmpty(t, claimedToken)
+	})
+
+	t.Run("retries same message and enqueues after initial queue publish failure", func(t *testing.T) {
+		config := &config.Config{}
+		config.Notification.DeduplicateWindow = 60
+
+		publishAttempts := 0
+		mq := mockmq.NewMockMessageQueue(t)
+		mq.EXPECT().PublishHighPriorityMsg(mock.Anything).RunAndReturn(func(msg types.ScenarioMessage) error {
+			publishAttempts++
+			if publishAttempts == 1 {
+				return errors.New("transient nats publish failure")
+			}
+			return nil
+		}).Twice()
+
+		seenKeys := map[string]string{}
+		cache := mockcache.NewMockRedisClient(t)
+		cache.EXPECT().SetNX(mock.Anything, mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
+			func(_ context.Context, key string, val string, _ time.Duration) (bool, error) {
+				if _, exists := seenKeys[key]; exists {
+					return false, nil
+				}
+				seenKeys[key] = val
+				return true, nil
+			},
+		).Times(3)
+		cache.EXPECT().RunScript(mock.Anything, releaseDedupKeyScript, mock.Anything, mock.Anything).RunAndReturn(
+			func(_ context.Context, _ string, keys []string, args ...any) (any, error) {
+				if len(keys) == 1 && len(args) == 1 && seenKeys[keys[0]] == args[0] {
+					delete(seenKeys, keys[0])
+					return int64(1), nil
+				}
+				return int64(0), nil
+			},
+		).Once()
+
+		db := mockdb.NewMockNotificationStore(t)
+		nmc := NewMockNotificationComponent(config, db, mq, cache)
+
+		ctx := context.Background()
+		msg := types.ScenarioMessage{
+			Scenario:   types.MessageScenarioLowBalance,
+			Parameters: `{"msg_uuid":"retry-msg-1","user_uuids":["u-1"]}`,
+			Priority:   types.MessagePriorityHigh,
+		}
+
+		// 1st attempt fails to publish to queue -> dedup key must be released.
+		err := nmc.PublishMessage(ctx, msg)
+		assert.Error(t, err)
+		assert.Equal(t, 1, publishAttempts)
+
+		// 2nd attempt with identical message succeeds and actually publishes to queue.
+		err = nmc.PublishMessage(ctx, msg)
+		assert.NoError(t, err)
+		assert.Equal(t, 2, publishAttempts)
+
+		// 3rd attempt after successful enqueue is deduplicated without publishing again.
+		err = nmc.PublishMessage(ctx, msg)
+		assert.NoError(t, err)
+		assert.Equal(t, 2, publishAttempts)
+	})
+
+	t.Run("slow failed publish does not delete newer deduplication claim after expiry", func(t *testing.T) {
+		config := &config.Config{}
+		config.Notification.DeduplicateWindow = 5
+
+		seenKeys := map[string]string{}
+		var claimedKey string
+		cache := mockcache.NewMockRedisClient(t)
+		cache.EXPECT().SetNX(mock.Anything, mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
+			func(_ context.Context, key string, val string, _ time.Duration) (bool, error) {
+				claimedKey = key
+				if _, exists := seenKeys[key]; exists {
+					return false, nil
+				}
+				seenKeys[key] = val
+				return true, nil
+			},
+		).Times(3)
+		cache.EXPECT().RunScript(mock.Anything, releaseDedupKeyScript, mock.Anything, mock.Anything).RunAndReturn(
+			func(_ context.Context, _ string, keys []string, args ...any) (any, error) {
+				if len(keys) == 1 && len(args) == 1 && seenKeys[keys[0]] == args[0] {
+					delete(seenKeys, keys[0])
+					return int64(1), nil
+				}
+				return int64(0), nil
+			},
+		).Once()
+
+		db := mockdb.NewMockNotificationStore(t)
+		mq := mockmq.NewMockMessageQueue(t)
+		nmc := NewMockNotificationComponent(config, db, mq, cache)
+
+		ctx := context.Background()
+		msg := types.ScenarioMessage{
+			Scenario:   types.MessageScenarioLowBalance,
+			Parameters: `{"msg_uuid":"slow-retry-msg","user_uuids":["u-1"]}`,
+			Priority:   types.MessagePriorityHigh,
+		}
+
+		publishCalls := 0
+		var secondClaimToken string
+		mq.EXPECT().PublishHighPriorityMsg(mock.Anything).RunAndReturn(func(published types.ScenarioMessage) error {
+			publishCalls++
+			if publishCalls == 1 {
+				// Simulate the 5s deduplication key expiring while the first publish is still blocked,
+				// followed by a second attempt claiming the same key and succeeding.
+				delete(seenKeys, claimedKey)
+				err2 := nmc.PublishMessage(ctx, msg)
+				assert.NoError(t, err2)
+				secondClaimToken = seenKeys[claimedKey]
+				assert.NotEmpty(t, secondClaimToken)
+				assert.NotEqual(t, published.MsgUUID, secondClaimToken)
+				return errors.New("slow publish timeout")
+			}
+			return nil
+		}).Twice()
+
+		// 1st slow publish fails after 2nd publish already claimed the key and succeeded.
+		err := nmc.PublishMessage(ctx, msg)
+		assert.Error(t, err)
+		assert.Equal(t, 2, publishCalls)
+		// 2nd publish's claim token must still be present in Redis.
+		assert.Equal(t, secondClaimToken, seenKeys[claimedKey])
+
+		// 3rd retry of the same message must still be deduplicated.
+		err = nmc.PublishMessage(ctx, msg)
+		assert.NoError(t, err)
+		assert.Equal(t, 2, publishCalls)
 	})
 }
 

@@ -190,6 +190,10 @@ const (
 	AdminAPIGatewayPublicInference AdminPermission = "apigateway/public_inference"
 	// AdminAPIGatewayCommercialAPI grants access to commercial API administration.
 	AdminAPIGatewayCommercialAPI AdminPermission = "apigateway/commercial_api"
+	// AdminAPIGatewayCommercialAPIRead grants read-only commercial API access.
+	AdminAPIGatewayCommercialAPIRead AdminPermission = "apigateway/commercial_api:read"
+	// AdminAPIGatewayCommercialLogs grants access to request logs only.
+	AdminAPIGatewayCommercialLogs AdminPermission = "apigateway/commercial_logs"
 	// AdminAPIGatewayTokenPlan grants access to token plan administration.
 	AdminAPIGatewayTokenPlan AdminPermission = "apigateway/token_plan"
 	// AdminAPIGatewayMCPGateway grants access to MCP gateway administration.
@@ -276,6 +280,8 @@ const (
 	AdminAcademyCollection AdminPermission = "academy/collection"
 	// AdminAcademyUserPermission grants access to academy user permissions.
 	AdminAcademyUserPermission AdminPermission = "academy/user_permission"
+	// AdminAcademyHackathon grants access to academy hackathon administration.
+	AdminAcademyHackathon AdminPermission = "academy/hackathon"
 )
 
 // AdminRoleDefinition is the editable metadata and exact grants of a custom role.
@@ -315,6 +321,8 @@ var assignableAdminGrants = map[AdminPermission]bool{
 	AdminAPIGatewayGateway:             true,
 	AdminAPIGatewayPublicInference:     true,
 	AdminAPIGatewayCommercialAPI:       true,
+	AdminAPIGatewayCommercialAPIRead:   true,
+	AdminAPIGatewayCommercialLogs:      true,
 	AdminAPIGatewayTokenPlan:           true,
 	AdminAPIGatewayMCPGateway:          true,
 	AdminAPIGatewayEdgeServing:         true,
@@ -355,6 +363,7 @@ var assignableAdminGrants = map[AdminPermission]bool{
 	AdminAcademyCourse:                 true,
 	AdminAcademyCollection:             true,
 	AdminAcademyUserPermission:         true,
+	AdminAcademyHackathon:              true,
 	"system/*":                         true,
 	"account/*":                        true,
 	"compute/*":                        true,

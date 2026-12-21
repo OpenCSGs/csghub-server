@@ -126,7 +126,7 @@ func (h *imagePipelineHandler) Extract(c *gin.Context) (*types.RequestMetadata, 
 			}})
 			return nil, fmt.Errorf("model and prompt cannot be empty")
 		}
-		if !hasMultipartFile(c.Request.MultipartForm, "image") {
+		if !hasImageEditFile(c.Request.MultipartForm) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": types.Error{
 				Code: types.ErrCodeInvalidRequest, Message: "Image is required", Type: types.ErrTypeInvalidRequest,
 			}})
@@ -375,6 +375,7 @@ func (h *imagePipelineHandler) executeEditImage(c *gin.Context, ctx context.Cont
 	}
 
 	rp.ServeHTTP(w, c.Request, proxyToApi, mt.Host)
+	ctx = types.WithGenerationInputMedia(ctx, types.InputMediaCounts{Images: len(parsed.Form.File["image"]) + len(parsed.Form.File["image[]"])})
 	h.finishImageTrace(c, ctx, nsUUID, mt, imageWrapper, imageCounter, generationRecorder)
 	return nil
 }

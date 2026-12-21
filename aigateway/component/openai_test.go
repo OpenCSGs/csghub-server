@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
+
 	"github.com/stretchr/testify/require"
 	mockdb "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/aigateway/token"
@@ -1412,4 +1415,46 @@ func TestBuildUsageMeteringEventReadsRequestModelFromContext(t *testing.T) {
 	extra = usageMeteringExtra{}
 	require.NoError(t, json.Unmarshal([]byte(event.Extra), &extra))
 	require.Empty(t, extra.RequestModel)
+}
+
+func TestModelLookupRequiredBudgetAndCallerCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		newContext func() (context.Context, context.CancelFunc)
+		want       error
+	}{
+		{"expired budget", func() (context.Context, context.CancelFunc) {
+			return context.WithDeadline(context.Background(), time.Unix(1, 0))
+		}, context.DeadlineExceeded},
+		{"caller cancelled after lookup", func() (context.Context, context.CancelFunc) {
+			return context.WithCancel(context.Background())
+		}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, list := range []bool{true, false} {
+				parent, cancel := tc.newContext()
+				store := mockdb.NewMockLLMConfigStore(t)
+				checkLookup := func(ctx context.Context) {
+					deadline, ok := ctx.Deadline()
+					require.True(t, ok)
+					require.LessOrEqual(t, time.Until(deadline), types.LookupTimeout)
+					cancel()
+				}
+				comp := &openaiComponentImpl{extllmStore: store}
+				var err error
+				if list {
+					store.EXPECT().ListGatewayModels(mock.Anything, -1, 0, mock.Anything).
+						Run(func(ctx context.Context, _, _ int, _ *commontypes.GatewayModelListQuery) { checkLookup(ctx) }).
+						Return(nil, 0, nil).Once()
+					_, err = comp.ListModels(parent, types.ListModelsReq{})
+				} else {
+					store.EXPECT().GetByModelNameForCaller(mock.Anything, "model", mock.Anything).
+						Run(func(ctx context.Context, _ string, _ *commontypes.GatewayWhitelistCaller) { checkLookup(ctx) }).
+						Return(nil, nil).Once()
+					_, err = comp.GetModelByID(parent, &types.GetModelByIDReq{ModelID: "model"})
+				}
+				require.ErrorIs(t, err, tc.want)
+			}
+		})
+	}
 }

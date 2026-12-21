@@ -575,13 +575,16 @@ func (r RerankRequest) MarshalJSON() ([]byte, error) {
 // Backend-specific extension fields (task_type, language, instructions,
 // ref_audio, ref_text, ...) are preserved in RawJSON and passed through.
 type SpeechRequest struct {
-	Model          string  `json:"model"`
-	Input          string  `json:"input"`
-	Voice          string  `json:"voice,omitempty"`
-	ResponseFormat string  `json:"response_format,omitempty"`
-	Speed          float64 `json:"speed,omitempty"`
-	Stream         bool    `json:"stream,omitempty"`
-	StreamFormat   string  `json:"stream_format,omitempty"`
+	Model string `json:"model"`
+	Input string `json:"input"`
+	// Voice is the OpenAI voice selector: either a preset voice name string or
+	// a custom voice reference object {"id":"voice_1234"}. It is kept as raw
+	// JSON so both forms reach the backend unchanged.
+	Voice          json.RawMessage `json:"voice,omitempty" swaggertype:"string"`
+	ResponseFormat *string         `json:"response_format,omitempty"`
+	Speed          *float64        `json:"speed,omitempty"`
+	Stream         bool            `json:"stream,omitempty"`
+	StreamFormat   *string         `json:"stream_format,omitempty"`
 	// RawJSON stores all unknown fields during unmarshaling
 	RawJSON json.RawMessage `json:"-"`
 }

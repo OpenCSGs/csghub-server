@@ -29,6 +29,7 @@ import (
 )
 
 type createVideoInput struct {
+	providerInputMedia         *types.InputMediaCounts
 	adapterReq                 types.VideoGenerationRequest
 	form                       *multipart.Form
 	modelID                    string
@@ -169,6 +170,7 @@ func buildCreateVideoProviderRequest(c *gin.Context, ctx context.Context, input 
 		return nil, false
 	}
 	applyBilledVideoSpec(input, providerReq)
+	input.providerInputMedia = providerReq.InputMedia
 	return providerReq, true
 }
 
@@ -268,6 +270,14 @@ func (h *OpenAIHandlerImpl) createVideoMeteringEvent(ctx context.Context, nsUUID
 		CompletionRC:   1,
 		CompletionDesc: input.adapterReq.Prompt,
 	}
+	counts := types.InputMediaCounts{Audio: input.multipartAudioCount}
+	if input.hasMultipartInputReference || (input.adapterReq.InputReference != nil && !input.adapterReq.InputReference.IsZero()) {
+		counts.Images = 1
+	}
+	if input.providerInputMedia != nil {
+		counts = *input.providerInputMedia
+	}
+	ctx = types.WithGenerationInputMedia(ctx, counts)
 	return h.openaiComponent.BuildUsageMeteringEvent(ctx, nsUUID, modelTarget.Model, modelTarget.ModelName, usage, tokenID)
 }
 

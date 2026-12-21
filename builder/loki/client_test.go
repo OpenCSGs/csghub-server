@@ -241,53 +241,68 @@ func TestClient_Tail(t *testing.T) {
 	}
 }
 
+// The timeout tests use millisecond timeouts against a slightly slower server so
+// they exercise real HTTP client timeouts without waiting out DefaultTimeout.
+const (
+	slowReadyDelay = 200 * time.Millisecond
+	shortTimeout   = 20 * time.Millisecond
+	longTimeout    = 5 * time.Second
+)
+
 // newDelayedReadyServer creates an httptest server whose /ready endpoint
-// sleeps for the given delay before responding. This is used to test
-// HTTP client timeout behavior.
+// waits for the given delay before responding. It stops waiting when the
+// client gives up, so closing the server does not block on the full delay.
 func newDelayedReadyServer(delay time.Duration) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(delay)
-		w.WriteHeader(http.StatusOK)
+		select {
+		case <-time.After(delay):
+			w.WriteHeader(http.StatusOK)
+		case <-r.Context().Done():
+		}
 	}))
 }
 
+func httpClientTimeout(t *testing.T, c Client) time.Duration {
+	t.Helper()
+	impl, ok := c.(*client)
+	require.True(t, ok)
+	return impl.httpClient.Timeout
+}
+
 func TestNewClient_DefaultTimeout(t *testing.T) {
-	// Server delays 12s, which exceeds the default 10s HTTP client timeout.
-	// The request should fail with a timeout error.
-	server := newDelayedReadyServer(12 * time.Second)
+	c, err := NewClient("http://localhost:3100")
+	require.NoError(t, err)
+
+	assert.Equal(t, DefaultTimeout, httpClientTimeout(t, c))
+}
+
+func TestClient_SetTimeout_LongerTimeoutAllowsSlowRequest(t *testing.T) {
+	// The server is slower than the short timeout but well within the long one.
+	server := newDelayedReadyServer(slowReadyDelay)
 	defer server.Close()
 
 	client, err := NewClient(server.URL)
 	require.NoError(t, err)
 
+	client.SetTimeout(shortTimeout)
 	err = client.Ready(context.Background())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "deadline exceeded")
-}
 
-func TestClient_SetTimeout_LargerThanDefault(t *testing.T) {
-	// Server delays 12s, which exceeds the default 10s but is within the
-	// dynamically set 30s timeout. The request should succeed.
-	server := newDelayedReadyServer(12 * time.Second)
-	defer server.Close()
-
-	client, err := NewClient(server.URL)
-	require.NoError(t, err)
-	client.SetTimeout(30 * time.Second)
-
+	client.SetTimeout(longTimeout)
 	err = client.Ready(context.Background())
 	require.NoError(t, err)
 }
 
 func TestClient_SetTimeout_SmallerThanDefault(t *testing.T) {
-	// Server delays 3s, which exceeds the dynamically set 1s timeout.
+	// The server is slower than the dynamically set timeout.
 	// The request should fail with a timeout error.
-	server := newDelayedReadyServer(3 * time.Second)
+	server := newDelayedReadyServer(slowReadyDelay)
 	defer server.Close()
 
 	client, err := NewClient(server.URL)
 	require.NoError(t, err)
-	client.SetTimeout(1 * time.Second)
+	client.SetTimeout(shortTimeout)
 
 	err = client.Ready(context.Background())
 	require.Error(t, err)
@@ -295,36 +310,33 @@ func TestClient_SetTimeout_SmallerThanDefault(t *testing.T) {
 }
 
 func TestClient_SetTimeout_Zero(t *testing.T) {
-	// A timeout of 0 means no timeout. The server delays 3s, which should
-	// succeed because there is no HTTP client timeout.
-	server := newDelayedReadyServer(3 * time.Second)
+	// A timeout of 0 means no timeout, so a slow server still succeeds.
+	server := newDelayedReadyServer(slowReadyDelay)
 	defer server.Close()
 
 	client, err := NewClient(server.URL)
 	require.NoError(t, err)
 	client.SetTimeout(0)
 
+	assert.Zero(t, httpClientTimeout(t, client))
 	err = client.Ready(context.Background())
 	require.NoError(t, err)
 }
 
 func TestClient_SetTimeout_RestoreDefault(t *testing.T) {
 	// After extending the timeout and restoring the default, subsequent
-	// requests should be governed by the default 10s timeout again.
-	server := newDelayedReadyServer(12 * time.Second)
+	// requests are governed by DefaultTimeout again.
+	server := newDelayedReadyServer(slowReadyDelay)
 	defer server.Close()
 
 	client, err := NewClient(server.URL)
 	require.NoError(t, err)
 
-	// Extend timeout — 12s delay should succeed
-	client.SetTimeout(30 * time.Second)
+	client.SetTimeout(longTimeout)
+	require.Equal(t, longTimeout, httpClientTimeout(t, client))
 	err = client.Ready(context.Background())
 	require.NoError(t, err)
 
-	// Restore default — 12s delay should now fail
 	client.SetTimeout(DefaultTimeout)
-	err = client.Ready(context.Background())
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "deadline exceeded")
+	assert.Equal(t, DefaultTimeout, httpClientTimeout(t, client))
 }

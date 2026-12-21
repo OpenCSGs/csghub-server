@@ -28,6 +28,19 @@ func createAdminAcademyRoutes(apiGroup *gin.RouterGroup, mc middleware.Middlewar
 	permission.GET("/courses", (&adminSharedRouteHandler{target: proxyToAPI("/api/v1/academy/admin/courses")}).AcademyPermissionCourses)
 	permission.GET("/course_grants", (&adminSharedRouteHandler{target: proxyToAPI("/api/v1/academy/admin/users")}).AcademyCourseGrants)
 	permission.POST("/users/:user_id/permissions", (&adminSharedRouteHandler{target: proxyToAPI("/api/v1/academy/admin/users/%s/permissions", "user_id")}).AcademyUpdateCourseGrant)
+
+	// hackathon submodule keeps its own grant so event operations cannot ride on course administration.
+	hackathon := apiGroup.Group("/admin/academy/hackathon", mc.Auth.PlatformAdmin(types.AdminAcademyHackathon))
+	hackathon.GET("/hackathons", (&adminSharedRouteHandler{target: proxyToAPI("/api/v1/academy/admin/hackathons")}).AcademyHackathons)
+	hackathon.POST("/hackathons", (&adminSharedRouteHandler{target: proxyToAPI("/api/v1/academy/admin/hackathons")}).AcademyCreateHackathon)
+	hackathon.PUT("/hackathons/:id", (&adminSharedRouteHandler{target: proxyToAPI("/api/v1/academy/admin/hackathons/%s", "id")}).AcademyUpdateHackathon)
+	hackathon.DELETE("/hackathons/:id", (&adminSharedRouteHandler{target: proxyToAPI("/api/v1/academy/admin/hackathons/%s", "id")}).AcademyDeleteHackathon)
+	hackathon.GET("/hackathons/:id/submissions", (&adminSharedRouteHandler{target: proxyToAPI("/api/v1/academy/admin/hackathons/%s/submissions", "id")}).AcademyHackathonSubmissions)
+	hackathon.GET("/hackathons/:id/invitations", (&adminSharedRouteHandler{target: proxyToAPI("/api/v1/academy/admin/hackathons/%s/invitations", "id")}).AcademyHackathonInvitations)
+	hackathon.GET("/hackathons/:id/invitations/statistics", (&adminSharedRouteHandler{target: proxyToAPI("/api/v1/academy/admin/hackathons/%s/invitations/statistics", "id")}).AcademyHackathonInvitationStatistics)
+	hackathon.GET("/hackathons/:id/registrations", (&adminSharedRouteHandler{target: proxyToAPI("/api/v1/academy/admin/hackathons/%s/registrations", "id")}).AcademyHackathonRegistrations)
+	hackathon.POST("/hackathons/:id/submissions/:submission_id/judge", (&adminSharedRouteHandler{target: proxyToAPI("/api/v1/academy/admin/hackathons/%s/submissions/%s/judge", "id", "submission_id")}).AcademyJudgeHackathonSubmission)
+	hackathon.GET("/hackathons/:id/registrations/export", (&adminSharedRouteHandler{target: proxyToAPI("/api/v1/academy/admin/hackathons/%s/registrations/export", "id")}).AcademyExportHackathonRegistrations)
 }
 
 // createAdminAccountAdminRoutes separates role discovery from administrator assignment privileges.
@@ -1260,6 +1273,173 @@ func (h *adminSharedRouteHandler) AcademyCourseGrants(ctx *gin.Context) { h.targ
 // @Router /admin/academy/user_permission/users/{user_id}/permissions [post]
 func (h *adminSharedRouteHandler) AcademyUpdateCourseGrant(ctx *gin.Context) { h.target(ctx) }
 
+// AcademyHackathons forwards one authorized hackathon operation with its original payload.
+// @Security ApiKey
+// @Summary List hackathons
+// @Description Requires academy/hackathon; query parameters, body, and downstream responses are preserved.
+// @Tags Admin Academy Hackathon
+// @Produce json
+// @Param page query int false "Page number"
+// @Param per query int false "Page size"
+// @Param q query string false "Hackathon search query"
+// @Param status query string false "Hackathon status"
+// @Success 200 {object} types.Response{}
+// @Failure 400 {object} types.APIBadRequest
+// @Failure 401 {object} types.APIUnauthorized
+// @Failure 403 {object} types.APIForbidden
+// @Failure 500 {object} types.APIInternalServerError
+// @Router /admin/academy/hackathon/hackathons [get]
+func (h *adminSharedRouteHandler) AcademyHackathons(ctx *gin.Context) { h.target(ctx) }
+
+// AcademyCreateHackathon forwards one authorized hackathon operation with its original payload.
+// @Security ApiKey
+// @Summary Create a hackathon
+// @Description Requires academy/hackathon; query parameters, body, and downstream responses are preserved.
+// @Tags Admin Academy Hackathon
+// @Produce json
+// @Accept json
+// @Param body body object true "Academy service operation payload"
+// @Success 200 {object} types.Response{}
+// @Failure 400 {object} types.APIBadRequest
+// @Failure 401 {object} types.APIUnauthorized
+// @Failure 403 {object} types.APIForbidden
+// @Failure 500 {object} types.APIInternalServerError
+// @Router /admin/academy/hackathon/hackathons [post]
+func (h *adminSharedRouteHandler) AcademyCreateHackathon(ctx *gin.Context) { h.target(ctx) }
+
+// AcademyUpdateHackathon forwards one authorized hackathon operation with its original payload.
+// @Security ApiKey
+// @Summary Update a hackathon
+// @Description Requires academy/hackathon; query parameters, body, and downstream responses are preserved.
+// @Tags Admin Academy Hackathon
+// @Produce json
+// @Accept json
+// @Param id path string true "Resource identifier"
+// @Param body body object true "Academy service operation payload"
+// @Success 200 {object} types.Response{}
+// @Failure 400 {object} types.APIBadRequest
+// @Failure 401 {object} types.APIUnauthorized
+// @Failure 403 {object} types.APIForbidden
+// @Failure 500 {object} types.APIInternalServerError
+// @Router /admin/academy/hackathon/hackathons/{id} [put]
+func (h *adminSharedRouteHandler) AcademyUpdateHackathon(ctx *gin.Context) { h.target(ctx) }
+
+// AcademyDeleteHackathon forwards one authorized hackathon operation with its original payload.
+// @Security ApiKey
+// @Summary Delete a hackathon
+// @Description Requires academy/hackathon; query parameters, body, and downstream responses are preserved.
+// @Tags Admin Academy Hackathon
+// @Produce json
+// @Param id path string true "Resource identifier"
+// @Success 200 {object} types.Response{}
+// @Failure 400 {object} types.APIBadRequest
+// @Failure 401 {object} types.APIUnauthorized
+// @Failure 403 {object} types.APIForbidden
+// @Failure 500 {object} types.APIInternalServerError
+// @Router /admin/academy/hackathon/hackathons/{id} [delete]
+func (h *adminSharedRouteHandler) AcademyDeleteHackathon(ctx *gin.Context) { h.target(ctx) }
+
+// AcademyHackathonSubmissions forwards one authorized hackathon operation with its original payload.
+// @Security ApiKey
+// @Summary List hackathon submissions
+// @Description Requires academy/hackathon; query parameters, body, and downstream responses are preserved.
+// @Tags Admin Academy Hackathon
+// @Produce json
+// @Param id path string true "Resource identifier"
+// @Param status query string false "Submission status"
+// @Success 200 {object} types.Response{}
+// @Failure 400 {object} types.APIBadRequest
+// @Failure 401 {object} types.APIUnauthorized
+// @Failure 403 {object} types.APIForbidden
+// @Failure 500 {object} types.APIInternalServerError
+// @Router /admin/academy/hackathon/hackathons/{id}/submissions [get]
+func (h *adminSharedRouteHandler) AcademyHackathonSubmissions(ctx *gin.Context) { h.target(ctx) }
+
+// AcademyHackathonInvitations forwards one authorized hackathon operation with its original payload.
+// @Security ApiKey
+// @Summary List hackathon invitations
+// @Description Requires academy/hackathon; query parameters, body, and downstream responses are preserved.
+// @Tags Admin Academy Hackathon
+// @Produce json
+// @Param id path string true "Resource identifier"
+// @Success 200 {object} types.Response{}
+// @Failure 400 {object} types.APIBadRequest
+// @Failure 401 {object} types.APIUnauthorized
+// @Failure 403 {object} types.APIForbidden
+// @Failure 500 {object} types.APIInternalServerError
+// @Router /admin/academy/hackathon/hackathons/{id}/invitations [get]
+func (h *adminSharedRouteHandler) AcademyHackathonInvitations(ctx *gin.Context) { h.target(ctx) }
+
+// AcademyHackathonInvitationStatistics forwards one authorized hackathon operation with its original payload.
+// @Security ApiKey
+// @Summary Hackathon invitation statistics
+// @Description Requires academy/hackathon; query parameters, body, and downstream responses are preserved.
+// @Tags Admin Academy Hackathon
+// @Produce json
+// @Param id path string true "Resource identifier"
+// @Success 200 {object} types.Response{}
+// @Failure 400 {object} types.APIBadRequest
+// @Failure 401 {object} types.APIUnauthorized
+// @Failure 403 {object} types.APIForbidden
+// @Failure 500 {object} types.APIInternalServerError
+// @Router /admin/academy/hackathon/hackathons/{id}/invitations/statistics [get]
+func (h *adminSharedRouteHandler) AcademyHackathonInvitationStatistics(ctx *gin.Context) {
+	h.target(ctx)
+}
+
+// AcademyHackathonRegistrations forwards one authorized hackathon operation with its original payload.
+// @Security ApiKey
+// @Summary List hackathon registrations
+// @Description Requires academy/hackathon; query parameters, body, and downstream responses are preserved.
+// @Tags Admin Academy Hackathon
+// @Produce json
+// @Param id path string true "Resource identifier"
+// @Param status query string false "Registration status"
+// @Param page query int false "Page number"
+// @Param per query int false "Page size"
+// @Success 200 {object} types.Response{}
+// @Failure 400 {object} types.APIBadRequest
+// @Failure 401 {object} types.APIUnauthorized
+// @Failure 403 {object} types.APIForbidden
+// @Failure 500 {object} types.APIInternalServerError
+// @Router /admin/academy/hackathon/hackathons/{id}/registrations [get]
+func (h *adminSharedRouteHandler) AcademyHackathonRegistrations(ctx *gin.Context) { h.target(ctx) }
+
+// AcademyJudgeHackathonSubmission forwards one authorized hackathon operation with its original payload.
+// @Security ApiKey
+// @Summary Judge a hackathon submission
+// @Description Requires academy/hackathon; query parameters, body, and downstream responses are preserved.
+// @Tags Admin Academy Hackathon
+// @Produce json
+// @Accept json
+// @Param id path string true "Resource identifier"
+// @Param submission_id path string true "Submission identifier"
+// @Param body body object true "Academy service operation payload"
+// @Success 200 {object} types.Response{}
+// @Failure 400 {object} types.APIBadRequest
+// @Failure 401 {object} types.APIUnauthorized
+// @Failure 403 {object} types.APIForbidden
+// @Failure 500 {object} types.APIInternalServerError
+// @Router /admin/academy/hackathon/hackathons/{id}/submissions/{submission_id}/judge [post]
+func (h *adminSharedRouteHandler) AcademyJudgeHackathonSubmission(ctx *gin.Context) { h.target(ctx) }
+
+// AcademyExportHackathonRegistrations forwards one authorized hackathon operation with its original payload.
+// @Security ApiKey
+// @Summary Export hackathon registrations as CSV
+// @Description Requires academy/hackathon; query parameters, body, and downstream responses are preserved.
+// @Tags Admin Academy Hackathon
+// @Produce text/csv
+// @Param id path string true "Resource identifier"
+// @Success 200 {string} string "CSV payload"
+// @Failure 400 {object} types.APIBadRequest
+// @Failure 401 {object} types.APIUnauthorized
+// @Failure 403 {object} types.APIForbidden
+// @Failure 500 {object} types.APIInternalServerError
+// @Router /admin/academy/hackathon/hackathons/{id}/registrations/export [get]
+func (h *adminSharedRouteHandler) AcademyExportHackathonRegistrations(ctx *gin.Context) {
+	h.target(ctx)
+}
+
 // adminAssetResourceAliasHandler reuses repository operations under asset permissions.
 type adminAssetResourceAliasHandler struct{ index, show, update, size gin.HandlerFunc }
 
@@ -1880,6 +2060,7 @@ func (h *adminSharedRouteHandler) AssetTags(ctx *gin.Context) { h.target(ctx) }
 // @Description Requires asset/tag administrator permission.
 // @Tags Admin Asset Tag
 // @Produce json
+// @Param		 search query string false "search on name and show_name fields"
 // @Success 200 {object} types.Response{}
 // @Failure 401 {object} types.APIUnauthorized
 // @Failure 403 {object} types.APIForbidden

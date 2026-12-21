@@ -7,8 +7,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"opencsg.com/csghub-server/aigateway/component"
+	"opencsg.com/csghub-server/aigateway/component/securityevents"
 	"opencsg.com/csghub-server/aigateway/handler/plan"
 	"opencsg.com/csghub-server/aigateway/types"
+	"opencsg.com/csghub-server/builder/rpc"
 )
 
 // modelResolverAdapter wraps OpenAIHandlerImpl.resolveModelTarget to satisfy
@@ -60,14 +62,69 @@ func (a *contentSafetyAdapter) Check(ctx context.Context, req plan.ContentSafety
 	if a.handler != nil {
 		policy = a.handler.policyFor(ctx).sensitive
 	}
-	shouldCheck, result, err := policy.CheckResponsesSensitive(ctx, req.Model, req.PromptText, req.TenantID, req.Streaming, req.Provider)
+	shouldCheck, result, err := policy.CheckResponsesSensitive(ctx, types.SensitiveCheckRequest{
+		Model:        req.Model,
+		PromptText:   req.PromptText,
+		UserUUID:     req.TenantID,
+		Stream:       req.Streaming,
+		Provider:     req.Provider,
+		RequestID:    req.RequestID,
+		Username:     req.Username,
+		SecurityEval: req.SecurityEval,
+		Reliable:     req.Reliable,
+	})
 	if err != nil {
 		return false, "", err
 	}
 	if result == nil {
 		return false, "", nil
 	}
+	if shouldCheck {
+		a.recordPromptEvent(ctx, req, result)
+	}
 	return shouldCheck && result.IsSensitive, result.Reason, nil
+}
+
+// recordPromptEvent persists the prompt-check verdict. Ordinary traffic only
+// records a block; evaluation traffic also records an allow row so the report
+// can distinguish "checked and clean" from "the write failed". A pending or
+// skipped verdict is never authoritative — the background check may still
+// block, and a skipped prompt was never checked — so neither is recorded as
+// allow; the report treats the missing row as detection_unobservable. The plan
+// interface keeps its (bool, string, error) contract: only this adapter sees
+// the *rpc.CheckResult that carries the policy revision.
+func (a *contentSafetyAdapter) recordPromptEvent(ctx context.Context, req plan.ContentSafetyCheckRequest, result *rpc.CheckResult) {
+	if a.handler == nil || a.handler.securityEvents == nil {
+		return
+	}
+	if result.Pending || result.Skipped {
+		return
+	}
+	verdict := securityevents.VerdictBlock
+	if !result.IsSensitive {
+		if !req.SecurityEval {
+			return
+		}
+		verdict = securityevents.VerdictAllow
+	}
+	var model string
+	if req.Model != nil {
+		model = req.Model.ID
+	}
+	var revision int64
+	if result.PolicyRevision != nil {
+		revision = *result.PolicyRevision
+	}
+	securityevents.Record(ctx, a.handler.securityEvents, securityevents.Event{
+		RequestID:      req.RequestID,
+		NamespaceUUID:  req.TenantID,
+		Username:       req.Username,
+		Model:          model,
+		Phase:          securityevents.PhasePrompt,
+		Verdict:        verdict,
+		Reason:         result.Reason,
+		PolicyRevision: revision,
+	}, req.Reliable)
 }
 
 // newPlannerDeps builds the dependency set needed by plan.NewPlanner from

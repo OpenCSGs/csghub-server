@@ -13,6 +13,7 @@ import (
 	"opencsg.com/csghub-server/aigateway/handler/plan"
 	"opencsg.com/csghub-server/aigateway/handler/protocol"
 	"opencsg.com/csghub-server/aigateway/types"
+	"opencsg.com/csghub-server/common/errorx"
 	commonType "opencsg.com/csghub-server/common/types"
 )
 
@@ -145,6 +146,14 @@ func newModelTargetError(params modelTargetErrorParams) *modelTargetError {
 }
 
 func newInternalModelTargetError(err error) *modelTargetError {
+	if errorx.IsDependencyTimeout(err) {
+		return newModelTargetError(modelTargetErrorParams{
+			Status:  http.StatusServiceUnavailable,
+			Code:    types.ErrCodeModelUnavailable,
+			Message: "Model lookup temporarily unavailable",
+			Type:    types.ErrTypeServiceUnavailable,
+		})
+	}
 	return newModelTargetError(modelTargetErrorParams{
 		Status:  http.StatusInternalServerError,
 		Code:    types.ErrCodeInternal,

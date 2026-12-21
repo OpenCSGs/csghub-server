@@ -217,6 +217,10 @@ func NewRouter(config *config.Config, enableSwagger bool) (*gin.Engine, error) {
 	//create routes for csg
 	createMappingRoutes(sdkGroup, "/csg", middlewareCollection, hfdsHandler, repoCommonHandler, modelHandler, userHandler, gitHTTPHandler)
 
+	modelScopeHandler := handler.NewModelScopeHandlerFromHandlers(repoCommonHandler, gitHTTPHandler)
+	modelScopeHandler.SetCreateHandlers(modelHandler, dsHandler)
+	registerModelScopeRoutes(sdkGroup, modelScopeHandler, middlewareCollection.Auth.NeedPhoneVerified)
+
 	// Retired endpoints must terminate before authentication or repository lookups.
 	retired := r.Group("/api/v1")
 	registerDeprecatedRoutes(retired)
@@ -928,6 +932,7 @@ func createDatasetRoutes(
 		datasetsGroup.POST("/:namespace/:name/raw/*file_path", middlewareCollection.Auth.NeedPhoneVerified, repoCommonHandler.CreateFile)
 		datasetsGroup.GET("/:namespace/:name/raw/*file_path", middleware.MustLogin(), cache.Cache(memoryStore, time.Minute*2, middleware.CacheRepoInfo()), repoCommonHandler.FileRaw)
 		datasetsGroup.GET("/:namespace/:name/blob/*file_path", repoCommonHandler.FileInfo)
+		datasetsGroup.GET("/:namespace/:name/simready_assets", repoCommonHandler.SimReadyAssets)
 		datasetsGroup.GET("/:namespace/:name/download/*file_path", middleware.MustLogin(), repoCommonHandler.DownloadFile)
 		datasetsGroup.GET("/:namespace/:name/resolve/*file_path", middleware.MustLogin(), repoCommonHandler.ResolveDownload)
 		datasetsGroup.PUT("/:namespace/:name/raw/*file_path", middleware.MustLogin(), repoCommonHandler.UpdateFile)
@@ -1226,6 +1231,23 @@ func createRuntimeFrameworkRoutes(apiGroup *gin.RouterGroup, middlewareCollectio
 
 		runtimeFramework.POST("/:namespace/:name/scan", middlewareCollection.Auth.PlatformAdmin(types.AdminAssetModel), runtimeArchHandler.ScanArchForSingleModel)
 	}
+}
+
+func registerModelScopeRoutes(r *gin.RouterGroup, h *handler.ModelScopeHandler, createMiddleware ...gin.HandlerFunc) {
+	ms := r.Group("/ms/api/v1")
+	create := append(createMiddleware, h.Create)
+	ms.POST("/models", create...)
+	ms.POST("/datasets", create...)
+	ms.GET("/models/:namespace/:name/repo/files", h.Files)
+	ms.GET("/datasets/:namespace/:name/repo/tree", h.Files)
+	ms.GET("/datasets/:namespace/:name/repo", h.Download)
+	ms.GET("/models/:namespace/:name/repo", h.Download)
+	ms.POST("/repos/models/:namespace/:name/info/lfs/objects/batch", h.Batch)
+	ms.PUT("/repos/models/:namespace/:name/objects/:oid/:size", h.Upload)
+	ms.POST("/repos/models/:namespace/:name/commit/*revision", h.Commit)
+	ms.POST("/repos/datasets/:namespace/:name/info/lfs/objects/batch", h.Batch)
+	ms.PUT("/repos/datasets/:namespace/:name/objects/:oid/:size", h.Upload)
+	ms.POST("/repos/datasets/:namespace/:name/commit/*revision", h.Commit)
 }
 
 func createMappingRoutes(

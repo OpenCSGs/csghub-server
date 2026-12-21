@@ -1,0 +1,62 @@
+# EvalScope image for Ascend 310P (Atlas 300I Duo).
+# The 910b CANN base used by the other Ascend images does not run on 310P
+# hardware; more versions can be found at https://hub.docker.com/r/ascendai/cann
+# BASE_IMAGE can point at a Docker Hub mirror when the build host cannot reach
+# registry-1.docker.io directly.
+ARG BASE_IMAGE=ascendai/cann:9.0.1-310p-ubuntu22.04-py3.11-devel
+FROM ${BASE_IMAGE}
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    TZ=Asia/Shanghai
+
+RUN apt-get update && apt-get -y install dumb-init \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
+
+# torch-npu x86_64 wheels are built against the torch +cpu build, which is only
+# published on the PyTorch CPU index; the plain PyPI torch is the CUDA build and
+# conflicts with the torch-npu pin.
+RUN python -m pip install --no-cache-dir --upgrade pip setuptools wheel && \
+    python -m pip install --no-cache-dir \
+        --extra-index-url https://download.pytorch.org/whl/cpu \
+        torch==2.7.1+cpu \
+        torchvision==0.22.1+cpu \
+        torch-npu==2.7.1.post4 \
+        decorator
+
+# transformers is pinned for reproducibility (5.16.1 was current when EvalScope
+# 1.11.1 was released) and pyarrow is capped at 25.x, the version verified with
+# datasets 4.8.4 on this image.
+RUN python -m pip install --no-cache-dir \
+        evalscope==1.11.1 \
+        accelerate \
+        "transformers==5.16.1" \
+        "pyarrow<26" \
+        minio oss2 openpyxl csghub-sdk==0.7.2
+
+# Download NLTK resources required for BLEU and other metrics
+RUN python -c "from evalscope.utils.resource_utils import check_nltk_data; check_nltk_data('punkt_tab')"
+
+#ATTENTION: need copy /usr/local/bin/npu-smi and /usr/local/Ascend/driver from an amd64 310P node
+COPY local/npu-smi /usr/local/bin/npu-smi
+COPY local/driver /usr/local/Ascend/driver
+
+COPY ./evalscope/ /etc/csghub/
+
+RUN ln -sf "$(command -v python3)" /usr/local/bin/python && \
+    chmod +x /etc/csghub/*.sh && \
+    chmod +x /etc/csghub/*.py
+
+WORKDIR /workspace/
+
+# 310P has no bfloat16 support and most model configs default to bfloat16, so
+# local inference must run in fp16. Its eager attention path is the only one
+# that works (SDPA fails with "can not cast format when output is input"), and
+# JIT compile is disabled to avoid a per-input-shape graph build on first use.
+ENV EVALSCOPE_MODEL_ARGS=precision=float16,attn_implementation=eager \
+    EVALSCOPE_NPU_NO_JIT=1 \
+    HUGGINGFACE_HUB_CACHE=/workspace/ \
+    HF_HUB_ENABLE_HF_TRANSFER=0 \
+    HF_HUB_DOWNLOAD_TIMEOUT=30
+
+ENTRYPOINT [ "/usr/bin/dumb-init", "--" ]
+CMD ["/etc/csghub/start.sh"]

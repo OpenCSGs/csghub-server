@@ -89,6 +89,7 @@ func TestSGLangDiffusionAdapter_BuildCreateRequest_KeepsCallerTask(t *testing.T)
 	providerReq, err := adapter.BuildCreateRequest(context.Background(), newSGLangDiffusionModel(), CreateRequestInput{Request: req})
 	require.NoError(t, err)
 	require.JSONEq(t, `{"prompt":"a fox","task":"fl2va","target":{"short_edge":768,"aspect_ratio":"16:9","duration_seconds":5}}`, string(providerReq.Body))
+	require.Nil(t, providerReq.InputMedia)
 }
 
 func TestSGLangDiffusionAdapter_BuildCreateRequest_Conditions(t *testing.T) {
@@ -114,6 +115,7 @@ func TestSGLangDiffusionAdapter_BuildCreateRequest_Conditions(t *testing.T) {
 	providerReq, err := build(omni, `{"prompt":"a fox","conditions":`+conditions+`}`)
 	require.NoError(t, err)
 	require.Equal(t, "ref2va", task(providerReq))
+	require.Equal(t, &types.InputMediaCounts{Images: 1}, providerReq.InputMedia)
 
 	_, err = build(newSGLangDiffusionModel(), `{"prompt":"a fox","conditions":`+conditions+`}`)
 	require.ErrorAs(t, err, &validationErr)
@@ -121,6 +123,7 @@ func TestSGLangDiffusionAdapter_BuildCreateRequest_Conditions(t *testing.T) {
 	providerReq, err = build(newSGLangDiffusionModel(), `{"prompt":"a fox","task":"fl2va","conditions":`+conditions+`}`)
 	require.NoError(t, err)
 	require.Equal(t, "fl2va", task(providerReq))
+	require.Equal(t, &types.InputMediaCounts{Images: 1}, providerReq.InputMedia)
 
 	for _, rejected := range []string{
 		`"not-a-list"`,

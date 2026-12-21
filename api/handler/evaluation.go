@@ -72,6 +72,14 @@ func (h *EvaluationHandler) RunEvaluation(ctx *gin.Context) {
 	evaluation, err := h.evaluation.CreateEvaluation(ctx.Request.Context(), req)
 	if err != nil {
 		slog.ErrorContext(ctx.Request.Context(), "Failed to create evaluation job", slog.Any("error", err))
+		if errors.Is(err, errorx.ErrBadRequest) {
+			httpbase.BadRequestWithExt(ctx, err)
+			return
+		}
+		if errors.Is(err, errorx.ErrForbidden) {
+			httpbase.ForbiddenError(ctx, err)
+			return
+		}
 		httpbase.ServerError(ctx, err)
 		return
 	}
