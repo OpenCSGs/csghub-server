@@ -74,7 +74,8 @@ func (s *lfsLockStoreImpl) FindByRepoID(ctx context.Context, RepoId int64, page,
 		Where("repository_id=?", RepoId)
 
 	if page > 0 && per > 0 {
-		query = query.Limit(per).Offset((page - 1) * per)
+		// Order by the primary key so that following the next cursor neither repeats nor skips locks.
+		query = query.Order("lfs_lock.id ASC").Limit(per).Offset((page - 1) * per)
 	}
 	err := query.Scan(ctx)
 	if err != nil {
