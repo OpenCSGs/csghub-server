@@ -151,6 +151,7 @@ type RepoComponent interface {
 	InternalDownloadFile(ctx context.Context, req *types.GetFileReq) (io.ReadCloser, int64, string, error)
 	Branches(ctx context.Context, req *types.GetBranchesReq) ([]types.Branch, error)
 	CreateBranch(ctx context.Context, req *types.CreateBranchReq) error
+	CreateHFBranch(ctx context.Context, req types.HFCreateBranchReq) error
 	Tags(ctx context.Context, req *types.GetTagsReq) ([]database.Tag, error)
 	UpdateTags(ctx context.Context, namespace, name string, repoType types.RepositoryType, category, currentUser string, tags []string) error
 	Tree(ctx context.Context, req *types.GetFileReq) ([]*types.File, error)

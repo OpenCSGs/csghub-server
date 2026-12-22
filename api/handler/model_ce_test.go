@@ -826,3 +826,14 @@ func TestModelHandler_GetDeployServerless(t *testing.T) {
 	require.NotContains(t, tester.Response().Body.String(), "endpoint")
 	require.NotContains(t, tester.Response().Body.String(), "proxy_endpoint")
 }
+
+func TestSDKModelInfoMissingRevision(t *testing.T) {
+	tester := NewModelTester(t).WithHandleFunc(func(h *ModelHandler) gin.HandlerFunc { return h.SDKModelInfo })
+	tester.WithUser()
+	tester.WithParam("ref", "feature/upload")
+	tester.mocks.model.EXPECT().SDKModelInfo(tester.Ctx(), "u", "r", "feature/upload", "u", false).
+		Return(nil, errorx.ErrGitFileNotFound).Once()
+	tester.Execute()
+	tester.ResponseEqSimple(t, http.StatusNotFound, types.HFErrorRes{Error: "Invalid rev id: feature/upload"})
+	require.Equal(t, "RevisionNotFound", tester.Response().Header().Get("X-Error-Code"))
+}

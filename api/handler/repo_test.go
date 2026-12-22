@@ -3071,3 +3071,15 @@ func TestRepoHandler_CreateDatasetInitializationErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestSDKDatasetInfoMissingRevision(t *testing.T) {
+	tester := NewRepoTester(t).WithHandleFunc(func(h *RepoHandler) gin.HandlerFunc { return h.SDKListFiles })
+	tester.WithUser()
+	tester.WithKV("repo_type", types.DatasetRepo)
+	tester.WithParam("ref", "feature/upload")
+	tester.mocks.repo.EXPECT().SDKListFiles(tester.Ctx(), types.DatasetRepo, "u", "r", "feature/upload", "u").
+		Return(nil, errorx.ErrGitFileNotFound).Once()
+	tester.Execute()
+	tester.ResponseEqSimple(t, http.StatusNotFound, types.HFErrorRes{Error: "Invalid rev id: feature/upload"})
+	require.Equal(t, "RevisionNotFound", tester.Response().Header().Get("X-Error-Code"))
+}

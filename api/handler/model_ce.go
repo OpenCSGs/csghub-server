@@ -67,6 +67,11 @@ func (h *ModelHandler) SDKModelInfo(ctx *gin.Context) {
 	currentUser := httpbase.GetCurrentUser(ctx)
 	modelInfo, err := h.model.SDKModelInfo(ctx.Request.Context(), namespace, name, ref, currentUser, blobs)
 	if err != nil {
+		if ref != "" && isHFTreeNotFound(err) {
+			hfTreeNotFound(ctx, "", ref)
+			return
+		}
+
 		if errors.Is(err, errorx.ErrForbidden) {
 			httpbase.ForbiddenError(ctx, err)
 			return
