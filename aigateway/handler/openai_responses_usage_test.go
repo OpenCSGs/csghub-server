@@ -9,8 +9,10 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	responsespkg "opencsg.com/csghub-server/aigateway/handler/responses"
+	"opencsg.com/csghub-server/api/httpbase"
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -368,4 +370,100 @@ func llmLogRoles(messages []commontypes.LLMLogMessage) []string {
 		roles = append(roles, msg.Role)
 	}
 	return roles
+}
+
+func TestRecordResponsesUsageWithTrace_DoesNotRaceOnReusedGinContext(t *testing.T) {
+	tester, c, _ := setupTest(t)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	httpbase.SetCurrentTokenID(c, 42)
+
+	recorded := make(chan int64, 1)
+	tester.mocks.openAIComp.EXPECT().
+		RecordUsageFromTokenUsage(mock.Anything, "ns-1", mock.Anything, "gpt-test", mock.Anything, int64(42)).
+		RunAndReturn(func(_ context.Context, _ string, _ *types.Model, _ string, _ *token.Usage, tokenID int64) error {
+			recorded <- tokenID
+			return nil
+		}).Once()
+
+	modelTarget := &resolvedModelTarget{
+		Model:     &types.Model{BaseModel: types.BaseModel{ID: "gpt-test"}},
+		ModelName: "gpt-test",
+	}
+	usage := &token.Usage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15}
+
+	tester.handler.recordResponsesUsageWithTrace(
+		c,
+		nil,
+		usage,
+		"ns-1",
+		modelTarget,
+		nil,
+		responsesTracePostProcessInput{StatusCode: http.StatusOK},
+		nil,
+	)
+
+	// Immediately mutate and overwrite the gin.Context as Gin does when
+	// returning it to the pool and serving the next request. Under -race this
+	// catches any async read of c inside the goroutine.
+	httpbase.SetCurrentTokenID(c, 999)
+	c.Keys = map[string]any{"reused": true}
+
+	select {
+	case gotTokenID := <-recorded:
+		require.Equal(t, int64(42), gotTokenID)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for async usage recording")
+	}
+}
+
+type panicResponsesUsageCounter struct {
+	token.ResponsesTokenCounter
+}
+
+func (panicResponsesUsageCounter) Usage(context.Context) (*token.Usage, error) {
+	panic("usage counter failed")
+}
+
+func TestResponsesUsageOwnsAdmissionLease(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		stream       bool
+		panicOnUsage bool
+	}{
+		{name: "non-streaming"},
+		{name: "streaming", stream: true},
+		{name: "worker panic", panicOnUsage: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				tester, c, _ := setupTest(t)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil).WithContext(ctx)
+				lease := &types.AdmissionLease{Token: "test-lease"}
+				p := &types.RequestPlan{Admission: &types.AdmissionDecision{Lease: lease}}
+				model := &resolvedModelTarget{Model: &types.Model{}, ModelName: "upstream"}
+				var counter token.ResponsesTokenCounter
+				usage := &token.Usage{TotalTokens: 15}
+				if tc.panicOnUsage {
+					counter, usage = panicResponsesUsageCounter{}, nil
+				} else {
+					tester.mocks.openAIComp.EXPECT().RecordUsageFromTokenUsage(
+						mock.Anything, "ns", model.Model, "upstream", usage, mock.Anything,
+					).Return(nil).Once()
+				}
+				tester.mocks.openAIComp.EXPECT().FinalizeCapacityAdmission(mock.Anything, lease, usage).Once()
+				tester.handler.recordResponsesUsageWithTrace(c, counter, usage, "ns", model, nil, responsesTracePostProcessInput{
+					StatusCode: http.StatusOK,
+					Stream:     tc.stream,
+				}, p)
+
+				// net/http cancels Request.Context when ServeHTTP returns.
+				// The worker must still commit the completed request's usage.
+				cancel()
+				require.Nil(t, p.Admission.Lease)
+				synctest.Wait()
+			})
+		})
+	}
 }

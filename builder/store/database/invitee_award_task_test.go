@@ -15,6 +15,7 @@ import (
 // or reopens the existing one under a new generation, keeping its attempt
 // history, and returns the key of this request.
 func TestInviteeAwardTaskStore_Enqueue(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	next := time.Date(2026, 11, 30, 2, 5, 0, 0, time.UTC)
 	mock.ExpectQuery(mockSQLPattern(
@@ -33,6 +34,7 @@ func TestInviteeAwardTaskStore_Enqueue(t *testing.T) {
 }
 
 func TestInviteeAwardTaskStore_EnqueueError(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	cause := errors.New("db down")
 	mock.ExpectQuery(mockSQLPattern(`INSERT INTO "invitee_award_tasks"`, ``)).WillReturnError(cause)
@@ -44,6 +46,7 @@ func TestInviteeAwardTaskStore_EnqueueError(t *testing.T) {
 // TestInviteeAwardTaskStore_ListDue checks only due pending tasks are paged by
 // id, with the generation each attempt must settle.
 func TestInviteeAwardTaskStore_ListDue(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	now := time.Date(2026, 11, 30, 2, 0, 0, 0, time.UTC)
 	mock.ExpectQuery(mockSQLPattern(
@@ -63,6 +66,7 @@ func TestInviteeAwardTaskStore_ListDue(t *testing.T) {
 // TestInviteeAwardTaskStore_MarkDone checks an attempt settles only the request
 // generation it belongs to, so a stale attempt cannot close a reopened task.
 func TestInviteeAwardTaskStore_MarkDone(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	mock.ExpectExec(mockSQLPattern(
 		`UPDATE "invitee_award_tasks" AS "invitee_award_task" SET status = 'done', last_error = NULL, updated_at = now()`,
@@ -77,6 +81,7 @@ func TestInviteeAwardTaskStore_MarkDone(t *testing.T) {
 // TestInviteeAwardTaskStore_MarkFailed checks a failure counts an attempt and
 // schedules the retry only for the current, still pending request.
 func TestInviteeAwardTaskStore_MarkFailed(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	next := time.Date(2026, 11, 30, 2, 5, 0, 0, time.UTC)
 	mock.ExpectExec(mockSQLPattern(
@@ -90,6 +95,7 @@ func TestInviteeAwardTaskStore_MarkFailed(t *testing.T) {
 }
 
 func TestInviteeAwardTaskStore_MarkFailedError(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	cause := errors.New("db down")
 	mock.ExpectExec(mockSQLPattern(`UPDATE "invitee_award_tasks"`, ``)).WillReturnError(cause)

@@ -87,6 +87,9 @@ type DeployTask struct {
 	Message  string  `bun:",nullzero" json:"message"`
 	DeployID int64   `bun:",notnull" json:"deploy_id"`
 	Deploy   *Deploy `bun:"rel:belongs-to,join:deploy_id=id" json:"deploy"`
+	// Insert once and load only under the dispatch lock. Excluding this
+	// column from Bun's model keeps full and bulk status writes immutable.
+	SandboxImageRef string `bun:"-" json:"-"`
 	times
 }
 
@@ -133,7 +136,9 @@ type DeployTaskStore interface {
 	GetLatestDeploysBySpaceIDs(ctx context.Context, spaceIDs []int64) (map[int64]*Deploy, error)
 	CreateDeployTask(ctx context.Context, deployTask *DeployTask) error
 	UpdateDeployTask(ctx context.Context, deployTask *DeployTask) error
-	// DispatchPendingTask runs submit only for eligible work. Use the supplied store to persist its result.
+	// DispatchPendingTask runs submit only for eligible work. It fills the
+	// sandbox task's original image under lock before submit. Use the supplied
+	// store to read current state and persist the result.
 	DispatchPendingTask(ctx context.Context, task *DeployTask, submit func(DeployTaskStore) error) error
 	GetDeployTask(ctx context.Context, id int64) (*DeployTask, error)
 	GetDeployTasksOfDeploy(ctx context.Context, deployID int64) ([]*DeployTask, error)
@@ -354,9 +359,33 @@ func (s *deployTaskStoreImpl) GetLatestDeploysBySpaceIDs(ctx context.Context, sp
 
 func (s *deployTaskStoreImpl) CreateDeployTask(ctx context.Context, deployTask *DeployTask) error {
 	return s.writeDeployTaskAdmission(ctx, deployTask.DeployID, func(db bun.IDB) error {
-		_, err := db.NewInsert().Model(deployTask).Exec(ctx, deployTask)
-		return errorx.HandleDBError(err, nil)
+		return insertDeployTask(ctx, db, deployTask)
 	})
+}
+
+func insertDeployTask(ctx context.Context, db bun.IDB, task *DeployTask) error {
+	q := db.NewInsert().Model(task)
+	if task.TaskType == common.TaskTypeDeploy && task.SandboxImageRef != "" {
+		q.Value("sandbox_image_ref", "?", task.SandboxImageRef)
+	}
+	_, err := q.Exec(ctx, task)
+	return errorx.HandleDBError(err, nil)
+}
+
+// A task may have been requeued. Ignore any in-memory binding and read the
+// original value together with the status that authorizes submission.
+func lockDispatchTask(ctx context.Context, tx bun.IDB, task *DeployTask) (int, error) {
+	q := tx.NewSelect().Model((*DeployTask)(nil)).Column("status").
+		Where("id = ? AND deploy_id = ?", task.ID, task.DeployID).For("UPDATE")
+	var status int
+	if task.Deploy == nil || !types.IsSandboxType(task.Deploy.Type) {
+		err := q.Scan(ctx, &status)
+		return status, err
+	}
+	var ref sql.NullString
+	err := q.Column("deploy_task.sandbox_image_ref").Scan(ctx, &status, &ref)
+	task.SandboxImageRef = ref.String
+	return status, err
 }
 
 func (s *deployTaskStoreImpl) UpdateDeployTask(ctx context.Context, deployTask *DeployTask) error {
@@ -421,6 +450,11 @@ func (s *deployTaskStoreImpl) UpdateInTx(ctx context.Context, deployColumns, dep
 			q := tx.NewUpdate().Model(deploy).WherePK().Where("status != ?", common.Deleted)
 			if slices.Contains(deployColumns, "status") {
 				q.Where("status NOT IN (?)", bun.In(finishedDeployStatuses))
+				// A PATCH may replace the image while the worker holds KEY SHARE.
+				// A failed dispatch must not mark that newer configuration failed.
+				if types.IsSandboxType(deploy.Type) && len(deployTasks) == 1 && deployTasks[0].SandboxImageRef != "" {
+					q.Where("image_id = ?", deployTasks[0].SandboxImageRef)
+				}
 				deployColumns = append(deployColumns, "status_update_at")
 				deploy.StatusUpdateAt = time.Now()
 			}
@@ -496,22 +530,44 @@ func (s *deployTaskStoreImpl) DeleteDeployNow(ctx context.Context, deployID int6
 	return err
 }
 
-// DeleteDeploy marks one deploy of a repo as deleted. Permission checks happen
-// in the component layer, so it matches by deploy id and repo only.
+// DeleteDeploy marks one deploy of a repo as deleted and atomically invalidates
+// any active private instance shares in the same transaction. Permission checks
+// happen in the component layer, so it matches by deploy id and repo only.
 func (s *deployTaskStoreImpl) DeleteDeploy(ctx context.Context, repoType types.RepositoryType, repoID, deployID int64) error {
-	res, err := s.db.BunDB.Exec("Update deploys set status = ? where id = ? and repo_id = ?", common.Deleted, deployID, repoID)
-	err = assertAffectedOneRow(res, err)
-	err = errorx.HandleDBError(err, nil)
-	return err
+	return s.deleteDeployAndInvalidateShares(ctx, deployID, &repoID)
 }
 
-// DeleteDeployByID marks one deploy as deleted by ID. Permission checks happen
-// in the component layer, so it matches by deploy id only.
+// DeleteDeployByID marks one deploy as deleted by ID and atomically invalidates
+// any active private instance shares in the same transaction. Permission checks
+// happen in the component layer, so it matches by deploy id only.
 func (s *deployTaskStoreImpl) DeleteDeployByID(ctx context.Context, deployID int64) error {
-	res, err := s.db.BunDB.Exec("Update deploys set status = ? where id = ?", common.Deleted, deployID)
-	err = assertAffectedOneRow(res, err)
-	err = errorx.HandleDBError(err, nil)
-	return err
+	return s.deleteDeployAndInvalidateShares(ctx, deployID, nil)
+}
+
+func (s *deployTaskStoreImpl) deleteDeployAndInvalidateShares(ctx context.Context, deployID int64, repoID *int64) error {
+	return s.db.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		var deployType int
+		sel := tx.NewSelect().Model((*Deploy)(nil)).Column("type").Where("id = ?", deployID)
+		upd := tx.NewUpdate().Model((*Deploy)(nil)).Set("status = ?", common.Deleted).Where("id = ?", deployID)
+		if repoID != nil {
+			sel = sel.Where("repo_id = ?", *repoID)
+			upd = upd.Where("repo_id = ?", *repoID)
+		}
+		if err := lockForPG(tx, sel, "UPDATE").Scan(ctx, &deployType); err != nil {
+			return errorx.HandleDBError(err, nil)
+		}
+		res, err := upd.Exec(ctx)
+		if err := assertAffectedOneRow(res, err); err != nil {
+			return errorx.HandleDBError(err, nil)
+		}
+		if shareType, ok := types.InstanceShareTypeFromDeployType(deployType); ok {
+			key := InstanceShareKey{InstanceType: shareType, InstanceID: deployID}
+			if err := autoRevokeSharesTx(ctx, tx, &key, 0, types.InstanceShareReasonInstanceDeleted, time.Now().UTC()); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (s *deployTaskStoreImpl) ListDeployByUserID(ctx context.Context, userID int64, req *types.DeployReq) ([]Deploy, int, error) {
@@ -871,10 +927,12 @@ func (s *deployTaskStoreImpl) ListAllDeploys(ctx context.Context, req types.Depl
 	return result, total, nil
 }
 
+// ListAllRunningDeploys returns only Running deployments for accounting
+// metering and compute usage statistics.
 func (s *deployTaskStoreImpl) ListAllRunningDeploys(ctx context.Context) ([]Deploy, error) {
 	var result []Deploy
 	query := s.db.Operator.Core.NewSelect().Model(&result)
-	query = query.Where("status IN (?, ?)", common.Running, common.Sleeping)
+	query = query.Where("status = ?", common.Running)
 	_, err := query.Exec(ctx, &result)
 	if err != nil {
 		err = errorx.HandleDBError(err, nil)

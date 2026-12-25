@@ -10,6 +10,7 @@ import (
 )
 
 func TestSkillVersionStore_LatestBySkillIDs(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesSkillVersion)
 	ctx := context.TODO()
 

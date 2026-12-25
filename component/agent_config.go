@@ -132,9 +132,6 @@ func (c *agentConfigComponentImpl) Update(ctx context.Context, id int64, req *ty
 	if dbConfig == nil {
 		return nil, fmt.Errorf("agent config not found")
 	}
-	if strings.HasPrefix(dbConfig.Name, "sandbox_runtime.") {
-		return nil, fmt.Errorf("sandbox runtime profiles are managed from Git configuration")
-	}
 
 	if req.Name != nil && *req.Name != "" {
 		dbConfig.Name = *req.Name

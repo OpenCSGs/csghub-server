@@ -14,16 +14,18 @@ import (
 	"go.temporal.io/sdk/client"
 	"opencsg.com/csghub-server/api/httpbase"
 	"opencsg.com/csghub-server/api/workflow"
+	"opencsg.com/csghub-server/builder/store/cache"
 	"opencsg.com/csghub-server/builder/temporal"
 	"opencsg.com/csghub-server/common/commitsession"
 	"opencsg.com/csghub-server/common/config"
+	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 	"opencsg.com/csghub-server/component"
 	dvCom "opencsg.com/csghub-server/dataviewer/common"
 )
 
-func NewInternalHandler(config *config.Config) (*InternalHandler, error) {
-	uc, err := component.NewInternalComponent(config)
+func NewInternalHandler(config *config.Config, shellKeys cache.RedisClient) (*InternalHandler, error) {
+	uc, err := component.NewInternalComponent(config, shellKeys)
 	if err != nil {
 		return nil, err
 	}
@@ -44,31 +46,62 @@ type InternalHandler struct {
 	emptyRepoPath  string
 }
 
-// allowRefChanges resolves the trusted repository ID from the hook's repository
+// protectedBranchMessage returns the human-readable reason without the
+// internal error-code prefix shown to Git clients.
+func protectedBranchMessage(err error) string {
+	if err == nil {
+		return "branch is protected"
+	}
+	if msg := modelSafetyHookMessage(err); msg != "" {
+		return msg
+	}
+	if custom, ok := errorx.GetFirstCustomError(err); ok {
+		if inner := errors.Unwrap(custom); inner != nil {
+			return inner.Error()
+		}
+	}
+	return err.Error()
+}
+
+// checkedRefChanges resolves the trusted repository ID from the hook's repository
 // path. A branch copied from a different repository is a user-owned branch.
-func (h *InternalHandler) allowRefChanges(ctx *gin.Context, req types.GitalyAllowedReq) bool {
+func (h *InternalHandler) checkedRefChanges(ctx *gin.Context, req types.GitalyAllowedReq) (types.GitalyAllowedReq, bool) {
 	var id int64
 	if commitsession.HasRepositoryRefChanges(req.Changes) {
 		parts := strings.Split(strings.TrimPrefix(req.GlRepository, "/"), "/")
 		if len(parts) != 3 {
 			httpbase.BadRequest(ctx, "invalid repository path")
-			return false
+			return req, false
 		}
 		var err error
 		id, err = h.internal.RepositoryID(ctx.Request.Context(), types.RepositoryType(strings.TrimSuffix(parts[0], "s")), parts[1], parts[2])
 		if err != nil {
 			httpbase.ServerError(ctx, err)
+			return req, false
+		}
+	}
+	checked, ok := commitsession.ProtectedBranchRequest(h.config.Git.CommitSessionSigningKey, id, req)
+	if !ok {
+		ctx.PureJSON(http.StatusOK, gin.H{"status": false, "message": "commit session staging branch is read-only"})
+		return req, false
+	}
+	return checked, true
+}
+
+// Run the push policy only once other request checks have succeeded.
+func (h *InternalHandler) allowRefChanges(ctx *gin.Context, checked types.GitalyAllowedReq) bool {
+	if checked.Changes != "" {
+		allowed, err := h.internal.CheckProtectedBranch(ctx.Request.Context(), checked)
+		if err != nil || !allowed {
+			ctx.PureJSON(http.StatusOK, gin.H{"status": false, "message": protectedBranchMessage(err)})
 			return false
 		}
 	}
-	if commitsession.AllowsRefChanges(h.config.Git.CommitSessionSigningKey, id, req) {
-		return true
-	}
-	ctx.PureJSON(http.StatusOK, gin.H{"status": false, "message": "commit session staging branch is read-only"})
-	return false
+	return true
 }
 
-// TODO: add prmission check
+// Allowed checks protected refs on the v1 hook after GitLab Shell authentication.
+// SSH operation permissions are checked separately on the v4 SSHAllowed route.
 func (h *InternalHandler) Allowed(ctx *gin.Context) {
 	var req types.GitalyAllowedReq
 	if err := ctx.ShouldBind(&req); err != nil {
@@ -76,7 +109,8 @@ func (h *InternalHandler) Allowed(ctx *gin.Context) {
 		httpbase.BadRequest(ctx, err.Error())
 		return
 	}
-	if !h.allowRefChanges(ctx, req) {
+	checked, ok := h.checkedRefChanges(ctx, req)
+	if !ok || !h.allowRefChanges(ctx, checked) {
 		return
 	}
 	allowed, err := h.internal.Allowed(ctx.Request.Context())
@@ -92,10 +126,9 @@ func (h *InternalHandler) Allowed(ctx *gin.Context) {
 
 func (h *InternalHandler) SSHAllowed(ctx *gin.Context) {
 	var (
-		req      types.SSHAllowedReq
-		rawReq   types.GitalyAllowedReq
-		repoPath string
-		gitEnv   types.GitEnv
+		req    types.SSHAllowedReq
+		rawReq types.GitalyAllowedReq
+		gitEnv types.GitEnv
 	)
 	if err := ctx.ShouldBind(&rawReq); err != nil {
 		slog.ErrorContext(ctx.Request.Context(), "Bad request format", "error", err)
@@ -104,7 +137,7 @@ func (h *InternalHandler) SSHAllowed(ctx *gin.Context) {
 	}
 
 	slog.Debug("SSHAllowed check path", slog.Any("GlRepository", rawReq.GlRepository), slog.Any("emptyRepoPath", h.emptyRepoPath))
-	if rawReq.GlRepository == h.emptyRepoPath {
+	if rawReq.GlRepository != "" && rawReq.GlRepository == h.emptyRepoPath {
 		ctx.PureJSON(http.StatusOK, gin.H{
 			"status":  true,
 			"message": "allowed",
@@ -112,7 +145,20 @@ func (h *InternalHandler) SSHAllowed(ctx *gin.Context) {
 		return
 	}
 
-	if !h.allowRefChanges(ctx, rawReq) {
+	if rawReq.Protocol == "ssh" {
+		if rawReq.GlRepository == "" {
+			rawReq.GlRepository = rawReq.Project
+		}
+		req.RepoType, req.Namespace, req.Name = repoFromClonePath(rawReq.GlRepository)
+		if req.RepoType == types.UnknownRepo {
+			httpbase.BadRequest(ctx, "invalid repository path")
+			return
+		}
+		// Shell authorization and the push policy must refer to the same repository.
+		rawReq.GlRepository = strings.TrimSuffix(rawReq.GlRepository, ".git")
+	}
+	checked, ok := h.checkedRefChanges(ctx, rawReq)
+	if !ok {
 		return
 	}
 	if rawReq.Env != "" {
@@ -137,12 +183,6 @@ func (h *InternalHandler) SSHAllowed(ctx *gin.Context) {
 	}
 
 	if rawReq.Protocol == "ssh" {
-		if rawReq.GlRepository != "" {
-			repoPath = rawReq.GlRepository
-		} else {
-			repoPath = rawReq.Project
-		}
-		req.RepoType, req.Namespace, req.Name = getRepoInfoFronClonePath(repoPath)
 		req.Action = rawReq.Action
 		req.Changes = rawReq.Changes
 		req.KeyID = rawReq.KeyID
@@ -155,8 +195,14 @@ func (h *InternalHandler) SSHAllowed(ctx *gin.Context) {
 			return
 		}
 
+		if !h.allowRefChanges(ctx, checked) {
+			return
+		}
 		ctx.PureJSON(http.StatusOK, resp)
 	} else {
+		if !h.allowRefChanges(ctx, checked) {
+			return
+		}
 		ctx.PureJSON(http.StatusOK, gin.H{
 			"status":  true,
 			"message": "allowed",
@@ -164,44 +210,21 @@ func (h *InternalHandler) SSHAllowed(ctx *gin.Context) {
 	}
 }
 
-// func (h *InternalHandler) PreReceive(ctx *gin.Context) {
-// 	body, _ := io.ReadAll(ctx.Request.Body)
-// 	strBody := string(body)
-// 	fmt.Printf(strBody)
-
-// 	var (
-// 		// req    types.SSHAllowedReq
-// 		rawReq types.GitalyAllowedReq
-// 	)
-// 	if err := ctx.ShouldBind(&rawReq); err != nil {
-// 		slog.ErrorContext(ctx.Request.Context(),"Bad request format", "error", err)
-// 		httpbase.BadRequest(ctx, err.Error())
-// 		return
-// 	}
-// 	// req.RepoType, req.Namespace, req.Name = getRepoInfoFronClonePath(rawReq.GlRepository)
-
-// 	// resp, err := h.c.SSHAllowed(ctx, req)
-// 	// if err != nil {
-// 	// 	httpbase.ServerError(ctx, err)
-// 	// 	return
-// 	// }
-// 	ctx.PureJSON(http.StatusOK, gin.H{
-// 		"status":  true,
-// 		"message": "allowed",
-// 	})
-// }
-
 func (h *InternalHandler) LfsAuthenticate(ctx *gin.Context) {
 	var req types.LfsAuthenticateReq
 	if err := ctx.ShouldBind(&req); err != nil {
-		slog.ErrorContext(ctx.Request.Context(), "Bad request format", "error", err)
-		httpbase.BadRequest(ctx, err.Error())
+		httpbase.BadRequest(ctx, "invalid LFS request")
 		return
 	}
-	req.RepoType, req.Namespace, req.Name = getRepoInfoFronClonePath(req.Repo)
+	req.RepoType, req.Namespace, req.Name = repoFromClonePath(req.Repo)
+	if req.RepoType == types.UnknownRepo {
+		httpbase.BadRequest(ctx, "invalid repository path")
+		return
+	}
 	resp, err := h.internal.LfsAuthenticate(ctx.Request.Context(), req)
 	if err != nil {
-		httpbase.ServerError(ctx, err)
+		// A rejected handle must never expose key existence or owner state.
+		ctx.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "LFS authorization denied"})
 		return
 	}
 	ctx.PureJSON(http.StatusOK, resp)
@@ -246,10 +269,17 @@ func (h *InternalHandler) PostReceive(ctx *gin.Context) {
 		return
 	}
 	kind := types.RepositoryType(strings.TrimSuffix(paths[0], "s"))
+	if kind == types.ModelRepo {
+		if err := h.internal.ConfirmModelPush(ctx.Request.Context(), req); err != nil {
+			httpbase.ServerError(ctx, err)
+			return
+		}
+	}
 	var failures []error
-	sessionPublish := req.Identifier == "user-"+commitsession.PublishHookUserID
+	hookID, isUser := strings.CutPrefix(req.Identifier, "user-")
+	_, sessionPublish := commitsession.PublishActor(hookID)
 	lines := strings.Split(strings.TrimRight(req.Changes, "\n"), "\n")
-	if sessionPublish {
+	if isUser && (sessionPublish || hookID == commitsession.PublishHookUserID) {
 		published, err := h.publishedPackage(ctx.Request.Context(), kind, paths, lines)
 		if err == nil {
 			err = workflow.EnqueuePublication(ctx.Request.Context(), h.temporalClient, kind, published)
@@ -382,10 +412,7 @@ func (h *InternalHandler) GetAuthorizedKeys(ctx *gin.Context) {
 		httpbase.ServerError(ctx, err)
 		return
 	}
-	ctx.PureJSON(http.StatusOK, gin.H{
-		"id":  sshKey.ID,
-		"key": sshKey.Content,
-	})
+	ctx.PureJSON(http.StatusOK, sshKey)
 }
 
 type Messages struct {
@@ -393,12 +420,20 @@ type Messages struct {
 	Type    string `json:"type"`
 }
 
-func getRepoInfoFronClonePath(clonePath string) (repoType types.RepositoryType, namespace, name string) {
-	repoWithoutSuffix := strings.TrimSuffix(clonePath, ".git")
-	repoWithoutPrefix := strings.TrimPrefix(repoWithoutSuffix, "/")
-	paths := strings.Split(repoWithoutPrefix, "/")
-	repoType = types.RepositoryType(strings.TrimSuffix(paths[0], "s"))
-	namespace = paths[1]
-	name = paths[2]
-	return
+// repoFromClonePath accepts a clone URL path with an optional leading slash and .git suffix.
+func repoFromClonePath(clonePath string) (types.RepositoryType, string, string) {
+	parts := strings.Split(strings.TrimSuffix(strings.TrimPrefix(clonePath, "/"), ".git"), "/")
+	if len(parts) != 3 {
+		return types.UnknownRepo, "", ""
+	}
+	for _, part := range parts {
+		if part == "" || part == "." || part == ".." || strings.ContainsAny(part, "\\?#%") {
+			return types.UnknownRepo, "", ""
+		}
+	}
+	kind := types.RepositoryType(strings.TrimSuffix(parts[0], "s"))
+	if !kind.IsValid() && kind != types.SkillRepo {
+		return types.UnknownRepo, "", ""
+	}
+	return kind, parts[1], parts[2]
 }

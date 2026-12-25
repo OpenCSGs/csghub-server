@@ -78,11 +78,11 @@ type LFSDownload struct {
 }
 
 type LFSBatchRequest struct {
-	Operation string            `json:"operation"`
-	Objects   []LFSBatchObject  `json:"objects"`
-	Ref       LFSBatchObjectRef `json:"ref"`
-	Transfers []string          `json:"transfers,omitempty"`
-	HashAlog  string            `json:"hash_alog,omitempty"`
+	Operation string             `json:"operation"`
+	Objects   []LFSBatchObject   `json:"objects"`
+	Ref       *LFSBatchObjectRef `json:"ref,omitempty"`
+	Transfers []string           `json:"transfers,omitempty"`
+	HashAlog  string             `json:"hash_alog,omitempty"`
 }
 
 type LFSBatchObjectRef struct {

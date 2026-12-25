@@ -11,6 +11,7 @@ import (
 )
 
 func TestAgentInstanceSessionShareStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstanceSessionShare)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()

@@ -13,6 +13,7 @@ import (
 )
 
 func TestDiscussionStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDiscussion)
 
 	ctx := context.TODO()
@@ -82,6 +83,7 @@ func TestDiscussionStore_CRUD(t *testing.T) {
 
 // TestDiscussionStore_CommentMediaFailureAndDeleteContract checks business decisions and ordered SQL calls with mocks.
 func TestDiscussionStore_CommentMediaFailureAndDeleteContract(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDiscussion)
 	ctx := context.Background()
 	store := database.NewDiscussionStoreWithDB(db)
@@ -115,6 +117,7 @@ func TestDiscussionStore_CommentMediaFailureAndDeleteContract(t *testing.T) {
 }
 
 func TestDiscussionStore_FindVisibleDiscussionCommentsPaginatesBeforeReturning(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDiscussion)
 
 	ctx := context.Background()

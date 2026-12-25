@@ -12,6 +12,7 @@ import (
 )
 
 func TestAIGatewayUpstreamHealthStateMutationRetriesConcurrentUpdate(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewAIGatewayUpstreamHealthStateStoreWithDB(db)
 	version := time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC)
@@ -36,6 +37,7 @@ func TestAIGatewayUpstreamHealthStateMutationRetriesConcurrentUpdate(t *testing.
 }
 
 func TestAIGatewayUpstreamHealthStateMutationRejectsStaleResultAfterConcurrentInsert(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewAIGatewayUpstreamHealthStateStoreWithDB(db)
 	version := time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC)
@@ -67,6 +69,7 @@ func TestAIGatewayUpstreamHealthStateMutationRejectsStaleResultAfterConcurrentIn
 }
 
 func TestAIGatewayUpstreamHealthStateMutationPersistsFirstProbe(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewAIGatewayUpstreamHealthStateStoreWithDB(db)
 	checkedAt := time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC)

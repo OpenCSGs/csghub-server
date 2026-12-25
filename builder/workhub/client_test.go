@@ -35,6 +35,20 @@ func TestNewWorkClientRetainsDiscardedJobs(t *testing.T) {
 	require.Equal(t, time.Duration(-1), config.DiscardedJobRetentionPeriod)
 }
 
+// TestNewWorkClientPinsUTCSession verifies the worker pool follows the
+// application session convention instead of the server default time zone.
+func TestNewWorkClientPinsUTCSession(t *testing.T) {
+	client, err := NewWorkClient(context.Background(), "postgresql://user:password@localhost/database", &river.Config{})
+	require.NoError(t, err)
+	pool := client.(*workClient).pool
+	t.Cleanup(pool.Close)
+
+	require.Equal(t, "UTC", pool.Config().ConnConfig.RuntimeParams["timezone"])
+
+	_, err = NewWorkClient(context.Background(), "postgresql://user:password@localhost/database?timezone=Asia/Shanghai", &river.Config{})
+	require.ErrorContains(t, err, `time zone "Asia/Shanghai"`)
+}
+
 // TestNewWorkClientRescueAndLeaseConfig preserves opt-in leases with one rescue threshold.
 func TestNewWorkClientRescueAndLeaseConfig(t *testing.T) {
 	for _, leased := range []bool{false, true} {

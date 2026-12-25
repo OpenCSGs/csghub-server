@@ -32,6 +32,7 @@ func autoUsageAggregatePattern() string {
 }
 
 func TestAccountAutoUsageStore_AggregateByRequestModel(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	day := time.Date(2026, 11, 18, 0, 0, 0, 0, time.Local)
 	rows := sqlmock.NewRows([]string{
@@ -63,6 +64,7 @@ func TestAccountAutoUsageStore_AggregateByRequestModel(t *testing.T) {
 }
 
 func TestAccountAutoUsageStore_AggregateByRequestModel_Error(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	mock.ExpectQuery(autoUsageAggregatePattern()).WillReturnError(errors.New("db down"))
 

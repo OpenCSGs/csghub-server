@@ -46,7 +46,7 @@ func (s *K8sHandler) RunService(c *gin.Context) {
 	request := &types.SVCRequest{}
 	err := c.BindJSON(&request)
 	if err != nil {
-		slog.ErrorContext(c.Request.Context(), "runService get bad request", slog.Any("error", err), slog.Any("req", request))
+		slog.ErrorContext(c.Request.Context(), "runService get bad request", slog.Int64("task_id", request.TaskId))
 		httpbase.BadRequest(c, err.Error())
 		return
 	}
@@ -54,7 +54,7 @@ func (s *K8sHandler) RunService(c *gin.Context) {
 	request.SvcName = svcName
 	err = s.serviceComponent.RunService(c.Request.Context(), *request)
 	if err != nil {
-		slog.ErrorContext(c.Request.Context(), "fail to run service", slog.Any("error", err), slog.Any("req", request))
+		slog.ErrorContext(c.Request.Context(), "fail to run service", slog.Int64("task_id", request.TaskId), slog.Int64("deploy_id", request.DeployID))
 		httpbase.ServerError(c, err)
 		return
 	}
@@ -92,7 +92,7 @@ func (s *K8sHandler) UpdateService(c *gin.Context) {
 	err := c.BindJSON(request)
 
 	if err != nil {
-		slog.ErrorContext(c.Request.Context(), "updateService get bad request", slog.Any("error", err), slog.Any("req", request))
+		slog.ErrorContext(c.Request.Context(), "updateService get bad request", slog.String("svc_name", request.SvcName))
 		httpbase.BadRequest(c, err.Error())
 		return
 	}
@@ -100,7 +100,7 @@ func (s *K8sHandler) UpdateService(c *gin.Context) {
 	request.SvcName = svcName
 	resp, err := s.serviceComponent.UpdateService(c.Request.Context(), *request)
 	if err != nil {
-		slog.ErrorContext(c.Request.Context(), "failed to update service", slog.Any("error", err), slog.Any("req", request))
+		slog.ErrorContext(c.Request.Context(), "failed to update service", slog.String("svc_name", request.SvcName))
 		httpbase.ServerError(c, err)
 		return
 	}
@@ -119,6 +119,16 @@ func (s *K8sHandler) ServiceStatus(c *gin.Context) {
 		return
 	}
 	svcName := s.getServiceNameFromRequest(c)
+	if request.LiveSpace {
+		request.SvcName = svcName
+		active, err := component.ServingSpace(c.Request.Context(), s.clusterPool, s.k8sNameSpace, *request)
+		if err != nil {
+			httpbase.ServerError(c, errors.New("failed to verify serving Space revision"))
+			return
+		}
+		c.JSON(http.StatusOK, types.StatusResponse{ServingSpace: active})
+		return
+	}
 	resp, err := s.serviceComponent.GetServiceByName(c.Request.Context(), svcName, request.ClusterID)
 	if err != nil {
 		if err == sql.ErrNoRows {

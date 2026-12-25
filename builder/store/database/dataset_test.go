@@ -13,6 +13,7 @@ import (
 )
 
 func TestDatasetStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDataset)
 	ctx := context.TODO()
 
@@ -91,6 +92,7 @@ func TestDatasetStore_CRUD(t *testing.T) {
 }
 
 func TestDatasetStore_ListByPath(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDataset)
 	ctx := context.TODO()
 
@@ -166,6 +168,7 @@ func TestDatasetStore_ListByPath(t *testing.T) {
 }
 
 func TestDatasetStore_UserLikesDatasets(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDataset)
 	ctx := context.TODO()
 
@@ -218,6 +221,7 @@ func TestDatasetStore_UserLikesDatasets(t *testing.T) {
 }
 
 func TestDatasetStore_FindWithOriginalPath(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDataset)
 	ctx := context.TODO()
 
@@ -246,6 +250,7 @@ func TestDatasetStore_FindWithOriginalPath(t *testing.T) {
 }
 
 func TestDatasetStore_FindByRelatedDatasetIDs(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDataset)
 	ctx := context.TODO()
 
@@ -296,6 +301,7 @@ func TestDatasetStore_FindByRelatedDatasetIDs(t *testing.T) {
 }
 
 func TestDatasetStore_CreateAndUpdateRepoPath(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDataset)
 
 	ctx := context.TODO()

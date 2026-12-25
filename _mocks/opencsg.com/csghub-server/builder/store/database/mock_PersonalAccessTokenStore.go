@@ -8,8 +8,6 @@ import (
 	mock "github.com/stretchr/testify/mock"
 	database "opencsg.com/csghub-server/builder/store/database"
 
-	time "time"
-
 	types "opencsg.com/csghub-server/common/types"
 )
 
@@ -182,9 +180,9 @@ func (_c *MockPersonalAccessTokenStore_ListPersonal_Call) RunAndReturn(run func(
 	return _c
 }
 
-// RefreshActivePersonalByName provides a mock function with given fields: ctx, userID, name, value, expiresAt
-func (_m *MockPersonalAccessTokenStore) RefreshActivePersonalByName(ctx context.Context, userID int64, name string, value string, expiresAt time.Time) (*database.AccessToken, error) {
-	ret := _m.Called(ctx, userID, name, value, expiresAt)
+// RefreshActivePersonalByName provides a mock function with given fields: ctx, userID, name, rotation
+func (_m *MockPersonalAccessTokenStore) RefreshActivePersonalByName(ctx context.Context, userID int64, name string, rotation types.PersonalTokenRotation) (*database.AccessToken, error) {
+	ret := _m.Called(ctx, userID, name, rotation)
 
 	if len(ret) == 0 {
 		panic("no return value specified for RefreshActivePersonalByName")
@@ -192,19 +190,19 @@ func (_m *MockPersonalAccessTokenStore) RefreshActivePersonalByName(ctx context.
 
 	var r0 *database.AccessToken
 	var r1 error
-	if rf, ok := ret.Get(0).(func(context.Context, int64, string, string, time.Time) (*database.AccessToken, error)); ok {
-		return rf(ctx, userID, name, value, expiresAt)
+	if rf, ok := ret.Get(0).(func(context.Context, int64, string, types.PersonalTokenRotation) (*database.AccessToken, error)); ok {
+		return rf(ctx, userID, name, rotation)
 	}
-	if rf, ok := ret.Get(0).(func(context.Context, int64, string, string, time.Time) *database.AccessToken); ok {
-		r0 = rf(ctx, userID, name, value, expiresAt)
+	if rf, ok := ret.Get(0).(func(context.Context, int64, string, types.PersonalTokenRotation) *database.AccessToken); ok {
+		r0 = rf(ctx, userID, name, rotation)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(*database.AccessToken)
 		}
 	}
 
-	if rf, ok := ret.Get(1).(func(context.Context, int64, string, string, time.Time) error); ok {
-		r1 = rf(ctx, userID, name, value, expiresAt)
+	if rf, ok := ret.Get(1).(func(context.Context, int64, string, types.PersonalTokenRotation) error); ok {
+		r1 = rf(ctx, userID, name, rotation)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -221,15 +219,14 @@ type MockPersonalAccessTokenStore_RefreshActivePersonalByName_Call struct {
 //   - ctx context.Context
 //   - userID int64
 //   - name string
-//   - value string
-//   - expiresAt time.Time
-func (_e *MockPersonalAccessTokenStore_Expecter) RefreshActivePersonalByName(ctx interface{}, userID interface{}, name interface{}, value interface{}, expiresAt interface{}) *MockPersonalAccessTokenStore_RefreshActivePersonalByName_Call {
-	return &MockPersonalAccessTokenStore_RefreshActivePersonalByName_Call{Call: _e.mock.On("RefreshActivePersonalByName", ctx, userID, name, value, expiresAt)}
+//   - rotation types.PersonalTokenRotation
+func (_e *MockPersonalAccessTokenStore_Expecter) RefreshActivePersonalByName(ctx interface{}, userID interface{}, name interface{}, rotation interface{}) *MockPersonalAccessTokenStore_RefreshActivePersonalByName_Call {
+	return &MockPersonalAccessTokenStore_RefreshActivePersonalByName_Call{Call: _e.mock.On("RefreshActivePersonalByName", ctx, userID, name, rotation)}
 }
 
-func (_c *MockPersonalAccessTokenStore_RefreshActivePersonalByName_Call) Run(run func(ctx context.Context, userID int64, name string, value string, expiresAt time.Time)) *MockPersonalAccessTokenStore_RefreshActivePersonalByName_Call {
+func (_c *MockPersonalAccessTokenStore_RefreshActivePersonalByName_Call) Run(run func(ctx context.Context, userID int64, name string, rotation types.PersonalTokenRotation)) *MockPersonalAccessTokenStore_RefreshActivePersonalByName_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(context.Context), args[1].(int64), args[2].(string), args[3].(string), args[4].(time.Time))
+		run(args[0].(context.Context), args[1].(int64), args[2].(string), args[3].(types.PersonalTokenRotation))
 	})
 	return _c
 }
@@ -239,22 +236,22 @@ func (_c *MockPersonalAccessTokenStore_RefreshActivePersonalByName_Call) Return(
 	return _c
 }
 
-func (_c *MockPersonalAccessTokenStore_RefreshActivePersonalByName_Call) RunAndReturn(run func(context.Context, int64, string, string, time.Time) (*database.AccessToken, error)) *MockPersonalAccessTokenStore_RefreshActivePersonalByName_Call {
+func (_c *MockPersonalAccessTokenStore_RefreshActivePersonalByName_Call) RunAndReturn(run func(context.Context, int64, string, types.PersonalTokenRotation) (*database.AccessToken, error)) *MockPersonalAccessTokenStore_RefreshActivePersonalByName_Call {
 	_c.Call.Return(run)
 	return _c
 }
 
-// RotatePersonal provides a mock function with given fields: ctx, userID, id, value
-func (_m *MockPersonalAccessTokenStore) RotatePersonal(ctx context.Context, userID int64, id int64, value string) error {
-	ret := _m.Called(ctx, userID, id, value)
+// RotatePersonal provides a mock function with given fields: ctx, userID, id, rotation
+func (_m *MockPersonalAccessTokenStore) RotatePersonal(ctx context.Context, userID int64, id int64, rotation types.PersonalTokenRotation) error {
+	ret := _m.Called(ctx, userID, id, rotation)
 
 	if len(ret) == 0 {
 		panic("no return value specified for RotatePersonal")
 	}
 
 	var r0 error
-	if rf, ok := ret.Get(0).(func(context.Context, int64, int64, string) error); ok {
-		r0 = rf(ctx, userID, id, value)
+	if rf, ok := ret.Get(0).(func(context.Context, int64, int64, types.PersonalTokenRotation) error); ok {
+		r0 = rf(ctx, userID, id, rotation)
 	} else {
 		r0 = ret.Error(0)
 	}
@@ -271,14 +268,14 @@ type MockPersonalAccessTokenStore_RotatePersonal_Call struct {
 //   - ctx context.Context
 //   - userID int64
 //   - id int64
-//   - value string
-func (_e *MockPersonalAccessTokenStore_Expecter) RotatePersonal(ctx interface{}, userID interface{}, id interface{}, value interface{}) *MockPersonalAccessTokenStore_RotatePersonal_Call {
-	return &MockPersonalAccessTokenStore_RotatePersonal_Call{Call: _e.mock.On("RotatePersonal", ctx, userID, id, value)}
+//   - rotation types.PersonalTokenRotation
+func (_e *MockPersonalAccessTokenStore_Expecter) RotatePersonal(ctx interface{}, userID interface{}, id interface{}, rotation interface{}) *MockPersonalAccessTokenStore_RotatePersonal_Call {
+	return &MockPersonalAccessTokenStore_RotatePersonal_Call{Call: _e.mock.On("RotatePersonal", ctx, userID, id, rotation)}
 }
 
-func (_c *MockPersonalAccessTokenStore_RotatePersonal_Call) Run(run func(ctx context.Context, userID int64, id int64, value string)) *MockPersonalAccessTokenStore_RotatePersonal_Call {
+func (_c *MockPersonalAccessTokenStore_RotatePersonal_Call) Run(run func(ctx context.Context, userID int64, id int64, rotation types.PersonalTokenRotation)) *MockPersonalAccessTokenStore_RotatePersonal_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(context.Context), args[1].(int64), args[2].(int64), args[3].(string))
+		run(args[0].(context.Context), args[1].(int64), args[2].(int64), args[3].(types.PersonalTokenRotation))
 	})
 	return _c
 }
@@ -288,7 +285,7 @@ func (_c *MockPersonalAccessTokenStore_RotatePersonal_Call) Return(_a0 error) *M
 	return _c
 }
 
-func (_c *MockPersonalAccessTokenStore_RotatePersonal_Call) RunAndReturn(run func(context.Context, int64, int64, string) error) *MockPersonalAccessTokenStore_RotatePersonal_Call {
+func (_c *MockPersonalAccessTokenStore_RotatePersonal_Call) RunAndReturn(run func(context.Context, int64, int64, types.PersonalTokenRotation) error) *MockPersonalAccessTokenStore_RotatePersonal_Call {
 	_c.Call.Return(run)
 	return _c
 }

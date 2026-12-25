@@ -14,6 +14,7 @@ import (
 )
 
 func TestAIGenerationStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAiGeneration)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -74,6 +75,7 @@ func TestAIGenerationStore_CRUD(t *testing.T) {
 }
 
 func TestAIGenerationMeteringStore_ListMeteringCandidates(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAiGeneration)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -167,6 +169,7 @@ func TestAIGenerationMeteringStore_ListMeteringCandidates(t *testing.T) {
 }
 
 func TestAIGenerationStore_UpdateWithStatus(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAiGeneration)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -198,6 +201,7 @@ func TestAIGenerationStore_UpdateWithStatus(t *testing.T) {
 }
 
 func TestAIGenerationStore_PublishMeteringEventInTx(t *testing.T) {
+	t.Parallel()
 	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAiGeneration)
 
@@ -239,6 +243,7 @@ func TestAIGenerationStore_PublishMeteringEventInTx(t *testing.T) {
 }
 
 func TestAIGenerationStore_PublishMeteringEventInTxSkipsNonCompleted(t *testing.T) {
+	t.Parallel()
 	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAiGeneration)
 
@@ -266,6 +271,7 @@ func TestAIGenerationStore_PublishMeteringEventInTxSkipsNonCompleted(t *testing.
 }
 
 func TestAIGenerationStore_PublishMeteringEventInTxRequiresEventUUID(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAiGeneration)
 
 	ctx := context.TODO()
@@ -291,6 +297,7 @@ func TestAIGenerationStore_PublishMeteringEventInTxRequiresEventUUID(t *testing.
 }
 
 func TestAIGenerationStore_PublishMeteringEventInTxDoesNotMarkOnPublishFailure(t *testing.T) {
+	t.Parallel()
 	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAiGeneration)
 
@@ -320,6 +327,7 @@ func TestAIGenerationStore_PublishMeteringEventInTxDoesNotMarkOnPublishFailure(t
 }
 
 func TestAIGenerationStore_UpdateProviderMetadataOnly(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAiGeneration)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()

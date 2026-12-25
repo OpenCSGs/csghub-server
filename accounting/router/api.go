@@ -17,12 +17,13 @@ import (
 
 func NewAccountRouter(config *config.Config, mqFactory bldmq.MessageQueueFactory) (*gin.Engine, error) {
 	r := gin.New()
+	r.Use(middleware.SystemIdentityBoundary(config))
 	middleware.SetInfraMiddleware(r, config, instrumentation.Account)
 	needAPIKey := middleware.NeedAPIKey(config)
 	//add router for golang pprof
 	debugGroup := r.Group("/debug", needAPIKey)
 	pprof.RouteRegister(debugGroup, "pprof")
-	r.Use(middleware.Authenticator(config))
+	r.Use(middleware.Authenticator(config, middleware.WithAllowMultiSyncAccountingDownload))
 	err := createCustomValidator()
 	if err != nil {
 		return nil, fmt.Errorf("error create validator, error: %w", err)

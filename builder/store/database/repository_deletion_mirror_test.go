@@ -11,6 +11,7 @@ import (
 )
 
 func TestRepositoryDeletionMirrorTaskStoreFindsTaskForSoftDeletedRepository(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepositoryDeletionMirror)

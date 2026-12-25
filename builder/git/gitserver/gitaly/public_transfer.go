@@ -20,12 +20,15 @@ func (c *Client) PublicGitTransfer(ctx context.Context, req gitserver.PublicGitT
 		return nil, err
 	}
 	out := &gitserver.PublicGitTransfer{RelativePath: path}
+	if quarantineModels && req.RepoType == types.ModelRepo {
+		out.GitConfigOptions = append(out.GitConfigOptions, "transfer.hideRefs="+mirrorStagingRefPrefix+"/")
+	}
 	key := c.config.Git.CommitSessionSigningKey
 	if commitsession.ValidateKey(key) != nil {
 		return out, nil
 	}
 	const hide = "transfer.hideRefs=refs/heads/"
-	out.GitConfigOptions = []string{hide + commitsession.TransferNamespace(key, req.RepoType, req.RepoID)}
+	out.GitConfigOptions = append(out.GitConfigOptions, hide+commitsession.TransferNamespace(key, req.RepoType, req.RepoID))
 
 	// Older sessions used flat branch names. Match just their two historical
 	// formats, then verify the signatures to preserve ordinary user branches.

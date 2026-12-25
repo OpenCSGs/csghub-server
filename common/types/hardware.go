@@ -46,18 +46,26 @@ type (
 		Labels map[string]string `json:"labels,omitempty"`
 	}
 
+	// WorkerPoolRef identifies a pool within the resource's cluster. UID is resolved by Runner.
+	WorkerPoolRef struct {
+		Namespace string `json:"namespace"`
+		Name      string `json:"name"`
+		UID       string `json:"uid,omitempty"`
+	}
+
 	HardWare struct {
-		Gpu              Processor `json:"gpu,omitempty"`   // nvidia,amd
-		Npu              Processor `json:"npu,omitempty"`   // ascend
-		Gcu              Processor `json:"gcu,omitempty"`   // enflame
-		Mlu              Processor `json:"mlu,omitempty"`   // cambricon
-		Dcu              Processor `json:"dcu,omitempty"`   // hygon
-		GPGpu            Processor `json:"gpgpu,omitempty"` // iluvatar,metax
-		Tpu              Processor `json:"tpu,omitempty"`   // chipltech
-		Cpu              CPU       `json:"cpu,omitempty"`
-		Memory           string    `json:"memory,omitempty"`
-		EphemeralStorage string    `json:"ephemeral_storage,omitempty"`
-		Replicas         int       `json:"replicas,omitempty"`
+		WorkerPool       *WorkerPoolRef `json:"worker_pool,omitempty"`
+		Gpu              Processor      `json:"gpu,omitempty"`   // nvidia,amd
+		Npu              Processor      `json:"npu,omitempty"`   // ascend
+		Gcu              Processor      `json:"gcu,omitempty"`   // enflame
+		Mlu              Processor      `json:"mlu,omitempty"`   // cambricon
+		Dcu              Processor      `json:"dcu,omitempty"`   // hygon
+		GPGpu            Processor      `json:"gpgpu,omitempty"` // iluvatar,metax
+		Tpu              Processor      `json:"tpu,omitempty"`   // chipltech
+		Cpu              CPU            `json:"cpu,omitempty"`
+		Memory           string         `json:"memory,omitempty"`
+		EphemeralStorage string         `json:"ephemeral_storage,omitempty"`
+		Replicas         int            `json:"replicas,omitempty"`
 	}
 
 	ResourceAvailableStatus struct {
@@ -124,3 +132,13 @@ func GetHardwareType(res string) (string, error) {
 	cpuType := hardware.Cpu.Type
 	return cpuType, nil
 }
+
+const (
+	ActorPoolDeleted          ResourceReasonType = "pool_deleted"
+	ActorPoolReplaced         ResourceReasonType = "pool_replaced"
+	ActorWorkersDraining      ResourceReasonType = "workers_draining"
+	ActorPoolInvalid          ResourceReasonType = "worker_pool_invalid"
+	ActorNoWorkerFits         ResourceReasonType = "no_worker_fits"
+	ActorNoActiveWorker       ResourceReasonType = "no_active_worker"
+	ActorSubstrateUnavailable ResourceReasonType = "substrate_unavailable"
+)

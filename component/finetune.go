@@ -37,6 +37,7 @@ type finetuneComponentImpl struct {
 	userSvcClient         rpc.UserSvcClient
 	clusterStore          database.ClusterInfoStore
 	rebac                 rebac.Authorizer
+	priorityStore         database.ClusterWorkflowPriorityStore
 }
 
 type FinetuneComponent interface {
@@ -63,6 +64,7 @@ func NewFinetuneComponent(config *config.Config) (FinetuneComponent, error) {
 	c.runtimeFrameworkStore = database.NewRuntimeFrameworksStore()
 	c.workflowStore = database.NewArgoWorkFlowStore()
 	c.deployTaskStore = database.NewDeployTaskStore()
+	c.priorityStore = database.NewClusterWorkflowPriorityStore()
 	c.config = config
 	ac, err := NewAccountingComponent(config)
 	if err != nil {
@@ -111,7 +113,7 @@ func (c *finetuneComponentImpl) CreateFinetuneJob(ctx context.Context, req types
 	if err != nil {
 		return nil, fmt.Errorf("cannot find model, %w", err)
 	}
-	req.Revision = model.Repository.DefaultBranch
+	req.Revision = c.resolveRepoRevision(ctx, types.ModelRepo, modelParts[0], modelParts[1], "", model.Repository.DefaultBranch, operatorUsername)
 
 	// Query dataset repo so an omitted dataset revision can fall back to its default branch.
 	datasetParts := strings.Split(req.DatasetId, "/")
@@ -122,10 +124,7 @@ func (c *finetuneComponentImpl) CreateFinetuneJob(ctx context.Context, req types
 	if err != nil {
 		return nil, fmt.Errorf("cannot find dataset repo, %w", err)
 	}
-	req.DatasetRevision = strings.TrimSpace(req.DatasetRevision)
-	if req.DatasetRevision == "" {
-		req.DatasetRevision = datasetRepo.DefaultBranch
-	}
+	req.DatasetRevision = c.resolveRepoRevision(ctx, types.DatasetRepo, datasetParts[0], datasetParts[1], strings.TrimSpace(req.DatasetRevision), datasetRepo.DefaultBranch, operatorUsername)
 
 	token, err := c.tokenStore.FindByUID(ctx, user.ID)
 	if err != nil {
@@ -151,7 +150,7 @@ func (c *finetuneComponentImpl) CreateFinetuneJob(ctx context.Context, req types
 	req.Token = token.Token
 	var hardware types.HardWare
 	if req.ResourceId != 0 {
-		resource, err := c.spaceResourceStore.FindByID(ctx, req.ResourceId)
+		resource, err := lookupKubernetesResource(ctx, c.spaceResourceStore, req.ResourceId)
 		if err != nil {
 			return nil, fmt.Errorf("cannot find resource, %w", err)
 		}
@@ -176,6 +175,10 @@ func (c *finetuneComponentImpl) CreateFinetuneJob(ctx context.Context, req types
 		req.Tolerations = exclusiveResp.Tolerations
 		req.ClusterID = resource.ClusterID
 		req.ResourceName = resource.Name
+		req.Priority, err = resolveJobPriority(ctx, c.priorityStore, req.ClusterID, req.PriorityTierID)
+		if err != nil {
+			return nil, err
+		}
 	} else {
 		// Deprecated for share mode
 		return nil, fmt.Errorf("share mode is deprecated.")
@@ -212,6 +215,62 @@ func (c *finetuneComponentImpl) CreateFinetuneJob(ctx context.Context, req types
 	req.DownloadEndpoint = c.config.Model.DownloadEndpoint
 	slog.Debug("submit finetune request to deployer", slog.Any("req", req))
 	return c.deployer.SubmitFinetuneJob(ctx, req)
+}
+
+// resolveRepoRevision resolves the requested revision to a commit SHA so that
+// training clients such as ms-swift do not rewrite it to their own default
+// branch convention, for example master to main. A missing revision falls back
+// to the repository default branch; a failed lookup keeps the original revision
+// so that creating the job is not blocked and a transient error cannot switch
+// the snapshot.
+func (c *finetuneComponentImpl) resolveRepoRevision(ctx context.Context, repoType types.RepositoryType, namespace, name, revision, defaultBranch, currentUser string) string {
+	ref := revision
+	if ref == "" {
+		ref = defaultBranch
+	}
+	commit, err := c.repoComponent.LastCommit(ctx, &types.GetCommitsReq{
+		Namespace:   namespace,
+		Name:        name,
+		Ref:         ref,
+		RepoType:    repoType,
+		CurrentUser: currentUser,
+	})
+	if err == nil && commit != nil && commit.ID != "" {
+		return commit.ID
+	}
+
+	// LastCommit returns an empty commit without an error when the revision does
+	// not exist. A failed lookup may be transient, so it must not fall back to
+	// another snapshot.
+	if err == nil && revision != "" && revision != defaultBranch {
+		commit, err = c.repoComponent.LastCommit(ctx, &types.GetCommitsReq{
+			Namespace:   namespace,
+			Name:        name,
+			Ref:         defaultBranch,
+			RepoType:    repoType,
+			CurrentUser: currentUser,
+		})
+		if err == nil && commit != nil && commit.ID != "" {
+			slog.WarnContext(ctx, "requested revision not found, fall back to the repository default branch",
+				slog.String("repo", namespace+"/"+name),
+				slog.String("repo_type", string(repoType)),
+				slog.String("requested_revision", revision),
+				slog.String("default_branch", defaultBranch),
+			)
+			return commit.ID
+		}
+	}
+
+	if err == nil {
+		err = fmt.Errorf("commit not found")
+	}
+	slog.WarnContext(ctx, "failed to resolve revision to commit sha, keep the original revision",
+		slog.String("repo", namespace+"/"+name),
+		slog.String("repo_type", string(repoType)),
+		slog.String("revision", ref),
+		slog.Any("error", err),
+	)
+	return ref
 }
 
 func (c *finetuneComponentImpl) DeleteFinetuneJob(ctx context.Context, req types.ArgoWorkFlowDeleteReq) error {

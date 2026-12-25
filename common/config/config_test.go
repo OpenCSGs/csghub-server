@@ -1,15 +1,36 @@
 package config
 
 import (
+	"encoding/base64"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestAgentichubServerEnvironmentAlias(t *testing.T) {
+	const current = "OPENCSG_AGENTICHUB_SERVER_URL"
+	const legacy = "OPENCSG_AGENT_CONTROL_PLANE_URL"
+	t.Setenv(legacy, "https://legacy.example")
+	t.Setenv(current, "")
+	if err := os.Unsetenv(current); err != nil {
+		t.Fatal(err)
+	}
+	lookup := agentichubServerLookuper{}
+	if value, ok := lookup.Lookup(current); !ok || value != "https://legacy.example" {
+		t.Fatalf("expected legacy fallback, got %q (%v)", value, ok)
+	}
+	t.Setenv(current, "https://agentichub.example")
+	if value, ok := lookup.Lookup(current); !ok || value != "https://agentichub.example" {
+		t.Fatalf("expected canonical setting, got %q (%v)", value, ok)
+	}
+}
 
 // TestAccountClosureRetentionConfig verifies defaults, overrides, and invalid retention periods.
 func TestAccountClosureRetentionConfig(t *testing.T) {
@@ -100,6 +121,33 @@ func TestConfigRealNameVerification(t *testing.T) {
 	}
 }
 
+// TestConfigAllowPrivateModerationEndpoints verifies the permissive default and
+// the explicit opt-out for custom moderation connections.
+func TestConfigAllowPrivateModerationEndpoints(t *testing.T) {
+	previousFile := configFile
+	SetConfigFile("")
+	t.Cleanup(func() { SetConfigFile(previousFile) })
+	for _, tc := range []struct {
+		name, value string
+		want        bool
+	}{
+		{name: "default", want: true},
+		{name: "enabled", value: "true", want: true},
+		{name: "disabled", value: "false", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const key = "STARHUB_SERVER_SENSITIVE_CHECK_ALLOW_PRIVATE_ENDPOINTS"
+			t.Setenv(key, tc.value)
+			if tc.value == "" {
+				require.NoError(t, os.Unsetenv(key))
+			}
+			cfg, err := loadConfig()
+			require.NoError(t, err)
+			require.Equal(t, tc.want, cfg.SensitiveCheck.AllowPrivateEndpoints)
+		})
+	}
+}
+
 // TestConfig_loadConfig isolates configuration sources and restores the caller's file selection.
 func TestConfig_loadConfig(t *testing.T) {
 	previousFile := configFile
@@ -122,7 +170,10 @@ func TestConfig_loadConfig(t *testing.T) {
 		"STARHUB_SERVER_REPOSITORY_ACCESS_LIST_CACHE_TTL",
 		"STARHUB_SERVER_FEDERATION_ADAPTER_ENDPOINT",
 		"STARHUB_SERVER_FEDERATION_ADAPTER_PORT",
+		"OPENCSG_CREDENTIAL_MASTER_KEY_ID",
 		"OPENCSG_CREDENTIAL_MASTER_KEY_BASE64",
+		"OPENCSG_CREDENTIAL_PREVIOUS_MASTER_KEYS",
+		"OPENCSG_CREDENTIAL_HASH_KEY_BASE64",
 	} {
 		t.Setenv(key, "")
 		require.NoError(t, os.Unsetenv(key))
@@ -301,23 +352,20 @@ func TestConfigCORSAllowedOrigins(t *testing.T) {
 	})
 }
 
-func TestRouterGenerationDefaultsAndOverrides(t *testing.T) {
+func TestRouterCacheScopeDefaultsAndOverrides(t *testing.T) {
 	SetConfigFile("")
-	for _, key := range []string{"OPENCSG_AIGATEWAY_ROUTER_GENERATION_ENABLED", "OPENCSG_AIGATEWAY_ROUTER_CACHE_ENVIRONMENT", "OPENCSG_AIGATEWAY_ROUTER_CACHE_NAMESPACE"} {
+	for _, key := range []string{"OPENCSG_AIGATEWAY_ROUTER_CACHE_ENVIRONMENT", "OPENCSG_AIGATEWAY_ROUTER_CACHE_NAMESPACE"} {
 		t.Setenv(key, "")
 		require.NoError(t, os.Unsetenv(key))
 	}
 	cfg, err := loadConfig()
 	require.NoError(t, err)
-	require.True(t, cfg.AIGateway.SemanticRouter.GenerationEnabled)
 	require.Equal(t, "default", cfg.AIGateway.SemanticRouter.CacheEnvironment)
 	require.Equal(t, "csghub", cfg.AIGateway.SemanticRouter.CacheNamespace)
-	t.Setenv("OPENCSG_AIGATEWAY_ROUTER_GENERATION_ENABLED", "false")
 	t.Setenv("OPENCSG_AIGATEWAY_ROUTER_CACHE_ENVIRONMENT", "stg")
 	t.Setenv("OPENCSG_AIGATEWAY_ROUTER_CACHE_NAMESPACE", "isolated")
 	cfg, err = loadConfig()
 	require.NoError(t, err)
-	require.False(t, cfg.AIGateway.SemanticRouter.GenerationEnabled)
 	require.Equal(t, "stg", cfg.AIGateway.SemanticRouter.CacheEnvironment)
 	require.Equal(t, "isolated", cfg.AIGateway.SemanticRouter.CacheNamespace)
 }
@@ -511,7 +559,10 @@ func TestConfigDefaultsIgnoreInheritedEnvironment(t *testing.T) {
 		"STARHUB_SERVER_POSTHOG_ENVIRONMENT=caller",
 		"STARHUB_SERVER_FEDERATION_ADAPTER_ENDPOINT=https://caller.fedap.test",
 		"STARHUB_SERVER_FEDERATION_ADAPTER_PORT=9999",
+		"OPENCSG_CREDENTIAL_MASTER_KEY_ID=caller-v9",
 		"OPENCSG_CREDENTIAL_MASTER_KEY_BASE64=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+		"OPENCSG_CREDENTIAL_PREVIOUS_MASTER_KEYS=v1:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+		"OPENCSG_CREDENTIAL_HASH_KEY_BASE64=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
 		"STARHUB_SERVER_ORGANIZATION_ENABLE_UNIT=true",
 		"OPENCSG_AIGATEWAY_HEALTH_CHECK_PROBE_WORKERS=7",
 		"OPENCSG_AIGATEWAY_HEALTH_CHECK_PERSISTENCE_WORKERS=2",
@@ -538,4 +589,450 @@ func TestJWTValidityConfiguration(t *testing.T) {
 	cfg, err = loadConfig()
 	require.NoError(t, err)
 	require.Equal(t, 12, cfg.JWT.ValidHour)
+}
+
+func testMasterKeyBase64(fill byte) string {
+	return base64.StdEncoding.EncodeToString([]byte(strings.Repeat(string(fill), MinCredentialMasterKeyBytes)))
+}
+
+func TestCredentialConfigMasterKeyRingValidation(t *testing.T) {
+	const leakedDefaultBase64 = "b3BlbmNzZy1jcmVkZW50aWFsLWRldi1rZXktMDAwMDE="
+	validV2 := testMasterKeyBase64('2')
+	validV0 := testMasterKeyBase64('0')
+	shortKey := base64.StdEncoding.EncodeToString([]byte("too-short-secret-key"))
+
+	t.Run("missing active key is rejected", func(t *testing.T) {
+		_, err := (CredentialConfig{}).MasterKeyRing()
+		require.ErrorIs(t, err, ErrCredentialMasterKeyRequired)
+	})
+
+	t.Run("leaked public default key is rejected as active key without echoing secret", func(t *testing.T) {
+		_, err := (CredentialConfig{
+			MasterKeyID:     "v1",
+			MasterKeyBase64: leakedDefaultBase64,
+		}).MasterKeyRing()
+		require.ErrorIs(t, err, ErrCredentialMasterKeyInsecure)
+		require.NotContains(t, err.Error(), leakedDefaultBase64)
+		require.NotContains(t, err.Error(), "opencsg-credential-dev-key-00001")
+	})
+
+	t.Run("invalid base64 active key is rejected without echoing secret", func(t *testing.T) {
+		badSecret := "super-secret-not-base64!!!"
+		_, err := (CredentialConfig{
+			MasterKeyID:     "v2",
+			MasterKeyBase64: badSecret,
+		}).MasterKeyRing()
+		require.ErrorIs(t, err, ErrCredentialMasterKeyInvalid)
+		require.NotContains(t, err.Error(), badSecret)
+	})
+
+	t.Run("short active key is rejected", func(t *testing.T) {
+		_, err := (CredentialConfig{
+			MasterKeyID:     "v2",
+			MasterKeyBase64: shortKey,
+		}).MasterKeyRing()
+		require.ErrorIs(t, err, ErrCredentialMasterKeyInvalid)
+		require.NotContains(t, err.Error(), shortKey)
+	})
+
+	t.Run("invalid key id is rejected without echoing input", func(t *testing.T) {
+		for _, badID := range []string{"v2:bad", "v2,bad", "v2 bad", strings.Repeat("a", 65), validV2} {
+			_, err := (CredentialConfig{
+				MasterKeyID:     badID,
+				MasterKeyBase64: validV2,
+			}).MasterKeyRing()
+			require.ErrorIs(t, err, ErrCredentialMasterKeyInvalid, "id=%q", badID)
+			require.NotContains(t, err.Error(), badID)
+		}
+	})
+
+	t.Run("reversed previous key pair never echoes secret material", func(t *testing.T) {
+		alnumSecret := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("A", 33))) // 44 pure alphanumeric chars, no '='
+		for _, secretKey := range []string{validV2, alnumSecret} {
+			_, err := (CredentialConfig{
+				MasterKeyID:        "v2",
+				MasterKeyBase64:    validV0,
+				PreviousMasterKeys: map[string]string{secretKey: "v1"},
+			}).MasterKeyRing()
+			require.ErrorIs(t, err, ErrCredentialMasterKeyInvalid)
+			require.NotContains(t, err.Error(), secretKey)
+		}
+	})
+
+	t.Run("valid active key defaults key id to v1", func(t *testing.T) {
+		ring, err := (CredentialConfig{
+			MasterKeyBase64: validV2,
+		}).MasterKeyRing()
+		require.NoError(t, err)
+		require.Equal(t, DefaultCredentialMasterKeyID, ring.ActiveKeyID)
+		require.Equal(t, []string{DefaultCredentialMasterKeyID}, ring.OrderedIDs)
+		require.Len(t, ring.ActiveKey, MinCredentialMasterKeyBytes)
+		require.Equal(t, ring.ActiveKey, ring.Keys[DefaultCredentialMasterKeyID])
+
+		ring.Zero()
+		require.Equal(t, make([]byte, MinCredentialMasterKeyBytes), ring.ActiveKey)
+		require.Equal(t, make([]byte, MinCredentialMasterKeyBytes), ring.Keys[DefaultCredentialMasterKeyID])
+	})
+
+	t.Run("leaked default key is allowed in previous keys for rotation", func(t *testing.T) {
+		ring, err := (CredentialConfig{
+			MasterKeyID:     "v2",
+			MasterKeyBase64: validV2,
+			PreviousMasterKeys: map[string]string{
+				"v1": leakedDefaultBase64,
+				"v0": validV0,
+			},
+		}).MasterKeyRing()
+		require.NoError(t, err)
+		require.Equal(t, "v2", ring.ActiveKeyID)
+		require.Equal(t, []string{"v2", "v0", "v1"}, ring.OrderedIDs)
+		require.Equal(t, []byte("opencsg-credential-dev-key-00001"), ring.Keys["v1"])
+		require.Equal(t, []byte(strings.Repeat("0", MinCredentialMasterKeyBytes)), ring.Keys["v0"])
+		require.Equal(t, []byte(strings.Repeat("2", MinCredentialMasterKeyBytes)), ring.Keys["v2"])
+	})
+
+	t.Run("conflicting previous key id is rejected", func(t *testing.T) {
+		_, err := (CredentialConfig{
+			MasterKeyID:        "v2",
+			MasterKeyBase64:    validV2,
+			PreviousMasterKeys: map[string]string{"v2": validV0},
+		}).MasterKeyRing()
+		require.ErrorIs(t, err, ErrCredentialMasterKeyInvalid)
+	})
+
+	t.Run("previous key matching active key bytes is rejected", func(t *testing.T) {
+		_, err := (CredentialConfig{
+			MasterKeyID:        "v2",
+			MasterKeyBase64:    validV2,
+			PreviousMasterKeys: map[string]string{"v1": validV2},
+		}).MasterKeyRing()
+		require.ErrorIs(t, err, ErrCredentialMasterKeyInvalid)
+	})
+
+	t.Run("duplicate trimmed previous key ids are rejected", func(t *testing.T) {
+		_, err := (CredentialConfig{
+			MasterKeyID:     "v2",
+			MasterKeyBase64: validV2,
+			PreviousMasterKeys: map[string]string{
+				"v1":   leakedDefaultBase64,
+				" v1 ": validV0,
+			},
+		}).MasterKeyRing()
+		require.ErrorIs(t, err, ErrCredentialMasterKeyInvalid)
+	})
+
+	t.Run("valid base64 prefix with trailing illegal character is rejected for master, previous, and hash keys", func(t *testing.T) {
+		partialSecret := validV2[:20] + "!"
+		partialDecoded, decErr := base64.StdEncoding.DecodeString(partialSecret)
+		require.Error(t, decErr)
+		require.NotEmpty(t, partialDecoded, "fixture must exercise DecodeString partial-output path")
+		clear(partialDecoded)
+
+		_, err := (CredentialConfig{
+			MasterKeyID:     "v2",
+			MasterKeyBase64: partialSecret,
+		}).MasterKeyRing()
+		require.ErrorIs(t, err, ErrCredentialMasterKeyInvalid)
+		require.NotContains(t, err.Error(), partialSecret)
+
+		_, err = (CredentialConfig{
+			MasterKeyID:        "v2",
+			MasterKeyBase64:    validV2,
+			PreviousMasterKeys: map[string]string{"v1": partialSecret},
+		}).MasterKeyRing()
+		require.ErrorIs(t, err, ErrCredentialMasterKeyInvalid)
+		require.NotContains(t, err.Error(), partialSecret)
+
+		_, err = (CredentialConfig{
+			HashKeyBase64: partialSecret,
+		}).HashKey()
+		require.ErrorIs(t, err, ErrCredentialMasterKeyInvalid)
+		require.NotContains(t, err.Error(), partialSecret)
+	})
+
+	t.Run("empty or short previous key is rejected", func(t *testing.T) {
+		for _, prevVal := range []string{"", "   ", shortKey, "not-base64"} {
+			_, err := (CredentialConfig{
+				MasterKeyID:        "v2",
+				MasterKeyBase64:    validV2,
+				PreviousMasterKeys: map[string]string{"v1": prevVal},
+			}).MasterKeyRing()
+			require.ErrorIs(t, err, ErrCredentialMasterKeyInvalid)
+		}
+	})
+}
+
+func TestConfigLoadCredentialKeyRing(t *testing.T) {
+	previousFile := configFile
+	t.Cleanup(func() { SetConfigFile(previousFile) })
+
+	clearEnv := func(t *testing.T) {
+		t.Helper()
+		for _, env := range []string{
+			"OPENCSG_CREDENTIAL_MASTER_KEY_ID",
+			"OPENCSG_CREDENTIAL_MASTER_KEY_BASE64",
+			"OPENCSG_CREDENTIAL_PREVIOUS_MASTER_KEYS",
+		} {
+			t.Setenv(env, "")
+			require.NoError(t, os.Unsetenv(env))
+		}
+	}
+
+	const leakedDefaultBase64 = "b3BlbmNzZy1jcmVkZW50aWFsLWRldi1rZXktMDAwMDE="
+	validV2 := testMasterKeyBase64('2')
+	validV3 := testMasterKeyBase64('3')
+
+	t.Run("default config has no hardcoded master key", func(t *testing.T) {
+		clearEnv(t)
+		SetConfigFile("")
+
+		cfg, err := loadConfig()
+		require.NoError(t, err)
+		require.Equal(t, DefaultCredentialMasterKeyID, cfg.Credential.MasterKeyID)
+		require.Empty(t, cfg.Credential.MasterKeyBase64)
+		require.Empty(t, cfg.Credential.PreviousMasterKeys)
+
+		_, err = cfg.Credential.MasterKeyRing()
+		require.ErrorIs(t, err, ErrCredentialMasterKeyRequired)
+	})
+
+	t.Run("toml subtable loads keyring", func(t *testing.T) {
+		clearEnv(t)
+		path := filepath.Join(t.TempDir(), "cred-subtable.toml")
+		body := "[credential]\n" +
+			"master_key_id = \"v2\"\n" +
+			"master_key_base64 = \"" + validV2 + "\"\n\n" +
+			"[credential.previous_master_keys]\n" +
+			"v1 = \"" + leakedDefaultBase64 + "\"\n"
+		require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+		SetConfigFile(path)
+
+		cfg, err := loadConfig()
+		require.NoError(t, err)
+		ring, err := cfg.Credential.MasterKeyRing()
+		require.NoError(t, err)
+		require.Equal(t, "v2", ring.ActiveKeyID)
+		require.Equal(t, []string{"v2", "v1"}, ring.OrderedIDs)
+		require.Equal(t, []byte("opencsg-credential-dev-key-00001"), ring.Keys["v1"])
+	})
+
+	t.Run("toml inline table loads keyring", func(t *testing.T) {
+		clearEnv(t)
+		path := filepath.Join(t.TempDir(), "cred-inline.toml")
+		body := "[credential]\n" +
+			"master_key_id = \"v2\"\n" +
+			"master_key_base64 = \"" + validV2 + "\"\n" +
+			"previous_master_keys = { v1 = \"" + leakedDefaultBase64 + "\" }\n"
+		require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+		SetConfigFile(path)
+
+		cfg, err := loadConfig()
+		require.NoError(t, err)
+		ring, err := cfg.Credential.MasterKeyRing()
+		require.NoError(t, err)
+		require.Equal(t, "v2", ring.ActiveKeyID)
+		require.Equal(t, []string{"v2", "v1"}, ring.OrderedIDs)
+	})
+
+	t.Run("env vars load and override toml keyring", func(t *testing.T) {
+		clearEnv(t)
+		path := filepath.Join(t.TempDir(), "cred-override.toml")
+		body := "[credential]\n" +
+			"master_key_id = \"v2\"\n" +
+			"master_key_base64 = \"" + validV2 + "\"\n" +
+			"previous_master_keys = { v1 = \"" + leakedDefaultBase64 + "\" }\n"
+		require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+		SetConfigFile(path)
+
+		t.Setenv("OPENCSG_CREDENTIAL_MASTER_KEY_ID", "v3")
+		t.Setenv("OPENCSG_CREDENTIAL_MASTER_KEY_BASE64", validV3)
+		t.Setenv("OPENCSG_CREDENTIAL_PREVIOUS_MASTER_KEYS", "v2:"+validV2+",v1:"+leakedDefaultBase64)
+
+		cfg, err := loadConfig()
+		require.NoError(t, err)
+		ring, err := cfg.Credential.MasterKeyRing()
+		require.NoError(t, err)
+		require.Equal(t, "v3", ring.ActiveKeyID)
+		require.Equal(t, []string{"v3", "v1", "v2"}, ring.OrderedIDs)
+	})
+
+	t.Run("empty env var overrides and clears toml previous_master_keys", func(t *testing.T) {
+		clearEnv(t)
+		path := filepath.Join(t.TempDir(), "cred-empty-env.toml")
+		body := "[credential]\n" +
+			"master_key_id = \"v2\"\n" +
+			"master_key_base64 = \"" + validV2 + "\"\n" +
+			"previous_master_keys = { v1 = \"" + leakedDefaultBase64 + "\" }\n"
+		require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+		SetConfigFile(path)
+
+		// Explicit empty env takes priority over TOML so operators can retire previous keys via env.
+		t.Setenv("OPENCSG_CREDENTIAL_PREVIOUS_MASTER_KEYS", "")
+
+		cfg, err := loadConfig()
+		require.NoError(t, err)
+		require.Nil(t, cfg.Credential.PreviousMasterKeys)
+		ring, err := cfg.Credential.MasterKeyRing()
+		require.NoError(t, err)
+		require.Equal(t, []string{"v2"}, ring.OrderedIDs)
+	})
+
+	t.Run("malformed previous master keys env never echoes secret material", func(t *testing.T) {
+		secretSentinel := "SUPER_SECRET_BASE64_SENTINEL_VALUE"
+		malformedValues := []string{
+			"v1=" + secretSentinel,
+			secretSentinel,
+			"v1:" + secretSentinel + ",",
+			"v1:" + secretSentinel + ":extra",
+			"v1:" + secretSentinel + ",v1:" + validV2,
+		}
+		for _, badVal := range malformedValues {
+			clearEnv(t)
+			SetConfigFile("")
+			t.Setenv("OPENCSG_CREDENTIAL_PREVIOUS_MASTER_KEYS", badVal)
+			_, err := loadConfig()
+			require.Error(t, err)
+			require.ErrorIs(t, err, ErrCredentialMasterKeyInvalid)
+			require.NotContains(t, err.Error(), secretSentinel)
+			require.NotContains(t, err.Error(), validV2)
+		}
+	})
+
+	t.Run("malformed toml config redacts secret material across duplicate key, reversed key, and syntax errors", func(t *testing.T) {
+		secretSentinel := "SUPER_SECRET_TOML_KEY_MATERIAL_987654321"
+		cases := []struct {
+			name         string
+			body         string
+			expectedLine string
+		}{
+			{
+				name: "duplicate key with secret as key name",
+				body: "[credential.previous_master_keys]\n" +
+					"\"" + secretSentinel + "\" = \"v1\"\n" +
+					"\"" + secretSentinel + "\" = \"v0\"\n",
+				expectedLine: "line 3",
+			},
+			{
+				name: "reversed unquoted base64 key in previous_master_keys",
+				body: "[credential.previous_master_keys]\n" +
+					secretSentinel + "== = \"v1\"\n",
+				expectedLine: "line 2",
+			},
+			{
+				name: "syntax error on line containing secret value",
+				body: "[credential]\n" +
+					"master_key_base64 = \"" + secretSentinel + "\n",
+				expectedLine: "line 3",
+			},
+			{
+				name: "type mismatch containing secret value",
+				body: "[credential]\n" +
+					"previous_master_keys = \"v1:" + secretSentinel + "\"\n",
+				expectedLine: "line 2",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				clearEnv(t)
+				path := filepath.Join(t.TempDir(), "bad.toml")
+				require.NoError(t, os.WriteFile(path, []byte(tc.body), 0o600))
+				SetConfigFile(path)
+
+				_, err := loadConfig()
+				require.Error(t, err)
+				require.ErrorIs(t, err, ErrConfigTOMLDecode)
+				require.Contains(t, err.Error(), tc.expectedLine)
+				require.NotContains(t, err.Error(), secretSentinel)
+			})
+		}
+
+		t.Run("quoted reversed key in toml is rejected by MasterKeyRing without echoing secret", func(t *testing.T) {
+			clearEnv(t)
+			path := filepath.Join(t.TempDir(), "reversed.toml")
+			body := "[credential]\n" +
+				"master_key_id = \"v2\"\n" +
+				"master_key_base64 = \"" + validV2 + "\"\n\n" +
+				"[credential.previous_master_keys]\n" +
+				"\"" + secretSentinel + "==\" = \"v1\"\n"
+			require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+			SetConfigFile(path)
+
+			cfg, err := loadConfig()
+			require.NoError(t, err)
+			_, err = cfg.Credential.MasterKeyRing()
+			require.ErrorIs(t, err, ErrCredentialMasterKeyInvalid)
+			require.NotContains(t, err.Error(), secretSentinel)
+		})
+	})
+
+	t.Run("hash key loads from toml and env independently of master key", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv("OPENCSG_CREDENTIAL_HASH_KEY_BASE64", "")
+		require.NoError(t, os.Unsetenv("OPENCSG_CREDENTIAL_HASH_KEY_BASE64"))
+
+		path := filepath.Join(t.TempDir(), "cred-hash-key.toml")
+		body := "[credential]\n" +
+			"master_key_id = \"v2\"\n" +
+			"master_key_base64 = \"" + validV2 + "\"\n" +
+			"hash_key_base64 = \"" + leakedDefaultBase64 + "\"\n"
+		require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+		SetConfigFile(path)
+
+		cfg, err := loadConfig()
+		require.NoError(t, err)
+		hk, err := cfg.Credential.HashKey()
+		require.NoError(t, err)
+		require.Equal(t, []byte("opencsg-credential-dev-key-00001"), hk)
+
+		t.Setenv("OPENCSG_CREDENTIAL_HASH_KEY_BASE64", validV3)
+		cfg, err = loadConfig()
+		require.NoError(t, err)
+		hk, err = cfg.Credential.HashKey()
+		require.NoError(t, err)
+		require.Equal(t, []byte(strings.Repeat("3", MinCredentialMasterKeyBytes)), hk)
+
+		_, err = (CredentialConfig{}).HashKey()
+		require.ErrorIs(t, err, ErrCredentialMasterKeyRequired)
+		_, err = (CredentialConfig{HashKeyBase64: "not-base64"}).HashKey()
+		require.ErrorIs(t, err, ErrCredentialMasterKeyInvalid)
+		_, err = (CredentialConfig{HashKeyBase64: base64.StdEncoding.EncodeToString([]byte("short"))}).HashKey()
+		require.ErrorIs(t, err, ErrCredentialMasterKeyInvalid)
+	})
+}
+
+// TestUserGrpcInsecureConfiguration verifies CredentialProvider gRPC defaults to
+// insecure=true for local/pre-mTLS compatibility and honors explicit false for mTLS.
+func TestUserGrpcInsecureConfiguration(t *testing.T) {
+	previousFile := configFile
+	SetConfigFile("")
+	t.Cleanup(func() { SetConfigFile(previousFile) })
+	const key = "OPENCSG_USER_SERVER_GRPC_INSECURE"
+	t.Setenv(key, "")
+	require.NoError(t, os.Unsetenv(key))
+	cfg, err := loadConfig()
+	require.NoError(t, err)
+	require.True(t, cfg.User.GrpcInsecure)
+	t.Setenv(key, "false")
+	cfg, err = loadConfig()
+	require.NoError(t, err)
+	require.False(t, cfg.User.GrpcInsecure)
+}
+
+func TestRemovedServiceSettingsIgnored(t *testing.T) {
+	previous := configFile
+	SetConfigFile("")
+	t.Cleanup(func() { SetConfigFile(previous) })
+	before, err := loadConfig()
+	require.NoError(t, err)
+	for _, key := range []string{
+		"OPENCSG_USER_SERVER_EMAIL_VERIFICATION_TRUSTED_PROXIES",
+		"OPENCSG_SECURITY_SCAN_SANDBOX_CATALOG_PATH",
+		"STARHUB_SERVER_SYSTEM_IDENTITY_TRUSTED_PEERS",
+		"STARHUB_SERVER_ACCESS_TOKEN_MAX_TTL_DAYS",
+	} {
+		t.Setenv(key, "obsolete-value")
+	}
+	after, err := loadConfig()
+	require.NoError(t, err)
+	require.True(t, reflect.DeepEqual(before, after), "obsolete environment settings changed configuration")
 }

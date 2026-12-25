@@ -3,7 +3,7 @@ package repository
 import "github.com/spf13/cobra"
 
 func init() {
-	Cmd.AddCommand(deletionWorkerCmd)
+	Cmd.AddCommand(deletionWorkerCmd, reconcilePRMergeCmd)
 }
 
 // Cmd groups repository maintenance processes.

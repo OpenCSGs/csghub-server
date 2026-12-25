@@ -13,6 +13,7 @@ import (
 )
 
 func TestDatasetApplicationStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDatasetApplication)
 	ctx := context.TODO()
 
@@ -49,6 +50,7 @@ func TestDatasetApplicationStore_CRUD(t *testing.T) {
 }
 
 func TestDatasetApplicationStore_FindByDatasetID(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDatasetApplication)
 	ctx := context.TODO()
 
@@ -94,6 +96,7 @@ func TestDatasetApplicationStore_FindByDatasetID(t *testing.T) {
 }
 
 func TestDatasetApplicationStore_FindPendingByDatasetID(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDatasetApplication)
 	ctx := context.TODO()
 
@@ -130,6 +133,7 @@ func TestDatasetApplicationStore_FindPendingByDatasetID(t *testing.T) {
 }
 
 func TestDatasetApplicationStore_List(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDatasetApplication)
 	ctx := context.TODO()
 
@@ -180,6 +184,7 @@ func TestDatasetApplicationStore_List(t *testing.T) {
 }
 
 func TestDatasetApplicationStore_DuplicatePendingRejected(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDatasetApplication)
 
 	ctx := context.TODO()
@@ -248,6 +253,7 @@ func setupReviewTestWithDB(t *testing.T, db *database.DB) (*database.DB, context
 }
 
 func TestReviewApplication_Reject(t *testing.T) {
+	t.Parallel()
 	phase4DB := newFixtureStoreDB(t, sqlFixturesDatasetApplication)
 	db, ctx, ds, app := setupReviewTestWithDB(t, phase4DB)
 
@@ -268,6 +274,7 @@ func TestReviewApplication_Reject(t *testing.T) {
 }
 
 func TestReviewApplication_Approve(t *testing.T) {
+	t.Parallel()
 	phase4DB := newFixtureStoreDB(t, sqlFixturesDatasetApplication)
 	db, ctx, ds, app := setupReviewTestWithDB(t, phase4DB)
 
@@ -297,6 +304,7 @@ func TestReviewApplication_Approve(t *testing.T) {
 }
 
 func TestReviewApplication_Approve_Delist(t *testing.T) {
+	t.Parallel()
 	phase4DB := newFixtureStoreDB(t, sqlFixturesDatasetApplication)
 	db, ctx, _, app := setupReviewTestWithDB(t, phase4DB)
 
@@ -316,6 +324,7 @@ func TestReviewApplication_Approve_Delist(t *testing.T) {
 }
 
 func TestReviewApplication_NonPending(t *testing.T) {
+	t.Parallel()
 	phase4DB := newFixtureStoreDB(t, sqlFixturesDatasetApplication)
 	db, ctx, _, app := setupReviewTestWithDB(t, phase4DB)
 
@@ -333,6 +342,7 @@ func TestReviewApplication_NonPending(t *testing.T) {
 }
 
 func TestReviewApplication_RelatedDatasetConflict(t *testing.T) {
+	t.Parallel()
 	phase4DB := newFixtureStoreDB(t, sqlFixturesDatasetApplication)
 	db, ctx, ds, app := setupReviewTestWithDB(t, phase4DB)
 
@@ -357,6 +367,7 @@ func TestReviewApplication_RelatedDatasetConflict(t *testing.T) {
 }
 
 func TestReviewApplication_RelatedDatasetConflictReverse(t *testing.T) {
+	t.Parallel()
 	phase4DB := newFixtureStoreDB(t, sqlFixturesDatasetApplication)
 	db, ctx, _, app := setupReviewTestWithDB(t, phase4DB)
 
@@ -390,6 +401,7 @@ func TestReviewApplication_RelatedDatasetConflictReverse(t *testing.T) {
 
 // TestReviewApplication_RejectsClaimedRelatedDatasetID checks business outcomes and ordered SQL calls with mocks.
 func TestReviewApplication_RejectsClaimedRelatedDatasetID(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDatasetApplication)
 	ctx := context.TODO()
 
@@ -474,6 +486,7 @@ func TestReviewApplication_RejectsClaimedRelatedDatasetID(t *testing.T) {
 
 // TestReviewApplication_RejectsClaimedSameRelatedDatasetID checks business outcomes and ordered SQL calls with mocks.
 func TestReviewApplication_RejectsClaimedSameRelatedDatasetID(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDatasetApplication)
 	ctx := context.TODO()
 
@@ -558,6 +571,7 @@ func TestReviewApplication_RejectsClaimedSameRelatedDatasetID(t *testing.T) {
 
 // TestDatasetApplicationStore_RejectsDuplicatePendingApplication checks business outcomes and ordered SQL calls with mocks.
 func TestDatasetApplicationStore_RejectsDuplicatePendingApplication(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDatasetApplication)
 	ctx := context.TODO()
 

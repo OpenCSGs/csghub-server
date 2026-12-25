@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"opencsg.com/csghub-server/common/config"
+	"opencsg.com/csghub-server/common/errorx"
 )
 
 func newPorticoTestConfig(t *testing.T, endpoint string) (*config.Config, *miniredis.Miniredis) {
@@ -111,9 +112,12 @@ func TestPorticoClient_GetOAuthToken_InvalidState(t *testing.T) {
 	p, err := NewPorticoClient(cfg)
 	require.NoError(t, err)
 
-	_, err = p.GetOAuthToken(context.Background(), "auth-code", "casdoor")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "invalid portico signin state")
+	for _, rawState := range []string{"casdoor", "secret-short-state-token"} {
+		_, err = p.GetOAuthToken(context.Background(), "auth-code", rawState)
+		require.Error(t, err)
+		assert.Equal(t, "invalid portico signin state", err.Error())
+		assert.NotContains(t, err.Error(), rawState)
+	}
 }
 
 func TestPorticoClient_GetOAuthToken_TokenEndpointError(t *testing.T) {
@@ -208,4 +212,60 @@ func TestSplitPorticoSigninState(t *testing.T) {
 
 	_, _, ok = SplitPorticoSigninState(strings.Repeat("ab", 16))
 	assert.True(t, ok)
+}
+
+func TestPorticoClient_ErrorsDoNotExposeCredentialsInErrorxCtx(t *testing.T) {
+	t.Run("GetOAuthToken redacts code and state", func(t *testing.T) {
+		endpoint := "http://portico-token-redact"
+		httpmock.RegisterResponder(http.MethodPost, endpoint+"/oauth/token", func(r *http.Request) (*http.Response, error) {
+			return httpmock.NewStringResponse(http.StatusBadRequest, `{"error":"invalid_grant","error_description":"upstream-secret"}`), nil
+		})
+
+		cfg, mr := newPorticoTestConfig(t, endpoint)
+		p, err := NewPorticoClient(cfg)
+		require.NoError(t, err)
+
+		nonce := strings.Repeat("ab", 16)
+		require.NoError(t, mr.Set(porticoSigninStateKey(nonce), "test-code-verifier"))
+
+		_, err = p.GetOAuthToken(context.Background(), "secret-auth-code", nonce+"casdoor")
+		require.Error(t, err)
+		var customErr errorx.CustomError
+		require.ErrorAs(t, err, &customErr)
+		ctxMap := customErr.Context()
+		assert.NotContains(t, ctxMap, "code")
+		assert.NotContains(t, ctxMap, "state")
+		assert.Contains(t, ctxMap, "code_fingerprint")
+		assert.NotContains(t, err.Error(), "secret-auth-code")
+		assert.NotContains(t, err.Error(), "upstream-secret")
+	})
+
+	t.Run("GetUserInfo redacts access_token on non-200 and transport error", func(t *testing.T) {
+		endpoint := "http://portico-userinfo-redact"
+		httpmock.RegisterResponder(http.MethodGet, endpoint+"/userinfo", func(r *http.Request) (*http.Response, error) {
+			return httpmock.NewStringResponse(http.StatusUnauthorized, `{"error":"invalid_token"}`), nil
+		})
+
+		cfg, _ := newPorticoTestConfig(t, endpoint)
+		p, err := NewPorticoClient(cfg)
+		require.NoError(t, err)
+
+		_, err = p.GetUserInfo(context.Background(), "secret-access-token")
+		require.Error(t, err)
+		var customErr errorx.CustomError
+		require.ErrorAs(t, err, &customErr)
+		ctxMap := customErr.Context()
+		assert.NotContains(t, ctxMap, "access_token")
+		assert.Contains(t, ctxMap, "token_fingerprint")
+		assert.NotContains(t, err.Error(), "secret-access-token")
+
+		httpmock.RegisterResponder(http.MethodGet, endpoint+"/userinfo", httpmock.NewErrorResponder(assert.AnError))
+		_, err = p.GetUserInfo(context.Background(), "secret-access-token")
+		require.Error(t, err)
+		require.ErrorAs(t, err, &customErr)
+		ctxMap = customErr.Context()
+		assert.NotContains(t, ctxMap, "access_token")
+		assert.Contains(t, ctxMap, "token_fingerprint")
+		assert.NotContains(t, err.Error(), "secret-access-token")
+	})
 }

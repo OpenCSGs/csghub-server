@@ -104,6 +104,65 @@ func TestVoucherAppliesToComputeFilter(t *testing.T) {
 	}
 }
 
+// TestVoucherAppliesToComputeBilling verifies that billing-eligible compute
+// checks match actual deduction rules: CPU-only usage (xpu == "") is paid only
+// by universal vouchers, never by dedicated compute vouchers.
+func TestVoucherAppliesToComputeBilling(t *testing.T) {
+	cases := []struct {
+		name    string
+		voucher AccountVoucher
+		cluster string
+		xpu     string
+		want    bool
+	}{
+		{
+			name:    "universal voucher without rules pays CPU-only usage",
+			voucher: testVoucher(types.VoucherTypeUniversal, types.VoucherRules{}, "2026-12-31"),
+			cluster: "c1", xpu: "", want: true,
+		},
+		{
+			name:    "universal voucher with any-mode compute rule pays CPU-only usage",
+			voucher: testVoucher(types.VoucherTypeUniversal, rulesCompute(anyItem(), anyItem()), "2026-12-31"),
+			cluster: "c1", xpu: "", want: true,
+		},
+		{
+			name:    "universal voucher restricted to another cluster does not pay CPU-only usage",
+			voucher: testVoucher(types.VoucherTypeUniversal, rulesCompute(include("c2"), anyItem()), "2026-12-31"),
+			cluster: "c1", xpu: "", want: false,
+		},
+		{
+			name:    "dedicated compute voucher without rules does not pay CPU-only usage",
+			voucher: testVoucher(types.VoucherTypeCompute, types.VoucherRules{}, "2026-12-31"),
+			cluster: "c1", xpu: "", want: false,
+		},
+		{
+			name:    "dedicated compute voucher with any-mode rules does not pay CPU-only usage",
+			voucher: testVoucher(types.VoucherTypeCompute, rulesCompute(anyItem(), anyItem()), "2026-12-31"),
+			cluster: "c1", xpu: "", want: false,
+		},
+		{
+			name:    "dedicated compute voucher with matching cluster and any xpu pays GPU usage",
+			voucher: testVoucher(types.VoucherTypeCompute, rulesCompute(include("c1"), anyItem()), "2026-12-31"),
+			cluster: "c1", xpu: "A100", want: true,
+		},
+		{
+			name:    "dedicated compute voucher restricted to another xpu does not pay GPU usage",
+			voucher: testVoucher(types.VoucherTypeCompute, rulesCompute(include("c1"), include("H800")), "2026-12-31"),
+			cluster: "c1", xpu: "A100", want: false,
+		},
+		{
+			name:    "token voucher never pays compute usage",
+			voucher: testVoucher(types.VoucherTypeToken, types.VoucherRules{}, "2026-12-31"),
+			cluster: "c1", xpu: "A100", want: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, VoucherAppliesToComputeBilling(tc.voucher, tc.cluster, tc.xpu))
+		})
+	}
+}
+
 func testVoucher(voucherType types.VoucherType, rules types.VoucherRules, end day) AccountVoucher {
 	return AccountVoucher{
 		ID:          1,

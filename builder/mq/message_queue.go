@@ -1,6 +1,7 @@
 package mq
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -13,6 +14,12 @@ type MessageQueue interface {
 	Subscribe(params SubscribeParams) error
 	PurgeStream(streamName string) error
 	DeleteMessagesByFilter(streamName string, filter func(data []byte) bool) error
+}
+
+// ContextPublisher is optionally implemented by MessageQueue backends that
+// honor caller deadlines and cancellation while publishing.
+type ContextPublisher interface {
+	PublishContext(ctx context.Context, topic string, data []byte) error
 }
 
 type MessageQueueFactory interface {

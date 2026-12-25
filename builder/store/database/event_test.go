@@ -10,6 +10,7 @@ import (
 )
 
 func TestEventStore_Save(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesEvent)
 	ctx := context.TODO()
 

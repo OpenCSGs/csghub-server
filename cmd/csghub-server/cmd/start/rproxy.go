@@ -29,10 +29,11 @@ var rproxyCmd = &cobra.Command{
 			slog.Error("failed to initialize database", slog.Any("error", err))
 			return fmt.Errorf("database initialization failed: %w", err)
 		}
-		r, err := router.NewRProxyRouter(cfg)
+		r, cleanup, err := router.NewRProxyRouterWithCleanup(cfg)
 		if err != nil {
 			return fmt.Errorf("failed to init router: %w", err)
 		}
+		defer cleanup()
 		slog.Info("rproxy http server is running", slog.Any("port", cfg.Space.RProxyServerPort))
 		server := httpbase.NewGracefulServer(
 			httpbase.GraceServerOpt{

@@ -11,6 +11,7 @@ import (
 	"go.temporal.io/sdk/log"
 
 	"opencsg.com/csghub-server/aigateway/component/upstream"
+	"opencsg.com/csghub-server/aigateway/httparchive"
 	"opencsg.com/csghub-server/aigateway/router"
 	gatewaytypes "opencsg.com/csghub-server/aigateway/types"
 	"opencsg.com/csghub-server/api/httpbase"
@@ -107,12 +108,16 @@ var cmdLaunch = &cobra.Command{
 		}
 		server.RegisterOnShutdown(upstreamSyncConsumer.Stop)
 		slog.Info("http server is running", slog.Any("port", cfg.AIGateway.Port))
+		// Shutdown callbacks can run before in-flight retries finish. Keep
+		// accepting exploration events until HTTP drain and router cleanup end.
+		stopExplorationLog := httparchive.StartExplorationLog()
 		server.Run()
 		// HTTP shutdown does not join its callbacks or hijacked WebSockets.
 		// The router cleanup runs once, and this call waits for it to finish.
 		if cleanup != nil {
 			cleanup()
 		}
+		stopExplorationLog()
 		_ = stopOtel(context.Background())
 		return nil
 	},

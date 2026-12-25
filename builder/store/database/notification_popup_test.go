@@ -11,6 +11,7 @@ import (
 )
 
 func TestGetUnNotifiedMessagesExcludesMutedTypes(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	mock.ExpectQuery(mockSQLPattern(
 		`SELECT count(*) FROM "notification_user_message_views" AS "notification_user_message_view"`,
@@ -32,6 +33,7 @@ func TestGetUnNotifiedMessagesExcludesMutedTypes(t *testing.T) {
 }
 
 func TestMergeSettingLocksExistingRow(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	mock.ExpectBegin()
 	mock.ExpectQuery(mockSQLPattern(
@@ -57,6 +59,7 @@ func TestMergeSettingLocksExistingRow(t *testing.T) {
 }
 
 func TestMergeSettingInsertsMissingRow(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	mock.ExpectBegin()
 	mock.ExpectQuery(mockSQLPattern(
@@ -80,6 +83,7 @@ func TestMergeSettingInsertsMissingRow(t *testing.T) {
 }
 
 func TestMergeSettingRetriesUniqueInsertThenUpdates(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	mock.ExpectBegin()
 	mock.ExpectQuery(mockSQLPattern(

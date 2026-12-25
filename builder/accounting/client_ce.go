@@ -32,6 +32,10 @@ func (ac *accountingClientImpl) RechargeAccountingUser(userID string, req types.
 	return nil, nil
 }
 
+func (ac *accountingClientImpl) DeductBonusAccountingUser(userID string, req types.DeductBonusReq) (any, error) {
+	return nil, nil
+}
+
 func (ac *accountingClientImpl) PresentAccountingUser(_ context.Context, userID string, req types.ActivityReq) (any, error) {
 	return nil, nil
 }
@@ -109,6 +113,26 @@ func (ac *accountingClientImpl) UpdatePriceTimeRule(currentUser string, id int64
 }
 
 func (ac *accountingClientImpl) DeletePriceTimeRule(currentUser string, id int64) (any, error) {
+	return nil, nil
+}
+
+func (ac *accountingClientImpl) ListHolidayCalendars(region string, year int) (any, error) {
+	return nil, nil
+}
+
+func (ac *accountingClientImpl) ImportHolidayCalendar(req types.AcctHolidayImportReq) (any, error) {
+	return nil, nil
+}
+
+func (ac *accountingClientImpl) AddHolidayCalendarDay(req types.AcctHolidayDayReq) (any, error) {
+	return nil, nil
+}
+
+func (ac *accountingClientImpl) UpdateHolidayCalendarDay(id int64, req types.AcctHolidayDayReq) (any, error) {
+	return nil, nil
+}
+
+func (ac *accountingClientImpl) DeleteHolidayCalendarDay(id int64) (any, error) {
 	return nil, nil
 }
 

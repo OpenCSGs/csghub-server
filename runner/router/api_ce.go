@@ -13,6 +13,10 @@ func addClusterNodeRoutes(clusterGroup *gin.RouterGroup, clusterHandler *handler
 	// No-op for CE
 }
 
+func addJobPriorityRoutes(apiGroup *gin.RouterGroup, config *config.Config, clusterPool cluster.Pool) {
+	// No-op for CE
+}
+
 func addSandboxRoutes(apiGroup *gin.RouterGroup, config *config.Config, clusterPool cluster.Pool) (func(), error) {
 	// No-op for CE
 	return nil, nil

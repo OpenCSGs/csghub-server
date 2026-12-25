@@ -49,6 +49,7 @@ func activateXnetIntentRepositories(t *testing.T, db *database.DB, repositoryIDs
 }
 
 func TestLfsMetaStore_ClaimXnetDispatchObjects(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 
 	ctx := context.Background()
@@ -103,6 +104,7 @@ func TestLfsMetaStore_ClaimXnetDispatchObjects(t *testing.T) {
 // Deleted repositories must not consume claim capacity or retry attempts while
 // their LFS rows await asynchronous deletion.
 func TestLfsMetaStore_ClaimExcludesSoftDeletedRepositories(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 
 	ctx := context.Background()
@@ -141,6 +143,7 @@ func TestLfsMetaStore_ClaimExcludesSoftDeletedRepositories(t *testing.T) {
 }
 
 func TestLfsMetaStore_RepositoryIntentScopesGlobalClaim(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 
 	ctx := context.Background()
@@ -167,6 +170,7 @@ func TestLfsMetaStore_RepositoryIntentScopesGlobalClaim(t *testing.T) {
 }
 
 func TestLfsMetaStore_ClaimQualifiesJoinedOrderAndLockTarget(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 
 	ctx := context.Background()
@@ -187,6 +191,7 @@ func TestLfsMetaStore_ClaimQualifiesJoinedOrderAndLockTarget(t *testing.T) {
 }
 
 func TestLfsMetaStore_RepositoryPauseExcludesFutureObjects(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 
 	ctx := context.Background()
@@ -208,6 +213,7 @@ func TestLfsMetaStore_RepositoryPauseExcludesFutureObjects(t *testing.T) {
 }
 
 func TestLfsMetaStore_StopAllExcludesFutureObjects(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 
 	ctx := context.Background()
@@ -229,6 +235,7 @@ func TestLfsMetaStore_StopAllExcludesFutureObjects(t *testing.T) {
 }
 
 func TestLfsMetaStore_ExpireExhaustedXnetDispatchesReturnsOnlyNewlyExpiredRepositories(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 
 	ctx := context.Background()
@@ -268,6 +275,7 @@ func TestLfsMetaStore_ExpireExhaustedXnetDispatchesReturnsOnlyNewlyExpiredReposi
 }
 
 func TestLfsMetaStore_XnetDispatchIgnoresSkewedCallerClock(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 
 	ctx := context.Background()
@@ -302,6 +310,7 @@ func TestLfsMetaStore_XnetDispatchIgnoresSkewedCallerClock(t *testing.T) {
 }
 
 func TestLfsMetaStore_CompleteXnetDispatchIsIdempotent(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 	ctx := context.Background()
 	store := database.NewLfsMetaObjectStoreWithDB(db)
@@ -327,6 +336,7 @@ func TestLfsMetaStore_CompleteXnetDispatchIsIdempotent(t *testing.T) {
 }
 
 func TestLfsMetaStore_XnetDispatchStatsAndFailure(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 
 	ctx := context.Background()
@@ -368,6 +378,7 @@ func TestLfsMetaStore_XnetDispatchStatsAndFailure(t *testing.T) {
 }
 
 func TestLfsMetaStore_FailedDispatchWaitsForBackoff(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 
 	ctx := context.Background()
@@ -425,6 +436,7 @@ func TestLfsMetaStore_FailedDispatchWaitsForBackoff(t *testing.T) {
 }
 
 func TestLfsMetaStore_FailureBackoffIncreasesWithAttempts(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 
 	ctx := context.Background()
@@ -453,6 +465,7 @@ func TestLfsMetaStore_FailureBackoffIncreasesWithAttempts(t *testing.T) {
 }
 
 func TestLfsMetaStore_FailureBackoffIsCappedForLargeAttemptCount(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 
 	ctx := context.Background()
@@ -481,6 +494,7 @@ func TestLfsMetaStore_FailureBackoffIsCappedForLargeAttemptCount(t *testing.T) {
 }
 
 func TestLfsMetaStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 
 	ctx := context.TODO()
@@ -557,6 +571,7 @@ func TestLfsMetaStore_CRUD(t *testing.T) {
 }
 
 func TestLfsMetaStore_UpdateOrCreatePreservesXnetDispatchState(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 	ctx := context.Background()
 	store := database.NewLfsMetaObjectStoreWithDB(db)
@@ -591,6 +606,7 @@ func TestLfsMetaStore_UpdateOrCreatePreservesXnetDispatchState(t *testing.T) {
 }
 
 func TestLfsMetaStore_BulkUpdateOrCreatePreservesXnetDispatchState(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 
 	ctx := context.Background()
@@ -628,6 +644,7 @@ func TestLfsMetaStore_BulkUpdateOrCreatePreservesXnetDispatchState(t *testing.T)
 }
 
 func TestLfsMetaStore_PauseAndResumeXnetDispatchByRepository(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 
 	ctx := context.Background()
@@ -699,6 +716,7 @@ func TestLfsMetaStore_PauseAndResumeXnetDispatchByRepository(t *testing.T) {
 }
 
 func TestLfsMetaStore_PauseAndResumeAllXnetDispatch(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 
 	ctx := context.Background()
@@ -740,6 +758,7 @@ func TestLfsMetaStore_PauseAndResumeAllXnetDispatch(t *testing.T) {
 }
 
 func TestLfsMetaStore_ResumeAllRestoresBudgetForExhaustedGloballyPausedObject(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 
 	ctx := context.Background()
@@ -770,6 +789,7 @@ func TestLfsMetaStore_ResumeAllRestoresBudgetForExhaustedGloballyPausedObject(t 
 }
 
 func TestLfsMetaStore_ResumeXnetDispatchRestartsFailedObjects(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 
 	ctx := context.Background()
@@ -815,6 +835,7 @@ func TestLfsMetaStore_ResumeXnetDispatchRestartsFailedObjects(t *testing.T) {
 }
 
 func TestLfsMetaStore_ResumeXnetDispatchRestartsExpiredExhaustedDispatch(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 
 	ctx := context.Background()
@@ -853,6 +874,7 @@ func TestLfsMetaStore_ResumeXnetDispatchRestartsExpiredExhaustedDispatch(t *test
 }
 
 func TestLfsMetaStore_ResumeAllRestartsFailedButPreservesRepositoryPause(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 
 	ctx := context.Background()
@@ -898,6 +920,7 @@ func TestLfsMetaStore_ResumeAllRestartsFailedButPreservesRepositoryPause(t *test
 }
 
 func TestLfsMetaStore_ResumeAllRestartsExpiredExhaustedDispatchButPreservesRepositoryPause(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 
 	ctx := context.Background()
@@ -932,6 +955,7 @@ func TestLfsMetaStore_ResumeAllRestartsExpiredExhaustedDispatchButPreservesRepos
 }
 
 func TestLfsMetaStore_ResumeAllDoesNotResumeRepositoryPause(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 
 	ctx := context.Background()
@@ -961,6 +985,7 @@ func TestLfsMetaStore_ResumeAllDoesNotResumeRepositoryPause(t *testing.T) {
 }
 
 func TestLfsMetaStore_RepositoryPauseOverridesGlobalPause(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 
 	ctx := context.Background()
@@ -980,6 +1005,7 @@ func TestLfsMetaStore_RepositoryPauseOverridesGlobalPause(t *testing.T) {
 }
 
 func TestLfsMetaStore_StopFenceRepositoryPauseOverridesGlobalPause(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 
 	ctx := context.Background()
@@ -1000,6 +1026,7 @@ func TestLfsMetaStore_StopFenceRepositoryPauseOverridesGlobalPause(t *testing.T)
 }
 
 func TestLfsMetaStore_ClaimXnetDispatchObjectsForRepository(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 
 	ctx := context.Background()
@@ -1030,6 +1057,7 @@ func TestLfsMetaStore_ClaimXnetDispatchObjectsForRepository(t *testing.T) {
 }
 
 func TestLfsMetaStore_ClaimXnetDispatchObjectsHonorsGlobalMaxInFlight(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 
 	ctx := context.Background()
@@ -1062,6 +1090,7 @@ func TestLfsMetaStore_ClaimXnetDispatchObjectsHonorsGlobalMaxInFlight(t *testing
 }
 
 func TestLfsMetaStore_GetXnetDispatchStatsScopesRepository(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 	ctx := context.Background()
 	store := database.NewLfsMetaObjectStoreWithDB(db)
@@ -1087,6 +1116,7 @@ func TestLfsMetaStore_GetXnetDispatchStatsScopesRepository(t *testing.T) {
 }
 
 func TestLfsMetaStore_GetXnetDispatchStatsGroupsExhaustedByRepository(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 	ctx := context.Background()
 	store := database.NewLfsMetaObjectStoreWithDB(db)
@@ -1112,6 +1142,7 @@ func TestLfsMetaStore_GetXnetDispatchStatsGroupsExhaustedByRepository(t *testing
 }
 
 func TestLfsMetaStore_XnetDispatchClaimFenceRejectsPausedAndStaleClaims(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 
 	ctx := context.Background()
@@ -1169,6 +1200,7 @@ func TestLfsMetaStore_XnetDispatchClaimFenceRejectsPausedAndStaleClaims(t *testi
 
 // TestLfsMetaStore_XnetPublishRefreshesClaimLease checks business outcomes and ordered SQL calls with mocks.
 func TestLfsMetaStore_XnetPublishRefreshesClaimLease(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 	ctx := context.Background()
 	store := database.NewLfsMetaObjectStoreWithDB(db)
@@ -1206,6 +1238,7 @@ func TestLfsMetaStore_XnetPublishRefreshesClaimLease(t *testing.T) {
 }
 
 func TestLfsMetaStore_StaleDispatchFailureDoesNotOverwriteRenewedClaim(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 
 	ctx := context.Background()
@@ -1243,6 +1276,7 @@ func TestLfsMetaStore_StaleDispatchFailureDoesNotOverwriteRenewedClaim(t *testin
 }
 
 func TestXnetPublishRateLimiter_UsesDatabaseClockAndDoesNotReserveFutureSlots(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 
 	ctx := context.Background()
@@ -1293,6 +1327,7 @@ func TestXnetPublishRateLimiter_UsesDatabaseClockAndDoesNotReserveFutureSlots(t 
 
 // TestLfsMetaStore_StopFencePropagatesCallbackFailure checks business decisions and ordered SQL calls with mocks.
 func TestLfsMetaStore_StopFencePropagatesCallbackFailure(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 	ctx := context.Background()
 	store := database.NewLfsMetaObjectStoreWithDB(db)
@@ -1307,6 +1342,7 @@ func TestLfsMetaStore_StopFencePropagatesCallbackFailure(t *testing.T) {
 }
 
 func TestLfsMetaStore_StopAllOnlyNormalizesDispatchedObjects(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 
 	ctx := context.Background()
@@ -1338,6 +1374,7 @@ func TestLfsMetaStore_StopAllOnlyNormalizesDispatchedObjects(t *testing.T) {
 }
 
 func TestLfsMetaStore_FailureDoesNotResumePausedDispatch(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 
 	ctx := context.Background()
@@ -1365,6 +1402,7 @@ func TestLfsMetaStore_FailureDoesNotResumePausedDispatch(t *testing.T) {
 
 // TestLfsMetaStoreBulkUpdateOrCreateUpdatesRepositorySize verifies LFS metadata and its repository total stay consistent.
 func TestLfsMetaStoreBulkUpdateOrCreateUpdatesRepositorySize(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
@@ -1394,6 +1432,7 @@ func TestLfsMetaStoreBulkUpdateOrCreateUpdatesRepositorySize(t *testing.T) {
 }
 
 func TestLfsMetaStore_UpdateXnetUsed(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 	ctx := context.TODO()
 
@@ -1438,6 +1477,7 @@ func TestLfsMetaStore_UpdateXnetUsed(t *testing.T) {
 }
 
 func TestLfsMetaStore_BulkUpdateExistingByOIDs(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 
 	ctx := context.TODO()
@@ -1489,6 +1529,7 @@ func TestLfsMetaStore_BulkUpdateExistingByOIDs(t *testing.T) {
 }
 
 func TestLfsMetaStore_CheckIfAllMigratedToXnet(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 
 	ctx := context.TODO()
@@ -1542,6 +1583,7 @@ func TestLfsMetaStore_CheckIfAllMigratedToXnet(t *testing.T) {
 }
 
 func TestLfsMetaStore_ExistsByOidExclRepo(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
 	ctx := context.TODO()
 
@@ -1589,6 +1631,7 @@ func TestLfsMetaStore_ExistsByOidExclRepo(t *testing.T) {
 }
 
 func TestLfsMetaStore_ExistsByOidInActiveRepoExclRepoIgnoresSoftDeletedRepositories(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesLfsMetaObject)
@@ -1639,6 +1682,7 @@ func (*xnetStateQueryHook) AfterQuery(context.Context, *bun.QueryEvent) {}
 
 // TestLfsMetaStore_XnetDispatchStateUsesExistenceQueries owns setup and SQL expectations for each selected scenario.
 func TestLfsMetaStore_XnetDispatchStateUsesExistenceQueries(t *testing.T) {
+	t.Parallel()
 	sqlFixturesLfsMetaObject.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -1901,7 +1945,10 @@ var sqlFixturesLfsMetaObject = testutil.NewSharedSQLFixtures(testutil.SQLFixture
 {"rows":[[26,"foobar",999,123,false,{"time":"2026-11-04T17:38:16.060361Z"},{"time":"2026-11-04T17:38:16.062965Z"},false,"pending",null,null,0,""]],"sql_ref":"updateLfsMetaObjects_b5078c2","columns_ref":"lfsMetaObjectsFields_d91eb9f"},
 {"rows":[["",26,"foobar",999,123,false,false,"pending",null,null,0,{"time":"2026-11-04T17:38:16.060361Z"},{"time":"2026-11-04T17:38:16.062965Z"}]],"sql_ref":"selectLfsMetaObjects_d308f49","columns_ref":"lfsMetaObjectsFields_d143ee8"},
 {"sql_ref":"updateLfsMetaObjects_3918edb","columns_ref":"lfsMetaObjectsFields_d91eb9f"},
+{"tx":"begin"},
+{"rows":[[456]],"sql":"SELECT \"repository\".\"id\" FROM \"repositories\" AS \"repository\" WHERE (id = 456) AND \"repository\".\"deleted_at\" IS NULL FOR SHARE","columns":["id"]},
 {"rows":[["",27,null,null,0,{"time":"2026-11-04T17:38:16.060361Z"}]],"sql_ref":"insertLfsMetaObjects_13cdbd9","columns_ref":"lfsMetaObjectsFields_1829f41"},
+{"tx":"commit"},
 {"rows":[["",27,"bar",998,456,false,false,"pending",null,null,0,{"time":"2026-11-04T17:38:16.060361Z"},{"time":"2026-11-04T17:38:16.063531Z"}]],"sql_ref":"selectLfsMetaObjects_81bb012","columns_ref":"lfsMetaObjectsFields_d143ee8"},
 {"tx":"begin"},
 {"rows":[["bar",false,"pending",null,null,0]],"sql_ref":"selectLfsMetaObjects_55aca55","columns_ref":"lfsMetaObjectsFields_10816ec"},
@@ -1928,7 +1975,10 @@ var sqlFixturesLfsMetaObject = testutil.NewSharedSQLFixtures(testutil.SQLFixture
 {"rows":[[26,"foobar",999,123,false,{"time":"2026-11-04T17:38:43.060876Z"},{"time":"2026-11-04T17:38:43.063469Z"},false,"pending",null,null,0,""]],"sql_ref":"updateLfsMetaObjects_b5078c2","columns_ref":"lfsMetaObjectsFields_d91eb9f"},
 {"rows":[["",26,"foobar",999,123,false,false,"pending",null,null,0,{"time":"2026-11-04T17:38:43.060876Z"},{"time":"2026-11-04T17:38:43.063469Z"}]],"sql_ref":"selectLfsMetaObjects_d308f49","columns_ref":"lfsMetaObjectsFields_d143ee8"},
 {"sql_ref":"updateLfsMetaObjects_3918edb","columns_ref":"lfsMetaObjectsFields_d91eb9f"},
+{"tx":"begin"},
+{"rows":[[456]],"sql":"SELECT \"repository\".\"id\" FROM \"repositories\" AS \"repository\" WHERE (id = 456) AND \"repository\".\"deleted_at\" IS NULL FOR SHARE","columns":["id"]},
 {"rows":[["",27,null,null,0,{"time":"2026-11-04T17:38:43.060876Z"}]],"sql_ref":"insertLfsMetaObjects_13cdbd9","columns_ref":"lfsMetaObjectsFields_1829f41"},
+{"tx":"commit"},
 {"rows":[["",27,"bar",998,456,false,false,"pending",null,null,0,{"time":"2026-11-04T17:38:43.060876Z"},{"time":"2026-11-04T17:38:43.063967Z"}]],"sql_ref":"selectLfsMetaObjects_81bb012","columns_ref":"lfsMetaObjectsFields_d143ee8"},
 {"tx":"begin"},
 {"sql_ref":"selectMirrors_f4ed0a2","columns_ref":"mirrorsFields_31a33c0"},
@@ -1956,7 +2006,10 @@ var sqlFixturesLfsMetaObject = testutil.NewSharedSQLFixtures(testutil.SQLFixture
 {"rows":[[26,"foobar",999,123,false,{"time":"2026-11-04T17:39:13.690518Z"},{"time":"2026-11-04T17:39:13.69347Z"},false,"pending",null,null,0,""]],"sql_ref":"updateLfsMetaObjects_b5078c2","columns_ref":"lfsMetaObjectsFields_d91eb9f"},
 {"rows":[["",26,"foobar",999,123,false,false,"pending",null,null,0,{"time":"2026-11-04T17:39:13.690518Z"},{"time":"2026-11-04T17:39:13.69347Z"}]],"sql_ref":"selectLfsMetaObjects_d308f49","columns_ref":"lfsMetaObjectsFields_d143ee8"},
 {"sql_ref":"updateLfsMetaObjects_3918edb","columns_ref":"lfsMetaObjectsFields_d91eb9f"},
+{"tx":"begin"},
+{"rows":[[456]],"sql":"SELECT \"repository\".\"id\" FROM \"repositories\" AS \"repository\" WHERE (id = 456) AND \"repository\".\"deleted_at\" IS NULL FOR SHARE","columns":["id"]},
 {"rows":[["",27,null,null,0,{"time":"2026-11-04T17:39:13.690518Z"}]],"sql_ref":"insertLfsMetaObjects_13cdbd9","columns_ref":"lfsMetaObjectsFields_1829f41"},
+{"tx":"commit"},
 {"rows":[["",27,"bar",998,456,false,false,"pending",null,null,0,{"time":"2026-11-04T17:39:13.690518Z"},{"time":"2026-11-04T17:39:13.693945Z"}]],"sql_ref":"selectLfsMetaObjects_81bb012","columns_ref":"lfsMetaObjectsFields_d143ee8"},
 {"tx":"begin"},
 {"sql_ref":"selectMirrors_f4ed0a2","columns_ref":"mirrorsFields_31a33c0"},
@@ -2248,6 +2301,7 @@ var sqlFixturesLfsMetaObject = testutil.NewSharedSQLFixtures(testutil.SQLFixture
 {"affected":1,"sql_ref":"selectStatement_824ed2b"},
 {"sql":"SELECT clock_timestamp()","columns":["clock_timestamp"],"rows":[[{"time":"2026-11-04T17:38:16.142109Z"}]]},
 {"affected":1,"sql_ref":"updateRepositories_f16acc8"},
+{"sql":"UPDATE \"xnet_migration_tasks\" AS \"xnet_migration_task\" SET status = 'running', last_message = 'Migration resumed' WHERE (id = (SELECT \"repository\".\"current_xnet_migration_task_id\" FROM \"repositories\" AS \"repository\" WHERE (id = 1) AND (repository_type = 'model') AND \"repository\".\"deleted_at\" IS NULL)) AND (status = 'paused')","affected":0},
 {"affected":3,"sql_ref":"updateLfsMetaObjects_63929d9"},
 {"tx":"commit"},
 {"sql_ref":"selectLfsMetaObjects_0a1199a","columns_ref":"lfsMetaObjectsFields_d143ee8","rows":[
@@ -2285,6 +2339,7 @@ var sqlFixturesLfsMetaObject = testutil.NewSharedSQLFixtures(testutil.SQLFixture
 {"sql":"SELECT pg_advisory_xact_lock(hashtextextended('xnet_dispatch:repo:9101', 0))","affected":1},
 {"sql":"SELECT clock_timestamp()","columns":["clock_timestamp"],"rows":[[{"time":"2026-11-04T17:38:15.747227Z"}]]},
 {"sql":"UPDATE \"repositories\" AS \"repository\" SET xnet_migration_intent = 'active' WHERE (id = 9101) AND \"repository\".\"deleted_at\" IS NULL","affected":1},
+{"sql":"UPDATE \"xnet_migration_tasks\" AS \"xnet_migration_task\" SET status = 'running', last_message = 'Migration resumed' WHERE (id = (SELECT \"repository\".\"current_xnet_migration_task_id\" FROM \"repositories\" AS \"repository\" WHERE (id = 9101) AND (repository_type = 'model') AND \"repository\".\"deleted_at\" IS NULL)) AND (status = 'paused')","affected":0},
 {"sql":"UPDATE \"lfs_meta_objects\" AS \"lfs_meta_object\" SET xnet_dispatch_status = 'pending', xnet_dispatched_at = NULL, xnet_next_attempt_at = NULL, xnet_dispatch_attempts = CASE WHEN xnet_dispatch_status = 'failed' OR xnet_dispatch_attempts >= 3 THEN 0 ELSE xnet_dispatch_attempts END, updated_at = '{{timestamp}}' WHERE (xnet_used = false) AND (xnet_dispatch_status IN ('paused', 'global_paused', 'failed') OR (xnet_dispatch_status = 'dispatched' AND xnet_dispatch_attempts >= 3 AND xnet_dispatched_at < '{{timestamp}}')) AND (repository_id = 9101)","affected":0},
 {"tx":"commit"},
 {"tx":"begin"},
@@ -2304,6 +2359,7 @@ var sqlFixturesLfsMetaObject = testutil.NewSharedSQLFixtures(testutil.SQLFixture
 {"sql":"SELECT pg_advisory_xact_lock(hashtextextended('xnet_dispatch:repo:9201', 0))","affected":1},
 {"sql":"SELECT clock_timestamp()","columns":["clock_timestamp"],"rows":[[{"time":"2026-11-04T17:38:15.786066Z"}]]},
 {"sql":"UPDATE \"repositories\" AS \"repository\" SET xnet_migration_intent = 'active' WHERE (id = 9201) AND \"repository\".\"deleted_at\" IS NULL","affected":1},
+{"sql":"UPDATE \"xnet_migration_tasks\" AS \"xnet_migration_task\" SET status = 'running', last_message = 'Migration resumed' WHERE (id = (SELECT \"repository\".\"current_xnet_migration_task_id\" FROM \"repositories\" AS \"repository\" WHERE (id = 9201) AND (repository_type = 'model') AND \"repository\".\"deleted_at\" IS NULL)) AND (status = 'paused')","affected":0},
 {"sql":"UPDATE \"lfs_meta_objects\" AS \"lfs_meta_object\" SET xnet_dispatch_status = 'pending', xnet_dispatched_at = NULL, xnet_next_attempt_at = NULL, xnet_dispatch_attempts = CASE WHEN xnet_dispatch_status = 'failed' OR xnet_dispatch_attempts >= 3 THEN 0 ELSE xnet_dispatch_attempts END, updated_at = '{{timestamp}}' WHERE (xnet_used = false) AND (xnet_dispatch_status IN ('paused', 'global_paused', 'failed') OR (xnet_dispatch_status = 'dispatched' AND xnet_dispatch_attempts >= 3 AND xnet_dispatched_at < '{{timestamp}}')) AND (repository_id = 9201)","affected":0},
 {"tx":"commit"},
 {"tx":"begin"},
@@ -2444,6 +2500,7 @@ var sqlFixturesLfsMetaObject = testutil.NewSharedSQLFixtures(testutil.SQLFixture
 {"affected":1,"sql_ref":"selectStatement_824ed2b"},
 {"sql":"SELECT clock_timestamp()","columns":["clock_timestamp"],"rows":[[{"time":"2026-11-04T17:38:16.293051Z"}]]},
 {"affected":0,"sql_ref":"updateRepositories_f16acc8"},
+{"sql":"UPDATE \"xnet_migration_tasks\" AS \"xnet_migration_task\" SET status = 'running', last_message = 'Migration resumed' WHERE (id = (SELECT \"repository\".\"current_xnet_migration_task_id\" FROM \"repositories\" AS \"repository\" WHERE (id = 1) AND (repository_type = 'model') AND \"repository\".\"deleted_at\" IS NULL)) AND (status = 'paused')","affected":0},
 {"affected":1,"sql_ref":"updateLfsMetaObjects_63929d9"},
 {"tx":"commit"},
 {"rows":[["",44,"expired-exhausted",0,1,false,false,"pending",null,null,0,{"time":"2026-11-04T17:38:16.291309Z"},{"time":"2026-11-04T17:38:16.293051Z"}]],"sql_ref":"selectLfsMetaObjects_5307062","columns_ref":"lfsMetaObjectsFields_d143ee8"},
@@ -2460,6 +2517,7 @@ var sqlFixturesLfsMetaObject = testutil.NewSharedSQLFixtures(testutil.SQLFixture
 {"affected":1,"sql_ref":"selectStatement_824ed2b"},
 {"sql":"SELECT clock_timestamp()","columns":["clock_timestamp"],"rows":[[{"time":"2026-11-04T17:38:16.254001Z"}]]},
 {"affected":0,"sql_ref":"updateRepositories_f16acc8"},
+{"sql":"UPDATE \"xnet_migration_tasks\" AS \"xnet_migration_task\" SET status = 'running', last_message = 'Migration resumed' WHERE (id = (SELECT \"repository\".\"current_xnet_migration_task_id\" FROM \"repositories\" AS \"repository\" WHERE (id = 1) AND (repository_type = 'model') AND \"repository\".\"deleted_at\" IS NULL)) AND (status = 'paused')","affected":0},
 {"affected":1,"sql_ref":"updateLfsMetaObjects_63929d9"},
 {"tx":"commit"},
 {"rows":[["",42,"exhausted",0,1,false,false,"pending",null,null,0,{"time":"2026-11-04T17:38:16.252383Z"},{"time":"2026-11-04T17:38:16.254001Z"}]],"sql_ref":"selectLfsMetaObjects_cba0eae","columns_ref":"lfsMetaObjectsFields_d143ee8"},
@@ -2501,6 +2559,7 @@ var sqlFixturesLfsMetaObject = testutil.NewSharedSQLFixtures(testutil.SQLFixture
 {"sql":"SELECT pg_advisory_xact_lock(hashtextextended('xnet_dispatch:repo:9301', 0))","affected":1},
 {"sql":"SELECT clock_timestamp()","columns":["clock_timestamp"],"rows":[[{"time":"2026-11-04T17:38:15.825227Z"}]]},
 {"sql":"UPDATE \"repositories\" AS \"repository\" SET xnet_migration_intent = 'active' WHERE (id = 9301) AND \"repository\".\"deleted_at\" IS NULL","affected":1},
+{"sql":"UPDATE \"xnet_migration_tasks\" AS \"xnet_migration_task\" SET status = 'running', last_message = 'Migration resumed' WHERE (id = (SELECT \"repository\".\"current_xnet_migration_task_id\" FROM \"repositories\" AS \"repository\" WHERE (id = 9301) AND (repository_type = 'model') AND \"repository\".\"deleted_at\" IS NULL)) AND (status = 'paused')","affected":0},
 {"sql":"UPDATE \"lfs_meta_objects\" AS \"lfs_meta_object\" SET xnet_dispatch_status = 'pending', xnet_dispatched_at = NULL, xnet_next_attempt_at = NULL, xnet_dispatch_attempts = CASE WHEN xnet_dispatch_status = 'failed' OR xnet_dispatch_attempts >= 3 THEN 0 ELSE xnet_dispatch_attempts END, updated_at = '{{timestamp}}' WHERE (xnet_used = false) AND (xnet_dispatch_status IN ('paused', 'global_paused', 'failed') OR (xnet_dispatch_status = 'dispatched' AND xnet_dispatch_attempts >= 3 AND xnet_dispatched_at < '{{timestamp}}')) AND (repository_id = 9301)","affected":0},
 {"tx":"commit"},
 {"tx":"begin"},

@@ -123,15 +123,10 @@ func (h *rerankPipelineHandler) Extract(c *gin.Context) (*types.RequestMetadata,
 // --- Phase 3: Execute ---
 
 func (h *rerankPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetadata, p *types.RequestPlan) error {
-	ctx := c.Request.Context()
 	nsUUID := meta.TenantID
 
 	// End the preflight span that was started by the entry handler.
-	if pt := plan.GetPreflightTracer(c); pt != nil {
-		pt.SetTargetModel(meta.Model, p.ModelTarget)
-		pt.End()
-		plan.SetPreflightTracer(c, nil)
-	}
+	ctx := plan.FinishPreflight(c, meta.Model, p.ModelTarget)
 
 	mt := p.ModelTarget
 	req := meta.ParsedBody.(*types.RerankRequest)
@@ -146,7 +141,7 @@ func (h *rerankPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetad
 	c.Request.Body = io.NopCloser(bytes.NewReader(data))
 	c.Request.ContentLength = int64(len(data))
 
-	if err := applyModelAuthHeaders(c.Request.Header, mt.Model); err != nil {
+	if err := applyModelAuthHeadersToRequest(c.Request, mt.Model); err != nil {
 		slog.WarnContext(ctx, "invalid auth head", slog.String("model", mt.ModelName), slog.Any("error", err))
 	}
 
@@ -189,6 +184,9 @@ func (h *rerankPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetad
 		Usage:          rerankUsage,
 	})
 
+	// Capture tokenID synchronously before spawning the goroutine; Gin pools
+	// and reuses *gin.Context once the handler returns.
+	tokenID := httpbase.GetCurrentTokenID(c)
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -208,7 +206,6 @@ func (h *rerankPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetad
 		}
 
 		if usage != nil && isSuccessfulStatus(w.StatusCode()) {
-			tokenID := httpbase.GetCurrentTokenID(c)
 			if err := h.handler.openaiComponent.RecordUsageFromTokenUsage(usageCtx, nsUUID, mt.Model, mt.ModelName, usage, tokenID); err != nil {
 				slog.ErrorContext(usageCtx, "failed to record rerank token usage", "error", err)
 			}

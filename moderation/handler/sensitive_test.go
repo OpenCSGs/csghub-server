@@ -3,6 +3,7 @@ package handler
 import (
 	"bytes"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -644,5 +645,60 @@ func TestSensitiveHandler_Text(t *testing.T) {
 		assert.NoError(t, err)
 		assert.True(t, response.Data.IsSensitive)
 		assert.Equal(t, "contains sensitive content", response.Data.Reason)
+	})
+}
+
+// TestSensitiveHandler_MediaAuditLog verifies media submit and result queries
+// emit the submitter identity used by the audit trail.
+func TestSensitiveHandler_MediaAuditLog(t *testing.T) {
+	var logBuf bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	gin.SetMode(gin.TestMode)
+	t.Run("submit", func(t *testing.T) {
+		mockComp := mock_sensitive.NewMockSensitiveComponent(t)
+		h := &SensitiveHandler{c: mockComp}
+		mockComp.EXPECT().SubmitMediaModeration(mock.Anything, mock.MatchedBy(func(r types.MediaModerationRequest) bool {
+			return r.DataID == "d1" && r.Submitter == "alice"
+		})).Return(&types.MediaModerationSubmission{DataID: "d1", Seed: "s1", TaskID: "t1"}, nil).Once()
+
+		router := gin.New()
+		router.POST("/media", h.Media)
+		body := []byte(`{"data_id":"d1","seed":"s1","submitter":"alice","type":"audio","url":"https://example.com/a.mp3"}`)
+		req, _ := http.NewRequest("POST", "/media", bytes.NewBuffer(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+
+		assert.Equal(t, http.StatusOK, w.Code)
+		out := logBuf.String()
+		assert.Contains(t, out, "media moderation submit requested")
+		assert.Contains(t, out, `"data_id":"d1"`)
+		assert.Contains(t, out, `"submitter":"alice"`)
+	})
+
+	t.Run("result query", func(t *testing.T) {
+		logBuf.Reset()
+		mockComp := mock_sensitive.NewMockSensitiveComponent(t)
+		h := &SensitiveHandler{c: mockComp}
+		mockComp.EXPECT().QueryMediaModerationResult(mock.Anything, mock.MatchedBy(func(r types.MediaModerationRequest) bool {
+			return r.TaskID == "t1" && r.Submitter == "alice"
+		})).Return(&types.MediaModerationResult{DataID: "d1", Status: "pass"}, nil).Once()
+
+		router := gin.New()
+		router.POST("/media/result", h.MediaResult)
+		body := []byte(`{"data_id":"d1","task_id":"t1","submitter":"alice"}`)
+		req, _ := http.NewRequest("POST", "/media/result", bytes.NewBuffer(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+
+		assert.Equal(t, http.StatusOK, w.Code)
+		out := logBuf.String()
+		assert.Contains(t, out, "media moderation result queried")
+		assert.Contains(t, out, `"task_id":"t1"`)
+		assert.Contains(t, out, `"submitter":"alice"`)
 	})
 }

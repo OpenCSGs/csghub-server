@@ -15,12 +15,15 @@ import (
 
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/log"
+	"go.temporal.io/sdk/temporal"
 	"opencsg.com/csghub-server/builder/deploy/common"
 	"opencsg.com/csghub-server/builder/deploy/imagebuilder"
 	"opencsg.com/csghub-server/builder/deploy/imagerunner"
 	"opencsg.com/csghub-server/builder/git/gitserver"
+	"opencsg.com/csghub-server/builder/securityscan"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/errorx"
+	scanpolicy "opencsg.com/csghub-server/common/securityscan"
 	"opencsg.com/csghub-server/common/types"
 	utilcommon "opencsg.com/csghub-server/common/utils/common"
 	"opencsg.com/csghub-server/component/reporter"
@@ -41,11 +44,12 @@ const (
 )
 
 type DeployActivity struct {
-	cfg common.DeployConfig
-	lr  reporter.LogCollector
-	ib  imagebuilder.Builder
-	ir  imagerunner.Runner
-	gs  gitserver.GitServer
+	scans *database.SecurityScanStore
+	cfg   common.DeployConfig
+	lr    reporter.LogCollector
+	ib    imagebuilder.Builder
+	ir    imagerunner.Runner
+	gs    gitserver.GitServer
 
 	ds  database.DeployTaskStore
 	ts  database.AccessTokenStore
@@ -143,6 +147,11 @@ func (a *DeployActivity) submitDeploy(ctx context.Context, task *database.Deploy
 	}
 
 	return a.dispatch(ctx, updatedTask, func(a *DeployActivity) error {
+		if securityscan.Enforced && task.Deploy.SpaceID > 0 {
+			if err := securityscan.NewPolicyGateWithStore(a.cfg.SecurityScan, a.scans).AuthorizeRun(ctx, updatedTask, deployRequest); err != nil {
+				return a.rejectSpaceTask(ctx, updatedTask, err)
+			}
+		}
 		runResponse, err := a.ir.Run(ctx, deployRequest)
 		if err != nil {
 			a.reportLog(types.DeployFailed.String()+": \n"+err.Error(), types.StepDeploying, task)
@@ -151,14 +160,46 @@ func (a *DeployActivity) submitDeploy(ctx context.Context, task *database.Deploy
 			}
 			return fmt.Errorf("failed to call image runner by deploy task id %d error: %w", task.ID, err)
 		}
+		if securityscan.Enforced && task.Deploy.SpaceID > 0 {
+			if err := a.scans.MarkSpaceDispatched(ctx, task.ID); err != nil {
+				return err
+			}
+		}
 		return a.updateDeployTaskStatus(task, runResponse.Message)
 	})
+}
+
+// A policy rejection terminates only this task. A temporary store error
+// remains retryable, and each retry must re-evaluate the approved release.
+func (a *DeployActivity) rejectSpaceTask(ctx context.Context, task *database.DeployTask, err error) error {
+	if !errors.Is(err, errorx.ErrSpaceSecurityAdmissionBlocked) {
+		return err
+	}
+	task.Status = common.TaskStatusDeployFailed
+	if task.TaskType == common.TaskTypeBuild {
+		task.Status = common.TaskStatusBuildFailed
+	}
+	task.Message = "space security admission denied"
+	var denied errorx.CustomError
+	if errors.As(err, &denied) {
+		task.Message = fmt.Sprintf("space security admission denied: %v", denied.Context()["reason"])
+	}
+	if e := a.ds.UpdateDeployTask(ctx, task); e != nil {
+		return e
+	}
+	return temporal.NewNonRetryableApplicationError(task.Message, "SpaceSecurityAdmission", err)
 }
 
 func (a *DeployActivity) dispatch(ctx context.Context, task *database.DeployTask, submit func(*DeployActivity) error) error {
 	return a.ds.DispatchPendingTask(ctx, task, func(store database.DeployTaskStore) error {
 		scoped := *a
 		scoped.ds = store
+		if securityscan.Enforced && scoped.scans == nil && task.Deploy != nil && task.Deploy.SpaceID > 0 {
+			scoped.scans = database.SecurityScanStoreForDispatch(store)
+			if scoped.scans == nil {
+				return errors.New("missing Space admission store")
+			}
+		}
 		return submit(&scoped)
 	})
 }
@@ -248,6 +289,11 @@ func (a *DeployActivity) checkBuildTaskStatus(ctx context.Context, task *databas
 		return false, nil
 	case updatedTask.Status == common.TaskStatusBuildPending:
 		err := a.dispatch(ctx, updatedTask, func(a *DeployActivity) error {
+			if securityscan.Enforced && task.Deploy.SpaceID > 0 {
+				if err := securityscan.NewPolicyGateWithStore(a.cfg.SecurityScan, a.scans).AuthorizeBuild(ctx, updatedTask, buildRequest); err != nil {
+					return a.rejectSpaceTask(ctx, updatedTask, err)
+				}
+			}
 			if err := a.ib.Build(ctx, buildRequest); err != nil {
 				if herr := a.handleBuildError(task, err); herr != nil {
 					return herr
@@ -528,17 +574,22 @@ func (a *DeployActivity) createBuildRequest(ctx context.Context, task *database.
 		return nil, fmt.Errorf("invalid repository path format: %s", repoInfo.Path)
 	}
 
-	lastCommitReq := gitserver.GetRepoLastCommitReq{
-		RepoType:  types.RepositoryType(repoInfo.RepoType),
-		Namespace: pathParts[0],
-		Name:      pathParts[1],
-		Ref:       task.Deploy.GitBranch,
-	}
-	lastCommit, err := a.gs.GetRepoLastCommit(ctx, lastCommitReq)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get repository %s last commit: %w", repoInfo.Path, err)
-	}
+	// EE/SaaS Spaces resolve identity from the persisted release inside dispatch.
+	lastCommitID := ""
+	if !securityscan.Enforced || task.Deploy.SpaceID == 0 {
+		lastCommitReq := gitserver.GetRepoLastCommitReq{
+			RepoType:  types.RepositoryType(repoInfo.RepoType),
+			Namespace: pathParts[0],
+			Name:      pathParts[1],
+			Ref:       task.Deploy.GitBranch,
+		}
+		lastCommit, err := a.gs.GetRepoLastCommit(ctx, lastCommitReq)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get repository %s last commit: %w", repoInfo.Path, err)
+		}
 
+		lastCommitID = lastCommit.ID
+	}
 	return &types.ImageBuilderRequest{
 		OrgName:        pathParts[0],
 		SpaceName:      pathParts[1],
@@ -554,7 +605,7 @@ func (a *DeployActivity) createBuildRequest(ctx context.Context, task *database.
 		DeployId:       strconv.FormatInt(task.DeployID, 10),
 		FactoryBuild:   false,
 		ClusterID:      task.Deploy.ClusterID,
-		LastCommitID:   lastCommit.ID,
+		LastCommitID:   lastCommitID,
 		TaskId:         task.ID,
 		RepoId:         repoInfo.RepoID,
 		Scheduler:      common.GenerateScheduler(cluster.VXPUConfig),
@@ -580,6 +631,9 @@ func (a *DeployActivity) createDeployRequest(ctx context.Context, task *database
 		return nil, fmt.Errorf("failed to get deploy info for deploy id %d error: %w", task.DeployID, err)
 	}
 
+	if securityscan.Enforced && task.Deploy.SpaceID > 0 && (deployInfo.RepoID != repoInfo.RepoID || deployInfo.SpaceID != repoInfo.SpaceID) {
+		return nil, errorx.SpaceSecurityAdmissionBlocked(errorx.Ctx().Set("reason", "release_binding_missing"))
+	}
 	pathParts := strings.Split(repoInfo.Path, "/")
 	orgName, repoName := "", ""
 	if deployInfo.Type == types.NotebookType {
@@ -635,9 +689,10 @@ func (a *DeployActivity) createDeployRequest(ctx context.Context, task *database
 	}
 
 	envMap, err := a.makeDeployEnv(ctx, makeDeployEnvRequest{
-		Hardware:    hardware,
-		AccessToken: accessToken,
-		DeployInfo:  deployInfo,
+		DeferRevision: securityscan.Enforced && task.Deploy.SpaceID > 0,
+		Hardware:      hardware,
+		AccessToken:   accessToken,
+		DeployInfo:    deployInfo,
 		Runtime: runtimeConfig{
 			EngineArgsTemplates: engineArgsTemplates,
 			ToolCallParsers:     toolCallParsers,
@@ -737,11 +792,12 @@ type runtimeConfig struct {
 
 // makeDeployEnvRequest consolidates all inputs to makeDeployEnv except context.
 type makeDeployEnvRequest struct {
-	Hardware    types.HardWare
-	AccessToken *database.AccessToken
-	DeployInfo  *database.Deploy
-	Runtime     runtimeConfig
-	RepoInfo    common.RepoInfo
+	DeferRevision bool
+	Hardware      types.HardWare
+	AccessToken   *database.AccessToken
+	DeployInfo    *database.Deploy
+	Runtime       runtimeConfig
+	RepoInfo      common.RepoInfo
 }
 
 func (a *DeployActivity) makeDeployEnv(ctx context.Context, req makeDeployEnvRequest) (map[string]string, error) {
@@ -749,17 +805,25 @@ func (a *DeployActivity) makeDeployEnv(ctx context.Context, req makeDeployEnvReq
 
 	envMap, err := utilcommon.JsonStrToMap(req.DeployInfo.Env)
 	if err != nil {
-		logger.Error("Deploy env is invalid json data", "deploy", req.DeployInfo, "error", err)
+		logger.Error("Deploy env is invalid json data", "deploy_id", req.DeployInfo.ID)
+	}
+	if envMap == nil || err != nil {
 		envMap = make(map[string]string)
 	}
 
 	varMap, err := utilcommon.JsonStrToMap(req.DeployInfo.Variables)
 	if err != nil {
-		logger.Error("Deploy variables is invalid json data", "deploy", req.DeployInfo, "error", err)
+		logger.Error("Deploy variables is invalid json data", "deploy_id", req.DeployInfo.ID)
 	} else {
 		for key, value := range varMap {
 			envMap[key] = value
 		}
+	}
+
+	if securityscan.Enforced && req.DeployInfo.SpaceID > 0 {
+		scanpolicy.StripSpaceBootstrapEnv(envMap)
+		delete(varMap, "REVISION")
+		delete(envMap, "SDK")
 	}
 
 	envMap["S3_INTERNAL"] = fmt.Sprintf("%v", a.cfg.S3Internal)
@@ -770,7 +834,7 @@ func (a *DeployActivity) makeDeployEnv(ctx context.Context, req makeDeployEnvReq
 		DeployInfo:  req.DeployInfo,
 		RepoInfo:    req.RepoInfo,
 		AccessToken: req.AccessToken,
-		VarMap:      varMap,
+		VarMap:      varMap, DeferRevision: req.DeferRevision,
 	}); err != nil {
 		return nil, err
 	}
@@ -790,10 +854,11 @@ func (a *DeployActivity) makeDeployEnv(ctx context.Context, req makeDeployEnvReq
 
 // gitEnvInput aggregates the inputs needed for git environment preparation.
 type gitEnvInput struct {
-	DeployInfo  *database.Deploy
-	RepoInfo    common.RepoInfo
-	AccessToken *database.AccessToken
-	VarMap      map[string]string
+	DeferRevision bool
+	DeployInfo    *database.Deploy
+	RepoInfo      common.RepoInfo
+	AccessToken   *database.AccessToken
+	VarMap        map[string]string
 }
 
 func (a *DeployActivity) setGitEnv(ctx context.Context, envMap map[string]string, in gitEnvInput) error {
@@ -806,6 +871,12 @@ func (a *DeployActivity) setGitEnv(ctx context.Context, envMap map[string]string
 		return nil
 	}
 
+	if in.DeferRevision {
+		envMap["HTTPCloneURL"] = a.getHttpCloneURLWithToken(in.RepoInfo.HTTPCloneURL, in.AccessToken.User.Username, in.AccessToken.Token)
+		envMap["REPO_ID"] = in.RepoInfo.Path
+		delete(envMap, "REVISION")
+		return nil
+	}
 	pathParts := strings.Split(in.RepoInfo.Path, "/")
 	commit, err := a.gs.GetRepoLastCommit(ctx, gitserver.GetRepoLastCommitReq{
 		Namespace: pathParts[0],

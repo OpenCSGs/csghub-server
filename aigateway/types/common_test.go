@@ -2,6 +2,7 @@ package types
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -83,4 +84,69 @@ func TestApplyRequestAuthHeaders_ReplacesCallerAuthorization(t *testing.T) {
 	err := ApplyRequestAuthHeaders(header, "Bearer provider-token")
 	require.NoError(t, err)
 	require.Equal(t, "Bearer provider-token", header.Get("Authorization"))
+}
+
+func TestApplyRequestAuthHeaders_ProviderCookieAndProxyAuthReplaceCallerCredentials(t *testing.T) {
+	header := inboundGatewayHeaders()
+	err := ApplyRequestAuthHeaders(header, `{"Cookie":"provider_session=upstream","Proxy-Authorization":"Basic upstream-proxy"}`)
+	require.NoError(t, err)
+	require.Empty(t, header.Get("Authorization"))
+	require.Empty(t, header.Get("X-Api-Key"))
+	require.Empty(t, header.Get("Api-Key"))
+	require.Equal(t, "provider_session=upstream", header.Get("Cookie"))
+	require.Equal(t, "Basic upstream-proxy", header.Get("Proxy-Authorization"))
+}
+
+func TestApplyRequestAuthHeadersToRequest_UpstreamAuthHeadersBoundaryAndFallbackClear(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	req.Header = inboundGatewayHeaders()
+
+	// Primary upstream configures Authorization + Cookie + Proxy-Authorization + custom header.
+	err := ApplyRequestAuthHeadersToRequest(req, `{"Authorization":"Bearer primary-key","Cookie":"provider_session=primary","proxy-authorization":"Basic primary-proxy","X-Custom-Auth":"primary-custom"}`)
+	require.NoError(t, err)
+	require.Equal(t, "Bearer primary-key", req.Header.Get("Authorization"))
+	require.Equal(t, "provider_session=primary", req.Header.Get("Cookie"))
+	require.Equal(t, "Basic primary-proxy", req.Header.Get("Proxy-Authorization"))
+	require.Equal(t, "primary-custom", req.Header.Get("X-Custom-Auth"))
+	primaryCtxHeaders := UpstreamAuthHeaders(req.Context())
+	require.Equal(t, "Bearer primary-key", primaryCtxHeaders.Get("Authorization"))
+	require.Equal(t, "provider_session=primary", primaryCtxHeaders.Get("Cookie"))
+	require.Equal(t, "Basic primary-proxy", primaryCtxHeaders.Get("Proxy-Authorization"))
+	require.Equal(t, "primary-custom", primaryCtxHeaders.Get("X-Custom-Auth"))
+
+	// Mutating the returned clone must not corrupt stored context headers.
+	primaryCtxHeaders.Set("Authorization", "Bearer mutated")
+	require.Equal(t, "Bearer primary-key", UpstreamAuthHeaders(req.Context()).Get("Authorization"))
+
+	// Fallback upstream without Proxy-Authorization / Cookie / X-Custom-Auth must clear both header and context.
+	err = ApplyRequestAuthHeadersToRequest(req, `{"Authorization":"Bearer fallback-key","X-Fallback-Auth":"fallback-custom"}`)
+	require.NoError(t, err)
+	require.Equal(t, "Bearer fallback-key", req.Header.Get("Authorization"))
+	require.Equal(t, "fallback-custom", req.Header.Get("X-Fallback-Auth"))
+	require.Empty(t, req.Header.Get("Cookie"))
+	require.Empty(t, req.Header.Get("Proxy-Authorization"))
+	require.Empty(t, req.Header.Get("X-Custom-Auth"))
+	fallbackCtxHeaders := UpstreamAuthHeaders(req.Context())
+	require.Len(t, fallbackCtxHeaders, 2)
+	require.Equal(t, "Bearer fallback-key", fallbackCtxHeaders.Get("Authorization"))
+	require.Equal(t, "fallback-custom", fallbackCtxHeaders.Get("X-Fallback-Auth"))
+
+	// Set again, then fail with invalid AuthHead: header and context must be cleared fail-closed.
+	require.NoError(t, ApplyRequestAuthHeadersToRequest(req, `{"Proxy-Authorization":"Basic temp-proxy","X-Temp-Auth":"temp-secret"}`))
+	require.Equal(t, "Basic temp-proxy", UpstreamAuthHeaders(req.Context()).Get("Proxy-Authorization"))
+	require.Error(t, ApplyRequestAuthHeadersToRequest(req, "not-json"))
+	require.Empty(t, req.Header.Get("Proxy-Authorization"))
+	require.Empty(t, req.Header.Get("X-Temp-Auth"))
+	require.Nil(t, UpstreamAuthHeaders(req.Context()))
+
+	// Empty AuthHead clears prior context headers as well.
+	require.NoError(t, ApplyRequestAuthHeadersToRequest(req, `{"Authorization":"Bearer another-key"}`))
+	require.Equal(t, "Bearer another-key", UpstreamAuthHeaders(req.Context()).Get("Authorization"))
+	require.NoError(t, ApplyRequestAuthHeadersToRequest(req, ""))
+	require.Empty(t, req.Header.Get("Authorization"))
+	require.Nil(t, UpstreamAuthHeaders(req.Context()))
+
+	// Nil safety.
+	require.NoError(t, ApplyRequestAuthHeadersToRequest(nil, `{"Proxy-Authorization":"Basic ignored"}`))
+	require.Nil(t, UpstreamAuthHeaders(nil)) //nolint:staticcheck // Exercise the nil-context guard explicitly.
 }

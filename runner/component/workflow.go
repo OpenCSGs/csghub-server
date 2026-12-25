@@ -92,6 +92,27 @@ func NewWorkFlowComponent(config *config.Config, clusterPool cluster.Pool, logRe
 }
 
 // Create workflow
+// ErrWorkflowNotRetryable reports a submission retry whose task id already has
+// a workflow row that is no longer pending or running.
+var ErrWorkflowNotRetryable = errors.New("workflow is not pending or running and cannot be retried")
+
+func workflowRetryable(status v1alpha1.WorkflowPhase) bool {
+	return status == v1alpha1.WorkflowPending || status == v1alpha1.WorkflowRunning
+}
+
+// definiteArgoCreateFailure reports whether an Argo create error proves the
+// object was not created (a 4xx status other than a timeout or a rate limit).
+// Network errors, deadline errors and 5xx statuses are unknown: the API server
+// may still create the object.
+func definiteArgoCreateFailure(err error) bool {
+	var status interface{ Status() v1.Status }
+	if errors.As(err, &status) {
+		code := status.Status().Code
+		return code >= 400 && code < 500 && code != 408 && code != 429
+	}
+	return false
+}
+
 func (wc *workFlowComponentImpl) CreateWorkflow(ctx context.Context, req types.ArgoWorkFlowReq) (*database.ArgoWorkflow, error) {
 	// create workflow in db
 	namespace := wc.config.Cluster.SpaceNamespace
@@ -152,25 +173,36 @@ func (wc *workFlowComponentImpl) CreateWorkflow(ctx context.Context, req types.A
 			slog.String("cluster_id", clusterId), slog.String("task_id", req.TaskId))
 	}
 	slog.InfoContext(ctx, "create workflow in runner",
-		slog.Any("namespace", namespace),
-		slog.Any("awf", awf),
-		slog.Any("result-url", argowf.ResultURL),
+		slog.String("namespace", namespace),
+		slog.String("workflow_name", awf.Name),
+		slog.String("task_id", argowf.TaskId),
+		slog.String("result-url", argowf.ResultURL),
 		slog.Any("task-type", argowf.TaskType))
-	_, err = cluster.ArgoClient.ArgoprojV1alpha1().Workflows(namespace).Create(ctx, awf, v1.CreateOptions{})
+	// Persist the record before creating the Argo object. The record is kept on
+	// every failure and reconciled by task id: a failed create may still have
+	// been applied, and another request of the same task id can share the row,
+	// so deleting it here could orphan a job that is running and would also
+	// make that task id unusable for later attempts. An existing row (a retry)
+	// must still be pending or running.
+	wf, err := wc.wf.CreateWorkFlow(ctx, *argowf)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create workflow in argo: %v", err)
+		return nil, fmt.Errorf("failed to record workflow %s in db, error: %w", req.TaskId, err)
 	}
-
-	var wf *database.ArgoWorkflow
-
-	wf, err = wc.wf.CreateWorkFlow(ctx, *argowf)
-	if err != nil {
-		slog.ErrorContext(ctx, "failed to create workflow in db and verify if workflow exist later", slog.Any("task-id", argowf.TaskId), slog.Any("error", err))
-		wfObj, findErr := wc.wf.FindByTaskID(ctx, argowf.TaskId)
-		if findErr != nil {
-			return nil, fmt.Errorf("failed to check workflow %s in db for create action, error: %w", argowf.TaskId, findErr)
-		}
-		wf = wfObj
+	if !workflowRetryable(wf.Status) {
+		return nil, ErrWorkflowNotRetryable
+	}
+	// The server resolves the priority tier into Priority before submission;
+	// the runner only applies that value and keeps PriorityTierID unused.
+	argowf.Priority = req.Priority
+	awf.Spec.Priority = ptr.To(req.Priority)
+	if req.Priority > 0 {
+		applyJobPriority(awf, wc.config, req.Priority)
+	} else {
+		awf.Spec.Synchronization = nil
+	}
+	wf.Priority = req.Priority
+	if _, err := cluster.ArgoClient.ArgoprojV1alpha1().Workflows(namespace).Create(ctx, awf, v1.CreateOptions{}); err != nil {
+		return nil, fmt.Errorf("failed to create workflow in argo: %v", err)
 	}
 
 	wc.addKServiceWithEvent(ctx, types.RunnerWorkflowCreate, argowf)
@@ -408,11 +440,13 @@ func (wc *workFlowComponentImpl) UpdateWorkflow(ctx context.Context, update *v1a
 	slog.InfoContext(ctx, "get-UpdateWorkflow-from-db", slog.Any("oldwf", oldwf), slog.Any("err", err))
 	if errors.Is(err, sql.ErrNoRows) {
 		oldwf = wc.getWorkflowFromLabels(ctx, update)
+		priority := oldwf.Priority
 		wf, err := wc.wf.CreateWorkFlow(ctx, *oldwf)
 		if err != nil {
 			slog.ErrorContext(ctx, "failed to create workflow in db", slog.Any("error", err))
 			return nil, fmt.Errorf("failed to create workflow in db: %v", err)
 		}
+		wf.Priority = priority
 		oldwf = wf
 	}
 	if err != nil {
@@ -480,6 +514,9 @@ func (wc *workFlowComponentImpl) UpdateWorkflow(ctx context.Context, update *v1a
 		oldwf.DagTasks = finetuneStageStatusesJSON(update)
 	}
 	oldwf.StatusUpdateAt = time.Now().UTC()
+	if update.Spec.Priority != nil {
+		oldwf.Priority = *update.Spec.Priority
+	}
 
 	slog.InfoContext(ctx, "UpdateWorkflow-report", slog.Any("name", oldwf.TaskId), slog.Any("result-url", oldwf.ResultURL))
 	wc.addKServiceWithEvent(ctx, types.RunnerWorkflowChange, oldwf)
@@ -710,7 +747,7 @@ func generateWorkflow(req types.ArgoWorkFlowReq, config *config.Config, pvcName 
 			},
 		},
 		Spec: v1alpha1.WorkflowSpec{
-			Priority:           ptr.To(int32(3)),
+			Priority:           ptr.To(req.Priority),
 			ServiceAccountName: config.Argo.ServiceAccountName,
 			Templates:          templates,
 			Entrypoint:         entrypoint,
@@ -732,6 +769,7 @@ func generateWorkflow(req types.ArgoWorkFlowReq, config *config.Config, pvcName 
 	if req.TaskType == types.TaskTypeFinetune && req.WorkflowVersion >= 2 && pvcName != "" {
 		workflowObject.Spec.OnExit = finetuneCleanupTemplate
 	}
+	applyJobPriority(workflowObject, config, req.Priority)
 
 	return workflowObject, nil
 }
@@ -773,7 +811,26 @@ func (wc *workFlowComponentImpl) RunArgoInformer(stopCh <-chan struct{}, namespa
 
 	informer := f.Argoproj().V1alpha1().Workflows().Informer()
 
-	eventHandler := cache.ResourceEventHandlerFuncs{
+	eventHandler := wc.argoWorkflowEventHandler(cluster)
+
+	stopper := make(chan struct{})
+	defer close(stopper)
+
+	defer runtime.HandleCrash()
+	_, err := informer.AddEventHandler(eventHandler)
+	if err != nil {
+		runtime.HandleError(fmt.Errorf("failed to add event handler for argo workflow informer"))
+	}
+	informer.Run(stopper)
+	if !cache.WaitForCacheSync(stopper, informer.HasSynced) {
+		runtime.HandleError(fmt.Errorf("timed out waiting for caches to sync"))
+		return
+	}
+}
+
+// argoWorkflowEventHandler mirrors Argo workflow events into the database.
+func (wc *workFlowComponentImpl) argoWorkflowEventHandler(cluster *cluster.Cluster) cache.ResourceEventHandlerFuncs {
+	return cache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj interface{}) {
 			// triggered in startup
 			wf := obj.(*v1alpha1.Workflow)
@@ -788,20 +845,17 @@ func (wc *workFlowComponentImpl) RunArgoInformer(stopCh <-chan struct{}, namespa
 			oldWF := oldObj.(*v1alpha1.Workflow)
 			newWF := newObj.(*v1alpha1.Workflow)
 
-			// compare status
-			bg, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			if newWF.Status.Nodes == nil || oldWF.Status.Nodes == nil {
+			// Compare only the status the database mirrors. The informer also
+			// fires on its periodic resync, so an unchanged object must not be
+			// written again.
+			if !argoWorkflowStatusChanged(oldWF, newWF) {
 				return
 			}
-			rootPhaseChanged := oldWF.Status.Nodes[oldWF.Name].Phase != newWF.Status.Nodes[oldWF.Name].Phase
-			stageStatusesChanged := newWF.Annotations["WorkflowVersion"] != "" &&
-				finetuneStageStatusesJSON(oldWF) != finetuneStageStatusesJSON(newWF)
-			if rootPhaseChanged || stageStatusesChanged {
-				_, err := wc.UpdateWorkflow(bg, newWF, cluster)
-				if err != nil {
-					slog.Error("fail to update workflow", slog.Any("error", err), slog.Any("job id", newWF.Name))
-				}
+			bg, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_, err := wc.UpdateWorkflow(bg, newWF, cluster)
+			if err != nil {
+				slog.Error("fail to update workflow", slog.Any("error", err), slog.Any("job id", newWF.Name))
 			}
 		},
 		DeleteFunc: func(obj interface{}) {
@@ -820,40 +874,43 @@ func (wc *workFlowComponentImpl) RunArgoInformer(stopCh <-chan struct{}, namespa
 			}
 		},
 	}
-
-	stopper := make(chan struct{})
-	defer close(stopper)
-
-	defer runtime.HandleCrash()
-	_, err := informer.AddEventHandler(eventHandler)
-	if err != nil {
-		runtime.HandleError(fmt.Errorf("failed to add event handler for argo workflow informer"))
-	}
-	informer.Run(stopper)
-	if !cache.WaitForCacheSync(stopper, informer.HasSynced) {
-		runtime.HandleError(fmt.Errorf("timed out waiting for caches to sync"))
-		return
-	}
 }
 
-func CreateInfomerFactory(client versioned.Interface, namespace, labelSelector string, eventHandler cache.ResourceEventHandler) {
+// argoWorkflowStatusChanged reports whether an event carries status the database
+// mirrors: the root node phase, the semaphore wait message, or the finetune
+// stage statuses. A workflow that starts waiting on a semaphore may have no
+// nodes yet, so a missing node map must not skip the message comparison: the
+// stored message is what the queue listing reads to report a job as queued. A
+// message change also keeps the reported queue position current while the
+// workflow waits.
+func argoWorkflowStatusChanged(oldWF, newWF *v1alpha1.Workflow) bool {
+	if workflowRootPhase(oldWF) != workflowRootPhase(newWF) {
+		return true
+	}
+	if oldWF.Status.Message != newWF.Status.Message {
+		return true
+	}
+	return newWF.Annotations["WorkflowVersion"] != "" &&
+		finetuneStageStatusesJSON(oldWF) != finetuneStageStatusesJSON(newWF)
+}
+
+func workflowRootPhase(wf *v1alpha1.Workflow) v1alpha1.NodePhase {
+	if wf.Status.Nodes == nil {
+		return ""
+	}
+	return wf.Status.Nodes[wf.Name].Phase
+}
+
+func runBuildInformer(ctx context.Context, client versioned.Interface, namespace, labelSelector string, eventHandler cache.ResourceEventHandler) {
 	f := externalversions.NewFilteredSharedInformerFactory(client, 2*time.Minute, namespace, internalinterfaces.TweakListOptionsFunc(func(list *v1.ListOptions) {
 		list.LabelSelector = labelSelector
 	}))
 
 	informer := f.Argoproj().V1alpha1().Workflows().Informer()
 
-	stopper := make(chan struct{})
-	defer close(stopper)
-
 	defer runtime.HandleCrash()
 	_, _ = informer.AddEventHandler(eventHandler)
-
-	informer.Run(stopper)
-	if !cache.WaitForCacheSync(stopper, informer.HasSynced) {
-		runtime.HandleError(fmt.Errorf("timed out waiting for caches to sync"))
-		return
-	}
+	informer.Run(ctx.Done())
 }
 
 func (wc *workFlowComponentImpl) setLabels(wf *database.ArgoWorkflow, awf *v1alpha1.Workflow) {
@@ -914,6 +971,9 @@ func (wc *workFlowComponentImpl) getWorkflowFromLabels(ctx context.Context, awf 
 		}
 	}
 
+	if awf.Spec.Priority != nil {
+		wf.Priority = *awf.Spec.Priority
+	}
 	wf.Status = awf.Status.Phase
 	wf.StatusUpdateAt = time.Now().UTC()
 	if wf.TaskType == types.TaskTypeFinetune && annotations["WorkflowVersion"] != "" {

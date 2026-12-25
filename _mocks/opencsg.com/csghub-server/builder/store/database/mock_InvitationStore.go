@@ -24,6 +24,63 @@ func (_m *MockInvitationStore) EXPECT() *MockInvitationStore_Expecter {
 	return &MockInvitationStore_Expecter{mock: &_m.Mock}
 }
 
+// ActivateInvitationActivity provides a mock function with given fields: ctx, req
+func (_m *MockInvitationStore) ActivateInvitationActivity(ctx context.Context, req types.CreateInvitationActivityReq) (types.CreateInvitationActivityResult, error) {
+	ret := _m.Called(ctx, req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ActivateInvitationActivity")
+	}
+
+	var r0 types.CreateInvitationActivityResult
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, types.CreateInvitationActivityReq) (types.CreateInvitationActivityResult, error)); ok {
+		return rf(ctx, req)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, types.CreateInvitationActivityReq) types.CreateInvitationActivityResult); ok {
+		r0 = rf(ctx, req)
+	} else {
+		r0 = ret.Get(0).(types.CreateInvitationActivityResult)
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, types.CreateInvitationActivityReq) error); ok {
+		r1 = rf(ctx, req)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockInvitationStore_ActivateInvitationActivity_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ActivateInvitationActivity'
+type MockInvitationStore_ActivateInvitationActivity_Call struct {
+	*mock.Call
+}
+
+// ActivateInvitationActivity is a helper method to define mock.On call
+//   - ctx context.Context
+//   - req types.CreateInvitationActivityReq
+func (_e *MockInvitationStore_Expecter) ActivateInvitationActivity(ctx interface{}, req interface{}) *MockInvitationStore_ActivateInvitationActivity_Call {
+	return &MockInvitationStore_ActivateInvitationActivity_Call{Call: _e.mock.On("ActivateInvitationActivity", ctx, req)}
+}
+
+func (_c *MockInvitationStore_ActivateInvitationActivity_Call) Run(run func(ctx context.Context, req types.CreateInvitationActivityReq)) *MockInvitationStore_ActivateInvitationActivity_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(types.CreateInvitationActivityReq))
+	})
+	return _c
+}
+
+func (_c *MockInvitationStore_ActivateInvitationActivity_Call) Return(_a0 types.CreateInvitationActivityResult, _a1 error) *MockInvitationStore_ActivateInvitationActivity_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockInvitationStore_ActivateInvitationActivity_Call) RunAndReturn(run func(context.Context, types.CreateInvitationActivityReq) (types.CreateInvitationActivityResult, error)) *MockInvitationStore_ActivateInvitationActivity_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // AwardCreditToInviter provides a mock function with given fields: ctx, activityID
 func (_m *MockInvitationStore) AwardCreditToInviter(ctx context.Context, activityID int64) error {
 	ret := _m.Called(ctx, activityID)
@@ -172,6 +229,53 @@ func (_c *MockInvitationStore_CreateInvitationActivity_Call) Return(_a0 types.Cr
 }
 
 func (_c *MockInvitationStore_CreateInvitationActivity_Call) RunAndReturn(run func(context.Context, types.CreateInvitationActivityReq) (types.CreateInvitationActivityResult, error)) *MockInvitationStore_CreateInvitationActivity_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// EnsureInvitationActivity provides a mock function with given fields: ctx, req
+func (_m *MockInvitationStore) EnsureInvitationActivity(ctx context.Context, req types.CreateInvitationActivityReq) error {
+	ret := _m.Called(ctx, req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for EnsureInvitationActivity")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(context.Context, types.CreateInvitationActivityReq) error); ok {
+		r0 = rf(ctx, req)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// MockInvitationStore_EnsureInvitationActivity_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'EnsureInvitationActivity'
+type MockInvitationStore_EnsureInvitationActivity_Call struct {
+	*mock.Call
+}
+
+// EnsureInvitationActivity is a helper method to define mock.On call
+//   - ctx context.Context
+//   - req types.CreateInvitationActivityReq
+func (_e *MockInvitationStore_Expecter) EnsureInvitationActivity(ctx interface{}, req interface{}) *MockInvitationStore_EnsureInvitationActivity_Call {
+	return &MockInvitationStore_EnsureInvitationActivity_Call{Call: _e.mock.On("EnsureInvitationActivity", ctx, req)}
+}
+
+func (_c *MockInvitationStore_EnsureInvitationActivity_Call) Run(run func(ctx context.Context, req types.CreateInvitationActivityReq)) *MockInvitationStore_EnsureInvitationActivity_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(types.CreateInvitationActivityReq))
+	})
+	return _c
+}
+
+func (_c *MockInvitationStore_EnsureInvitationActivity_Call) Return(_a0 error) *MockInvitationStore_EnsureInvitationActivity_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MockInvitationStore_EnsureInvitationActivity_Call) RunAndReturn(run func(context.Context, types.CreateInvitationActivityReq) error) *MockInvitationStore_EnsureInvitationActivity_Call {
 	_c.Call.Return(run)
 	return _c
 }

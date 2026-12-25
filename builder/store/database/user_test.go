@@ -46,6 +46,7 @@ func (c *userDeletionJobClient) InsertRepositoryDeletionJobTx(ctx context.Contex
 
 // TestUserStore_Roles verifies persisted roles are the only source of role output.
 func TestUserStore_Roles(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		user database.User
@@ -70,6 +71,7 @@ func TestUserStore_Roles(t *testing.T) {
 
 // TestUserAdminRolePredicates checks administrator identity separately from global grants.
 func TestUserAdminRolePredicates(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		user   database.User
@@ -134,6 +136,7 @@ func TestUserAdminRolePredicates(t *testing.T) {
 
 // TestUserStore_GetAdminRecipients verifies notifications use active global grants without duplicate recipients.
 func TestUserStore_GetAdminRecipients(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesUser)
@@ -208,6 +211,7 @@ func TestUserStore_GetAdminRecipients(t *testing.T) {
 }
 
 func TestUserStore_SetRoles(t *testing.T) {
+	t.Parallel()
 	type fields struct {
 		RoleMask string
 	}
@@ -261,6 +265,7 @@ func TestUserStore_SetRoles(t *testing.T) {
 
 // TestUserStore_IndexWithSearch owns setup and SQL expectations for each selected scenario.
 func TestUserStore_IndexWithSearch(t *testing.T) {
+	t.Parallel()
 	sqlFixturesUser.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -325,7 +330,7 @@ func TestUserStore_IndexWithSearch(t *testing.T) {
 					Per:    c.per,
 					Page:   c.page,
 				}
-				users, count, err := userStore.IndexWithSearch(ctx, req)
+				users, count, err := userStore.IndexWithSearch(types.WithAdminAuthorization(ctx), req)
 				require.Nil(t, err)
 				require.Equal(t, c.total, count)
 
@@ -340,7 +345,178 @@ func TestUserStore_IndexWithSearch(t *testing.T) {
 	})
 }
 
+// TestUserStore_IndexAllWithSearchSoftDeleteScopeInSQL verifies the retained-user
+// list runs its count and page queries over soft-deleted rows too, while the active
+// list keeps the default deleted_at IS NULL filter in the same shared query. The page
+// fragments keep FROM and ORDER BY contiguous so a regression re-narrowing the page
+// to active rows cannot hide between them, and the returned sample carries deleted_at.
+func TestUserStore_IndexAllWithSearchSoftDeleteScopeInSQL(t *testing.T) {
+	t.Parallel()
+	db, mock := newMockStoreDB(t)
+	userStore := database.NewUserStoreWithDBAndJobClients(db, nil, nil)
+	ctx := context.Background()
+
+	// The retained-user list never narrows to active rows.
+	mock.ExpectQuery(mockSQLPattern(`SELECT count(*) FROM "users" AS "user"`)).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+	mock.ExpectQuery(mockSQLPattern(`SELECT "user".`, `FROM "users" AS "user" ORDER BY "id" asc`, `LIMIT 20`)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "username", "deleted_at"}).AddRow(9, "gone-user", sampleDeletedAt()))
+	mock.ExpectQuery(mockSQLPattern(`SELECT "ur".`, `FROM "user_roles" AS "ur" WHERE`, `IN (9)`, `AND "ur"."deleted_at" IS NULL`)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "role_code"}))
+	users, count, err := userStore.IndexAllWithSearch(ctx, types.UserListReq{})
+	require.Nil(t, err)
+	require.Equal(t, 1, count)
+	require.Len(t, users, 1)
+	require.Equal(t, int64(9), users[0].ID)
+	require.Equal(t, sampleDeletedAt(), users[0].DeletedAt, "soft-deleted sample must surface its deleted_at")
+
+	// The active-user list keeps the soft-delete filter in count and page queries.
+	mock.ExpectQuery(mockSQLPattern(`SELECT count(*) FROM "users" AS "user" WHERE "user"."deleted_at" IS NULL`)).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+	mock.ExpectQuery(mockSQLPattern(`SELECT "user".`, `FROM "users" AS "user" WHERE "user"."deleted_at" IS NULL ORDER BY "id" asc`, `LIMIT 20`)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	users, count, err = userStore.IndexWithSearch(ctx, types.UserListReq{})
+	require.Nil(t, err)
+	require.Equal(t, 0, count)
+	require.Empty(t, users)
+}
+
+// sampleDeletedAt returns a fixed soft-delete timestamp for store test samples.
+func sampleDeletedAt() time.Time {
+	return time.Date(2026, 12, 1, 8, 30, 0, 0, time.UTC)
+}
+
+// TestUserStore_IndexAllWithSearchSortTiebreakerAcrossPages verifies sorting by a
+// non-unique column appends the id tiebreaker, so LIMIT/OFFSET pages continue after
+// the last returned id instead of repeating or skipping rows that share one sort
+// value, such as several NULL last_login_at entries.
+func TestUserStore_IndexAllWithSearchSortTiebreakerAcrossPages(t *testing.T) {
+	t.Parallel()
+	db, mock := newMockStoreDB(t)
+	userStore := database.NewUserStoreWithDBAndJobClients(db, nil, nil)
+	ctx := context.Background()
+
+	countRows := func() *sqlmock.Rows { return sqlmock.NewRows([]string{"count"}).AddRow(3) }
+	roleRows := func() *sqlmock.Rows { return sqlmock.NewRows([]string{"id", "user_id", "role_code"}) }
+
+	// Page 1 returns two rows sharing the NULL last_login_at sort value.
+	mock.ExpectQuery(mockSQLPattern(`SELECT count(*) FROM "users" AS "user"`)).WillReturnRows(countRows())
+	mock.ExpectQuery(mockSQLPattern(`SELECT "user".`, `FROM "users" AS "user" ORDER BY "last_login_at" asc, "id" asc`, `LIMIT 2`)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "username", "last_login_at"}).
+			AddRow(101, "stale-a", nil).
+			AddRow(102, "stale-b", nil))
+	mock.ExpectQuery(mockSQLPattern(`SELECT "ur".`, `FROM "user_roles" AS "ur" WHERE`, `IN (101, 102)`, `AND "ur"."deleted_at" IS NULL`)).WillReturnRows(roleRows())
+
+	// Page 2 continues after the tiebreaker without reusing page-1 rows.
+	mock.ExpectQuery(mockSQLPattern(`SELECT count(*) FROM "users" AS "user"`)).WillReturnRows(countRows())
+	mock.ExpectQuery(mockSQLPattern(`SELECT "user".`, `FROM "users" AS "user" ORDER BY "last_login_at" asc, "id" asc`, `LIMIT 2 OFFSET 2`)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "username", "last_login_at"}).
+			AddRow(103, "stale-c", nil))
+	mock.ExpectQuery(mockSQLPattern(`SELECT "ur".`, `FROM "user_roles" AS "ur" WHERE`, `IN (103)`, `AND "ur"."deleted_at" IS NULL`)).WillReturnRows(roleRows())
+
+	userIDs := func(users []database.User) []int64 {
+		ids := make([]int64, 0, len(users))
+		for _, user := range users {
+			ids = append(ids, user.ID)
+		}
+		return ids
+	}
+
+	page1, _, err := userStore.IndexAllWithSearch(ctx, types.UserListReq{SortBy: "last_login_at", Per: 2, Page: 1})
+	require.Nil(t, err)
+	page2, count, err := userStore.IndexAllWithSearch(ctx, types.UserListReq{SortBy: "last_login_at", Per: 2, Page: 2})
+	require.Nil(t, err)
+	require.Equal(t, 3, count)
+
+	page1IDs, page2IDs := userIDs(page1), userIDs(page2)
+	require.Equal(t, []int64{101, 102}, page1IDs)
+	require.Equal(t, []int64{103}, page2IDs)
+	for _, id := range page1IDs {
+		require.NotContains(t, page2IDs, id, "pages must not repeat rows")
+	}
+}
+
+// TestUserStore_IndexAllWithSearchRejectsInvalidSort verifies the shared sort contract
+// rejects unknown sort fields and directions before any query reaches the database.
+func TestUserStore_IndexAllWithSearchRejectsInvalidSort(t *testing.T) {
+	t.Parallel()
+	db, mock := newMockStoreDB(t)
+	userStore := database.NewUserStoreWithDBAndJobClients(db, nil, nil)
+	ctx := context.Background()
+
+	_, _, err := userStore.IndexAllWithSearch(ctx, types.UserListReq{SortBy: "deleted_at"})
+	// The wrapped validation message proves the guard fired; an unexpected query would
+	// instead surface as a sqlmock error and not match this text.
+	require.ErrorContains(t, err, "sort_by must be id or last_login_at")
+	_, _, err = userStore.IndexAllWithSearch(ctx, types.UserListReq{SortOrder: "sideways"})
+	require.ErrorContains(t, err, "sort_order must be asc or desc")
+	// No expectation is registered, so meeting them all proves no query reached the database.
+	require.Nil(t, mock.ExpectationsWereMet())
+}
+
+// TestUserStore_IndexAllWithSearchRejectsInvalidVerifyStatus verifies unknown
+// verification states are rejected before any query, matching the HTTP contract.
+func TestUserStore_IndexAllWithSearchRejectsInvalidVerifyStatus(t *testing.T) {
+	t.Parallel()
+	db, mock := newMockStoreDB(t)
+	userStore := database.NewUserStoreWithDBAndJobClients(db, nil, nil)
+	ctx := context.Background()
+
+	_, _, err := userStore.IndexAllWithSearch(ctx, types.UserListReq{VerifyStatus: "unknown"})
+	// The wrapped validation message proves the guard fired; an unexpected query would
+	// instead surface as a sqlmock error and not match this text.
+	require.ErrorContains(t, err, "verify_status must be one of none, pending, approved, rejected")
+	// No expectation is registered, so meeting them all proves no query reached the database.
+	require.Nil(t, mock.ExpectationsWereMet())
+}
+
+// TestUserStore_IndexAllWithSearchVerifyStatusFilter verifies a valid verification
+// filter is applied consistently to the count and page queries over retained users.
+func TestUserStore_IndexAllWithSearchVerifyStatusFilter(t *testing.T) {
+	t.Parallel()
+	db, mock := newMockStoreDB(t)
+	userStore := database.NewUserStoreWithDBAndJobClients(db, nil, nil)
+	ctx := context.Background()
+
+	mock.ExpectQuery(mockSQLPattern(`SELECT count(*) FROM "users" AS "user"`, `verify_status = 'approved'`, `)`)).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+	mock.ExpectQuery(mockSQLPattern(`SELECT "user".`, `FROM "users" AS "user"`, `verify_status = 'approved'`, `ORDER BY "id" asc`, `LIMIT 20`)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "username", "verify_status"}).AddRow(7, "approved-user", "approved"))
+	mock.ExpectQuery(mockSQLPattern(`SELECT "ur".`, `FROM "user_roles" AS "ur" WHERE`, `IN (7)`, `AND "ur"."deleted_at" IS NULL`)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "role_code"}))
+
+	users, count, err := userStore.IndexAllWithSearch(ctx, types.UserListReq{VerifyStatus: "approved"})
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+	require.Len(t, users, 1)
+	require.Equal(t, int64(7), users[0].ID)
+}
+
+// TestUserStore_IndexAllWithSearchLabelsFilter verifies repeated labels reach both the
+// count and page queries as one JSONB containment predicate over all requested labels.
+func TestUserStore_IndexAllWithSearchLabelsFilter(t *testing.T) {
+	t.Parallel()
+	db, mock := newMockStoreDB(t)
+	userStore := database.NewUserStoreWithDBAndJobClients(db, nil, nil)
+	ctx := context.Background()
+
+	labels := `labels @> '["vip","basic"]'`
+	mock.ExpectQuery(mockSQLPattern(`SELECT count(*) FROM "users" AS "user"`, labels, `)`)).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+	mock.ExpectQuery(mockSQLPattern(`SELECT "user".`, `FROM "users" AS "user"`, labels, `ORDER BY "id" asc`, `LIMIT 20`)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "username"}).AddRow(8, "labelled-user"))
+	mock.ExpectQuery(mockSQLPattern(`SELECT "ur".`, `FROM "user_roles" AS "ur" WHERE`, `IN (8)`, `AND "ur"."deleted_at" IS NULL`)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "role_code"}))
+
+	users, count, err := userStore.IndexAllWithSearch(ctx, types.UserListReq{Labels: []string{"vip", "basic"}})
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+	require.Len(t, users, 1)
+	require.Equal(t, int64(8), users[0].ID)
+}
+
 func TestUserStore_IndexWithSearchExactMatch(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesUser)
@@ -381,7 +557,7 @@ func TestUserStore_IndexWithSearchExactMatch(t *testing.T) {
 	require.Nil(t, err)
 	require.Equal(t, 3, count)
 
-	_, count, err = userStore.IndexWithSearch(ctx, types.UserListReq{
+	_, count, err = userStore.IndexWithSearch(types.WithAdminAuthorization(ctx), types.UserListReq{
 		Search:     "u-foo",
 		Per:        10,
 		Page:       1,
@@ -392,6 +568,7 @@ func TestUserStore_IndexWithSearchExactMatch(t *testing.T) {
 }
 
 func TestUserStore_CreateUser(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesUser)
@@ -427,6 +604,7 @@ func TestUserStore_CreateUser(t *testing.T) {
 }
 
 func TestUserStore_ChangeUserName(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesUser)
@@ -451,6 +629,7 @@ func TestUserStore_ChangeUserName(t *testing.T) {
 
 // TestUserStore_FindByAccessToken verifies authentication with a store-created credential.
 func TestUserStore_FindByAccessToken(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesUser)
@@ -487,6 +666,7 @@ func TestUserStore_FindByAccessToken(t *testing.T) {
 
 // TestUserStore_FindByGitAccessTokenRejectsDeletedToken verifies the token join filters soft-deleted rows.
 func TestUserStore_FindByGitAccessTokenRejectsDeletedToken(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewUserStoreWithDB(db)
 
@@ -497,13 +677,42 @@ func TestUserStore_FindByGitAccessTokenRejectsDeletedToken(t *testing.T) {
 		`"user"."deleted_at" IS NULL`,
 	)).WillReturnRows(sqlmock.NewRows([]string{"id"}))
 
+	mock.ExpectQuery("SELECT EXISTS .*access_tokens AS t.*t.app = 'git'").
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 	user, err := store.FindByGitAccessToken(context.Background(), "synthetic-deleted-token")
-	require.ErrorIs(t, err, sql.ErrNoRows)
+	require.ErrorIs(t, err, errorx.ErrInvalidAuthHeader)
 	require.Nil(t, user)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+// TestUserStore_FindByGitAccessTokenReturnsTokenPermission verifies the query projects
+// the matched token permission onto User.MatchedTokenPermission for Git HTTP enforcement.
+func TestUserStore_FindByGitAccessTokenReturnsTokenPermission(t *testing.T) {
+	t.Parallel()
+	db, mock := newMockStoreDB(t)
+	store := database.NewUserStoreWithDB(db)
+
+	mock.ExpectQuery(mockSQLPattern(
+		`SELECT`,
+		`COALESCE(t.permission, '') AS matched_token_permission`,
+		`JOIN access_tokens AS t ON t.user_id = "user".id`,
+		`(t.deleted_at IS NULL)`,
+		`"user"."deleted_at" IS NULL`,
+	)).WillReturnRows(sqlmock.NewRows([]string{"id", "username", "uuid", "matched_token_permission"}).
+		AddRow(7, "alice", "alice-uuid", "read"))
+	mock.ExpectQuery(mockSQLPattern(`SELECT`, `FROM "user_roles"`, `"ur"."deleted_at" IS NULL`)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id"}))
+
+	user, err := store.FindByGitAccessToken(context.Background(), "synthetic-read-token")
+	require.NoError(t, err)
+	require.NotNil(t, user)
+	require.Equal(t, "alice", user.Username)
+	require.Equal(t, "read", user.MatchedTokenPermission)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestUserStore_CountUsers(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesUser)
@@ -550,6 +759,7 @@ func TestUserStore_CountUsers(t *testing.T) {
 }
 
 func TestUserStore_Update(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesUser)
@@ -607,6 +817,7 @@ func TestUserStore_Update(t *testing.T) {
 
 // TestUserStoreRenameRespectsDeletedAccountState checks business outcomes and ordered SQL calls with mocks.
 func TestUserStoreRenameRespectsDeletedAccountState(t *testing.T) {
+	t.Parallel()
 	sqlFixturesUser.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -679,6 +890,7 @@ func TestUserStoreRenameRespectsDeletedAccountState(t *testing.T) {
 
 // TestUserStoreRenamePropagatesNamespaceFailure checks business decisions and ordered SQL calls with mocks.
 func TestUserStoreRenamePropagatesNamespaceFailure(t *testing.T) {
+	t.Parallel()
 
 	for _, method := range []string{"update", "change username"} {
 		for _, failure := range []string{"missing", "conflict"} {
@@ -718,6 +930,7 @@ func TestUserStoreRenamePropagatesNamespaceFailure(t *testing.T) {
 }
 
 func TestUserStore_UpdateLabels(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesUser)
@@ -757,6 +970,7 @@ func TestUserStore_UpdateLabels(t *testing.T) {
 }
 
 func TestGetUserTags(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesUser)
@@ -829,6 +1043,7 @@ func TestGetUserTags(t *testing.T) {
 
 // test update phone
 func TestUserStore_UpdatePhone(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesUser)
@@ -862,6 +1077,7 @@ func TestUserStore_UpdatePhone(t *testing.T) {
 
 // TestUserStore_IndexWithCursor1 verifies role relationships survive paginated cursor exports.
 func TestUserStore_IndexWithCursor1(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesUser)
@@ -969,6 +1185,7 @@ func TestUserStore_DeleteUserAndRelationsLastOrgAdmin(t *testing.T) {
 
 // TestUserStore_DeleteUserAndRelationsDeletesRepositoriesOnce checks business outcomes with transaction-bound mock dependencies.
 func TestUserStore_DeleteUserAndRelationsDeletesRepositoriesOnce(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesUser)
@@ -1011,6 +1228,7 @@ func TestUserStore_DeleteUserAndRelationsDeletesRepositoriesOnce(t *testing.T) {
 
 // TestUserStore_DeleteUserAndRelationsResolvesSoftDeletedUserOwner checks business outcomes with transaction-bound mock dependencies.
 func TestUserStore_DeleteUserAndRelationsResolvesSoftDeletedUserOwner(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesUser)
@@ -1040,6 +1258,7 @@ func TestUserStore_DeleteUserAndRelationsResolvesSoftDeletedUserOwner(t *testing
 
 // TestUserStore_DeletionIncludesCreatedRepositoryAndRejectsLateCreation checks business outcomes and ordered SQL calls with mocks.
 func TestUserStore_DeletionIncludesCreatedRepositoryAndRejectsLateCreation(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 
 	db := newFixtureStoreDB(t, sqlFixturesUser)
@@ -1069,6 +1288,7 @@ func TestUserStore_DeletionIncludesCreatedRepositoryAndRejectsLateCreation(t *te
 
 // TestUserStore_DeletionPreservesTransferredRepository checks business outcomes and ordered SQL calls with mocks.
 func TestUserStore_DeletionPreservesTransferredRepository(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 
 	db := newFixtureStoreDB(t, sqlFixturesUser)
@@ -1102,6 +1322,7 @@ func TestUserStore_DeletionPreservesTransferredRepository(t *testing.T) {
 }
 
 func TestUserStore_DeleteUserAndRelationsRetainsRepositories(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesUser)
@@ -1158,6 +1379,7 @@ func TestUserStore_SoftDeleteUserAndRelationsLastOrgAdmin(t *testing.T) {
 
 // TestUserStore_UserDeletionAdminProtection rechecks current assignments before hard or soft deletion touches related data.
 func TestUserStore_UserDeletionAdminProtection(t *testing.T) {
+	t.Parallel()
 	for _, soft := range []bool{false, true} {
 		for _, tc := range []struct {
 			name, grant string
@@ -1246,6 +1468,7 @@ func TestUserStore_UserDeletionAdminProtection(t *testing.T) {
 
 // TestUserStore_DeletionChecksCurrentAdministratorRoles checks business outcomes and ordered SQL calls with mocks.
 func TestUserStore_DeletionChecksCurrentAdministratorRoles(t *testing.T) {
+	t.Parallel()
 
 	for _, first := range []string{"delete", "revoke"} {
 		t.Run(first, func(t *testing.T) {
@@ -1342,6 +1565,7 @@ func newAccountBan(userUUID string) *database.UserStatus {
 
 // TestUserStatusHistoryRoundTrip verifies nullable revocation fields, audit retention, and re-banning.
 func TestUserStatusHistoryRoundTrip(t *testing.T) {
+	t.Parallel()
 	db := tests.InitSQLMockDB(t, sqlFixturesUser)
 	ctx := context.Background()
 	u := createAccountStatusUser(t, db)
@@ -1380,6 +1604,7 @@ func TestUserStatusHistoryRoundTrip(t *testing.T) {
 
 // TestUserStoreUpdatePreservesAccountStatus covers stale profile writes before and after revocation.
 func TestUserStoreUpdatePreservesAccountStatus(t *testing.T) {
+	t.Parallel()
 	db := tests.InitSQLMockDB(t, sqlFixturesUser)
 	ctx := context.Background()
 	u := createAccountStatusUser(t, db)
@@ -1415,6 +1640,7 @@ func TestUserStoreUpdatePreservesAccountStatus(t *testing.T) {
 
 // TestAccountStatusLookup verifies UUID-only state lookup, missing UUIDs, and database failures.
 func TestAccountStatusLookup(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, uuid, query, state string
 		dbError, want            error
@@ -1455,14 +1681,96 @@ func TestAccountStatusLookup(t *testing.T) {
 
 // TestAccountStatusLookupMissingDB rejects unavailable injected database dependencies without granting access.
 func TestAccountStatusLookupMissingDB(t *testing.T) {
+	t.Parallel()
 	store := database.NewUserStoreWithDB(nil)
 	err := store.CheckAccountIdentity(context.Background(), "owner-uuid")
 	require.Error(t, err)
 	require.NotErrorIs(t, err, errorx.ErrAccountBanned)
 }
 
+// TestUserStore_FindActiveSessionAccount verifies single-query session account and admin tier lookup.
+func TestUserStore_FindActiveSessionAccount(t *testing.T) {
+	t.Parallel()
+	t.Run("missing db returns error", func(t *testing.T) {
+		store := database.NewUserStoreWithDB(nil)
+		account, err := store.FindActiveSessionAccount(context.Background(), "owner-uuid")
+		require.Error(t, err)
+		require.Nil(t, account)
+		require.NotErrorIs(t, err, errorx.ErrDatabaseNoRows)
+	})
+
+	t.Run("empty uuid returns ErrDatabaseNoRows without querying", func(t *testing.T) {
+		sqlDB, mockSQL, err := sqlmock.New()
+		require.NoError(t, err)
+		db := bun.NewDB(sqlDB, pgdialect.New())
+		store := database.NewUserStoreWithDB(&database.DB{Operator: database.Operator{Core: db}, BunDB: db})
+		t.Cleanup(func() {
+			mockSQL.ExpectClose()
+			require.NoError(t, db.Close())
+		})
+		account, err := store.FindActiveSessionAccount(context.Background(), "")
+		require.ErrorIs(t, err, errorx.ErrDatabaseNoRows)
+		require.Nil(t, account)
+		require.NoError(t, mockSQL.ExpectationsWereMet())
+	})
+
+	for _, tc := range []struct {
+		name         string
+		username     string
+		isAdmin      bool
+		isSuperAdmin bool
+		dbErr        error
+		wantErr      error
+	}{
+		{name: "ordinary user", username: "alice", isAdmin: false, isSuperAdmin: false},
+		{name: "ordinary admin", username: "bob", isAdmin: true, isSuperAdmin: false},
+		{name: "super admin", username: "root", isAdmin: true, isSuperAdmin: true},
+		{name: "frozen or missing user", dbErr: sql.ErrNoRows, wantErr: errorx.ErrDatabaseNoRows},
+		{name: "database error", dbErr: errors.New("db unavailable")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sqlDB, mockSQL, err := sqlmock.New()
+			require.NoError(t, err)
+			db := bun.NewDB(sqlDB, pgdialect.New())
+			store := database.NewUserStoreWithDB(&database.DB{Operator: database.Operator{Core: db}, BunDB: db})
+			t.Cleanup(func() {
+				mockSQL.ExpectClose()
+				require.NoError(t, db.Close())
+			})
+
+			query := mockSQL.ExpectQuery("SELECT.*username.*is_admin.*is_super_admin.*NOT login_frozen")
+			if tc.dbErr != nil {
+				query.WillReturnError(tc.dbErr)
+			} else {
+				query.WillReturnRows(sqlmock.NewRows([]string{"username", "is_admin", "is_super_admin"}).
+					AddRow(tc.username, tc.isAdmin, tc.isSuperAdmin))
+			}
+
+			account, err := store.FindActiveSessionAccount(context.Background(), "owner-uuid")
+			if tc.dbErr != nil {
+				require.Error(t, err)
+				require.Nil(t, account)
+				if tc.wantErr != nil {
+					require.ErrorIs(t, err, tc.wantErr)
+				} else {
+					require.NotErrorIs(t, err, errorx.ErrDatabaseNoRows)
+				}
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, &database.SessionAccount{
+					Username:     tc.username,
+					IsAdmin:      tc.isAdmin,
+					IsSuperAdmin: tc.isSuperAdmin,
+				}, account)
+			}
+			require.NoError(t, mockSQL.ExpectationsWereMet())
+		})
+	}
+}
+
 // TestUserAccountTransitions verifies idempotency, audit preservation, and repeated ban cycles.
 func TestUserAccountTransitions(t *testing.T) {
+	t.Parallel()
 	db := tests.InitSQLMockDB(t, sqlFixturesUser)
 	ctx := context.Background()
 	store := database.NewUserStoreWithDB(db)
@@ -1510,6 +1818,7 @@ func TestUserAccountTransitions(t *testing.T) {
 
 // TestUserAccountBanRollsBackOnKeyRevocationFailure checks the transaction boundary for a failed key revocation.
 func TestUserAccountBanRollsBackOnKeyRevocationFailure(t *testing.T) {
+	t.Parallel()
 	bunDB, mockSQL := testutil.NewMockBunDB(t)
 	db := &database.DB{Operator: database.Operator{Core: bunDB}, BunDB: bunDB}
 	revocationErr := errors.New("key revocation failed")
@@ -1525,6 +1834,7 @@ func TestUserAccountBanRollsBackOnKeyRevocationFailure(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 	mockSQL.ExpectQuery(`^INSERT INTO "user_status".*RETURNING id$`).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
+	expectCredentialRetirement(mockSQL)
 	mockSQL.ExpectExec(regexp.QuoteMeta(`UPDATE "access_tokens" AS "access_token" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT "user"."uuid" FROM "users" AS "user" WHERE (id = 7))) AND "access_token"."deleted_at" IS NULL`)).
 		WillReturnError(revocationErr)
 	mockSQL.ExpectRollback()
@@ -1538,6 +1848,7 @@ func TestUserAccountBanRollsBackOnKeyRevocationFailure(t *testing.T) {
 
 // TestUserAccountTransitionPropagatesWriteFailureAndRejectsForeignAudit checks business decisions and ordered SQL calls with mocks.
 func TestUserAccountTransitionPropagatesWriteFailureAndRejectsForeignAudit(t *testing.T) {
+	t.Parallel()
 	sqlFixturesUser.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -1574,6 +1885,7 @@ func TestUserAccountTransitionPropagatesWriteFailureAndRejectsForeignAudit(t *te
 
 // TestUserAccountTransitionsKeepSingleActiveStatus checks business outcomes and ordered SQL calls with mocks.
 func TestUserAccountTransitionsKeepSingleActiveStatus(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesUser)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -1638,6 +1950,7 @@ func (j *resourceStopTestJobs) InsertResourceStopJobsTx(ctx context.Context, tx 
 
 // TestAccountResourceStopCapturesPagedPersonalTargets verifies business decisions and ordered SQL calls without PostgreSQL.
 func TestAccountResourceStopCapturesPagedPersonalTargets(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID("TestAccountResourceStopTransaction")
 
 	db := newFixtureStoreDB(t, sqlFixturesUser)
@@ -1682,6 +1995,7 @@ func TestAccountResourceStopCapturesPagedPersonalTargets(t *testing.T) {
 
 // TestAccountResourceStopCapturesPendingTaskSnapshots verifies business decisions and ordered SQL calls without PostgreSQL.
 func TestAccountResourceStopCapturesPendingTaskSnapshots(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesUser)
 	ctx := context.Background()
 	u := createAccountStatusUser(t, db)
@@ -1757,6 +2071,7 @@ func TestAccountResourceStopCapturesPendingTaskSnapshots(t *testing.T) {
 
 // TestAccountResourceStopPropagatesEnqueueFailure checks business decisions and ordered SQL calls with mocks.
 func TestAccountResourceStopPropagatesEnqueueFailure(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesUser)
 	ctx := context.Background()
 	u := createAccountStatusUser(t, db)
@@ -1771,6 +2086,7 @@ func TestAccountResourceStopPropagatesEnqueueFailure(t *testing.T) {
 
 // TestAccountResourceStopCompletionFailureAndIdempotentRelease checks business decisions and ordered SQL calls with mocks.
 func TestAccountResourceStopCompletionFailureAndIdempotentRelease(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 
 	db := newFixtureStoreDB(t, sqlFixturesUser)
@@ -1807,6 +2123,7 @@ func TestAccountResourceStopCompletionFailureAndIdempotentRelease(t *testing.T) 
 
 // TestResourceStopConsumerReleasePreservesOriginalDeleteContract verifies business decisions and ordered SQL calls without PostgreSQL.
 func TestResourceStopConsumerReleasePreservesOriginalDeleteContract(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID("TestResourceStopConsumerReleaseAllowsOriginalDelete")
 
 	db := newFixtureStoreDB(t, sqlFixturesUser)
@@ -1850,6 +2167,7 @@ func TestResourceStopConsumerReleasePreservesOriginalDeleteContract(t *testing.T
 
 // TestAccountResourceStopRejectsLateProvisionCallbacks checks business outcomes and ordered SQL calls with mocks.
 func TestAccountResourceStopRejectsLateProvisionCallbacks(t *testing.T) {
+	t.Parallel()
 
 	for _, action := range []string{"delete", "start", "complete"} {
 		for _, banFirst := range []bool{false, true} {
@@ -1895,7 +2213,7 @@ func TestAccountResourceStopRejectsLateProvisionCallbacks(t *testing.T) {
 					case "start":
 						return orchestrator.MarkProvisionOperationRunning(opCtx, reserved.Operation.ID)
 					default:
-						return orchestrator.CompleteProvisionOperation(opCtx, reserved.Operation.ID, deployment.ID)
+						return orchestrator.CompleteProvisionOperation(opCtx, reserved.Operation.ID, types.AgentAllocationRuntime{DeployID: deployment.ID})
 					}
 				}
 				first, second := other, ban
@@ -1931,6 +2249,7 @@ func TestAccountResourceStopRejectsLateProvisionCallbacks(t *testing.T) {
 
 // TestAccountResourceStopCancellationContractAndEnqueueFailure checks business decisions and ordered SQL calls with mocks.
 func TestAccountResourceStopCancellationContractAndEnqueueFailure(t *testing.T) {
+	t.Parallel()
 
 	for _, failEnqueue := range []bool{false, true} {
 		t.Run(fmt.Sprintf("enqueue_failure=%t", failEnqueue), func(t *testing.T) {
@@ -2008,6 +2327,7 @@ func TestAccountResourceStopCancellationContractAndEnqueueFailure(t *testing.T) 
 
 // TestResourceStopPreservesWorkflowTerminalStatus leaves workflow state to the administrator stop path.
 func TestResourceStopPreservesWorkflowTerminalStatus(t *testing.T) {
+	t.Parallel()
 	db := tests.InitSQLMockDB(t, sqlFixturesUser)
 	ctx := context.Background()
 	u := createAccountStatusUser(t, db)
@@ -2027,6 +2347,7 @@ func TestResourceStopPreservesWorkflowTerminalStatus(t *testing.T) {
 
 // TestResourceStopAllocationCompletionAndReplayContracts verifies business decisions and ordered SQL calls without PostgreSQL.
 func TestResourceStopAllocationCompletionAndReplayContracts(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID("TestResourceStopReleasesAgentAllocationBindings")
 
 	db := newFixtureStoreDB(t, sqlFixturesUser)
@@ -2049,7 +2370,7 @@ func TestResourceStopAllocationCompletionAndReplayContracts(t *testing.T) {
 		require.Len(t, claimed, 1)
 		require.NoError(t, orchestrator.MarkOperationDispatched(ctx, reservation.Operation.ID, "provision", reservation.Operation.OperationKey))
 		require.NoError(t, orchestrator.MarkProvisionOperationRunning(ctx, reservation.Operation.ID))
-		require.NoError(t, orchestrator.CompleteProvisionOperation(ctx, reservation.Operation.ID, d.ID))
+		require.NoError(t, orchestrator.CompleteProvisionOperation(ctx, reservation.Operation.ID, types.AgentAllocationRuntime{DeployID: d.ID}))
 		allocations = append(allocations, reservation.Allocation.ID)
 		deployments = append(deployments, d)
 	}
@@ -2112,6 +2433,7 @@ func TestResourceStopAllocationCompletionAndReplayContracts(t *testing.T) {
 
 // TestResourceStopAdminRequestKeepsOperatorUUID permits cleanup after the operator is removed.
 func TestResourceStopAdminRequestKeepsOperatorUUID(t *testing.T) {
+	t.Parallel()
 	db := tests.InitSQLMockDB(t, sqlFixturesUser)
 	ctx := context.Background()
 	owner := createAccountStatusUser(t, db)
@@ -2125,6 +2447,7 @@ func TestResourceStopAdminRequestKeepsOperatorUUID(t *testing.T) {
 
 // TestResourceStopCapturesAgentAndSandboxOwnershipGroups verifies business decisions and ordered SQL calls without PostgreSQL.
 func TestResourceStopCapturesAgentAndSandboxOwnershipGroups(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID("TestResourceStopGroupsAgentSandbox")
 
 	db := newFixtureStoreDB(t, sqlFixturesUser)
@@ -2205,6 +2528,7 @@ func TestResourceStopCapturesAgentAndSandboxOwnershipGroups(t *testing.T) {
 
 // TestAccountResourceStopWithoutResources commits a ban without empty control or finalization jobs.
 func TestAccountResourceStopWithoutResources(t *testing.T) {
+	t.Parallel()
 	db := tests.InitSQLMockDB(t, sqlFixturesUser)
 	ctx := context.Background()
 	owner := createAccountStatusUser(t, db)
@@ -2221,6 +2545,7 @@ func TestAccountResourceStopWithoutResources(t *testing.T) {
 
 // TestUserStore_UpdateLastLogin limits writes to timestamps and active rows, even after a concurrent rename.
 func TestUserStore_UpdateLastLogin(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		rows    int64
@@ -2260,6 +2585,7 @@ func TestUserStore_UpdateLastLogin(t *testing.T) {
 
 // TestUserStore_UpdateProfile verifies exact SQL boundaries and atomic failure handling without writing stale snapshots.
 func TestUserStore_UpdateProfile(t *testing.T) {
+	t.Parallel()
 	profileSQL := `UPDATE "users" AS "user" SET "bio" = '', "name" = 'New name', updated_at = now() WHERE (id = 42) AND "user"."deleted_at" IS NULL`
 	renameSQL := `UPDATE "users" AS "user" SET "username" = 'APPLE_abcd', updated_at = now(), can_change_user_name = false WHERE (id = 42) AND (username COLLATE "C" = 'APPLE' COLLATE "C") AND "user"."deleted_at" IS NULL`
 	namespaceSQL := `UPDATE "namespaces" AS "namespace" SET path = 'APPLE_abcd', updated_at = now() WHERE (id = (SELECT namespace_id FROM users WHERE id = 42)) AND (user_id = 42) AND (namespace_type = 'user') AND "namespace"."deleted_at" IS NULL`
@@ -2333,6 +2659,7 @@ func TestUserStore_UpdateProfile(t *testing.T) {
 
 // TestUserStore_UpdateProfileInvalidFields rejects identity and permission fields outside the profile allowlist.
 func TestUserStore_UpdateProfileInvalidFields(t *testing.T) {
+	t.Parallel()
 	for _, changes := range []map[string]string{
 		{"uuid": "other-user"}, {"deleted_at": ""}, {"role_mask": "admin"},
 		{"can_change_user_name": "true"}, {"username": ""}, {"username": "APPLE"},
@@ -2508,7 +2835,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 		"updateAgentInstanceSchedulers_7443027":     `UPDATE "agent_instance_schedulers" AS "agent_instance_scheduler" SET status = 'paused' WHERE (user_uuid = '{{uuid4}}' AND status = 'active')`,
 		"selectAgentInstanceSchedulerTasks_6373316": `SELECT "agent_instance_scheduler_task"."id", "agent_instance_scheduler_task"."scheduler_id", "agent_instance_scheduler_task"."instance_id", "agent_instance_scheduler_task"."user_uuid", "agent_instance_scheduler_task"."name", "agent_instance_scheduler_task"."workflow_id", "agent_instance_scheduler_task"."session_uuid", "agent_instance_scheduler_task"."status", "agent_instance_scheduler_task"."error_message", "agent_instance_scheduler_task"."started_at", "agent_instance_scheduler_task"."completed_at", "agent_instance_scheduler_task"."created_at", "agent_instance_scheduler_task"."updated_at" FROM "agent_instance_scheduler_tasks" AS "agent_instance_scheduler_task" WHERE (user_uuid = '{{uuid4}}' AND status = 'running')`,
 		"selectAgentInstances_f2a0f51":              `SELECT "agent_instance"."id", "agent_instance"."template_id", "agent_instance"."user_uuid", "agent_instance"."type", "agent_instance"."content_id", "agent_instance"."publication_state", "agent_instance"."draft_public", "agent_instance"."public", "agent_instance"."name", "agent_instance"."description", "agent_instance"."built_in", "agent_instance"."metadata", "agent_instance"."deleted_at", "agent_instance"."kind", "agent_instance"."source", "agent_instance"."relay_agent_id", "agent_instance"."deletion_started_at", "agent_instance"."effective_mode", "agent_instance"."storage_policy", "agent_instance"."blueprint", "agent_instance"."blueprint_sha256", "agent_instance"."sandbox_provider", "agent_instance"."created_at", "agent_instance"."updated_at" FROM "agent_instances" AS "agent_instance" WHERE (user_uuid = '{{uuid4}}') AND (kind = 'logical' OR type IN ('openclaw', 'csgclaw', 'csgclaw-workspace')) AND "agent_instance"."deleted_at" IS NULL`,
-		"selectAgentAllocations_d649401":            `SELECT "agent_allocation"."id", "agent_allocation"."logical_instance_id", "agent_allocation"."actor_kind", "agent_allocation"."actor_id", "agent_allocation"."runtime_principal", "agent_allocation"."billing_owner", "agent_allocation"."resource_key", "agent_allocation"."deploy_id", "agent_allocation"."runtime_generation", "agent_allocation"."accepted_generation", "agent_allocation"."desired_state", "agent_allocation"."observed_state", "agent_allocation"."operation_sequence", "agent_allocation"."last_error", "agent_allocation"."idle_expires_at", "agent_allocation"."absolute_expires_at", "agent_allocation"."binding_ended_at", "agent_allocation"."resource_released_at", "agent_allocation"."created_at", "agent_allocation"."updated_at" FROM "agent_allocations" AS "agent_allocation" WHERE (COALESCE(billing_owner, runtime_principal) = '{{uuid4}}') AND (resource_released_at IS NULL) ORDER BY id ASC FOR UPDATE`,
+		"selectAgentAllocations_d649401":            `SELECT "agent_allocation"."id", "agent_allocation"."logical_instance_id", "agent_allocation"."actor_kind", "agent_allocation"."actor_id", "agent_allocation"."runtime_principal", "agent_allocation"."billing_owner", "agent_allocation"."resource_key", "agent_allocation"."deploy_id", "agent_allocation"."runtime_ref", "agent_allocation"."runtime_generation", "agent_allocation"."accepted_generation", "agent_allocation"."desired_state", "agent_allocation"."observed_state", "agent_allocation"."operation_sequence", "agent_allocation"."last_error", "agent_allocation"."idle_expires_at", "agent_allocation"."absolute_expires_at", "agent_allocation"."binding_ended_at", "agent_allocation"."resource_released_at", "agent_allocation"."created_at", "agent_allocation"."updated_at" FROM "agent_allocations" AS "agent_allocation" WHERE (COALESCE(billing_owner, runtime_principal) = '{{uuid4}}') AND (resource_released_at IS NULL) ORDER BY id ASC FOR UPDATE`,
 		"selectAgentInstances_766814d":              `SELECT "agent_instance"."id", "agent_instance"."template_id", "agent_instance"."user_uuid", "agent_instance"."type", "agent_instance"."content_id", "agent_instance"."publication_state", "agent_instance"."draft_public", "agent_instance"."public", "agent_instance"."name", "agent_instance"."description", "agent_instance"."built_in", "agent_instance"."metadata", "agent_instance"."deleted_at", "agent_instance"."kind", "agent_instance"."source", "agent_instance"."relay_agent_id", "agent_instance"."deletion_started_at", "agent_instance"."effective_mode", "agent_instance"."storage_policy", "agent_instance"."blueprint", "agent_instance"."blueprint_sha256", "agent_instance"."sandbox_provider", "agent_instance"."created_at", "agent_instance"."updated_at" FROM "agent_instances" AS "agent_instance" WHERE (user_uuid = '{{uuid4}}' AND kind = 'runtime') AND (type IN ('openclaw', 'csgclaw', 'csgclaw-workspace'))`,
 		"selectDeploys_af1c4c7":                     `SELECT "deploy"."id", "deploy"."space_id", "deploy"."status", "deploy"."git_path", "deploy"."git_branch", "deploy"."env", "deploy"."secret", "deploy"."template", "deploy"."hardware", "deploy"."image_id", "deploy"."deploy_name", "deploy"."user_id", "deploy"."model_id", "deploy"."repo_id", "deploy"."runtime_framework", "deploy"."container_port", "deploy"."annotation", "deploy"."min_replica", "deploy"."max_replica", "deploy"."svc_name", "deploy"."endpoint", "deploy"."cluster_id", "deploy"."secure_level", "deploy"."type", "deploy"."task", "deploy"."user_uuid", "deploy"."sku", "deploy"."order_detail_id", "deploy"."engine_args", "deploy"."variables", "deploy"."message", "deploy"."reason", "deploy"."cluster_node", "deploy"."queue_name", "deploy"."owner_namespace", "deploy"."instances", "deploy"."node_affinity", "deploy"."tolerations", "deploy"."pd", "deploy"."volume_mounts", "deploy"."readiness_probe", "deploy"."timeout", "deploy"."status_update_at", "deploy"."created_at", "deploy"."updated_at" FROM "deploys" AS "deploy" WHERE (user_uuid = '{{uuid4}}' AND id > 0) AND ((status NOT IN (26, 27) OR id IN (NULL) OR EXISTS (SELECT 1 FROM "deploy_tasks" AS "deploy_task" WHERE (deploy_task.deploy_id = deploy.id) AND ((task_type = 0 AND status IN (0, 1, 5)) OR (task_type = 1 AND status IN (0, 1, 3)))))) ORDER BY id ASC LIMIT 200`,
 		"selectArgoWorkflows_5b42c58":               `SELECT "argo_workflow"."id", "argo_workflow"."username", "argo_workflow"."user_uuid", "argo_workflow"."task_name", "argo_workflow"."task_id", "argo_workflow"."task_type", "argo_workflow"."cluster_id", "argo_workflow"."namespace", "argo_workflow"."repo_ids", "argo_workflow"."repo_type", "argo_workflow"."task_desc", "argo_workflow"."status", "argo_workflow"."reason", "argo_workflow"."image", "argo_workflow"."datasets", "argo_workflow"."resource_id", "argo_workflow"."resource_name", "argo_workflow"."status_update_at", "argo_workflow"."submit_time", "argo_workflow"."start_time", "argo_workflow"."end_time", "argo_workflow"."result_url", "argo_workflow"."download_url", "argo_workflow"."failures_url", "argo_workflow"."cluster_node", "argo_workflow"."queue_name", "argo_workflow"."dag_tasks", "argo_workflow"."deleted_at", "argo_workflow"."repo_revisions", "argo_workflow"."dataset_revisions", "argo_workflow"."framework_config", "argo_workflow"."hardware" FROM "argo_workflows" AS "argo_workflow" WHERE (user_uuid = '{{uuid4}}' AND id > 0) AND (COALESCE(status, '') != 'Succeeded') ORDER BY id ASC LIMIT 200`,
@@ -2576,7 +2903,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 		"selectUsers_8180fc2":                       `SELECT "user"."id", "user"."git_id", "user"."name", "user"."username", "user"."email", "user"."password", "user"."namespace_id", "user"."uuid", "user"."account_status", "user"."status_id", "user"."reg_provider", "user"."gender", "user"."role_mask", "user"."phone", "user"."phone_area", "user"."phone_verified", "user"."email_verified", "user"."last_login_at", "user"."avatar", "user"."company_verified", "user"."password_hash", "user"."homepage", "user"."bio", "user"."can_change_user_name", "user"."verify_status", "user"."labels", "user"."deleted_at", "user"."login_frozen", "user"."retain_data", "user"."created_at", "user"."updated_at" FROM "users" AS "user" WHERE "user"."deleted_at" IS NULL AND ("user"."id" = 376)`,
 		"selectDeployTasks_f310268":                 `SELECT "deploy_task"."id", "deploy_task"."task_type", "deploy_task"."status", "deploy_task"."message", "deploy_task"."deploy_id", "deploy_task"."created_at", "deploy_task"."updated_at" FROM "deploy_tasks" AS "deploy_task" WHERE (deploy_id = 7) ORDER BY id ASC`,
 		"selectUsers_2b5c78c":                       `SELECT "user"."id", "user"."git_id", "user"."name", "user"."username", "user"."email", "user"."password", "user"."namespace_id", "user"."uuid", "user"."account_status", "user"."status_id", "user"."reg_provider", "user"."gender", "user"."role_mask", "user"."phone", "user"."phone_area", "user"."phone_verified", "user"."email_verified", "user"."last_login_at", "user"."avatar", "user"."company_verified", "user"."password_hash", "user"."homepage", "user"."bio", "user"."can_change_user_name", "user"."verify_status", "user"."labels", "user"."deleted_at", "user"."login_frozen", "user"."retain_data", "user"."created_at", "user"."updated_at" FROM "users" AS "user" WHERE "user"."deleted_at" IS NULL AND ("user"."id" = 378)`,
-		"selectAgentAllocations_ded20c9":            `SELECT "agent_allocation"."id", "agent_allocation"."logical_instance_id", "agent_allocation"."actor_kind", "agent_allocation"."actor_id", "agent_allocation"."runtime_principal", "agent_allocation"."billing_owner", "agent_allocation"."resource_key", "agent_allocation"."deploy_id", "agent_allocation"."runtime_generation", "agent_allocation"."accepted_generation", "agent_allocation"."desired_state", "agent_allocation"."observed_state", "agent_allocation"."operation_sequence", "agent_allocation"."last_error", "agent_allocation"."idle_expires_at", "agent_allocation"."absolute_expires_at", "agent_allocation"."binding_ended_at", "agent_allocation"."resource_released_at", "agent_allocation"."created_at", "agent_allocation"."updated_at" FROM "agent_allocations" AS "agent_allocation" WHERE (id = 11) FOR UPDATE`,
+		"selectAgentAllocations_ded20c9":            `SELECT "agent_allocation"."id", "agent_allocation"."logical_instance_id", "agent_allocation"."actor_kind", "agent_allocation"."actor_id", "agent_allocation"."runtime_principal", "agent_allocation"."billing_owner", "agent_allocation"."resource_key", "agent_allocation"."deploy_id", "agent_allocation"."runtime_ref", "agent_allocation"."runtime_generation", "agent_allocation"."accepted_generation", "agent_allocation"."desired_state", "agent_allocation"."observed_state", "agent_allocation"."operation_sequence", "agent_allocation"."last_error", "agent_allocation"."idle_expires_at", "agent_allocation"."absolute_expires_at", "agent_allocation"."binding_ended_at", "agent_allocation"."resource_released_at", "agent_allocation"."created_at", "agent_allocation"."updated_at" FROM "agent_allocations" AS "agent_allocation" WHERE (id = 11) FOR UPDATE`,
 		"selectAgentAllocationOperations_a564ade":   `SELECT "agent_allocation_operation"."id", "agent_allocation_operation"."allocation_id", "agent_allocation_operation"."operation_sequence", "agent_allocation_operation"."operation_key", "agent_allocation_operation"."operation_type", "agent_allocation_operation"."status", "agent_allocation_operation"."runtime_generation", "agent_allocation_operation"."payload", "agent_allocation_operation"."workflow_id", "agent_allocation_operation"."dispatch_attempts", "agent_allocation_operation"."dispatch_lease_owner", "agent_allocation_operation"."dispatch_lease_expires_at", "agent_allocation_operation"."dispatched_at", "agent_allocation_operation"."completed_at", "agent_allocation_operation"."last_error", "agent_allocation_operation"."created_at", "agent_allocation_operation"."updated_at" FROM "agent_allocation_operations" AS "agent_allocation_operation" WHERE (id = 13) FOR UPDATE`,
 		"updateAgentCapacityCounters_bd1ad9c":       `UPDATE "agent_capacity_counters" AS "agent_capacity_counter" SET reserved = reserved - 1, consumed = consumed + 1 WHERE ("agent_capacity_counter"."scope_kind" = 'user' AND "agent_capacity_counter"."scope_id" = '{{uuid4}}' AND "agent_capacity_counter"."resource_kind" = 'agent_runtime_instance')`,
 		"selectDeployTasks_a86eb39":                 `SELECT "deploy_task"."id", "deploy_task"."task_type", "deploy_task"."status", "deploy_task"."message", "deploy_task"."deploy_id", "deploy_task"."created_at", "deploy_task"."updated_at" FROM "deploy_tasks" AS "deploy_task" WHERE (deploy_id = 9) ORDER BY id ASC`,
@@ -2590,30 +2917,30 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 		"selectNamespaces_8e660ec":                  `SELECT "namespace"."id", "namespace"."path", "namespace"."user_id", "namespace"."namespace_type", "namespace"."mirrored", "namespace"."deleted_at", "namespace"."uuid", "namespace"."created_at", "namespace"."updated_at" FROM "namespaces" AS "namespace" WHERE (LOWER(path) = LOWER('a-delete-user-transfer')) ORDER BY deleted_at IS NULL DESC, (path = 'a-delete-user-transfer') DESC, id ASC LIMIT 1 FOR KEY SHARE`,
 		"selectRepositories_ee554d6":                `SELECT "repository"."id", "repository"."user_id", "repository"."path", "repository"."git_path", "repository"."name", "repository"."nickname", "repository"."description", "repository"."private", "repository"."pending_publish", "repository"."labels", "repository"."license", "repository"."compliance_status", "repository"."commercial_permission", "repository"."readme", "repository"."default_branch", "repository"."likes", "repository"."download_count", "repository"."repository_type", "repository"."http_clone_url", "repository"."ssh_clone_url", "repository"."source", "repository"."sync_status", "repository"."sensitive_check_status", "repository"."ms_path", "repository"."csg_path", "repository"."hf_path", "repository"."github_path", "repository"."lfs_objects_size", "repository"."star_count", "repository"."deleted_at", "repository"."migrated", "repository"."hashed", "repository"."org_inherit_blocked", "repository"."xnet_enabled", "repository"."current_xnet_migration_task_id", "repository"."xnet_migration_intent", "repository"."created_at", "repository"."updated_at" FROM "repositories" AS "repository" WHERE (id = 200) AND "repository"."deleted_at" IS NULL`,
 		"selectUsers_32a497e":                       `SELECT "user"."id", "user"."git_id", "user"."name", "user"."username", "user"."email", "user"."password", "user"."namespace_id", "user"."uuid", "user"."account_status", "user"."status_id", "user"."reg_provider", "user"."gender", "user"."role_mask", "user"."phone", "user"."phone_area", "user"."phone_verified", "user"."email_verified", "user"."last_login_at", "user"."avatar", "user"."company_verified", "user"."password_hash", "user"."homepage", "user"."bio", "user"."can_change_user_name", "user"."verify_status", "user"."labels", "user"."deleted_at", "user"."login_frozen", "user"."retain_data", "user"."created_at", "user"."updated_at" FROM "users" AS "user" WHERE "user"."deleted_at" IS NULL AND ("user"."id" = 379)`,
-		"selectAgentAllocations_490eb33":            `SELECT "agent_allocation"."id", "agent_allocation"."logical_instance_id", "agent_allocation"."actor_kind", "agent_allocation"."actor_id", "agent_allocation"."runtime_principal", "agent_allocation"."billing_owner", "agent_allocation"."resource_key", "agent_allocation"."deploy_id", "agent_allocation"."runtime_generation", "agent_allocation"."accepted_generation", "agent_allocation"."desired_state", "agent_allocation"."observed_state", "agent_allocation"."operation_sequence", "agent_allocation"."last_error", "agent_allocation"."idle_expires_at", "agent_allocation"."absolute_expires_at", "agent_allocation"."binding_ended_at", "agent_allocation"."resource_released_at", "agent_allocation"."created_at", "agent_allocation"."updated_at" FROM "agent_allocations" AS "agent_allocation" WHERE (id = 12) FOR UPDATE`,
+		"selectAgentAllocations_490eb33":            `SELECT "agent_allocation"."id", "agent_allocation"."logical_instance_id", "agent_allocation"."actor_kind", "agent_allocation"."actor_id", "agent_allocation"."runtime_principal", "agent_allocation"."billing_owner", "agent_allocation"."resource_key", "agent_allocation"."deploy_id", "agent_allocation"."runtime_ref", "agent_allocation"."runtime_generation", "agent_allocation"."accepted_generation", "agent_allocation"."desired_state", "agent_allocation"."observed_state", "agent_allocation"."operation_sequence", "agent_allocation"."last_error", "agent_allocation"."idle_expires_at", "agent_allocation"."absolute_expires_at", "agent_allocation"."binding_ended_at", "agent_allocation"."resource_released_at", "agent_allocation"."created_at", "agent_allocation"."updated_at" FROM "agent_allocations" AS "agent_allocation" WHERE (id = 12) FOR UPDATE`,
 		"selectAgentAllocationOperations_d06f52f":   `SELECT "agent_allocation_operation"."id", "agent_allocation_operation"."allocation_id", "agent_allocation_operation"."operation_sequence", "agent_allocation_operation"."operation_key", "agent_allocation_operation"."operation_type", "agent_allocation_operation"."status", "agent_allocation_operation"."runtime_generation", "agent_allocation_operation"."payload", "agent_allocation_operation"."workflow_id", "agent_allocation_operation"."dispatch_attempts", "agent_allocation_operation"."dispatch_lease_owner", "agent_allocation_operation"."dispatch_lease_expires_at", "agent_allocation_operation"."dispatched_at", "agent_allocation_operation"."completed_at", "agent_allocation_operation"."last_error", "agent_allocation_operation"."created_at", "agent_allocation_operation"."updated_at" FROM "agent_allocation_operations" AS "agent_allocation_operation" WHERE (id = 14) FOR UPDATE`,
 		"selectDeployTasks_d4d9732":                 `SELECT "deploy_task"."id", "deploy_task"."task_type", "deploy_task"."status", "deploy_task"."message", "deploy_task"."deploy_id", "deploy_task"."created_at", "deploy_task"."updated_at" FROM "deploy_tasks" AS "deploy_task" WHERE (deploy_id = 10) ORDER BY id ASC`,
 		"selectDeployTasks_a9b2649":                 `SELECT "deploy_task"."id", "deploy_task"."task_type", "deploy_task"."status", "deploy_task"."message", "deploy_task"."deploy_id", "deploy_task"."created_at", "deploy_task"."updated_at" FROM "deploy_tasks" AS "deploy_task" WHERE (deploy_id = 1) ORDER BY id ASC`,
 		"selectAgentInstances_9aaba55":              `SELECT "agent_instance"."id", "agent_instance"."template_id", "agent_instance"."user_uuid", "agent_instance"."type", "agent_instance"."content_id", "agent_instance"."publication_state", "agent_instance"."draft_public", "agent_instance"."public", "agent_instance"."name", "agent_instance"."description", "agent_instance"."built_in", "agent_instance"."metadata", "agent_instance"."deleted_at", "agent_instance"."kind", "agent_instance"."source", "agent_instance"."relay_agent_id", "agent_instance"."deletion_started_at", "agent_instance"."effective_mode", "agent_instance"."storage_policy", "agent_instance"."blueprint", "agent_instance"."blueprint_sha256", "agent_instance"."sandbox_provider", "agent_instance"."created_at", "agent_instance"."updated_at" FROM "agent_instances" AS "agent_instance" WHERE (id = 7) AND "agent_instance"."deleted_at" IS NULL FOR UPDATE`,
-		"selectAgentAllocations_fbea543":            `SELECT "agent_allocation"."id", "agent_allocation"."logical_instance_id", "agent_allocation"."actor_kind", "agent_allocation"."actor_id", "agent_allocation"."runtime_principal", "agent_allocation"."billing_owner", "agent_allocation"."resource_key", "agent_allocation"."deploy_id", "agent_allocation"."runtime_generation", "agent_allocation"."accepted_generation", "agent_allocation"."desired_state", "agent_allocation"."observed_state", "agent_allocation"."operation_sequence", "agent_allocation"."last_error", "agent_allocation"."idle_expires_at", "agent_allocation"."absolute_expires_at", "agent_allocation"."binding_ended_at", "agent_allocation"."resource_released_at", "agent_allocation"."created_at", "agent_allocation"."updated_at" FROM "agent_allocations" AS "agent_allocation" WHERE (logical_instance_id = 7 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL) FOR UPDATE`,
-		"selectAgentAllocations_4f6b6ac":            `SELECT "agent_allocation"."id", "agent_allocation"."logical_instance_id", "agent_allocation"."actor_kind", "agent_allocation"."actor_id", "agent_allocation"."runtime_principal", "agent_allocation"."billing_owner", "agent_allocation"."resource_key", "agent_allocation"."deploy_id", "agent_allocation"."runtime_generation", "agent_allocation"."accepted_generation", "agent_allocation"."desired_state", "agent_allocation"."observed_state", "agent_allocation"."operation_sequence", "agent_allocation"."last_error", "agent_allocation"."idle_expires_at", "agent_allocation"."absolute_expires_at", "agent_allocation"."binding_ended_at", "agent_allocation"."resource_released_at", "agent_allocation"."created_at", "agent_allocation"."updated_at" FROM "agent_allocations" AS "agent_allocation" WHERE (logical_instance_id = 7 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL)`,
+		"selectAgentAllocations_fbea543":            `SELECT "agent_allocation"."id", "agent_allocation"."logical_instance_id", "agent_allocation"."actor_kind", "agent_allocation"."actor_id", "agent_allocation"."runtime_principal", "agent_allocation"."billing_owner", "agent_allocation"."resource_key", "agent_allocation"."deploy_id", "agent_allocation"."runtime_ref", "agent_allocation"."runtime_generation", "agent_allocation"."accepted_generation", "agent_allocation"."desired_state", "agent_allocation"."observed_state", "agent_allocation"."operation_sequence", "agent_allocation"."last_error", "agent_allocation"."idle_expires_at", "agent_allocation"."absolute_expires_at", "agent_allocation"."binding_ended_at", "agent_allocation"."resource_released_at", "agent_allocation"."created_at", "agent_allocation"."updated_at" FROM "agent_allocations" AS "agent_allocation" WHERE (logical_instance_id = 7 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL) FOR UPDATE`,
+		"selectAgentAllocations_4f6b6ac":            `SELECT "agent_allocation"."id", "agent_allocation"."logical_instance_id", "agent_allocation"."actor_kind", "agent_allocation"."actor_id", "agent_allocation"."runtime_principal", "agent_allocation"."billing_owner", "agent_allocation"."resource_key", "agent_allocation"."deploy_id", "agent_allocation"."runtime_ref", "agent_allocation"."runtime_generation", "agent_allocation"."accepted_generation", "agent_allocation"."desired_state", "agent_allocation"."observed_state", "agent_allocation"."operation_sequence", "agent_allocation"."last_error", "agent_allocation"."idle_expires_at", "agent_allocation"."absolute_expires_at", "agent_allocation"."binding_ended_at", "agent_allocation"."resource_released_at", "agent_allocation"."created_at", "agent_allocation"."updated_at" FROM "agent_allocations" AS "agent_allocation" WHERE (logical_instance_id = 7 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL)`,
 		"selectAgentAllocationOperations_c09157f":   `SELECT "agent_allocation_operation"."id", "agent_allocation_operation"."allocation_id", "agent_allocation_operation"."operation_sequence", "agent_allocation_operation"."operation_key", "agent_allocation_operation"."operation_type", "agent_allocation_operation"."status", "agent_allocation_operation"."runtime_generation", "agent_allocation_operation"."payload", "agent_allocation_operation"."workflow_id", "agent_allocation_operation"."dispatch_attempts", "agent_allocation_operation"."dispatch_lease_owner", "agent_allocation_operation"."dispatch_lease_expires_at", "agent_allocation_operation"."dispatched_at", "agent_allocation_operation"."completed_at", "agent_allocation_operation"."last_error", "agent_allocation_operation"."created_at", "agent_allocation_operation"."updated_at" FROM "agent_allocation_operations" AS "agent_allocation_operation" WHERE (allocation_id = 1 AND status IN ('pending', 'dispatching', 'dispatched', 'running')) AND (operation_type IN ('provision', 'restart', 'resume')) ORDER BY id ASC FOR UPDATE`,
 		"updateAgentAllocationOperations_e381699":   `UPDATE "agent_allocation_operations" AS "agent_allocation_operation" SET status = 'canceled', completed_at = CURRENT_TIMESTAMP WHERE (allocation_id = 1 AND status IN ('pending', 'dispatching', 'dispatched')) AND (operation_type IN ('provision', 'restart', 'resume'))`,
 		"updateAgentAllocations_bf6ad48":            `UPDATE "agent_allocations" AS "agent_allocation" SET desired_state = 'released', observed_state = 'deleting', last_error = NULL WHERE ("agent_allocation"."id" = 1)`,
 		"updateAgentExecutionAdmissions_c22a272":    `UPDATE "agent_execution_admissions" AS "agent_execution_admission" SET status = 'canceled', completed_at = CURRENT_TIMESTAMP WHERE (allocation_id = 1 AND status IN ('reserved', 'running', 'unknown'))`,
 		"updateAgentExecutionLeases_bffe74a":        `UPDATE "agent_execution_leases" AS "agent_execution_lease" SET ended_at = CURRENT_TIMESTAMP, end_reason = 'canceled', updated_at = CURRENT_TIMESTAMP WHERE (allocation_id = 1 AND ended_at IS NULL)`,
-		"selectAgentAllocations_bb73fc5":            `SELECT "agent_allocation"."id", "agent_allocation"."logical_instance_id", "agent_allocation"."actor_kind", "agent_allocation"."actor_id", "agent_allocation"."runtime_principal", "agent_allocation"."billing_owner", "agent_allocation"."resource_key", "agent_allocation"."deploy_id", "agent_allocation"."runtime_generation", "agent_allocation"."accepted_generation", "agent_allocation"."desired_state", "agent_allocation"."observed_state", "agent_allocation"."operation_sequence", "agent_allocation"."last_error", "agent_allocation"."idle_expires_at", "agent_allocation"."absolute_expires_at", "agent_allocation"."binding_ended_at", "agent_allocation"."resource_released_at", "agent_allocation"."created_at", "agent_allocation"."updated_at" FROM "agent_allocations" AS "agent_allocation" WHERE (COALESCE(billing_owner, runtime_principal) = '{{uuid4}}') AND ("agent_allocation"."id" = 1) FOR UPDATE`,
+		"selectAgentAllocations_bb73fc5":            `SELECT "agent_allocation"."id", "agent_allocation"."logical_instance_id", "agent_allocation"."actor_kind", "agent_allocation"."actor_id", "agent_allocation"."runtime_principal", "agent_allocation"."billing_owner", "agent_allocation"."resource_key", "agent_allocation"."deploy_id", "agent_allocation"."runtime_ref", "agent_allocation"."runtime_generation", "agent_allocation"."accepted_generation", "agent_allocation"."desired_state", "agent_allocation"."observed_state", "agent_allocation"."operation_sequence", "agent_allocation"."last_error", "agent_allocation"."idle_expires_at", "agent_allocation"."absolute_expires_at", "agent_allocation"."binding_ended_at", "agent_allocation"."resource_released_at", "agent_allocation"."created_at", "agent_allocation"."updated_at" FROM "agent_allocations" AS "agent_allocation" WHERE (COALESCE(billing_owner, runtime_principal) = '{{uuid4}}') AND ("agent_allocation"."id" = 1) FOR UPDATE`,
 		"selectAgentAllocationSessions_68b7387":     `SELECT "agent_allocation_session"."id", "agent_allocation_session"."allocation_id", "agent_allocation_session"."session_uuid", "agent_allocation_session"."session_name", "agent_allocation_session"."created_at", "agent_allocation_session"."updated_at" FROM "agent_allocation_sessions" AS "agent_allocation_session" WHERE (allocation_id = 1)`,
 		"selectAgentCapacityReservations_16e9d55":   `SELECT "agent_capacity_reservation"."id", "agent_capacity_reservation"."scope_kind", "agent_capacity_reservation"."scope_id", "agent_capacity_reservation"."resource_kind", "agent_capacity_reservation"."operation_key", "agent_capacity_reservation"."allocation_id", "agent_capacity_reservation"."amount", "agent_capacity_reservation"."state", "agent_capacity_reservation"."released_at", "agent_capacity_reservation"."created_at", "agent_capacity_reservation"."updated_at" FROM "agent_capacity_reservations" AS "agent_capacity_reservation" WHERE (allocation_id = 1 AND resource_kind = 'agent_runtime_instance') FOR UPDATE`,
 		"updateAgentCapacityReservations_f7c2a7a":   `UPDATE "agent_capacity_reservations" AS "agent_capacity_reservation" SET state = 'released', released_at = CURRENT_TIMESTAMP WHERE ("agent_capacity_reservation"."id" = 1)`,
 		"updateAgentCapacityCounters_67c63b8":       `UPDATE "agent_capacity_counters" AS "agent_capacity_counter" SET reserved = reserved - 1 WHERE ("agent_capacity_counter"."scope_kind" = 'user' AND "agent_capacity_counter"."scope_id" = '{{uuid4}}' AND "agent_capacity_counter"."resource_kind" = 'agent_runtime_instance')`,
 		"updateAgentAllocations_f51ca2f":            `UPDATE "agent_allocations" AS "agent_allocation" SET observed_state = 'released', binding_ended_at = '{{timestamp}}', resource_released_at = '{{timestamp}}', last_error = NULL WHERE ("agent_allocation"."id" = 1)`,
-		"selectAgentAllocations_b03679e":            `SELECT "agent_allocation"."id", "agent_allocation"."logical_instance_id", "agent_allocation"."actor_kind", "agent_allocation"."actor_id", "agent_allocation"."runtime_principal", "agent_allocation"."billing_owner", "agent_allocation"."resource_key", "agent_allocation"."deploy_id", "agent_allocation"."runtime_generation", "agent_allocation"."accepted_generation", "agent_allocation"."desired_state", "agent_allocation"."observed_state", "agent_allocation"."operation_sequence", "agent_allocation"."last_error", "agent_allocation"."idle_expires_at", "agent_allocation"."absolute_expires_at", "agent_allocation"."binding_ended_at", "agent_allocation"."resource_released_at", "agent_allocation"."created_at", "agent_allocation"."updated_at" FROM "agent_allocations" AS "agent_allocation" WHERE (id = 1)`,
+		"selectAgentAllocations_b03679e":            `SELECT "agent_allocation"."id", "agent_allocation"."logical_instance_id", "agent_allocation"."actor_kind", "agent_allocation"."actor_id", "agent_allocation"."runtime_principal", "agent_allocation"."billing_owner", "agent_allocation"."resource_key", "agent_allocation"."deploy_id", "agent_allocation"."runtime_ref", "agent_allocation"."runtime_generation", "agent_allocation"."accepted_generation", "agent_allocation"."desired_state", "agent_allocation"."observed_state", "agent_allocation"."operation_sequence", "agent_allocation"."last_error", "agent_allocation"."idle_expires_at", "agent_allocation"."absolute_expires_at", "agent_allocation"."binding_ended_at", "agent_allocation"."resource_released_at", "agent_allocation"."created_at", "agent_allocation"."updated_at" FROM "agent_allocations" AS "agent_allocation" WHERE (id = 1)`,
 		"selectAgentCapacityCounters_63155ab":       `SELECT "agent_capacity_counter"."scope_kind", "agent_capacity_counter"."scope_id", "agent_capacity_counter"."resource_kind", "agent_capacity_counter"."capacity_limit", "agent_capacity_counter"."reserved", "agent_capacity_counter"."consumed", "agent_capacity_counter"."created_at", "agent_capacity_counter"."updated_at" FROM "agent_capacity_counters" AS "agent_capacity_counter" WHERE (scope_id = '{{uuid4}}')`,
 		"selectAgentInstances_0668d0d":              `SELECT "agent_instance"."id", "agent_instance"."template_id", "agent_instance"."user_uuid", "agent_instance"."type", "agent_instance"."content_id", "agent_instance"."publication_state", "agent_instance"."draft_public", "agent_instance"."public", "agent_instance"."name", "agent_instance"."description", "agent_instance"."built_in", "agent_instance"."metadata", "agent_instance"."deleted_at", "agent_instance"."kind", "agent_instance"."source", "agent_instance"."relay_agent_id", "agent_instance"."deletion_started_at", "agent_instance"."effective_mode", "agent_instance"."storage_policy", "agent_instance"."blueprint", "agent_instance"."blueprint_sha256", "agent_instance"."sandbox_provider", "agent_instance"."created_at", "agent_instance"."updated_at" FROM "agent_instances" AS "agent_instance" WHERE "agent_instance"."deleted_at" IS NULL AND ("agent_instance"."id" = 7)`,
 		"selectAgentInstances_6e931f9":              `SELECT "agent_instance"."id", "agent_instance"."template_id", "agent_instance"."user_uuid", "agent_instance"."type", "agent_instance"."content_id", "agent_instance"."publication_state", "agent_instance"."draft_public", "agent_instance"."public", "agent_instance"."name", "agent_instance"."description", "agent_instance"."built_in", "agent_instance"."metadata", "agent_instance"."deleted_at", "agent_instance"."kind", "agent_instance"."source", "agent_instance"."relay_agent_id", "agent_instance"."deletion_started_at", "agent_instance"."effective_mode", "agent_instance"."storage_policy", "agent_instance"."blueprint", "agent_instance"."blueprint_sha256", "agent_instance"."sandbox_provider", "agent_instance"."created_at", "agent_instance"."updated_at" FROM "agent_instances" AS "agent_instance" WHERE (id = 8) AND "agent_instance"."deleted_at" IS NULL FOR UPDATE`,
-		"selectAgentAllocations_c0f0915":            `SELECT "agent_allocation"."id", "agent_allocation"."logical_instance_id", "agent_allocation"."actor_kind", "agent_allocation"."actor_id", "agent_allocation"."runtime_principal", "agent_allocation"."billing_owner", "agent_allocation"."resource_key", "agent_allocation"."deploy_id", "agent_allocation"."runtime_generation", "agent_allocation"."accepted_generation", "agent_allocation"."desired_state", "agent_allocation"."observed_state", "agent_allocation"."operation_sequence", "agent_allocation"."last_error", "agent_allocation"."idle_expires_at", "agent_allocation"."absolute_expires_at", "agent_allocation"."binding_ended_at", "agent_allocation"."resource_released_at", "agent_allocation"."created_at", "agent_allocation"."updated_at" FROM "agent_allocations" AS "agent_allocation" WHERE (logical_instance_id = 8 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL) FOR UPDATE`,
-		"selectAgentAllocations_aadf4f1":            `SELECT "agent_allocation"."id", "agent_allocation"."logical_instance_id", "agent_allocation"."actor_kind", "agent_allocation"."actor_id", "agent_allocation"."runtime_principal", "agent_allocation"."billing_owner", "agent_allocation"."resource_key", "agent_allocation"."deploy_id", "agent_allocation"."runtime_generation", "agent_allocation"."accepted_generation", "agent_allocation"."desired_state", "agent_allocation"."observed_state", "agent_allocation"."operation_sequence", "agent_allocation"."last_error", "agent_allocation"."idle_expires_at", "agent_allocation"."absolute_expires_at", "agent_allocation"."binding_ended_at", "agent_allocation"."resource_released_at", "agent_allocation"."created_at", "agent_allocation"."updated_at" FROM "agent_allocations" AS "agent_allocation" WHERE (logical_instance_id = 8 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL)`,
+		"selectAgentAllocations_c0f0915":            `SELECT "agent_allocation"."id", "agent_allocation"."logical_instance_id", "agent_allocation"."actor_kind", "agent_allocation"."actor_id", "agent_allocation"."runtime_principal", "agent_allocation"."billing_owner", "agent_allocation"."resource_key", "agent_allocation"."deploy_id", "agent_allocation"."runtime_ref", "agent_allocation"."runtime_generation", "agent_allocation"."accepted_generation", "agent_allocation"."desired_state", "agent_allocation"."observed_state", "agent_allocation"."operation_sequence", "agent_allocation"."last_error", "agent_allocation"."idle_expires_at", "agent_allocation"."absolute_expires_at", "agent_allocation"."binding_ended_at", "agent_allocation"."resource_released_at", "agent_allocation"."created_at", "agent_allocation"."updated_at" FROM "agent_allocations" AS "agent_allocation" WHERE (logical_instance_id = 8 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL) FOR UPDATE`,
+		"selectAgentAllocations_aadf4f1":            `SELECT "agent_allocation"."id", "agent_allocation"."logical_instance_id", "agent_allocation"."actor_kind", "agent_allocation"."actor_id", "agent_allocation"."runtime_principal", "agent_allocation"."billing_owner", "agent_allocation"."resource_key", "agent_allocation"."deploy_id", "agent_allocation"."runtime_ref", "agent_allocation"."runtime_generation", "agent_allocation"."accepted_generation", "agent_allocation"."desired_state", "agent_allocation"."observed_state", "agent_allocation"."operation_sequence", "agent_allocation"."last_error", "agent_allocation"."idle_expires_at", "agent_allocation"."absolute_expires_at", "agent_allocation"."binding_ended_at", "agent_allocation"."resource_released_at", "agent_allocation"."created_at", "agent_allocation"."updated_at" FROM "agent_allocations" AS "agent_allocation" WHERE (logical_instance_id = 8 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL)`,
 		"selectAgentAllocationOperations_4aede1d":   `SELECT "agent_allocation_operation"."id", "agent_allocation_operation"."allocation_id", "agent_allocation_operation"."operation_sequence", "agent_allocation_operation"."operation_key", "agent_allocation_operation"."operation_type", "agent_allocation_operation"."status", "agent_allocation_operation"."runtime_generation", "agent_allocation_operation"."payload", "agent_allocation_operation"."workflow_id", "agent_allocation_operation"."dispatch_attempts", "agent_allocation_operation"."dispatch_lease_owner", "agent_allocation_operation"."dispatch_lease_expires_at", "agent_allocation_operation"."dispatched_at", "agent_allocation_operation"."completed_at", "agent_allocation_operation"."last_error", "agent_allocation_operation"."created_at", "agent_allocation_operation"."updated_at" FROM "agent_allocation_operations" AS "agent_allocation_operation" WHERE (allocation_id = 2 AND status IN ('pending', 'dispatching', 'dispatched', 'running')) AND (operation_type IN ('provision', 'restart', 'resume')) ORDER BY id ASC FOR UPDATE`,
 		"updateAgentAllocationOperations_dcc466e":   `UPDATE "agent_allocation_operations" AS "agent_allocation_operation" SET status = 'canceled', completed_at = CURRENT_TIMESTAMP WHERE (allocation_id = 2 AND status IN ('pending', 'dispatching', 'dispatched')) AND (operation_type IN ('provision', 'restart', 'resume'))`,
 		"updateAgentAllocations_cdf202a":            `UPDATE "agent_allocations" AS "agent_allocation" SET desired_state = 'released', observed_state = 'deleting', last_error = NULL WHERE ("agent_allocation"."id" = 2)`,
@@ -2628,11 +2955,11 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 		"selectDeployTasks_f6d4c59":                 `SELECT "deploy_task"."id", "deploy_task"."task_type", "deploy_task"."status", "deploy_task"."message", "deploy_task"."deploy_id", "deploy_task"."created_at", "deploy_task"."updated_at" FROM "deploy_tasks" AS "deploy_task" WHERE (deploy_id = 3) ORDER BY id ASC`,
 		"insertAgentCapacityCounters_904511b":       `INSERT INTO "agent_capacity_counters" AS "agent_capacity_counter" ("scope_kind", "scope_id", "resource_kind", "capacity_limit") VALUES ('user', '{{uuid4}}', 'agent_runtime_instance', 2) ON CONFLICT (scope_kind, scope_id, resource_kind) DO NOTHING`,
 		"selectAgentAllocationSessions_d5a52de":     `SELECT "agent_allocation_session"."id", "agent_allocation_session"."allocation_id", "agent_allocation_session"."session_uuid", "agent_allocation_session"."session_name", "agent_allocation_session"."created_at", "agent_allocation_session"."updated_at" FROM "agent_allocation_sessions" AS "agent_allocation_session" WHERE (allocation_id = 1 AND session_uuid = '3dd40354-7667-5321-b31a-085b2baa60fc')`,
-		"selectAgentAllocations_ae94a1c":            `SELECT "agent_allocation"."id", "agent_allocation"."logical_instance_id", "agent_allocation"."actor_kind", "agent_allocation"."actor_id", "agent_allocation"."runtime_principal", "agent_allocation"."billing_owner", "agent_allocation"."resource_key", "agent_allocation"."deploy_id", "agent_allocation"."runtime_generation", "agent_allocation"."accepted_generation", "agent_allocation"."desired_state", "agent_allocation"."observed_state", "agent_allocation"."operation_sequence", "agent_allocation"."last_error", "agent_allocation"."idle_expires_at", "agent_allocation"."absolute_expires_at", "agent_allocation"."binding_ended_at", "agent_allocation"."resource_released_at", "agent_allocation"."created_at", "agent_allocation"."updated_at" FROM "agent_allocations" AS "agent_allocation" WHERE (id = 1) FOR UPDATE`,
+		"selectAgentAllocations_ae94a1c":            `SELECT "agent_allocation"."id", "agent_allocation"."logical_instance_id", "agent_allocation"."actor_kind", "agent_allocation"."actor_id", "agent_allocation"."runtime_principal", "agent_allocation"."billing_owner", "agent_allocation"."resource_key", "agent_allocation"."deploy_id", "agent_allocation"."runtime_ref", "agent_allocation"."runtime_generation", "agent_allocation"."accepted_generation", "agent_allocation"."desired_state", "agent_allocation"."observed_state", "agent_allocation"."operation_sequence", "agent_allocation"."last_error", "agent_allocation"."idle_expires_at", "agent_allocation"."absolute_expires_at", "agent_allocation"."binding_ended_at", "agent_allocation"."resource_released_at", "agent_allocation"."created_at", "agent_allocation"."updated_at" FROM "agent_allocations" AS "agent_allocation" WHERE (id = 1) FOR UPDATE`,
 		"selectAgentAllocationOperations_afe0549":   `SELECT "agent_allocation_operation"."id", "agent_allocation_operation"."allocation_id", "agent_allocation_operation"."operation_sequence", "agent_allocation_operation"."operation_key", "agent_allocation_operation"."operation_type", "agent_allocation_operation"."status", "agent_allocation_operation"."runtime_generation", "agent_allocation_operation"."payload", "agent_allocation_operation"."workflow_id", "agent_allocation_operation"."dispatch_attempts", "agent_allocation_operation"."dispatch_lease_owner", "agent_allocation_operation"."dispatch_lease_expires_at", "agent_allocation_operation"."dispatched_at", "agent_allocation_operation"."completed_at", "agent_allocation_operation"."last_error", "agent_allocation_operation"."created_at", "agent_allocation_operation"."updated_at" FROM "agent_allocation_operations" AS "agent_allocation_operation" WHERE (id = 1) FOR UPDATE`,
 		"selectAgentAllocationSessions_fa55f14":     `SELECT "agent_allocation_session"."id", "agent_allocation_session"."allocation_id", "agent_allocation_session"."session_uuid", "agent_allocation_session"."session_name", "agent_allocation_session"."created_at", "agent_allocation_session"."updated_at" FROM "agent_allocation_sessions" AS "agent_allocation_session" WHERE (allocation_id = 2 AND session_uuid = 'c585d1e5-ccb5-5765-9fca-5a375693593d')`,
 		"selectAgentAllocationOperations_b5d800c":   `SELECT "agent_allocation_operation"."allocation_id" FROM "agent_allocation_operations" AS "agent_allocation_operation" WHERE (id = 2)`,
-		"selectAgentAllocations_da5117a":            `SELECT "agent_allocation"."id", "agent_allocation"."logical_instance_id", "agent_allocation"."actor_kind", "agent_allocation"."actor_id", "agent_allocation"."runtime_principal", "agent_allocation"."billing_owner", "agent_allocation"."resource_key", "agent_allocation"."deploy_id", "agent_allocation"."runtime_generation", "agent_allocation"."accepted_generation", "agent_allocation"."desired_state", "agent_allocation"."observed_state", "agent_allocation"."operation_sequence", "agent_allocation"."last_error", "agent_allocation"."idle_expires_at", "agent_allocation"."absolute_expires_at", "agent_allocation"."binding_ended_at", "agent_allocation"."resource_released_at", "agent_allocation"."created_at", "agent_allocation"."updated_at" FROM "agent_allocations" AS "agent_allocation" WHERE (id = 2) FOR UPDATE`,
+		"selectAgentAllocations_da5117a":            `SELECT "agent_allocation"."id", "agent_allocation"."logical_instance_id", "agent_allocation"."actor_kind", "agent_allocation"."actor_id", "agent_allocation"."runtime_principal", "agent_allocation"."billing_owner", "agent_allocation"."resource_key", "agent_allocation"."deploy_id", "agent_allocation"."runtime_ref", "agent_allocation"."runtime_generation", "agent_allocation"."accepted_generation", "agent_allocation"."desired_state", "agent_allocation"."observed_state", "agent_allocation"."operation_sequence", "agent_allocation"."last_error", "agent_allocation"."idle_expires_at", "agent_allocation"."absolute_expires_at", "agent_allocation"."binding_ended_at", "agent_allocation"."resource_released_at", "agent_allocation"."created_at", "agent_allocation"."updated_at" FROM "agent_allocations" AS "agent_allocation" WHERE (id = 2) FOR UPDATE`,
 		"selectAgentAllocationOperations_ac68aa2":   `SELECT "agent_allocation_operation"."id", "agent_allocation_operation"."allocation_id", "agent_allocation_operation"."operation_sequence", "agent_allocation_operation"."operation_key", "agent_allocation_operation"."operation_type", "agent_allocation_operation"."status", "agent_allocation_operation"."runtime_generation", "agent_allocation_operation"."payload", "agent_allocation_operation"."workflow_id", "agent_allocation_operation"."dispatch_attempts", "agent_allocation_operation"."dispatch_lease_owner", "agent_allocation_operation"."dispatch_lease_expires_at", "agent_allocation_operation"."dispatched_at", "agent_allocation_operation"."completed_at", "agent_allocation_operation"."last_error", "agent_allocation_operation"."created_at", "agent_allocation_operation"."updated_at" FROM "agent_allocation_operations" AS "agent_allocation_operation" WHERE (id = 2) FOR UPDATE`,
 		"updateAgentAllocationOperations_daf800a":   `UPDATE "agent_allocation_operations" AS "agent_allocation_operation" SET status = 'running', dispatch_lease_owner = NULL, dispatch_lease_expires_at = NULL WHERE ("agent_allocation_operation"."id" = 2)`,
 		"selectAgentCapacityReservations_09aa3bf":   `SELECT "agent_capacity_reservation"."id", "agent_capacity_reservation"."scope_kind", "agent_capacity_reservation"."scope_id", "agent_capacity_reservation"."resource_kind", "agent_capacity_reservation"."operation_key", "agent_capacity_reservation"."allocation_id", "agent_capacity_reservation"."amount", "agent_capacity_reservation"."state", "agent_capacity_reservation"."released_at", "agent_capacity_reservation"."created_at", "agent_capacity_reservation"."updated_at" FROM "agent_capacity_reservations" AS "agent_capacity_reservation" WHERE (allocation_id = 2 AND resource_kind = 'agent_runtime_instance') FOR UPDATE`,
@@ -2640,7 +2967,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 		"updateAgentCapacityCounters_8316cd3":       `UPDATE "agent_capacity_counters" AS "agent_capacity_counter" SET consumed = consumed - 1 WHERE ("agent_capacity_counter"."scope_kind" = 'user' AND "agent_capacity_counter"."scope_id" = '{{uuid4}}' AND "agent_capacity_counter"."resource_kind" = 'agent_runtime_instance')`,
 		"updateDeploys_d7d1c71":                     `UPDATE "deploys" AS "deploy" SET status = 26, status_update_at = '{{timestamp}}' WHERE (id = 1 AND status != 27)`,
 		"updateUserResources_045eed4":               `UPDATE "user_resources" AS "user_resources" SET deploy_id = 0 WHERE (user_uid = '{{uuid4}}' AND order_detail_id = 0 AND deploy_id = 1)`,
-		"selectAgentAllocations_559465c":            `SELECT "agent_allocation"."id", "agent_allocation"."logical_instance_id", "agent_allocation"."actor_kind", "agent_allocation"."actor_id", "agent_allocation"."runtime_principal", "agent_allocation"."billing_owner", "agent_allocation"."resource_key", "agent_allocation"."deploy_id", "agent_allocation"."runtime_generation", "agent_allocation"."accepted_generation", "agent_allocation"."desired_state", "agent_allocation"."observed_state", "agent_allocation"."operation_sequence", "agent_allocation"."last_error", "agent_allocation"."idle_expires_at", "agent_allocation"."absolute_expires_at", "agent_allocation"."binding_ended_at", "agent_allocation"."resource_released_at", "agent_allocation"."created_at", "agent_allocation"."updated_at" FROM "agent_allocations" AS "agent_allocation" WHERE (COALESCE(billing_owner, runtime_principal) = '{{uuid4}}') AND ("agent_allocation"."id" = 2) FOR UPDATE`,
+		"selectAgentAllocations_559465c":            `SELECT "agent_allocation"."id", "agent_allocation"."logical_instance_id", "agent_allocation"."actor_kind", "agent_allocation"."actor_id", "agent_allocation"."runtime_principal", "agent_allocation"."billing_owner", "agent_allocation"."resource_key", "agent_allocation"."deploy_id", "agent_allocation"."runtime_ref", "agent_allocation"."runtime_generation", "agent_allocation"."accepted_generation", "agent_allocation"."desired_state", "agent_allocation"."observed_state", "agent_allocation"."operation_sequence", "agent_allocation"."last_error", "agent_allocation"."idle_expires_at", "agent_allocation"."absolute_expires_at", "agent_allocation"."binding_ended_at", "agent_allocation"."resource_released_at", "agent_allocation"."created_at", "agent_allocation"."updated_at" FROM "agent_allocations" AS "agent_allocation" WHERE (COALESCE(billing_owner, runtime_principal) = '{{uuid4}}') AND ("agent_allocation"."id" = 2) FOR UPDATE`,
 		"updateDeploys_387185a":                     `UPDATE "deploys" AS "deploy" SET status = 26, status_update_at = '{{timestamp}}' WHERE (id = 2 AND status != 27)`,
 		"updateUserResources_c70f746":               `UPDATE "user_resources" AS "user_resources" SET deploy_id = 0 WHERE (user_uid = '{{uuid4}}' AND order_detail_id = 0 AND deploy_id = 2)`,
 		"updateUserStatus_1314ce6":                  `UPDATE "user_status" AS "user_status" SET status = false, revoked_at = '{{timestamp}}', revoke_reason = '', revoked_by_uuid = 'admin' WHERE (id = 1 AND user_uuid = '{{uuid4}}' AND type = 'ban' AND status = true)`,
@@ -3336,9 +3663,10 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"sql":"UPDATE \"users\" AS \"user\" SET namespace_id = 311 WHERE (id = 239 AND namespace_id = 0) AND \"user\".\"deleted_at\" IS NULL","affected":1},
 {"tx":"commit"},
 {"tx":"begin"},
+{"columns":["id"],"rows":[[239]],"sql":"SELECT \"user\".\"id\" FROM \"users\" AS \"user\" WHERE (id = 239) AND (NOT login_frozen AND account_status <> 'banned') AND \"user\".\"deleted_at\" IS NULL FOR UPDATE"},
 {"sql":"INSERT INTO \"access_tokens\" (\"id\", \"git_id\", \"name\", \"token\", \"token_lookup_hash\", \"credential_version\", \"credential_kind\", \"user_id\", \"app\", \"permission\", \"is_active\", \"expired_at\", \"deleted_at\", \"ns_uuid\", \"token_type\", \"bound_user_uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 1, 'test_token', '{{ciphertext}}', 'd8c0449ed991eaaff2137919bd211284341c2cc8a8e7f44cafff7bbacbe9bba2', 1, 'git', 239, 'git', '', TRUE, '{{timestamp}}', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"deleted_at\", \"ns_uuid\", \"token_type\", \"bound_user_uuid\", \"created_at\", \"updated_at\"","bindings":[{"kind":"ciphertext","value":"v1:veae51qxS4x_U_ZvLQyLgffx3RJ_EcVCUmV-ezSn4AZl4ut2EejoP50SSPgj5ctdBJBREfnrAt0I-p5ugzCgo841_LzlLg"},{"kind":"timestamp","value":"2026-11-06 13:58:28.392186+00:00"}],"columns":["id","deleted_at","ns_uuid","token_type","bound_user_uuid","created_at","updated_at"],"rows":[[12,null,null,"",null,{"time":"2026-11-05T13:58:28.389451Z"},{"time":"2026-11-05T13:58:28.389451Z"}]]},
 {"tx":"commit"},
-{"sql":"SELECT \"user\".\"id\", \"user\".\"git_id\", \"user\".\"name\", \"user\".\"username\", \"user\".\"email\", \"user\".\"password\", \"user\".\"namespace_id\", \"user\".\"uuid\", \"user\".\"account_status\", \"user\".\"status_id\", \"user\".\"reg_provider\", \"user\".\"gender\", \"user\".\"role_mask\", \"user\".\"phone\", \"user\".\"phone_area\", \"user\".\"phone_verified\", \"user\".\"email_verified\", \"user\".\"last_login_at\", \"user\".\"avatar\", \"user\".\"company_verified\", \"user\".\"password_hash\", \"user\".\"homepage\", \"user\".\"bio\", \"user\".\"can_change_user_name\", \"user\".\"verify_status\", \"user\".\"labels\", \"user\".\"deleted_at\", \"user\".\"login_frozen\", \"user\".\"retain_data\", \"user\".\"created_at\", \"user\".\"updated_at\" FROM \"users\" AS \"user\" JOIN access_tokens AS t ON t.user_id = \"user\".id WHERE (NOT \"user\".login_frozen) AND (t.deleted_at IS NULL) AND ((t.token_lookup_hash = 'd8c0449ed991eaaff2137919bd211284341c2cc8a8e7f44cafff7bbacbe9bba2' OR (t.credential_version = 0 AND t.token = 'token_4b46d48b-476e-5ac9-8c18-44b853091dc9')) and t.is_active = true and (t.expired_at is null or t.expired_at > CURRENT_TIMESTAMP) and t.app = 'git') AND \"user\".\"deleted_at\" IS NULL","rows":[[239,3321,"","u-foo",null,"",311,"","active",null,"","","","","",false,false,"","",false,"","","",false,"none",{"text":"null"},null,false,null,{"time":"2026-11-05T13:58:28.389451Z"},{"time":"2026-11-05T13:58:28.389451Z"}]],"columns_ref":"usersFields_c304ed0"},
+{"sql":"SELECT \"user\".*, COALESCE(t.permission, '') AS matched_token_permission FROM \"users\" AS \"user\" JOIN access_tokens AS t ON t.user_id = \"user\".id WHERE (NOT \"user\".login_frozen) AND (t.deleted_at IS NULL) AND (t.token_lookup_hash = 'd8c0449ed991eaaff2137919bd211284341c2cc8a8e7f44cafff7bbacbe9bba2' and t.is_active = true and (t.expired_at is null or t.expired_at > CURRENT_TIMESTAMP) and t.app = 'git') AND \"user\".\"deleted_at\" IS NULL","rows":[[239,3321,"","u-foo",null,"",311,"","active",null,"","","","","",false,false,"","",false,"","","",false,"none",{"text":"null"},null,false,null,{"time":"2026-11-05T13:58:28.389451Z"},{"time":"2026-11-05T13:58:28.389451Z"},""]],"columns":["id","git_id","name","username","email","password","namespace_id","uuid","account_status","status_id","reg_provider","gender","role_mask","phone","phone_area","phone_verified","email_verified","last_login_at","avatar","company_verified","password_hash","homepage","bio","can_change_user_name","verify_status","labels","deleted_at","login_frozen","retain_data","created_at","updated_at","matched_token_permission"]},
 {"sql":"SELECT \"ur\".\"id\", \"ur\".\"user_id\", \"ur\".\"role_code\", \"ur\".\"operator_user_id\", \"ur\".\"created_at\", \"ur\".\"deleted_at\" FROM \"user_roles\" AS \"ur\" WHERE (\"ur\".\"user_id\" IN (239)) AND \"ur\".\"deleted_at\" IS NULL","columns_ref":"userRolesFields_dccfed8"}
 ]`,
 		},
@@ -4234,6 +4562,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"columns":["exists"],"rows":[[false]],"bindings":[{"kind":"uuid4","value":"7d984697-90f8-43bd-a5d3-3737885540d4"}],"sql_ref":"selectUserStatus_2804aee"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"banTargetIsManager109"},
 {"columns":["id"],"rows":[[16]],"bindings":[{"kind":"uuid4","value":"7d984697-90f8-43bd-a5d3-3737885540d4"}],"sql_ref":"insertUserStatus_2e542de"},
+` + testutil.CredentialRevocationSQL(109, "{{uuid4}}", "admin", "ban") + `
 {"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 109))) AND \"access_token\".\"deleted_at\" IS NULL"},
 {"affected":1,"sql":"UPDATE \"users\" AS \"user\" SET account_status = 'banned', status_id = 16 WHERE (id = 109) AND \"user\".\"deleted_at\" IS NULL"},
 {"rows":[],"bindings":[{"kind":"uuid4","value":"7d984697-90f8-43bd-a5d3-3737885540d4"}],"sql_ref":"selectAgentInstanceSchedulers_1c18555","columns_ref":"agentInstanceSchedulersFields_ef104af"},
@@ -4256,6 +4585,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"columns":["exists"],"rows":[[false]],"bindings":[{"kind":"uuid4","value":"3b5e749d-a132-4aab-874d-1ed07c5a31cd"}],"sql_ref":"selectUserStatus_2804aee"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"banTargetIsManager141"},
 {"columns":["id"],"rows":[[16]],"bindings":[{"kind":"uuid4","value":"3b5e749d-a132-4aab-874d-1ed07c5a31cd"}],"sql_ref":"insertUserStatus_2e542de"},
+` + testutil.CredentialRevocationSQL(141, "{{uuid4}}", "admin", "ban") + `
 {"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 141))) AND \"access_token\".\"deleted_at\" IS NULL"},
 {"affected":1,"sql":"UPDATE \"users\" AS \"user\" SET account_status = 'banned', status_id = 16 WHERE (id = 141) AND \"user\".\"deleted_at\" IS NULL"},
 {"rows":[],"bindings":[{"kind":"uuid4","value":"3b5e749d-a132-4aab-874d-1ed07c5a31cd"}],"sql_ref":"selectAgentInstanceSchedulers_1c18555","columns_ref":"agentInstanceSchedulersFields_ef104af"},
@@ -4278,6 +4608,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"columns":["exists"],"rows":[[false]],"bindings":[{"kind":"uuid4","value":"6b206180-fe53-4ba4-9b77-87d55a11a974"}],"sql_ref":"selectUserStatus_2804aee"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"banTargetIsManager39"},
 {"columns":["id"],"rows":[[8]],"bindings":[{"kind":"uuid4","value":"6b206180-fe53-4ba4-9b77-87d55a11a974"}],"sql_ref":"insertUserStatus_2e542de"},
+` + testutil.CredentialRevocationSQL(39, "{{uuid4}}", "admin", "ban") + `
 {"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 39))) AND \"access_token\".\"deleted_at\" IS NULL"},
 {"affected":1,"sql":"UPDATE \"users\" AS \"user\" SET account_status = 'banned', status_id = 8 WHERE (id = 39) AND \"user\".\"deleted_at\" IS NULL"},
 {"rows":[],"bindings":[{"kind":"uuid4","value":"6b206180-fe53-4ba4-9b77-87d55a11a974"}],"sql_ref":"selectAgentInstanceSchedulers_1c18555","columns_ref":"agentInstanceSchedulersFields_ef104af"},
@@ -4811,6 +5142,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"columns":["exists"],"rows":[[false]],"bindings":[{"kind":"uuid4","value":"24bc4ae4-9a39-437d-ab8c-e4ffd27f10f8"}],"sql_ref":"selectUserStatus_2804aee"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"banTargetIsManager106"},
 {"columns":["id"],"rows":[[13]],"bindings":[{"kind":"uuid4","value":"24bc4ae4-9a39-437d-ab8c-e4ffd27f10f8"}],"sql_ref":"insertUserStatus_6d2d857"},
+` + testutil.CredentialRevocationSQL(106, "{{uuid4}}", "ban-admin", "ban") + `
 {"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 106))) AND \"access_token\".\"deleted_at\" IS NULL"},
 {"affected":1,"sql":"UPDATE \"users\" AS \"user\" SET account_status = 'banned', status_id = 13 WHERE (id = 106) AND \"user\".\"deleted_at\" IS NULL"},
 {"tx":"commit"},
@@ -4823,6 +5155,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"tx":"begin"},
 {"rows":[[106,"24bc4ae4-9a39-437d-ab8c-e4ffd27f10f8","banned",13]],"bindings":[{"kind":"uuid4","value":"24bc4ae4-9a39-437d-ab8c-e4ffd27f10f8"}],"sql_ref":"selectUsers_13e9e58","columns_ref":"usersFields_ed5c0af"},
 {"rows":[[13,"24bc4ae4-9a39-437d-ab8c-e4ffd27f10f8","ban",true,"","ban-admin",{"clock_offset_us":-9575},null,null,null]],"bindings":[{"kind":"uuid4","value":"24bc4ae4-9a39-437d-ab8c-e4ffd27f10f8"}],"sql_ref":"selectUserStatus_c265ca9","columns_ref":"userStatusFields_db3d0da"},
+` + testutil.CredentialRevocationSQL(106, "{{uuid4}}", "unban-admin", "unban") + `
 {"affected":1,"bindings":[{"kind":"timestamp","value":"2026-11-13 16:56:19.938789+00:00"},{"kind":"uuid4","value":"24bc4ae4-9a39-437d-ab8c-e4ffd27f10f8"}],"sql_ref":"updateUserStatus_de65832"},
 {"affected":1,"sql":"UPDATE \"users\" AS \"user\" SET account_status = 'active', status_id = NULL WHERE (id = 106) AND \"user\".\"deleted_at\" IS NULL"},
 {"tx":"commit"},
@@ -4838,6 +5171,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"columns":["exists"],"rows":[[false]],"bindings":[{"kind":"uuid4","value":"24bc4ae4-9a39-437d-ab8c-e4ffd27f10f8"}],"sql_ref":"selectUserStatus_2804aee"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"banTargetIsManager106"},
 {"columns":["id"],"rows":[[14]],"bindings":[{"kind":"uuid4","value":"24bc4ae4-9a39-437d-ab8c-e4ffd27f10f8"}],"sql_ref":"insertUserStatus_28d1b34"},
+` + testutil.CredentialRevocationSQL(106, "{{uuid4}}", "unban-admin", "ban") + `
 {"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 106))) AND \"access_token\".\"deleted_at\" IS NULL"},
 {"affected":1,"sql":"UPDATE \"users\" AS \"user\" SET account_status = 'banned', status_id = 14 WHERE (id = 106) AND \"user\".\"deleted_at\" IS NULL"},
 {"tx":"commit"},
@@ -4856,6 +5190,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"columns":["exists"],"rows":[[false]],"bindings":[{"kind":"uuid4","value":"09052001-3bb3-414b-a555-2f0245ecb061"}],"sql_ref":"selectUserStatus_2804aee"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"banTargetIsManager138"},
 {"columns":["id"],"rows":[[13]],"bindings":[{"kind":"uuid4","value":"09052001-3bb3-414b-a555-2f0245ecb061"}],"sql_ref":"insertUserStatus_6d2d857"},
+` + testutil.CredentialRevocationSQL(138, "{{uuid4}}", "ban-admin", "ban") + `
 {"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 138))) AND \"access_token\".\"deleted_at\" IS NULL"},
 {"affected":1,"sql":"UPDATE \"users\" AS \"user\" SET account_status = 'banned', status_id = 13 WHERE (id = 138) AND \"user\".\"deleted_at\" IS NULL"},
 {"tx":"commit"},
@@ -4868,6 +5203,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"tx":"begin"},
 {"rows":[[138,"09052001-3bb3-414b-a555-2f0245ecb061","banned",13]],"bindings":[{"kind":"uuid4","value":"09052001-3bb3-414b-a555-2f0245ecb061"}],"sql_ref":"selectUsers_13e9e58","columns_ref":"usersFields_ed5c0af"},
 {"rows":[[13,"09052001-3bb3-414b-a555-2f0245ecb061","ban",true,"","ban-admin",{"clock_offset_us":-11495},null,null,null]],"bindings":[{"kind":"uuid4","value":"09052001-3bb3-414b-a555-2f0245ecb061"}],"sql_ref":"selectUserStatus_c265ca9","columns_ref":"userStatusFields_db3d0da"},
+` + testutil.CredentialRevocationSQL(138, "{{uuid4}}", "unban-admin", "unban") + `
 {"affected":1,"bindings":[{"kind":"timestamp","value":"2026-11-13 16:49:39.490922+00:00"},{"kind":"uuid4","value":"09052001-3bb3-414b-a555-2f0245ecb061"}],"sql_ref":"updateUserStatus_de65832"},
 {"affected":1,"sql":"UPDATE \"users\" AS \"user\" SET account_status = 'active', status_id = NULL WHERE (id = 138) AND \"user\".\"deleted_at\" IS NULL"},
 {"tx":"commit"},
@@ -4883,6 +5219,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"columns":["exists"],"rows":[[false]],"bindings":[{"kind":"uuid4","value":"09052001-3bb3-414b-a555-2f0245ecb061"}],"sql_ref":"selectUserStatus_2804aee"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"banTargetIsManager138"},
 {"columns":["id"],"rows":[[14]],"bindings":[{"kind":"uuid4","value":"09052001-3bb3-414b-a555-2f0245ecb061"}],"sql_ref":"insertUserStatus_28d1b34"},
+` + testutil.CredentialRevocationSQL(138, "{{uuid4}}", "unban-admin", "ban") + `
 {"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 138))) AND \"access_token\".\"deleted_at\" IS NULL"},
 {"affected":1,"sql":"UPDATE \"users\" AS \"user\" SET account_status = 'banned', status_id = 14 WHERE (id = 138) AND \"user\".\"deleted_at\" IS NULL"},
 {"tx":"commit"},
@@ -4901,6 +5238,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"columns":["exists"],"rows":[[false]],"bindings":[{"kind":"uuid4","value":"2f00a549-d2ce-4fc9-a087-728e8804c1bf"}],"sql_ref":"selectUserStatus_2804aee"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"banTargetIsManager36"},
 {"columns":["id"],"rows":[[5]],"bindings":[{"kind":"uuid4","value":"2f00a549-d2ce-4fc9-a087-728e8804c1bf"}],"sql_ref":"insertUserStatus_6d2d857"},
+` + testutil.CredentialRevocationSQL(36, "{{uuid4}}", "ban-admin", "ban") + `
 {"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 36))) AND \"access_token\".\"deleted_at\" IS NULL"},
 {"affected":1,"sql":"UPDATE \"users\" AS \"user\" SET account_status = 'banned', status_id = 5 WHERE (id = 36) AND \"user\".\"deleted_at\" IS NULL"},
 {"tx":"commit"},
@@ -4913,6 +5251,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"tx":"begin"},
 {"rows":[[36,"2f00a549-d2ce-4fc9-a087-728e8804c1bf","banned",5]],"bindings":[{"kind":"uuid4","value":"2f00a549-d2ce-4fc9-a087-728e8804c1bf"}],"sql_ref":"selectUsers_13e9e58","columns_ref":"usersFields_ed5c0af"},
 {"rows":[[5,"2f00a549-d2ce-4fc9-a087-728e8804c1bf","ban",true,"","ban-admin",{"clock_offset_us":-9598},null,null,null]],"bindings":[{"kind":"uuid4","value":"2f00a549-d2ce-4fc9-a087-728e8804c1bf"}],"sql_ref":"selectUserStatus_adc44b9","columns_ref":"userStatusFields_db3d0da"},
+` + testutil.CredentialRevocationSQL(36, "{{uuid4}}", "unban-admin", "unban") + `
 {"affected":1,"sql":"UPDATE \"user_status\" AS \"user_status\" SET status = false, revoked_at = '{{timestamp}}', revoke_reason = 'appeal accepted', revoked_by_uuid = 'unban-admin' WHERE (id = 5 AND user_uuid = '{{uuid4}}' AND type = 'ban' AND status = true)","bindings":[{"kind":"timestamp","value":"2026-11-13 16:54:04.60408+00:00"},{"kind":"uuid4","value":"2f00a549-d2ce-4fc9-a087-728e8804c1bf"}]},
 {"affected":1,"sql":"UPDATE \"users\" AS \"user\" SET account_status = 'active', status_id = NULL WHERE (id = 36) AND \"user\".\"deleted_at\" IS NULL"},
 {"tx":"commit"},
@@ -4928,6 +5267,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"columns":["exists"],"rows":[[false]],"bindings":[{"kind":"uuid4","value":"2f00a549-d2ce-4fc9-a087-728e8804c1bf"}],"sql_ref":"selectUserStatus_2804aee"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"banTargetIsManager36"},
 {"columns":["id"],"rows":[[6]],"bindings":[{"kind":"uuid4","value":"2f00a549-d2ce-4fc9-a087-728e8804c1bf"}],"sql_ref":"insertUserStatus_28d1b34"},
+` + testutil.CredentialRevocationSQL(36, "{{uuid4}}", "unban-admin", "ban") + `
 {"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 36))) AND \"access_token\".\"deleted_at\" IS NULL"},
 {"affected":1,"sql":"UPDATE \"users\" AS \"user\" SET account_status = 'banned', status_id = 6 WHERE (id = 36) AND \"user\".\"deleted_at\" IS NULL"},
 {"tx":"commit"},
@@ -5913,10 +6253,10 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"rows":[[16,"deployed",null,null,"platform",null,null,{"clock_offset_us":2850},{"clock_offset_us":2850}]],"sql":"INSERT INTO \"agent_instances\" (\"id\", \"template_id\", \"user_uuid\", \"type\", \"content_id\", \"publication_state\", \"draft_public\", \"public\", \"name\", \"description\", \"built_in\", \"metadata\", \"deleted_at\", \"kind\", \"source\", \"relay_agent_id\", \"deletion_started_at\", \"effective_mode\", \"storage_policy\", \"blueprint\", \"blueprint_sha256\", \"sandbox_provider\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 'publisher-c78ddbc4-411e-5857-b743-ab965087bfe8', 'csgclaw', 'logical-604cdb01-860e-5938-9d24-0434ff4874e5', DEFAULT, FALSE, TRUE, 'logical-604cdb01-860e-5938-9d24-0434ff4874e5', DEFAULT, FALSE, '{}', DEFAULT, 'logical', DEFAULT, DEFAULT, DEFAULT, 'read_only', 'none', '{\"image_id\":\"image:tag\"}', 'blueprint-hash', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"publication_state\", \"description\", \"deleted_at\", \"source\", \"relay_agent_id\", \"deletion_started_at\", \"sandbox_provider\", \"created_at\", \"updated_at\"","columns_ref":"agentInstancesFields_0fec513_publication"},
 {"tx":"begin"},
 {"rows":[[16,0,"publisher-c78ddbc4-411e-5857-b743-ab965087bfe8","csgclaw","logical-604cdb01-860e-5938-9d24-0434ff4874e5","deployed",false,true,"logical-604cdb01-860e-5938-9d24-0434ff4874e5",null,false,{"bytes":"e30="},null,"logical","platform",null,null,"read_only","none",{"bytes":"eyJpbWFnZV9pZCI6ICJpbWFnZTp0YWcifQ=="},"blueprint-hash",{"clock_offset_us":2850},{"clock_offset_us":2850}]],"sql":"SELECT \"agent_instance\".\"id\", \"agent_instance\".\"template_id\", \"agent_instance\".\"user_uuid\", \"agent_instance\".\"type\", \"agent_instance\".\"content_id\", \"agent_instance\".\"publication_state\", \"agent_instance\".\"draft_public\", \"agent_instance\".\"public\", \"agent_instance\".\"name\", \"agent_instance\".\"description\", \"agent_instance\".\"built_in\", \"agent_instance\".\"metadata\", \"agent_instance\".\"deleted_at\", \"agent_instance\".\"kind\", \"agent_instance\".\"source\", \"agent_instance\".\"relay_agent_id\", \"agent_instance\".\"deletion_started_at\", \"agent_instance\".\"effective_mode\", \"agent_instance\".\"storage_policy\", \"agent_instance\".\"blueprint\", \"agent_instance\".\"blueprint_sha256\", \"agent_instance\".\"sandbox_provider\", \"agent_instance\".\"created_at\", \"agent_instance\".\"updated_at\" FROM \"agent_instances\" AS \"agent_instance\" WHERE (id = 16) AND \"agent_instance\".\"deleted_at\" IS NULL FOR UPDATE","columns_ref":"agentInstancesFields_f6737d4"},
-{"rows":[],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 16 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL) FOR UPDATE","bindings":[{"kind":"uuid4","value":"56d00bc5-7555-4df1-8458-28ed0f3ab12a"}],"columns_ref":"agentAllocationsFields_db3de35"},
+{"rows":[],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_ref\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 16 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL) FOR UPDATE","bindings":[{"kind":"uuid4","value":"56d00bc5-7555-4df1-8458-28ed0f3ab12a"}],"columns_ref":"agentAllocationsFields_db3de35"},
 {"affected":1,"bindings":[{"kind":"uuid4","value":"56d00bc5-7555-4df1-8458-28ed0f3ab12a"}],"sql_ref":"insertAgentCapacityCounters_8efabbb"},
 {"rows":[["user","56d00bc5-7555-4df1-8458-28ed0f3ab12a","agent_runtime_instance",1,0,0,{"clock_offset_us":2850},{"clock_offset_us":2850}]],"bindings":[{"kind":"uuid4","value":"56d00bc5-7555-4df1-8458-28ed0f3ab12a"}],"sql_ref":"selectAgentCapacityCounters_19d3db1","columns_ref":"agentCapacityCountersFields_987f34d"},
-{"rows":[],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 16 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL)","bindings":[{"kind":"uuid4","value":"56d00bc5-7555-4df1-8458-28ed0f3ab12a"}],"columns_ref":"agentAllocationsFields_db3de35"},
+{"rows":[],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_ref\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 16 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL)","bindings":[{"kind":"uuid4","value":"56d00bc5-7555-4df1-8458-28ed0f3ab12a"}],"columns_ref":"agentAllocationsFields_db3de35"},
 {"columns":["nextval"],"rows":[[10]],"sql_ref":"selectStatement_176805e"},
 {"affected":1,"sql":"INSERT INTO \"agent_allocations\" (\"id\", \"logical_instance_id\", \"actor_kind\", \"actor_id\", \"runtime_principal\", \"billing_owner\", \"resource_key\", \"desired_state\", \"observed_state\", \"operation_sequence\") VALUES (10, 16, 'user', '{{uuid4}}', '{{uuid4}}', '{{uuid4}}', 'aor-logical-604cdb01-860e-5938-9d24-0434ff4874e5-{{allocation_suffix}}', 'running', 'pending', 1)","bindings":[{"kind":"uuid4","value":"56d00bc5-7555-4df1-8458-28ed0f3ab12a"},{"kind":"uuid4","value":"56d00bc5-7555-4df1-8458-28ed0f3ab12a"},{"kind":"uuid4","value":"56d00bc5-7555-4df1-8458-28ed0f3ab12a"},{"kind":"allocation_suffix","value":"xxvg5ncn5cd7"}]},
 {"columns":["id","released_at","created_at","updated_at"],"rows":[[10,null,{"clock_offset_us":2850},{"clock_offset_us":2850}]],"sql":"INSERT INTO \"agent_capacity_reservations\" (\"id\", \"scope_kind\", \"scope_id\", \"resource_kind\", \"operation_key\", \"allocation_id\", \"amount\", \"state\", \"released_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'user', '{{uuid4}}', 'agent_runtime_instance', 'agent-allocation/aor-logical-604cdb01-860e-5938-9d24-0434ff4874e5-{{allocation_suffix}}/1', 10, 1, 'reserved', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"released_at\", \"created_at\", \"updated_at\"","bindings":[{"kind":"uuid4","value":"56d00bc5-7555-4df1-8458-28ed0f3ab12a"},{"kind":"allocation_suffix","value":"xxvg5ncn5cd7"}]},
@@ -5935,6 +6275,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"columns":["exists"],"rows":[[false]],"bindings":[{"kind":"uuid4","value":"56d00bc5-7555-4df1-8458-28ed0f3ab12a"}],"sql_ref":"selectUserStatus_2804aee"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"banTargetIsManager377"},
 {"columns":["id"],"rows":[[7]],"bindings":[{"kind":"uuid4","value":"56d00bc5-7555-4df1-8458-28ed0f3ab12a"}],"sql_ref":"insertUserStatus_2e542de"},
+` + testutil.CredentialRevocationSQL(377, "{{uuid4}}", "admin", "ban") + `
 {"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 377))) AND \"access_token\".\"deleted_at\" IS NULL"},
 {"affected":1,"sql":"UPDATE \"users\" AS \"user\" SET account_status = 'banned', status_id = 7 WHERE (id = 377) AND \"user\".\"deleted_at\" IS NULL"},
 {"rows":[],"bindings":[{"kind":"uuid4","value":"56d00bc5-7555-4df1-8458-28ed0f3ab12a"}],"sql_ref":"selectAgentInstanceSchedulers_1c18555","columns_ref":"agentInstanceSchedulersFields_ef104af"},
@@ -5956,11 +6297,11 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"tx":"commit"},
 {"tx":"begin"},
 {"columns":["allocation_id"],"rows":[[10]],"sql":"SELECT \"agent_allocation_operation\".\"allocation_id\" FROM \"agent_allocation_operations\" AS \"agent_allocation_operation\" WHERE (id = 12)"},
-{"rows":[[10,16,"user","56d00bc5-7555-4df1-8458-28ed0f3ab12a","56d00bc5-7555-4df1-8458-28ed0f3ab12a","56d00bc5-7555-4df1-8458-28ed0f3ab12a","aor-logical-604cdb01-860e-5938-9d24-0434ff4874e5-xxvg5ncn5cd7",null,0,null,"released","deleting",1,null,null,null,null,null,{"clock_offset_us":2850},{"clock_offset_us":2850}]],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (id = 10) FOR UPDATE","columns_ref":"agentAllocationsFields_db3de35"},
+{"rows":[[10,16,"user","56d00bc5-7555-4df1-8458-28ed0f3ab12a","56d00bc5-7555-4df1-8458-28ed0f3ab12a","56d00bc5-7555-4df1-8458-28ed0f3ab12a","aor-logical-604cdb01-860e-5938-9d24-0434ff4874e5-xxvg5ncn5cd7",null,0,null,"released","deleting",1,null,null,null,null,null,{"clock_offset_us":2850},{"clock_offset_us":2850}]],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_ref\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (id = 10) FOR UPDATE","columns_ref":"agentAllocationsFields_db3de35"},
 {"rows":[[12,10,1,"agent-allocation/aor-logical-604cdb01-860e-5938-9d24-0434ff4874e5-xxvg5ncn5cd7/1","provision","canceled",0,{"bytes":"e30="},"agent-allocation/aor-logical-604cdb01-860e-5938-9d24-0434ff4874e5-xxvg5ncn5cd7/1",1,null,{"time":"2026-11-14T06:01:04.975278Z"},{"clock_offset_us":2850},{"clock_offset_us":2850},null,{"clock_offset_us":2850},{"clock_offset_us":2850}]],"sql":"SELECT \"agent_allocation_operation\".\"id\", \"agent_allocation_operation\".\"allocation_id\", \"agent_allocation_operation\".\"operation_sequence\", \"agent_allocation_operation\".\"operation_key\", \"agent_allocation_operation\".\"operation_type\", \"agent_allocation_operation\".\"status\", \"agent_allocation_operation\".\"runtime_generation\", \"agent_allocation_operation\".\"payload\", \"agent_allocation_operation\".\"workflow_id\", \"agent_allocation_operation\".\"dispatch_attempts\", \"agent_allocation_operation\".\"dispatch_lease_owner\", \"agent_allocation_operation\".\"dispatch_lease_expires_at\", \"agent_allocation_operation\".\"dispatched_at\", \"agent_allocation_operation\".\"completed_at\", \"agent_allocation_operation\".\"last_error\", \"agent_allocation_operation\".\"created_at\", \"agent_allocation_operation\".\"updated_at\" FROM \"agent_allocation_operations\" AS \"agent_allocation_operation\" WHERE (id = 12) FOR UPDATE","columns_ref":"agentAllocationOperationsFields_c8d5a9a"},
 {"tx":"rollback"},
 {"rows":[[377,0,"","56d00bc5-7555-4df1-8458-28ed0f3ab12a","56d00bc5-7555-4df1-8458-28ed0f3ab12a@example.com","",0,"56d00bc5-7555-4df1-8458-28ed0f3ab12a","banned",7,"","","","","",false,false,"","",false,"","","",false,"none",{"bytes":"bnVsbA=="},null,false,null,{"clock_offset_us":2850},{"clock_offset_us":2850}]],"sql_ref":"selectUsers_42e758b","columns_ref":"usersFields_c304ed0"},
-{"rows":[[10,16,"user","56d00bc5-7555-4df1-8458-28ed0f3ab12a","56d00bc5-7555-4df1-8458-28ed0f3ab12a","56d00bc5-7555-4df1-8458-28ed0f3ab12a","aor-logical-604cdb01-860e-5938-9d24-0434ff4874e5-xxvg5ncn5cd7",null,0,null,"released","deleting",1,null,null,null,null,null,{"clock_offset_us":2850},{"clock_offset_us":2850}]],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (id = 10)","columns_ref":"agentAllocationsFields_db3de35"}
+{"rows":[[10,16,"user","56d00bc5-7555-4df1-8458-28ed0f3ab12a","56d00bc5-7555-4df1-8458-28ed0f3ab12a","56d00bc5-7555-4df1-8458-28ed0f3ab12a","aor-logical-604cdb01-860e-5938-9d24-0434ff4874e5-xxvg5ncn5cd7",null,0,null,"released","deleting",1,null,null,null,null,null,{"clock_offset_us":2850},{"clock_offset_us":2850}]],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_ref\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (id = 10)","columns_ref":"agentAllocationsFields_db3de35"}
 ]`,
 		},
 		"TestUserStore_DeletionIncludesCreatedRepositoryAndRejectsLateCreation": {
@@ -6019,10 +6360,10 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"rows":[[13,"deployed",null,null,"platform",null,null,{"clock_offset_us":3616},{"clock_offset_us":3616}]],"sql":"INSERT INTO \"agent_instances\" (\"id\", \"template_id\", \"user_uuid\", \"type\", \"content_id\", \"publication_state\", \"draft_public\", \"public\", \"name\", \"description\", \"built_in\", \"metadata\", \"deleted_at\", \"kind\", \"source\", \"relay_agent_id\", \"deletion_started_at\", \"effective_mode\", \"storage_policy\", \"blueprint\", \"blueprint_sha256\", \"sandbox_provider\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 'publisher-4eeb43dc-0d95-55a0-9c30-b3277558ff4d', 'csgclaw', 'logical-cc5739f6-0807-5676-a17a-643fa2b3e119', DEFAULT, FALSE, TRUE, 'logical-cc5739f6-0807-5676-a17a-643fa2b3e119', DEFAULT, FALSE, '{}', DEFAULT, 'logical', DEFAULT, DEFAULT, DEFAULT, 'read_only', 'none', '{\"image_id\":\"image:tag\"}', 'blueprint-hash', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"publication_state\", \"description\", \"deleted_at\", \"source\", \"relay_agent_id\", \"deletion_started_at\", \"sandbox_provider\", \"created_at\", \"updated_at\"","columns_ref":"agentInstancesFields_0fec513_publication"},
 {"tx":"begin"},
 {"rows":[[13,0,"publisher-4eeb43dc-0d95-55a0-9c30-b3277558ff4d","csgclaw","logical-cc5739f6-0807-5676-a17a-643fa2b3e119","deployed",false,true,"logical-cc5739f6-0807-5676-a17a-643fa2b3e119",null,false,{"bytes":"e30="},null,"logical","platform",null,null,"read_only","none",{"bytes":"eyJpbWFnZV9pZCI6ICJpbWFnZTp0YWcifQ=="},"blueprint-hash",{"clock_offset_us":3616},{"clock_offset_us":3616}]],"sql":"SELECT \"agent_instance\".\"id\", \"agent_instance\".\"template_id\", \"agent_instance\".\"user_uuid\", \"agent_instance\".\"type\", \"agent_instance\".\"content_id\", \"agent_instance\".\"publication_state\", \"agent_instance\".\"draft_public\", \"agent_instance\".\"public\", \"agent_instance\".\"name\", \"agent_instance\".\"description\", \"agent_instance\".\"built_in\", \"agent_instance\".\"metadata\", \"agent_instance\".\"deleted_at\", \"agent_instance\".\"kind\", \"agent_instance\".\"source\", \"agent_instance\".\"relay_agent_id\", \"agent_instance\".\"deletion_started_at\", \"agent_instance\".\"effective_mode\", \"agent_instance\".\"storage_policy\", \"agent_instance\".\"blueprint\", \"agent_instance\".\"blueprint_sha256\", \"agent_instance\".\"sandbox_provider\", \"agent_instance\".\"created_at\", \"agent_instance\".\"updated_at\" FROM \"agent_instances\" AS \"agent_instance\" WHERE (id = 13) AND \"agent_instance\".\"deleted_at\" IS NULL FOR UPDATE","columns_ref":"agentInstancesFields_f6737d4"},
-{"rows":[],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 13 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL) FOR UPDATE","bindings":[{"kind":"uuid4","value":"80a53c57-138a-421f-b4d9-fe426edc492e"}],"columns_ref":"agentAllocationsFields_db3de35"},
+{"rows":[],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_ref\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 13 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL) FOR UPDATE","bindings":[{"kind":"uuid4","value":"80a53c57-138a-421f-b4d9-fe426edc492e"}],"columns_ref":"agentAllocationsFields_db3de35"},
 {"affected":1,"bindings":[{"kind":"uuid4","value":"80a53c57-138a-421f-b4d9-fe426edc492e"}],"sql_ref":"insertAgentCapacityCounters_8efabbb"},
 {"rows":[["user","80a53c57-138a-421f-b4d9-fe426edc492e","agent_runtime_instance",1,0,0,{"clock_offset_us":3616},{"clock_offset_us":3616}]],"bindings":[{"kind":"uuid4","value":"80a53c57-138a-421f-b4d9-fe426edc492e"}],"sql_ref":"selectAgentCapacityCounters_19d3db1","columns_ref":"agentCapacityCountersFields_987f34d"},
-{"rows":[],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 13 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL)","bindings":[{"kind":"uuid4","value":"80a53c57-138a-421f-b4d9-fe426edc492e"}],"columns_ref":"agentAllocationsFields_db3de35"},
+{"rows":[],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_ref\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 13 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL)","bindings":[{"kind":"uuid4","value":"80a53c57-138a-421f-b4d9-fe426edc492e"}],"columns_ref":"agentAllocationsFields_db3de35"},
 {"columns":["nextval"],"rows":[[7]],"sql_ref":"selectStatement_176805e"},
 {"affected":1,"sql":"INSERT INTO \"agent_allocations\" (\"id\", \"logical_instance_id\", \"actor_kind\", \"actor_id\", \"runtime_principal\", \"billing_owner\", \"resource_key\", \"desired_state\", \"observed_state\", \"operation_sequence\") VALUES (7, 13, 'user', '{{uuid4}}', '{{uuid4}}', '{{uuid4}}', 'aor-logical-cc5739f6-0807-5676-a17a-643fa2b3e119-{{allocation_suffix}}', 'running', 'pending', 1)","bindings":[{"kind":"uuid4","value":"80a53c57-138a-421f-b4d9-fe426edc492e"},{"kind":"uuid4","value":"80a53c57-138a-421f-b4d9-fe426edc492e"},{"kind":"uuid4","value":"80a53c57-138a-421f-b4d9-fe426edc492e"},{"kind":"allocation_suffix","value":"9y98ux7dt6y0"}]},
 {"columns":["id","released_at","created_at","updated_at"],"rows":[[7,null,{"clock_offset_us":3616},{"clock_offset_us":3616}]],"sql":"INSERT INTO \"agent_capacity_reservations\" (\"id\", \"scope_kind\", \"scope_id\", \"resource_kind\", \"operation_key\", \"allocation_id\", \"amount\", \"state\", \"released_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'user', '{{uuid4}}', 'agent_runtime_instance', 'agent-allocation/aor-logical-cc5739f6-0807-5676-a17a-643fa2b3e119-{{allocation_suffix}}/1', 7, 1, 'reserved', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"released_at\", \"created_at\", \"updated_at\"","bindings":[{"kind":"uuid4","value":"80a53c57-138a-421f-b4d9-fe426edc492e"},{"kind":"allocation_suffix","value":"9y98ux7dt6y0"}]},
@@ -6032,7 +6373,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"rows":[[5,null,null,null,null,null,null,null,null,null,null,null,null,null,{"clock_offset_us":3616},{"clock_offset_us":3616},{"clock_offset_us":3616}]],"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 23, '', '', DEFAULT, DEFAULT, '', '', DEFAULT, '', 374, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, 'aor-logical-cc5739f6-0807-5676-a17a-643fa2b3e119-{{allocation_suffix}}', '', '', 0, 7, DEFAULT, '{{uuid4}}', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","bindings":[{"kind":"allocation_suffix","value":"9y98ux7dt6y0"},{"kind":"uuid4","value":"80a53c57-138a-421f-b4d9-fe426edc492e"}],"columns_ref":"deploysFields_37cd377"},
 {"tx":"begin"},
 {"rows":[[13,0,"publisher-4eeb43dc-0d95-55a0-9c30-b3277558ff4d","csgclaw","logical-cc5739f6-0807-5676-a17a-643fa2b3e119","deployed",false,true,"logical-cc5739f6-0807-5676-a17a-643fa2b3e119",null,false,{"bytes":"e30="},null,"logical","platform",null,null,"read_only","none",{"bytes":"eyJpbWFnZV9pZCI6ICJpbWFnZTp0YWcifQ=="},"blueprint-hash",{"clock_offset_us":3616},{"clock_offset_us":3616}]],"sql":"SELECT \"agent_instance\".\"id\", \"agent_instance\".\"template_id\", \"agent_instance\".\"user_uuid\", \"agent_instance\".\"type\", \"agent_instance\".\"content_id\", \"agent_instance\".\"publication_state\", \"agent_instance\".\"draft_public\", \"agent_instance\".\"public\", \"agent_instance\".\"name\", \"agent_instance\".\"description\", \"agent_instance\".\"built_in\", \"agent_instance\".\"metadata\", \"agent_instance\".\"deleted_at\", \"agent_instance\".\"kind\", \"agent_instance\".\"source\", \"agent_instance\".\"relay_agent_id\", \"agent_instance\".\"deletion_started_at\", \"agent_instance\".\"effective_mode\", \"agent_instance\".\"storage_policy\", \"agent_instance\".\"blueprint\", \"agent_instance\".\"blueprint_sha256\", \"agent_instance\".\"sandbox_provider\", \"agent_instance\".\"created_at\", \"agent_instance\".\"updated_at\" FROM \"agent_instances\" AS \"agent_instance\" WHERE (id = 13) FOR UPDATE","columns_ref":"agentInstancesFields_f6737d4"},
-{"rows":[[7,13,"user","80a53c57-138a-421f-b4d9-fe426edc492e","80a53c57-138a-421f-b4d9-fe426edc492e","80a53c57-138a-421f-b4d9-fe426edc492e","aor-logical-cc5739f6-0807-5676-a17a-643fa2b3e119-9y98ux7dt6y0",null,0,null,"running","pending",1,null,null,null,null,null,{"clock_offset_us":3616},{"clock_offset_us":3616}]],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 13 AND binding_ended_at IS NULL) ORDER BY agent_allocation.id ASC FOR UPDATE OF agent_allocation","columns_ref":"agentAllocationsFields_db3de35"},
+{"rows":[[7,13,"user","80a53c57-138a-421f-b4d9-fe426edc492e","80a53c57-138a-421f-b4d9-fe426edc492e","80a53c57-138a-421f-b4d9-fe426edc492e","aor-logical-cc5739f6-0807-5676-a17a-643fa2b3e119-9y98ux7dt6y0",null,0,null,"running","pending",1,null,null,null,null,null,{"clock_offset_us":3616},{"clock_offset_us":3616}]],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_ref\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 13 AND binding_ended_at IS NULL) ORDER BY agent_allocation.id ASC FOR UPDATE OF agent_allocation","columns_ref":"agentAllocationsFields_db3de35"},
 {"affected":1,"sql":"UPDATE \"agent_instances\" AS \"agent_instance\" SET public = FALSE, deletion_started_at = '{{timestamp}}', updated_at = '{{timestamp}}' WHERE \"agent_instance\".\"deleted_at\" IS NULL AND (\"agent_instance\".\"id\" = 13)","bindings":[{"kind":"timestamp","value":"2026-11-14 06:00:04.909914+00:00"},{"kind":"timestamp","value":"2026-11-14 06:00:04.909914+00:00"}]},
 {"affected":1,"sql":"UPDATE \"agent_allocation_operations\" AS \"agent_allocation_operation\" SET status = 'canceled', completed_at = CURRENT_TIMESTAMP WHERE (allocation_id = 7 AND status IN ('pending', 'dispatching', 'dispatched'))"},
 {"affected":1,"sql":"UPDATE \"agent_allocations\" AS \"agent_allocation\" SET operation_sequence = 2, runtime_generation = 1 WHERE (\"agent_allocation\".\"id\" = 7)"},
@@ -6047,6 +6388,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"columns":["exists"],"rows":[[false]],"bindings":[{"kind":"uuid4","value":"80a53c57-138a-421f-b4d9-fe426edc492e"}],"sql_ref":"selectUserStatus_2804aee"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"banTargetIsManager374"},
 {"columns":["id"],"rows":[[4]],"bindings":[{"kind":"uuid4","value":"80a53c57-138a-421f-b4d9-fe426edc492e"}],"sql_ref":"insertUserStatus_2e542de"},
+` + testutil.CredentialRevocationSQL(374, "{{uuid4}}", "admin", "ban") + `
 {"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 374))) AND \"access_token\".\"deleted_at\" IS NULL"},
 {"affected":1,"sql":"UPDATE \"users\" AS \"user\" SET account_status = 'banned', status_id = 4 WHERE (id = 374) AND \"user\".\"deleted_at\" IS NULL"},
 {"rows":[],"bindings":[{"kind":"uuid4","value":"80a53c57-138a-421f-b4d9-fe426edc492e"}],"sql_ref":"selectAgentInstanceSchedulers_1c18555","columns_ref":"agentInstanceSchedulersFields_ef104af"},
@@ -6067,7 +6409,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"rows":[],"bindings":[{"kind":"uuid4","value":"80a53c57-138a-421f-b4d9-fe426edc492e"}],"sql_ref":"selectArgoWorkflows_5b42c58","columns_ref":"argoWorkflowsFields_7ad1e1b"},
 {"tx":"commit"},
 {"rows":[[374,0,"","80a53c57-138a-421f-b4d9-fe426edc492e","80a53c57-138a-421f-b4d9-fe426edc492e@example.com","",0,"80a53c57-138a-421f-b4d9-fe426edc492e","banned",4,"","","","","",false,false,"","",false,"","","",false,"none",{"bytes":"bnVsbA=="},null,false,null,{"clock_offset_us":3616},{"clock_offset_us":3616}]],"sql_ref":"selectUsers_6eddbb5","columns_ref":"usersFields_c304ed0"},
-{"rows":[[7,13,"user","80a53c57-138a-421f-b4d9-fe426edc492e","80a53c57-138a-421f-b4d9-fe426edc492e","80a53c57-138a-421f-b4d9-fe426edc492e","aor-logical-cc5739f6-0807-5676-a17a-643fa2b3e119-9y98ux7dt6y0",null,1,null,"released","deleting",2,null,null,null,null,null,{"clock_offset_us":3616},{"clock_offset_us":3616}]],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (id = 7)","columns_ref":"agentAllocationsFields_db3de35"}
+{"rows":[[7,13,"user","80a53c57-138a-421f-b4d9-fe426edc492e","80a53c57-138a-421f-b4d9-fe426edc492e","80a53c57-138a-421f-b4d9-fe426edc492e","aor-logical-cc5739f6-0807-5676-a17a-643fa2b3e119-9y98ux7dt6y0",null,1,null,"released","deleting",2,null,null,null,null,null,{"clock_offset_us":3616},{"clock_offset_us":3616}]],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_ref\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (id = 7)","columns_ref":"agentAllocationsFields_db3de35"}
 ]`,
 		},
 		"TestAccountResourceStopRejectsLateProvisionCallbacks/delete/ban_first=true": {
@@ -6077,10 +6419,10 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"rows":[[14,"deployed",null,null,"platform",null,null,{"clock_offset_us":8420},{"clock_offset_us":8420}]],"sql":"INSERT INTO \"agent_instances\" (\"id\", \"template_id\", \"user_uuid\", \"type\", \"content_id\", \"publication_state\", \"draft_public\", \"public\", \"name\", \"description\", \"built_in\", \"metadata\", \"deleted_at\", \"kind\", \"source\", \"relay_agent_id\", \"deletion_started_at\", \"effective_mode\", \"storage_policy\", \"blueprint\", \"blueprint_sha256\", \"sandbox_provider\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 'publisher-dcc988c2-d53b-5735-96c6-18b016ca30c2', 'csgclaw', 'logical-b7b94ca9-4d64-52f4-aaa9-180dd8de03e1', DEFAULT, FALSE, TRUE, 'logical-b7b94ca9-4d64-52f4-aaa9-180dd8de03e1', DEFAULT, FALSE, '{}', DEFAULT, 'logical', DEFAULT, DEFAULT, DEFAULT, 'read_only', 'none', '{\"image_id\":\"image:tag\"}', 'blueprint-hash', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"publication_state\", \"description\", \"deleted_at\", \"source\", \"relay_agent_id\", \"deletion_started_at\", \"sandbox_provider\", \"created_at\", \"updated_at\"","columns_ref":"agentInstancesFields_0fec513_publication"},
 {"tx":"begin"},
 {"rows":[[14,0,"publisher-dcc988c2-d53b-5735-96c6-18b016ca30c2","csgclaw","logical-b7b94ca9-4d64-52f4-aaa9-180dd8de03e1","deployed",false,true,"logical-b7b94ca9-4d64-52f4-aaa9-180dd8de03e1",null,false,{"bytes":"e30="},null,"logical","platform",null,null,"read_only","none",{"bytes":"eyJpbWFnZV9pZCI6ICJpbWFnZTp0YWcifQ=="},"blueprint-hash",{"clock_offset_us":8420},{"clock_offset_us":8420}]],"sql":"SELECT \"agent_instance\".\"id\", \"agent_instance\".\"template_id\", \"agent_instance\".\"user_uuid\", \"agent_instance\".\"type\", \"agent_instance\".\"content_id\", \"agent_instance\".\"publication_state\", \"agent_instance\".\"draft_public\", \"agent_instance\".\"public\", \"agent_instance\".\"name\", \"agent_instance\".\"description\", \"agent_instance\".\"built_in\", \"agent_instance\".\"metadata\", \"agent_instance\".\"deleted_at\", \"agent_instance\".\"kind\", \"agent_instance\".\"source\", \"agent_instance\".\"relay_agent_id\", \"agent_instance\".\"deletion_started_at\", \"agent_instance\".\"effective_mode\", \"agent_instance\".\"storage_policy\", \"agent_instance\".\"blueprint\", \"agent_instance\".\"blueprint_sha256\", \"agent_instance\".\"sandbox_provider\", \"agent_instance\".\"created_at\", \"agent_instance\".\"updated_at\" FROM \"agent_instances\" AS \"agent_instance\" WHERE (id = 14) AND \"agent_instance\".\"deleted_at\" IS NULL FOR UPDATE","columns_ref":"agentInstancesFields_f6737d4"},
-{"rows":[],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 14 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL) FOR UPDATE","bindings":[{"kind":"uuid4","value":"a5591f6a-0b7d-459d-94e7-0ffab6a2678d"}],"columns_ref":"agentAllocationsFields_db3de35"},
+{"rows":[],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_ref\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 14 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL) FOR UPDATE","bindings":[{"kind":"uuid4","value":"a5591f6a-0b7d-459d-94e7-0ffab6a2678d"}],"columns_ref":"agentAllocationsFields_db3de35"},
 {"affected":1,"bindings":[{"kind":"uuid4","value":"a5591f6a-0b7d-459d-94e7-0ffab6a2678d"}],"sql_ref":"insertAgentCapacityCounters_8efabbb"},
 {"rows":[["user","a5591f6a-0b7d-459d-94e7-0ffab6a2678d","agent_runtime_instance",1,0,0,{"clock_offset_us":8420},{"clock_offset_us":8420}]],"bindings":[{"kind":"uuid4","value":"a5591f6a-0b7d-459d-94e7-0ffab6a2678d"}],"sql_ref":"selectAgentCapacityCounters_19d3db1","columns_ref":"agentCapacityCountersFields_987f34d"},
-{"rows":[],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 14 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL)","bindings":[{"kind":"uuid4","value":"a5591f6a-0b7d-459d-94e7-0ffab6a2678d"}],"columns_ref":"agentAllocationsFields_db3de35"},
+{"rows":[],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_ref\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 14 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL)","bindings":[{"kind":"uuid4","value":"a5591f6a-0b7d-459d-94e7-0ffab6a2678d"}],"columns_ref":"agentAllocationsFields_db3de35"},
 {"columns":["nextval"],"rows":[[8]],"sql_ref":"selectStatement_176805e"},
 {"affected":1,"sql":"INSERT INTO \"agent_allocations\" (\"id\", \"logical_instance_id\", \"actor_kind\", \"actor_id\", \"runtime_principal\", \"billing_owner\", \"resource_key\", \"desired_state\", \"observed_state\", \"operation_sequence\") VALUES (8, 14, 'user', '{{uuid4}}', '{{uuid4}}', '{{uuid4}}', 'aor-logical-b7b94ca9-4d64-52f4-aaa9-180dd8de03e1-{{allocation_suffix}}', 'running', 'pending', 1)","bindings":[{"kind":"uuid4","value":"a5591f6a-0b7d-459d-94e7-0ffab6a2678d"},{"kind":"uuid4","value":"a5591f6a-0b7d-459d-94e7-0ffab6a2678d"},{"kind":"uuid4","value":"a5591f6a-0b7d-459d-94e7-0ffab6a2678d"},{"kind":"allocation_suffix","value":"rct2p9zs9zge"}]},
 {"columns":["id","released_at","created_at","updated_at"],"rows":[[8,null,{"clock_offset_us":8420},{"clock_offset_us":8420}]],"sql":"INSERT INTO \"agent_capacity_reservations\" (\"id\", \"scope_kind\", \"scope_id\", \"resource_kind\", \"operation_key\", \"allocation_id\", \"amount\", \"state\", \"released_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'user', '{{uuid4}}', 'agent_runtime_instance', 'agent-allocation/aor-logical-b7b94ca9-4d64-52f4-aaa9-180dd8de03e1-{{allocation_suffix}}/1', 8, 1, 'reserved', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"released_at\", \"created_at\", \"updated_at\"","bindings":[{"kind":"uuid4","value":"a5591f6a-0b7d-459d-94e7-0ffab6a2678d"},{"kind":"allocation_suffix","value":"rct2p9zs9zge"}]},
@@ -6094,6 +6436,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"columns":["exists"],"rows":[[false]],"bindings":[{"kind":"uuid4","value":"a5591f6a-0b7d-459d-94e7-0ffab6a2678d"}],"sql_ref":"selectUserStatus_2804aee"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"banTargetIsManager375"},
 {"columns":["id"],"rows":[[5]],"bindings":[{"kind":"uuid4","value":"a5591f6a-0b7d-459d-94e7-0ffab6a2678d"}],"sql_ref":"insertUserStatus_2e542de"},
+` + testutil.CredentialRevocationSQL(375, "{{uuid4}}", "admin", "ban") + `
 {"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 375))) AND \"access_token\".\"deleted_at\" IS NULL"},
 {"affected":1,"sql":"UPDATE \"users\" AS \"user\" SET account_status = 'banned', status_id = 5 WHERE (id = 375) AND \"user\".\"deleted_at\" IS NULL"},
 {"rows":[],"bindings":[{"kind":"uuid4","value":"a5591f6a-0b7d-459d-94e7-0ffab6a2678d"}],"sql_ref":"selectAgentInstanceSchedulers_1c18555","columns_ref":"agentInstanceSchedulersFields_ef104af"},
@@ -6115,7 +6458,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"tx":"commit"},
 {"tx":"begin"},
 {"rows":[[14,0,"publisher-dcc988c2-d53b-5735-96c6-18b016ca30c2","csgclaw","logical-b7b94ca9-4d64-52f4-aaa9-180dd8de03e1","deployed",false,true,"logical-b7b94ca9-4d64-52f4-aaa9-180dd8de03e1",null,false,{"bytes":"e30="},null,"logical","platform",null,null,"read_only","none",{"bytes":"eyJpbWFnZV9pZCI6ICJpbWFnZTp0YWcifQ=="},"blueprint-hash",{"clock_offset_us":8420},{"clock_offset_us":8420}]],"sql":"SELECT \"agent_instance\".\"id\", \"agent_instance\".\"template_id\", \"agent_instance\".\"user_uuid\", \"agent_instance\".\"type\", \"agent_instance\".\"content_id\", \"agent_instance\".\"publication_state\", \"agent_instance\".\"draft_public\", \"agent_instance\".\"public\", \"agent_instance\".\"name\", \"agent_instance\".\"description\", \"agent_instance\".\"built_in\", \"agent_instance\".\"metadata\", \"agent_instance\".\"deleted_at\", \"agent_instance\".\"kind\", \"agent_instance\".\"source\", \"agent_instance\".\"relay_agent_id\", \"agent_instance\".\"deletion_started_at\", \"agent_instance\".\"effective_mode\", \"agent_instance\".\"storage_policy\", \"agent_instance\".\"blueprint\", \"agent_instance\".\"blueprint_sha256\", \"agent_instance\".\"sandbox_provider\", \"agent_instance\".\"created_at\", \"agent_instance\".\"updated_at\" FROM \"agent_instances\" AS \"agent_instance\" WHERE (id = 14) FOR UPDATE","columns_ref":"agentInstancesFields_f6737d4"},
-{"rows":[[8,14,"user","a5591f6a-0b7d-459d-94e7-0ffab6a2678d","a5591f6a-0b7d-459d-94e7-0ffab6a2678d","a5591f6a-0b7d-459d-94e7-0ffab6a2678d","aor-logical-b7b94ca9-4d64-52f4-aaa9-180dd8de03e1-rct2p9zs9zge",null,0,null,"released","deleting",1,null,null,null,null,null,{"clock_offset_us":8420},{"clock_offset_us":8420}]],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 14 AND binding_ended_at IS NULL) ORDER BY agent_allocation.id ASC FOR UPDATE OF agent_allocation","columns_ref":"agentAllocationsFields_db3de35"},
+{"rows":[[8,14,"user","a5591f6a-0b7d-459d-94e7-0ffab6a2678d","a5591f6a-0b7d-459d-94e7-0ffab6a2678d","a5591f6a-0b7d-459d-94e7-0ffab6a2678d","aor-logical-b7b94ca9-4d64-52f4-aaa9-180dd8de03e1-rct2p9zs9zge",null,0,null,"released","deleting",1,null,null,null,null,null,{"clock_offset_us":8420},{"clock_offset_us":8420}]],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_ref\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 14 AND binding_ended_at IS NULL) ORDER BY agent_allocation.id ASC FOR UPDATE OF agent_allocation","columns_ref":"agentAllocationsFields_db3de35"},
 {"affected":1,"sql":"UPDATE \"agent_instances\" AS \"agent_instance\" SET public = FALSE, deletion_started_at = '{{timestamp}}', updated_at = '{{timestamp}}' WHERE \"agent_instance\".\"deleted_at\" IS NULL AND (\"agent_instance\".\"id\" = 14)","bindings":[{"kind":"timestamp","value":"2026-11-14 06:00:04.942464+00:00"},{"kind":"timestamp","value":"2026-11-14 06:00:04.942464+00:00"}]},
 {"affected":0,"sql":"UPDATE \"agent_allocation_operations\" AS \"agent_allocation_operation\" SET status = 'canceled', completed_at = CURRENT_TIMESTAMP WHERE (allocation_id = 8 AND status IN ('pending', 'dispatching', 'dispatched'))"},
 {"affected":1,"sql":"UPDATE \"agent_allocations\" AS \"agent_allocation\" SET operation_sequence = 2, runtime_generation = 1 WHERE (\"agent_allocation\".\"id\" = 8)"},
@@ -6125,7 +6468,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"rows":[[10,null,null,null,null,null,null,{"clock_offset_us":8420},{"clock_offset_us":8420}]],"sql":"INSERT INTO \"agent_allocation_operations\" (\"id\", \"allocation_id\", \"operation_sequence\", \"operation_key\", \"operation_type\", \"status\", \"runtime_generation\", \"payload\", \"workflow_id\", \"dispatch_attempts\", \"dispatch_lease_owner\", \"dispatch_lease_expires_at\", \"dispatched_at\", \"completed_at\", \"last_error\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 8, 2, 'agent-allocation/aor-logical-b7b94ca9-4d64-52f4-aaa9-180dd8de03e1-{{allocation_suffix}}/2', 'delete', 'pending', 1, '{}', DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"workflow_id\", \"dispatch_lease_owner\", \"dispatch_lease_expires_at\", \"dispatched_at\", \"completed_at\", \"last_error\", \"created_at\", \"updated_at\"","bindings":[{"kind":"allocation_suffix","value":"rct2p9zs9zge"}],"columns_ref":"agentAllocationOperationsFields_d1dc992"},
 {"tx":"commit"},
 {"rows":[[375,0,"","a5591f6a-0b7d-459d-94e7-0ffab6a2678d","a5591f6a-0b7d-459d-94e7-0ffab6a2678d@example.com","",0,"a5591f6a-0b7d-459d-94e7-0ffab6a2678d","banned",5,"","","","","",false,false,"","",false,"","","",false,"none",{"bytes":"bnVsbA=="},null,false,null,{"clock_offset_us":8420},{"clock_offset_us":8420}]],"sql_ref":"selectUsers_515ece1","columns_ref":"usersFields_c304ed0"},
-{"rows":[[8,14,"user","a5591f6a-0b7d-459d-94e7-0ffab6a2678d","a5591f6a-0b7d-459d-94e7-0ffab6a2678d","a5591f6a-0b7d-459d-94e7-0ffab6a2678d","aor-logical-b7b94ca9-4d64-52f4-aaa9-180dd8de03e1-rct2p9zs9zge",null,1,null,"released","deleting",2,null,null,null,null,null,{"clock_offset_us":8420},{"clock_offset_us":8420}]],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (id = 8)","columns_ref":"agentAllocationsFields_db3de35"}
+{"rows":[[8,14,"user","a5591f6a-0b7d-459d-94e7-0ffab6a2678d","a5591f6a-0b7d-459d-94e7-0ffab6a2678d","a5591f6a-0b7d-459d-94e7-0ffab6a2678d","aor-logical-b7b94ca9-4d64-52f4-aaa9-180dd8de03e1-rct2p9zs9zge",null,1,null,"released","deleting",2,null,null,null,null,null,{"clock_offset_us":8420},{"clock_offset_us":8420}]],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_ref\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (id = 8)","columns_ref":"agentAllocationsFields_db3de35"}
 ]`,
 		},
 		"TestUserStore_DeletionChecksCurrentAdministratorRoles/delete": {
@@ -6364,10 +6707,10 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"rows":[[15,"deployed",null,null,"platform",null,null,{"clock_offset_us":2935},{"clock_offset_us":2935}]],"sql":"INSERT INTO \"agent_instances\" (\"id\", \"template_id\", \"user_uuid\", \"type\", \"content_id\", \"publication_state\", \"draft_public\", \"public\", \"name\", \"description\", \"built_in\", \"metadata\", \"deleted_at\", \"kind\", \"source\", \"relay_agent_id\", \"deletion_started_at\", \"effective_mode\", \"storage_policy\", \"blueprint\", \"blueprint_sha256\", \"sandbox_provider\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 'publisher-80fc3a33-fb98-5d9d-9cc6-33ee8a31bccf', 'csgclaw', 'logical-99838fd9-2fd7-5171-bc9d-30da615caf31', DEFAULT, FALSE, TRUE, 'logical-99838fd9-2fd7-5171-bc9d-30da615caf31', DEFAULT, FALSE, '{}', DEFAULT, 'logical', DEFAULT, DEFAULT, DEFAULT, 'read_only', 'none', '{\"image_id\":\"image:tag\"}', 'blueprint-hash', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"publication_state\", \"description\", \"deleted_at\", \"source\", \"relay_agent_id\", \"deletion_started_at\", \"sandbox_provider\", \"created_at\", \"updated_at\"","columns_ref":"agentInstancesFields_0fec513_publication"},
 {"tx":"begin"},
 {"rows":[[15,0,"publisher-80fc3a33-fb98-5d9d-9cc6-33ee8a31bccf","csgclaw","logical-99838fd9-2fd7-5171-bc9d-30da615caf31","deployed",false,true,"logical-99838fd9-2fd7-5171-bc9d-30da615caf31",null,false,{"bytes":"e30="},null,"logical","platform",null,null,"read_only","none",{"bytes":"eyJpbWFnZV9pZCI6ICJpbWFnZTp0YWcifQ=="},"blueprint-hash",{"clock_offset_us":2935},{"clock_offset_us":2935}]],"sql":"SELECT \"agent_instance\".\"id\", \"agent_instance\".\"template_id\", \"agent_instance\".\"user_uuid\", \"agent_instance\".\"type\", \"agent_instance\".\"content_id\", \"agent_instance\".\"publication_state\", \"agent_instance\".\"draft_public\", \"agent_instance\".\"public\", \"agent_instance\".\"name\", \"agent_instance\".\"description\", \"agent_instance\".\"built_in\", \"agent_instance\".\"metadata\", \"agent_instance\".\"deleted_at\", \"agent_instance\".\"kind\", \"agent_instance\".\"source\", \"agent_instance\".\"relay_agent_id\", \"agent_instance\".\"deletion_started_at\", \"agent_instance\".\"effective_mode\", \"agent_instance\".\"storage_policy\", \"agent_instance\".\"blueprint\", \"agent_instance\".\"blueprint_sha256\", \"agent_instance\".\"sandbox_provider\", \"agent_instance\".\"created_at\", \"agent_instance\".\"updated_at\" FROM \"agent_instances\" AS \"agent_instance\" WHERE (id = 15) AND \"agent_instance\".\"deleted_at\" IS NULL FOR UPDATE","columns_ref":"agentInstancesFields_f6737d4"},
-{"rows":[],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 15 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL) FOR UPDATE","bindings":[{"kind":"uuid4","value":"b8617315-18aa-4a93-8717-6d87187214fa"}],"columns_ref":"agentAllocationsFields_db3de35"},
+{"rows":[],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_ref\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 15 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL) FOR UPDATE","bindings":[{"kind":"uuid4","value":"b8617315-18aa-4a93-8717-6d87187214fa"}],"columns_ref":"agentAllocationsFields_db3de35"},
 {"affected":1,"bindings":[{"kind":"uuid4","value":"b8617315-18aa-4a93-8717-6d87187214fa"}],"sql_ref":"insertAgentCapacityCounters_8efabbb"},
 {"rows":[["user","b8617315-18aa-4a93-8717-6d87187214fa","agent_runtime_instance",1,0,0,{"clock_offset_us":2935},{"clock_offset_us":2935}]],"bindings":[{"kind":"uuid4","value":"b8617315-18aa-4a93-8717-6d87187214fa"}],"sql_ref":"selectAgentCapacityCounters_19d3db1","columns_ref":"agentCapacityCountersFields_987f34d"},
-{"rows":[],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 15 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL)","bindings":[{"kind":"uuid4","value":"b8617315-18aa-4a93-8717-6d87187214fa"}],"columns_ref":"agentAllocationsFields_db3de35"},
+{"rows":[],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_ref\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 15 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL)","bindings":[{"kind":"uuid4","value":"b8617315-18aa-4a93-8717-6d87187214fa"}],"columns_ref":"agentAllocationsFields_db3de35"},
 {"columns":["nextval"],"rows":[[9]],"sql_ref":"selectStatement_176805e"},
 {"affected":1,"sql":"INSERT INTO \"agent_allocations\" (\"id\", \"logical_instance_id\", \"actor_kind\", \"actor_id\", \"runtime_principal\", \"billing_owner\", \"resource_key\", \"desired_state\", \"observed_state\", \"operation_sequence\") VALUES (9, 15, 'user', '{{uuid4}}', '{{uuid4}}', '{{uuid4}}', 'aor-logical-99838fd9-2fd7-5171-bc9d-30da615caf31-{{allocation_suffix}}', 'running', 'pending', 1)","bindings":[{"kind":"uuid4","value":"b8617315-18aa-4a93-8717-6d87187214fa"},{"kind":"uuid4","value":"b8617315-18aa-4a93-8717-6d87187214fa"},{"kind":"uuid4","value":"b8617315-18aa-4a93-8717-6d87187214fa"},{"kind":"allocation_suffix","value":"ndrrg2rm8175"}]},
 {"columns":["id","released_at","created_at","updated_at"],"rows":[[9,null,{"clock_offset_us":2935},{"clock_offset_us":2935}]],"sql":"INSERT INTO \"agent_capacity_reservations\" (\"id\", \"scope_kind\", \"scope_id\", \"resource_kind\", \"operation_key\", \"allocation_id\", \"amount\", \"state\", \"released_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'user', '{{uuid4}}', 'agent_runtime_instance', 'agent-allocation/aor-logical-99838fd9-2fd7-5171-bc9d-30da615caf31-{{allocation_suffix}}/1', 9, 1, 'reserved', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"released_at\", \"created_at\", \"updated_at\"","bindings":[{"kind":"uuid4","value":"b8617315-18aa-4a93-8717-6d87187214fa"},{"kind":"allocation_suffix","value":"ndrrg2rm8175"}]},
@@ -6382,7 +6725,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"affected":1,"sql":"UPDATE \"agent_allocation_operations\" AS \"agent_allocation_operation\" SET status = 'dispatched', workflow_id = 'agent-allocation/aor-logical-99838fd9-2fd7-5171-bc9d-30da615caf31-{{allocation_suffix}}/1', dispatched_at = CURRENT_TIMESTAMP, dispatch_lease_owner = NULL WHERE (id = 11 AND status = 'dispatching' AND dispatch_lease_owner = 'provision')","bindings":[{"kind":"allocation_suffix","value":"ndrrg2rm8175"}]},
 {"tx":"begin"},
 {"columns":["allocation_id"],"rows":[[9]],"sql":"SELECT \"agent_allocation_operation\".\"allocation_id\" FROM \"agent_allocation_operations\" AS \"agent_allocation_operation\" WHERE (id = 11)"},
-{"rows":[[9,15,"user","b8617315-18aa-4a93-8717-6d87187214fa","b8617315-18aa-4a93-8717-6d87187214fa","b8617315-18aa-4a93-8717-6d87187214fa","aor-logical-99838fd9-2fd7-5171-bc9d-30da615caf31-ndrrg2rm8175",null,0,null,"running","pending",1,null,null,null,null,null,{"clock_offset_us":2935},{"clock_offset_us":2935}]],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (id = 9) FOR UPDATE","columns_ref":"agentAllocationsFields_db3de35"},
+{"rows":[[9,15,"user","b8617315-18aa-4a93-8717-6d87187214fa","b8617315-18aa-4a93-8717-6d87187214fa","b8617315-18aa-4a93-8717-6d87187214fa","aor-logical-99838fd9-2fd7-5171-bc9d-30da615caf31-ndrrg2rm8175",null,0,null,"running","pending",1,null,null,null,null,null,{"clock_offset_us":2935},{"clock_offset_us":2935}]],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_ref\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (id = 9) FOR UPDATE","columns_ref":"agentAllocationsFields_db3de35"},
 {"rows":[[11,9,1,"agent-allocation/aor-logical-99838fd9-2fd7-5171-bc9d-30da615caf31-ndrrg2rm8175/1","provision","dispatched",0,{"bytes":"e30="},"agent-allocation/aor-logical-99838fd9-2fd7-5171-bc9d-30da615caf31-ndrrg2rm8175/1",1,null,{"time":"2026-11-14T06:01:04.95609Z"},{"clock_offset_us":2935},null,null,{"clock_offset_us":2935},{"clock_offset_us":2935}]],"sql":"SELECT \"agent_allocation_operation\".\"id\", \"agent_allocation_operation\".\"allocation_id\", \"agent_allocation_operation\".\"operation_sequence\", \"agent_allocation_operation\".\"operation_key\", \"agent_allocation_operation\".\"operation_type\", \"agent_allocation_operation\".\"status\", \"agent_allocation_operation\".\"runtime_generation\", \"agent_allocation_operation\".\"payload\", \"agent_allocation_operation\".\"workflow_id\", \"agent_allocation_operation\".\"dispatch_attempts\", \"agent_allocation_operation\".\"dispatch_lease_owner\", \"agent_allocation_operation\".\"dispatch_lease_expires_at\", \"agent_allocation_operation\".\"dispatched_at\", \"agent_allocation_operation\".\"completed_at\", \"agent_allocation_operation\".\"last_error\", \"agent_allocation_operation\".\"created_at\", \"agent_allocation_operation\".\"updated_at\" FROM \"agent_allocation_operations\" AS \"agent_allocation_operation\" WHERE (id = 11) FOR UPDATE","columns_ref":"agentAllocationOperationsFields_c8d5a9a"},
 {"affected":1,"sql":"UPDATE \"agent_allocation_operations\" AS \"agent_allocation_operation\" SET status = 'running', dispatch_lease_owner = NULL, dispatch_lease_expires_at = NULL WHERE (\"agent_allocation_operation\".\"id\" = 11)"},
 {"affected":1,"sql":"UPDATE \"agent_allocations\" AS \"agent_allocation\" SET observed_state = 'provisioning', last_error = NULL WHERE (\"agent_allocation\".\"id\" = 9)"},
@@ -6393,6 +6736,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"columns":["exists"],"rows":[[false]],"bindings":[{"kind":"uuid4","value":"b8617315-18aa-4a93-8717-6d87187214fa"}],"sql_ref":"selectUserStatus_2804aee"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"banTargetIsManager376"},
 {"columns":["id"],"rows":[[6]],"bindings":[{"kind":"uuid4","value":"b8617315-18aa-4a93-8717-6d87187214fa"}],"sql_ref":"insertUserStatus_2e542de"},
+` + testutil.CredentialRevocationSQL(376, "{{uuid4}}", "admin", "ban") + `
 {"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 376))) AND \"access_token\".\"deleted_at\" IS NULL"},
 {"affected":1,"sql":"UPDATE \"users\" AS \"user\" SET account_status = 'banned', status_id = 6 WHERE (id = 376) AND \"user\".\"deleted_at\" IS NULL"},
 {"rows":[],"bindings":[{"kind":"uuid4","value":"b8617315-18aa-4a93-8717-6d87187214fa"}],"sql_ref":"selectAgentInstanceSchedulers_1c18555","columns_ref":"agentInstanceSchedulersFields_ef104af"},
@@ -6413,7 +6757,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"rows":[],"bindings":[{"kind":"uuid4","value":"b8617315-18aa-4a93-8717-6d87187214fa"}],"sql_ref":"selectArgoWorkflows_5b42c58","columns_ref":"argoWorkflowsFields_7ad1e1b"},
 {"tx":"commit"},
 {"rows":[[376,0,"","b8617315-18aa-4a93-8717-6d87187214fa","b8617315-18aa-4a93-8717-6d87187214fa@example.com","",0,"b8617315-18aa-4a93-8717-6d87187214fa","banned",6,"","","","","",false,false,"","",false,"","","",false,"none",{"bytes":"bnVsbA=="},null,false,null,{"clock_offset_us":2935},{"clock_offset_us":2935}]],"sql_ref":"selectUsers_8180fc2","columns_ref":"usersFields_c304ed0"},
-{"rows":[[9,15,"user","b8617315-18aa-4a93-8717-6d87187214fa","b8617315-18aa-4a93-8717-6d87187214fa","b8617315-18aa-4a93-8717-6d87187214fa","aor-logical-99838fd9-2fd7-5171-bc9d-30da615caf31-ndrrg2rm8175",null,0,null,"released","deleting",1,null,null,null,null,null,{"clock_offset_us":2935},{"clock_offset_us":2935}]],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (id = 9)","columns_ref":"agentAllocationsFields_db3de35"}
+{"rows":[[9,15,"user","b8617315-18aa-4a93-8717-6d87187214fa","b8617315-18aa-4a93-8717-6d87187214fa","b8617315-18aa-4a93-8717-6d87187214fa","aor-logical-99838fd9-2fd7-5171-bc9d-30da615caf31-ndrrg2rm8175",null,0,null,"released","deleting",1,null,null,null,null,null,{"clock_offset_us":2935},{"clock_offset_us":2935}]],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_ref\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (id = 9)","columns_ref":"agentAllocationsFields_db3de35"}
 ]`,
 		},
 		"TestAccountResourceStopRejectsLateProvisionCallbacks/complete/ban_first=false": {
@@ -6423,10 +6767,10 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"rows":[[17,"deployed",null,null,"platform",null,null,{"clock_offset_us":2890},{"clock_offset_us":2890}]],"sql":"INSERT INTO \"agent_instances\" (\"id\", \"template_id\", \"user_uuid\", \"type\", \"content_id\", \"publication_state\", \"draft_public\", \"public\", \"name\", \"description\", \"built_in\", \"metadata\", \"deleted_at\", \"kind\", \"source\", \"relay_agent_id\", \"deletion_started_at\", \"effective_mode\", \"storage_policy\", \"blueprint\", \"blueprint_sha256\", \"sandbox_provider\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 'publisher-23c8ee71-ba78-59d3-9c88-33757553673a', 'csgclaw', 'logical-4398bac5-df94-5c28-a1ab-accd89f2d150', DEFAULT, FALSE, TRUE, 'logical-4398bac5-df94-5c28-a1ab-accd89f2d150', DEFAULT, FALSE, '{}', DEFAULT, 'logical', DEFAULT, DEFAULT, DEFAULT, 'read_only', 'none', '{\"image_id\":\"image:tag\"}', 'blueprint-hash', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"publication_state\", \"description\", \"deleted_at\", \"source\", \"relay_agent_id\", \"deletion_started_at\", \"sandbox_provider\", \"created_at\", \"updated_at\"","columns_ref":"agentInstancesFields_0fec513_publication"},
 {"tx":"begin"},
 {"rows":[[17,0,"publisher-23c8ee71-ba78-59d3-9c88-33757553673a","csgclaw","logical-4398bac5-df94-5c28-a1ab-accd89f2d150","deployed",false,true,"logical-4398bac5-df94-5c28-a1ab-accd89f2d150",null,false,{"bytes":"e30="},null,"logical","platform",null,null,"read_only","none",{"bytes":"eyJpbWFnZV9pZCI6ICJpbWFnZTp0YWcifQ=="},"blueprint-hash",{"clock_offset_us":2890},{"clock_offset_us":2890}]],"sql":"SELECT \"agent_instance\".\"id\", \"agent_instance\".\"template_id\", \"agent_instance\".\"user_uuid\", \"agent_instance\".\"type\", \"agent_instance\".\"content_id\", \"agent_instance\".\"publication_state\", \"agent_instance\".\"draft_public\", \"agent_instance\".\"public\", \"agent_instance\".\"name\", \"agent_instance\".\"description\", \"agent_instance\".\"built_in\", \"agent_instance\".\"metadata\", \"agent_instance\".\"deleted_at\", \"agent_instance\".\"kind\", \"agent_instance\".\"source\", \"agent_instance\".\"relay_agent_id\", \"agent_instance\".\"deletion_started_at\", \"agent_instance\".\"effective_mode\", \"agent_instance\".\"storage_policy\", \"agent_instance\".\"blueprint\", \"agent_instance\".\"blueprint_sha256\", \"agent_instance\".\"sandbox_provider\", \"agent_instance\".\"created_at\", \"agent_instance\".\"updated_at\" FROM \"agent_instances\" AS \"agent_instance\" WHERE (id = 17) AND \"agent_instance\".\"deleted_at\" IS NULL FOR UPDATE","columns_ref":"agentInstancesFields_f6737d4"},
-{"rows":[],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 17 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL) FOR UPDATE","bindings":[{"kind":"uuid4","value":"4e668b15-1319-45e4-a2c0-9fcbf57d760c"}],"columns_ref":"agentAllocationsFields_db3de35"},
+{"rows":[],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_ref\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 17 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL) FOR UPDATE","bindings":[{"kind":"uuid4","value":"4e668b15-1319-45e4-a2c0-9fcbf57d760c"}],"columns_ref":"agentAllocationsFields_db3de35"},
 {"affected":1,"bindings":[{"kind":"uuid4","value":"4e668b15-1319-45e4-a2c0-9fcbf57d760c"}],"sql_ref":"insertAgentCapacityCounters_8efabbb"},
 {"rows":[["user","4e668b15-1319-45e4-a2c0-9fcbf57d760c","agent_runtime_instance",1,0,0,{"clock_offset_us":2890},{"clock_offset_us":2890}]],"bindings":[{"kind":"uuid4","value":"4e668b15-1319-45e4-a2c0-9fcbf57d760c"}],"sql_ref":"selectAgentCapacityCounters_19d3db1","columns_ref":"agentCapacityCountersFields_987f34d"},
-{"rows":[],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 17 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL)","bindings":[{"kind":"uuid4","value":"4e668b15-1319-45e4-a2c0-9fcbf57d760c"}],"columns_ref":"agentAllocationsFields_db3de35"},
+{"rows":[],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_ref\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 17 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL)","bindings":[{"kind":"uuid4","value":"4e668b15-1319-45e4-a2c0-9fcbf57d760c"}],"columns_ref":"agentAllocationsFields_db3de35"},
 {"columns":["nextval"],"rows":[[11]],"sql_ref":"selectStatement_176805e"},
 {"affected":1,"sql":"INSERT INTO \"agent_allocations\" (\"id\", \"logical_instance_id\", \"actor_kind\", \"actor_id\", \"runtime_principal\", \"billing_owner\", \"resource_key\", \"desired_state\", \"observed_state\", \"operation_sequence\") VALUES (11, 17, 'user', '{{uuid4}}', '{{uuid4}}', '{{uuid4}}', 'aor-logical-4398bac5-df94-5c28-a1ab-accd89f2d150-{{allocation_suffix}}', 'running', 'pending', 1)","bindings":[{"kind":"uuid4","value":"4e668b15-1319-45e4-a2c0-9fcbf57d760c"},{"kind":"uuid4","value":"4e668b15-1319-45e4-a2c0-9fcbf57d760c"},{"kind":"uuid4","value":"4e668b15-1319-45e4-a2c0-9fcbf57d760c"},{"kind":"allocation_suffix","value":"pntv5gw5gvup"}]},
 {"columns":["id","released_at","created_at","updated_at"],"rows":[[11,null,{"clock_offset_us":2890},{"clock_offset_us":2890}]],"sql":"INSERT INTO \"agent_capacity_reservations\" (\"id\", \"scope_kind\", \"scope_id\", \"resource_kind\", \"operation_key\", \"allocation_id\", \"amount\", \"state\", \"released_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'user', '{{uuid4}}', 'agent_runtime_instance', 'agent-allocation/aor-logical-4398bac5-df94-5c28-a1ab-accd89f2d150-{{allocation_suffix}}/1', 11, 1, 'reserved', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"released_at\", \"created_at\", \"updated_at\"","bindings":[{"kind":"uuid4","value":"4e668b15-1319-45e4-a2c0-9fcbf57d760c"},{"kind":"allocation_suffix","value":"pntv5gw5gvup"}]},
@@ -6463,6 +6807,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"columns":["exists"],"rows":[[false]],"bindings":[{"kind":"uuid4","value":"4e668b15-1319-45e4-a2c0-9fcbf57d760c"}],"sql_ref":"selectUserStatus_2804aee"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"banTargetIsManager378"},
 {"columns":["id"],"rows":[[8]],"bindings":[{"kind":"uuid4","value":"4e668b15-1319-45e4-a2c0-9fcbf57d760c"}],"sql_ref":"insertUserStatus_2e542de"},
+` + testutil.CredentialRevocationSQL(378, "{{uuid4}}", "admin", "ban") + `
 {"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 378))) AND \"access_token\".\"deleted_at\" IS NULL"},
 {"affected":1,"sql":"UPDATE \"users\" AS \"user\" SET account_status = 'banned', status_id = 8 WHERE (id = 378) AND \"user\".\"deleted_at\" IS NULL"},
 {"rows":[],"bindings":[{"kind":"uuid4","value":"4e668b15-1319-45e4-a2c0-9fcbf57d760c"}],"sql_ref":"selectAgentInstanceSchedulers_1c18555","columns_ref":"agentInstanceSchedulersFields_ef104af"},
@@ -6483,7 +6828,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"rows":[],"bindings":[{"kind":"uuid4","value":"4e668b15-1319-45e4-a2c0-9fcbf57d760c"}],"sql_ref":"selectArgoWorkflows_5b42c58","columns_ref":"argoWorkflowsFields_7ad1e1b"},
 {"tx":"commit"},
 {"rows":[[378,0,"","4e668b15-1319-45e4-a2c0-9fcbf57d760c","4e668b15-1319-45e4-a2c0-9fcbf57d760c@example.com","",0,"4e668b15-1319-45e4-a2c0-9fcbf57d760c","banned",8,"","","","","",false,false,"","",false,"","","",false,"none",{"bytes":"bnVsbA=="},null,false,null,{"clock_offset_us":2890},{"clock_offset_us":2890}]],"sql_ref":"selectUsers_2b5c78c","columns_ref":"usersFields_c304ed0"},
-{"rows":[[11,17,"user","4e668b15-1319-45e4-a2c0-9fcbf57d760c","4e668b15-1319-45e4-a2c0-9fcbf57d760c","4e668b15-1319-45e4-a2c0-9fcbf57d760c","aor-logical-4398bac5-df94-5c28-a1ab-accd89f2d150-pntv5gw5gvup",9,0,0,"released","deleting",1,null,null,null,null,null,{"clock_offset_us":2890},{"clock_offset_us":2890}]],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (id = 11)","columns_ref":"agentAllocationsFields_db3de35"}
+{"rows":[[11,17,"user","4e668b15-1319-45e4-a2c0-9fcbf57d760c","4e668b15-1319-45e4-a2c0-9fcbf57d760c","4e668b15-1319-45e4-a2c0-9fcbf57d760c","aor-logical-4398bac5-df94-5c28-a1ab-accd89f2d150-pntv5gw5gvup",9,0,0,"released","deleting",1,null,null,null,null,null,{"clock_offset_us":2890},{"clock_offset_us":2890}]],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_ref\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (id = 11)","columns_ref":"agentAllocationsFields_db3de35"}
 ]`,
 		},
 		"TestUserAccountTransitionsKeepSingleActiveStatus": {
@@ -6496,6 +6841,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"columns":["exists"],"rows":[[false]],"bindings":[{"kind":"uuid4","value":"861b7c6b-a241-403f-a56b-4f75ceef3c9a"}],"sql_ref":"selectUserStatus_2804aee"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"banTargetIsManager373"},
 {"columns":["id"],"rows":[[1]],"bindings":[{"kind":"uuid4","value":"861b7c6b-a241-403f-a56b-4f75ceef3c9a"}],"sql_ref":"insertUserStatus_c078bb8"},
+` + testutil.CredentialRevocationSQL(373, "{{uuid4}}", "operator", "ban") + `
 {"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 373))) AND \"access_token\".\"deleted_at\" IS NULL"},
 {"affected":1,"sql":"UPDATE \"users\" AS \"user\" SET account_status = 'banned', status_id = 1 WHERE (id = 373) AND \"user\".\"deleted_at\" IS NULL"},
 {"tx":"commit"},
@@ -6520,6 +6866,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"tx":"begin"},
 {"rows":[[373,"861b7c6b-a241-403f-a56b-4f75ceef3c9a","banned",1]],"bindings":[{"kind":"uuid4","value":"861b7c6b-a241-403f-a56b-4f75ceef3c9a"}],"sql_ref":"selectUsers_13e9e58","columns_ref":"usersFields_ed5c0af"},
 {"rows":[[1,"861b7c6b-a241-403f-a56b-4f75ceef3c9a","ban",true,"","operator",{"clock_offset_us":3185},null,null,null]],"bindings":[{"kind":"uuid4","value":"861b7c6b-a241-403f-a56b-4f75ceef3c9a"}],"sql_ref":"selectUserStatus_59b43d0","columns_ref":"userStatusFields_db3d0da"},
+` + testutil.CredentialRevocationSQL(373, "{{uuid4}}", "operator", "unban") + `
 {"affected":1,"sql":"UPDATE \"user_status\" AS \"user_status\" SET status = false, revoked_at = '{{timestamp}}', revoke_reason = '', revoked_by_uuid = 'operator' WHERE (id = 1 AND user_uuid = '{{uuid4}}' AND type = 'ban' AND status = true)","bindings":[{"kind":"timestamp","value":"2026-11-14 06:00:04.893869+00:00"},{"kind":"uuid4","value":"861b7c6b-a241-403f-a56b-4f75ceef3c9a"}]},
 {"affected":1,"sql_ref":"updateUsers_91147f6"},
 {"tx":"commit"},
@@ -6529,12 +6876,14 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"columns":["exists"],"rows":[[false]],"bindings":[{"kind":"uuid4","value":"861b7c6b-a241-403f-a56b-4f75ceef3c9a"}],"sql_ref":"selectUserStatus_2804aee"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"banTargetIsManager373"},
 {"columns":["id"],"rows":[[2]],"bindings":[{"kind":"uuid4","value":"861b7c6b-a241-403f-a56b-4f75ceef3c9a"}],"sql_ref":"insertUserStatus_c078bb8"},
+` + testutil.CredentialRevocationSQL(373, "{{uuid4}}", "operator", "ban") + `
 {"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 373))) AND \"access_token\".\"deleted_at\" IS NULL"},
 {"affected":1,"sql":"UPDATE \"users\" AS \"user\" SET account_status = 'banned', status_id = 2 WHERE (id = 373) AND \"user\".\"deleted_at\" IS NULL"},
 {"tx":"commit"},
 {"tx":"begin"},
 {"rows":[[373,"861b7c6b-a241-403f-a56b-4f75ceef3c9a","banned",2]],"bindings":[{"kind":"uuid4","value":"861b7c6b-a241-403f-a56b-4f75ceef3c9a"}],"sql_ref":"selectUsers_13e9e58","columns_ref":"usersFields_ed5c0af"},
 {"rows":[[2,"861b7c6b-a241-403f-a56b-4f75ceef3c9a","ban",true,"","operator",{"clock_offset_us":3185},null,null,null]],"bindings":[{"kind":"uuid4","value":"861b7c6b-a241-403f-a56b-4f75ceef3c9a"}],"sql_ref":"selectUserStatus_1197489","columns_ref":"userStatusFields_db3d0da"},
+` + testutil.CredentialRevocationSQL(373, "{{uuid4}}", "operator", "unban") + `
 {"affected":1,"bindings":[{"kind":"timestamp","value":"2026-11-14 06:00:04.895489+00:00"},{"kind":"uuid4","value":"861b7c6b-a241-403f-a56b-4f75ceef3c9a"}],"sql_ref":"updateUserStatus_1fa9ab0"},
 {"affected":1,"sql_ref":"updateUsers_91147f6"},
 {"tx":"commit"},
@@ -6544,6 +6893,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"columns":["exists"],"rows":[[false]],"bindings":[{"kind":"uuid4","value":"861b7c6b-a241-403f-a56b-4f75ceef3c9a"}],"sql_ref":"selectUserStatus_2804aee"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"banTargetIsManager373"},
 {"columns":["id"],"rows":[[3]],"bindings":[{"kind":"uuid4","value":"861b7c6b-a241-403f-a56b-4f75ceef3c9a"}],"sql_ref":"insertUserStatus_c078bb8"},
+` + testutil.CredentialRevocationSQL(373, "{{uuid4}}", "operator", "ban") + `
 {"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 373))) AND \"access_token\".\"deleted_at\" IS NULL"},
 {"affected":1,"sql":"UPDATE \"users\" AS \"user\" SET account_status = 'banned', status_id = 3 WHERE (id = 373) AND \"user\".\"deleted_at\" IS NULL"},
 {"tx":"commit"},
@@ -6573,7 +6923,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"rows":[[684,"a-delete-user-transfer",367,"user",false,null,null,{"time":"2026-11-14T06:00:04.840949Z"},{"time":"2026-11-14T06:00:04.840949Z"}]],"sql_ref":"selectNamespaces_8e660ec","columns_ref":"namespacesFields_8857af1"},
 {"rows":[[685,"b-target-user-transfer",368,"user",false,null,null,{"time":"2026-11-14T06:00:04.840949Z"},{"time":"2026-11-14T06:00:04.840949Z"}]],"sql":"SELECT \"namespace\".\"id\", \"namespace\".\"path\", \"namespace\".\"user_id\", \"namespace\".\"namespace_type\", \"namespace\".\"mirrored\", \"namespace\".\"deleted_at\", \"namespace\".\"uuid\", \"namespace\".\"created_at\", \"namespace\".\"updated_at\" FROM \"namespaces\" AS \"namespace\" WHERE (LOWER(path) = LOWER('b-target-user-transfer')) ORDER BY deleted_at IS NULL DESC, (path = 'b-target-user-transfer') DESC, id ASC LIMIT 1 FOR KEY SHARE","columns_ref":"namespacesFields_8857af1"},
 {"rows":[[200,367,"a-delete-user-transfer/transferred-repository","models_a-delete-user-transfer/transferred-repository","transferred-repository","",null,false,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local",null,0,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:04.840949Z"},{"time":"2026-11-14T06:00:04.840949Z"}]],"sql":"SELECT \"repository\".\"id\", \"repository\".\"user_id\", \"repository\".\"path\", \"repository\".\"git_path\", \"repository\".\"name\", \"repository\".\"nickname\", \"repository\".\"description\", \"repository\".\"private\", \"repository\".\"pending_publish\", \"repository\".\"labels\", \"repository\".\"license\", \"repository\".\"compliance_status\", \"repository\".\"commercial_permission\", \"repository\".\"readme\", \"repository\".\"default_branch\", \"repository\".\"likes\", \"repository\".\"download_count\", \"repository\".\"repository_type\", \"repository\".\"http_clone_url\", \"repository\".\"ssh_clone_url\", \"repository\".\"source\", \"repository\".\"sync_status\", \"repository\".\"sensitive_check_status\", \"repository\".\"ms_path\", \"repository\".\"csg_path\", \"repository\".\"hf_path\", \"repository\".\"github_path\", \"repository\".\"lfs_objects_size\", \"repository\".\"star_count\", \"repository\".\"deleted_at\", \"repository\".\"migrated\", \"repository\".\"hashed\", \"repository\".\"org_inherit_blocked\", \"repository\".\"xnet_enabled\", \"repository\".\"current_xnet_migration_task_id\", \"repository\".\"xnet_migration_intent\", \"repository\".\"created_at\", \"repository\".\"updated_at\" FROM \"repositories\" AS \"repository\" WHERE (id = 200) AND \"repository\".\"deleted_at\" IS NULL FOR UPDATE","columns_ref":"repositoriesFields_acc79fa"},
-{"columns":["version","source_id","repo_path","repo_type","last_modified_at","change_log","completed"],"rows":[],"sql":"SELECT \"sync_version\".\"version\", \"sync_version\".\"source_id\", \"sync_version\".\"repo_path\", \"sync_version\".\"repo_type\", \"sync_version\".\"last_modified_at\", \"sync_version\".\"change_log\", \"sync_version\".\"completed\" FROM \"sync_versions\" AS \"sync_version\" WHERE (repo_path = 'a-delete-user-transfer/transferred-repository' AND repo_type = 'model') ORDER BY \"version\" DESC LIMIT 1"},
+` + legacyUploadGuardSQL(200) + `{"columns":["version","source_id","repo_path","repo_type","last_modified_at","change_log","completed"],"rows":[],"sql":"SELECT \"sync_version\".\"version\", \"sync_version\".\"source_id\", \"sync_version\".\"repo_path\", \"sync_version\".\"repo_type\", \"sync_version\".\"last_modified_at\", \"sync_version\".\"change_log\", \"sync_version\".\"completed\" FROM \"sync_versions\" AS \"sync_version\" WHERE (repo_path = 'a-delete-user-transfer/transferred-repository' AND repo_type = 'model') ORDER BY \"version\" DESC LIMIT 1"},
 {"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 368, \"path\" = 'b-target-user-transfer/transferred-repository', \"git_path\" = 'models_b-target-user-transfer/transferred-repository', \"name\" = 'transferred-repository', \"nickname\" = '', \"description\" = NULL, \"private\" = FALSE, \"pending_publish\" = FALSE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = NULL, \"sensitive_check_status\" = 0, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 200)","bindings":[{"kind":"timestamp","value":"2026-11-14 06:00:04.840949+00:00"}]},
 {"tx":"commit"},
 {"columns":["exists"],"rows":[[true]],"sql":"SELECT EXISTS (SELECT \"user\".\"id\", \"user\".\"git_id\", \"user\".\"name\", \"user\".\"username\", \"user\".\"email\", \"user\".\"password\", \"user\".\"namespace_id\", \"user\".\"uuid\", \"user\".\"account_status\", \"user\".\"status_id\", \"user\".\"reg_provider\", \"user\".\"gender\", \"user\".\"role_mask\", \"user\".\"phone\", \"user\".\"phone_area\", \"user\".\"phone_verified\", \"user\".\"email_verified\", \"user\".\"last_login_at\", \"user\".\"avatar\", \"user\".\"company_verified\", \"user\".\"password_hash\", \"user\".\"homepage\", \"user\".\"bio\", \"user\".\"can_change_user_name\", \"user\".\"verify_status\", \"user\".\"labels\", \"user\".\"deleted_at\", \"user\".\"login_frozen\", \"user\".\"retain_data\", \"user\".\"created_at\", \"user\".\"updated_at\" FROM \"users\" AS \"user\" WHERE (username ='a-delete-user-transfer'))"},
@@ -6612,10 +6962,10 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"rows":[[18,"deployed",null,null,"platform",null,null,{"clock_offset_us":2901},{"clock_offset_us":2901}]],"sql":"INSERT INTO \"agent_instances\" (\"id\", \"template_id\", \"user_uuid\", \"type\", \"content_id\", \"publication_state\", \"draft_public\", \"public\", \"name\", \"description\", \"built_in\", \"metadata\", \"deleted_at\", \"kind\", \"source\", \"relay_agent_id\", \"deletion_started_at\", \"effective_mode\", \"storage_policy\", \"blueprint\", \"blueprint_sha256\", \"sandbox_provider\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 'publisher-2ba4c222-1f6d-5580-808e-9822f3684f0c', 'csgclaw', 'logical-c08529cc-c9c3-56ff-9a3f-e8eded134308', DEFAULT, FALSE, TRUE, 'logical-c08529cc-c9c3-56ff-9a3f-e8eded134308', DEFAULT, FALSE, '{}', DEFAULT, 'logical', DEFAULT, DEFAULT, DEFAULT, 'read_only', 'none', '{\"image_id\":\"image:tag\"}', 'blueprint-hash', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"publication_state\", \"description\", \"deleted_at\", \"source\", \"relay_agent_id\", \"deletion_started_at\", \"sandbox_provider\", \"created_at\", \"updated_at\"","columns_ref":"agentInstancesFields_0fec513_publication"},
 {"tx":"begin"},
 {"rows":[[18,0,"publisher-2ba4c222-1f6d-5580-808e-9822f3684f0c","csgclaw","logical-c08529cc-c9c3-56ff-9a3f-e8eded134308","deployed",false,true,"logical-c08529cc-c9c3-56ff-9a3f-e8eded134308",null,false,{"bytes":"e30="},null,"logical","platform",null,null,"read_only","none",{"bytes":"eyJpbWFnZV9pZCI6ICJpbWFnZTp0YWcifQ=="},"blueprint-hash",{"clock_offset_us":2901},{"clock_offset_us":2901}]],"sql":"SELECT \"agent_instance\".\"id\", \"agent_instance\".\"template_id\", \"agent_instance\".\"user_uuid\", \"agent_instance\".\"type\", \"agent_instance\".\"content_id\", \"agent_instance\".\"publication_state\", \"agent_instance\".\"draft_public\", \"agent_instance\".\"public\", \"agent_instance\".\"name\", \"agent_instance\".\"description\", \"agent_instance\".\"built_in\", \"agent_instance\".\"metadata\", \"agent_instance\".\"deleted_at\", \"agent_instance\".\"kind\", \"agent_instance\".\"source\", \"agent_instance\".\"relay_agent_id\", \"agent_instance\".\"deletion_started_at\", \"agent_instance\".\"effective_mode\", \"agent_instance\".\"storage_policy\", \"agent_instance\".\"blueprint\", \"agent_instance\".\"blueprint_sha256\", \"agent_instance\".\"sandbox_provider\", \"agent_instance\".\"created_at\", \"agent_instance\".\"updated_at\" FROM \"agent_instances\" AS \"agent_instance\" WHERE (id = 18) AND \"agent_instance\".\"deleted_at\" IS NULL FOR UPDATE","columns_ref":"agentInstancesFields_f6737d4"},
-{"rows":[],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 18 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL) FOR UPDATE","bindings":[{"kind":"uuid4","value":"8fdaf0ba-911d-4d46-9b90-35599e48200c"}],"columns_ref":"agentAllocationsFields_db3de35"},
+{"rows":[],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_ref\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 18 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL) FOR UPDATE","bindings":[{"kind":"uuid4","value":"8fdaf0ba-911d-4d46-9b90-35599e48200c"}],"columns_ref":"agentAllocationsFields_db3de35"},
 {"affected":1,"bindings":[{"kind":"uuid4","value":"8fdaf0ba-911d-4d46-9b90-35599e48200c"}],"sql_ref":"insertAgentCapacityCounters_8efabbb"},
 {"rows":[["user","8fdaf0ba-911d-4d46-9b90-35599e48200c","agent_runtime_instance",1,0,0,{"clock_offset_us":2901},{"clock_offset_us":2901}]],"bindings":[{"kind":"uuid4","value":"8fdaf0ba-911d-4d46-9b90-35599e48200c"}],"sql_ref":"selectAgentCapacityCounters_19d3db1","columns_ref":"agentCapacityCountersFields_987f34d"},
-{"rows":[],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 18 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL)","bindings":[{"kind":"uuid4","value":"8fdaf0ba-911d-4d46-9b90-35599e48200c"}],"columns_ref":"agentAllocationsFields_db3de35"},
+{"rows":[],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_ref\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 18 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL)","bindings":[{"kind":"uuid4","value":"8fdaf0ba-911d-4d46-9b90-35599e48200c"}],"columns_ref":"agentAllocationsFields_db3de35"},
 {"columns":["nextval"],"rows":[[12]],"sql_ref":"selectStatement_176805e"},
 {"affected":1,"sql":"INSERT INTO \"agent_allocations\" (\"id\", \"logical_instance_id\", \"actor_kind\", \"actor_id\", \"runtime_principal\", \"billing_owner\", \"resource_key\", \"desired_state\", \"observed_state\", \"operation_sequence\") VALUES (12, 18, 'user', '{{uuid4}}', '{{uuid4}}', '{{uuid4}}', 'aor-logical-c08529cc-c9c3-56ff-9a3f-e8eded134308-{{allocation_suffix}}', 'running', 'pending', 1)","bindings":[{"kind":"uuid4","value":"8fdaf0ba-911d-4d46-9b90-35599e48200c"},{"kind":"uuid4","value":"8fdaf0ba-911d-4d46-9b90-35599e48200c"},{"kind":"uuid4","value":"8fdaf0ba-911d-4d46-9b90-35599e48200c"},{"kind":"allocation_suffix","value":"lbepm6tvy64y"}]},
 {"columns":["id","released_at","created_at","updated_at"],"rows":[[12,null,{"clock_offset_us":2901},{"clock_offset_us":2901}]],"sql":"INSERT INTO \"agent_capacity_reservations\" (\"id\", \"scope_kind\", \"scope_id\", \"resource_kind\", \"operation_key\", \"allocation_id\", \"amount\", \"state\", \"released_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'user', '{{uuid4}}', 'agent_runtime_instance', 'agent-allocation/aor-logical-c08529cc-c9c3-56ff-9a3f-e8eded134308-{{allocation_suffix}}/1', 12, 1, 'reserved', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"released_at\", \"created_at\", \"updated_at\"","bindings":[{"kind":"uuid4","value":"8fdaf0ba-911d-4d46-9b90-35599e48200c"},{"kind":"allocation_suffix","value":"lbepm6tvy64y"}]},
@@ -6641,6 +6991,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"columns":["exists"],"rows":[[false]],"bindings":[{"kind":"uuid4","value":"8fdaf0ba-911d-4d46-9b90-35599e48200c"}],"sql_ref":"selectUserStatus_2804aee"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"banTargetIsManager379"},
 {"columns":["id"],"rows":[[9]],"bindings":[{"kind":"uuid4","value":"8fdaf0ba-911d-4d46-9b90-35599e48200c"}],"sql_ref":"insertUserStatus_2e542de"},
+` + testutil.CredentialRevocationSQL(379, "{{uuid4}}", "admin", "ban") + `
 {"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 379))) AND \"access_token\".\"deleted_at\" IS NULL"},
 {"affected":1,"sql":"UPDATE \"users\" AS \"user\" SET account_status = 'banned', status_id = 9 WHERE (id = 379) AND \"user\".\"deleted_at\" IS NULL"},
 {"rows":[],"bindings":[{"kind":"uuid4","value":"8fdaf0ba-911d-4d46-9b90-35599e48200c"}],"sql_ref":"selectAgentInstanceSchedulers_1c18555","columns_ref":"agentInstanceSchedulersFields_ef104af"},
@@ -6666,7 +7017,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"rows":[[14,12,1,"agent-allocation/aor-logical-c08529cc-c9c3-56ff-9a3f-e8eded134308-lbepm6tvy64y/1","provision","running",0,{"bytes":"e30="},"agent-allocation/aor-logical-c08529cc-c9c3-56ff-9a3f-e8eded134308-lbepm6tvy64y/1",1,null,null,{"clock_offset_us":2901},null,null,{"clock_offset_us":2901},{"clock_offset_us":2901}]],"sql_ref":"selectAgentAllocationOperations_d06f52f","columns_ref":"agentAllocationOperationsFields_c8d5a9a"},
 {"tx":"rollback"},
 {"rows":[[379,0,"","8fdaf0ba-911d-4d46-9b90-35599e48200c","8fdaf0ba-911d-4d46-9b90-35599e48200c@example.com","",0,"8fdaf0ba-911d-4d46-9b90-35599e48200c","banned",9,"","","","","",false,false,"","",false,"","","",false,"none",{"bytes":"bnVsbA=="},null,false,null,{"clock_offset_us":2901},{"clock_offset_us":2901}]],"sql_ref":"selectUsers_32a497e","columns_ref":"usersFields_c304ed0"},
-{"rows":[[12,18,"user","8fdaf0ba-911d-4d46-9b90-35599e48200c","8fdaf0ba-911d-4d46-9b90-35599e48200c","8fdaf0ba-911d-4d46-9b90-35599e48200c","aor-logical-c08529cc-c9c3-56ff-9a3f-e8eded134308-lbepm6tvy64y",null,0,null,"released","deleting",1,null,null,null,null,null,{"clock_offset_us":2901},{"clock_offset_us":2901}]],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (id = 12)","columns_ref":"agentAllocationsFields_db3de35"}
+{"rows":[[12,18,"user","8fdaf0ba-911d-4d46-9b90-35599e48200c","8fdaf0ba-911d-4d46-9b90-35599e48200c","8fdaf0ba-911d-4d46-9b90-35599e48200c","aor-logical-c08529cc-c9c3-56ff-9a3f-e8eded134308-lbepm6tvy64y",null,0,null,"released","deleting",1,null,null,null,null,null,{"clock_offset_us":2901},{"clock_offset_us":2901}]],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_ref\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (id = 12)","columns_ref":"agentAllocationsFields_db3de35"}
 ]`,
 		},
 		"TestUserStoreRenameRespectsDeletedAccountState/update/soft=false/rename_first": {
@@ -7004,6 +7355,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"columns":["exists"],"rows":[[false]],"bindings":[{"kind":"uuid4","value":"6899c4e0-0e84-44da-8183-c4077c6816d0"}],"sql_ref":"selectUserStatus_2804aee"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"banTargetIsManager43"},
 {"columns":["id"],"rows":[[4]],"bindings":[{"kind":"uuid4","value":"6899c4e0-0e84-44da-8183-c4077c6816d0"}],"sql_ref":"insertUserStatus_2e542de"},
+` + testutil.CredentialRevocationSQL(43, "{{uuid4}}", "admin", "ban") + `
 {"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 43))) AND \"access_token\".\"deleted_at\" IS NULL"},
 {"affected":1,"sql":"UPDATE \"users\" AS \"user\" SET account_status = 'banned', status_id = 4 WHERE (id = 43) AND \"user\".\"deleted_at\" IS NULL"},
 {"rows":[],"bindings":[{"kind":"uuid4","value":"6899c4e0-0e84-44da-8183-c4077c6816d0"}],"sql_ref":"selectAgentInstanceSchedulers_1c18555","columns_ref":"agentInstanceSchedulersFields_ef104af"},
@@ -7038,10 +7390,10 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"rows":[[9,"deployed",null,null,"platform",null,null,{"clock_offset_us":2843},{"clock_offset_us":2843}]],"sql":"INSERT INTO \"agent_instances\" (\"id\", \"template_id\", \"user_uuid\", \"type\", \"content_id\", \"publication_state\", \"draft_public\", \"public\", \"name\", \"description\", \"built_in\", \"metadata\", \"deleted_at\", \"kind\", \"source\", \"relay_agent_id\", \"deletion_started_at\", \"effective_mode\", \"storage_policy\", \"blueprint\", \"blueprint_sha256\", \"sandbox_provider\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 'publisher-196aeb2d-39b5-51ff-a2f5-07602da2e103', 'csgclaw', 'logical-7a3e0039-e724-5dbf-8227-3ae1d7f8d275', DEFAULT, FALSE, TRUE, 'logical-7a3e0039-e724-5dbf-8227-3ae1d7f8d275', DEFAULT, FALSE, '{}', DEFAULT, 'logical', DEFAULT, DEFAULT, DEFAULT, 'read_only', 'none', '{\"image_id\":\"image:tag\"}', 'blueprint-hash', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"publication_state\", \"description\", \"deleted_at\", \"source\", \"relay_agent_id\", \"deletion_started_at\", \"sandbox_provider\", \"created_at\", \"updated_at\"","columns_ref":"agentInstancesFields_0fec513_publication"},
 {"tx":"begin"},
 {"rows":[[9,0,"publisher-196aeb2d-39b5-51ff-a2f5-07602da2e103","csgclaw","logical-7a3e0039-e724-5dbf-8227-3ae1d7f8d275","deployed",false,true,"logical-7a3e0039-e724-5dbf-8227-3ae1d7f8d275",null,false,{"bytes":"e30="},null,"logical","platform",null,null,"read_only","none",{"bytes":"eyJpbWFnZV9pZCI6ICJpbWFnZTp0YWcifQ=="},"blueprint-hash",{"clock_offset_us":2843},{"clock_offset_us":2843}]],"sql":"SELECT \"agent_instance\".\"id\", \"agent_instance\".\"template_id\", \"agent_instance\".\"user_uuid\", \"agent_instance\".\"type\", \"agent_instance\".\"content_id\", \"agent_instance\".\"publication_state\", \"agent_instance\".\"draft_public\", \"agent_instance\".\"public\", \"agent_instance\".\"name\", \"agent_instance\".\"description\", \"agent_instance\".\"built_in\", \"agent_instance\".\"metadata\", \"agent_instance\".\"deleted_at\", \"agent_instance\".\"kind\", \"agent_instance\".\"source\", \"agent_instance\".\"relay_agent_id\", \"agent_instance\".\"deletion_started_at\", \"agent_instance\".\"effective_mode\", \"agent_instance\".\"storage_policy\", \"agent_instance\".\"blueprint\", \"agent_instance\".\"blueprint_sha256\", \"agent_instance\".\"sandbox_provider\", \"agent_instance\".\"created_at\", \"agent_instance\".\"updated_at\" FROM \"agent_instances\" AS \"agent_instance\" WHERE (id = 9) AND \"agent_instance\".\"deleted_at\" IS NULL FOR UPDATE","columns_ref":"agentInstancesFields_f6737d4"},
-{"rows":[],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 9 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL) FOR UPDATE","bindings":[{"kind":"uuid4","value":"e3182832-36c7-47c7-839e-2b38f5396801"}],"columns_ref":"agentAllocationsFields_db3de35"},
+{"rows":[],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_ref\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 9 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL) FOR UPDATE","bindings":[{"kind":"uuid4","value":"e3182832-36c7-47c7-839e-2b38f5396801"}],"columns_ref":"agentAllocationsFields_db3de35"},
 {"affected":1,"bindings":[{"kind":"uuid4","value":"e3182832-36c7-47c7-839e-2b38f5396801"}],"sql_ref":"insertAgentCapacityCounters_8efabbb"},
 {"rows":[["user","e3182832-36c7-47c7-839e-2b38f5396801","agent_runtime_instance",1,0,0,{"clock_offset_us":2843},{"clock_offset_us":2843}]],"bindings":[{"kind":"uuid4","value":"e3182832-36c7-47c7-839e-2b38f5396801"}],"sql_ref":"selectAgentCapacityCounters_19d3db1","columns_ref":"agentCapacityCountersFields_987f34d"},
-{"rows":[],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 9 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL)","bindings":[{"kind":"uuid4","value":"e3182832-36c7-47c7-839e-2b38f5396801"}],"columns_ref":"agentAllocationsFields_db3de35"},
+{"rows":[],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_ref\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 9 AND actor_kind = 'user' AND actor_id = '{{uuid4}}' AND binding_ended_at IS NULL)","bindings":[{"kind":"uuid4","value":"e3182832-36c7-47c7-839e-2b38f5396801"}],"columns_ref":"agentAllocationsFields_db3de35"},
 {"columns":["nextval"],"rows":[[3]],"sql_ref":"selectStatement_176805e"},
 {"affected":1,"sql":"INSERT INTO \"agent_allocations\" (\"id\", \"logical_instance_id\", \"actor_kind\", \"actor_id\", \"runtime_principal\", \"billing_owner\", \"resource_key\", \"desired_state\", \"observed_state\", \"operation_sequence\") VALUES (3, 9, 'user', '{{uuid4}}', '{{uuid4}}', '{{uuid4}}', 'aor-logical-7a3e0039-e724-5dbf-8227-3ae1d7f8d275-{{allocation_suffix}}', 'running', 'pending', 1)","bindings":[{"kind":"uuid4","value":"e3182832-36c7-47c7-839e-2b38f5396801"},{"kind":"uuid4","value":"e3182832-36c7-47c7-839e-2b38f5396801"},{"kind":"uuid4","value":"e3182832-36c7-47c7-839e-2b38f5396801"},{"kind":"allocation_suffix","value":"8rgdzrolulgz"}]},
 {"columns":["id","released_at","created_at","updated_at"],"rows":[[3,null,{"clock_offset_us":2843},{"clock_offset_us":2843}]],"sql":"INSERT INTO \"agent_capacity_reservations\" (\"id\", \"scope_kind\", \"scope_id\", \"resource_kind\", \"operation_key\", \"allocation_id\", \"amount\", \"state\", \"released_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 'user', '{{uuid4}}', 'agent_runtime_instance', 'agent-allocation/aor-logical-7a3e0039-e724-5dbf-8227-3ae1d7f8d275-{{allocation_suffix}}/1', 3, 1, 'reserved', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"released_at\", \"created_at\", \"updated_at\"","bindings":[{"kind":"uuid4","value":"e3182832-36c7-47c7-839e-2b38f5396801"},{"kind":"allocation_suffix","value":"8rgdzrolulgz"}]},
@@ -7082,6 +7434,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"columns":["exists"],"rows":[[false]],"bindings":[{"kind":"uuid4","value":"e3182832-36c7-47c7-839e-2b38f5396801"}],"sql_ref":"selectUserStatus_2804aee"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"banTargetIsManager46"},
 {"columns":["id"],"rows":[[7]],"bindings":[{"kind":"uuid4","value":"e3182832-36c7-47c7-839e-2b38f5396801"}],"sql_ref":"insertUserStatus_2e542de"},
+` + testutil.CredentialRevocationSQL(46, "{{uuid4}}", "admin", "ban") + `
 {"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 46))) AND \"access_token\".\"deleted_at\" IS NULL"},
 {"affected":1,"sql":"UPDATE \"users\" AS \"user\" SET account_status = 'banned', status_id = 7 WHERE (id = 46) AND \"user\".\"deleted_at\" IS NULL"},
 {"rows":[],"bindings":[{"kind":"uuid4","value":"e3182832-36c7-47c7-839e-2b38f5396801"}],"sql_ref":"selectAgentInstanceSchedulers_1c18555","columns_ref":"agentInstanceSchedulersFields_ef104af"},
@@ -7122,6 +7475,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"columns":["exists"],"rows":[[false]],"bindings":[{"kind":"uuid4","value":"8d8a2cee-f061-435e-a0ff-ad6e793247a8"}],"sql_ref":"selectUserStatus_2804aee"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"banTargetIsManager44"},
 {"columns":["id"],"rows":[[5]],"bindings":[{"kind":"uuid4","value":"8d8a2cee-f061-435e-a0ff-ad6e793247a8"}],"sql_ref":"insertUserStatus_2e542de"},
+` + testutil.CredentialRevocationSQL(44, "{{uuid4}}", "admin", "ban") + `
 {"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 44))) AND \"access_token\".\"deleted_at\" IS NULL"},
 {"affected":1,"sql":"UPDATE \"users\" AS \"user\" SET account_status = 'banned', status_id = 5 WHERE (id = 44) AND \"user\".\"deleted_at\" IS NULL"},
 {"rows":[],"bindings":[{"kind":"uuid4","value":"8d8a2cee-f061-435e-a0ff-ad6e793247a8"}],"sql_ref":"selectAgentInstanceSchedulers_1c18555","columns_ref":"agentInstanceSchedulersFields_ef104af"},
@@ -7147,7 +7501,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"affected":1,"sql_ref":"updateAgentCapacityReservations_f7c2a7a"},
 {"affected":1,"bindings":[{"kind":"uuid4","value":"8d8a2cee-f061-435e-a0ff-ad6e793247a8"}],"sql_ref":"updateAgentCapacityCounters_67c63b8"},
 {"affected":1,"bindings":[{"kind":"timestamp","value":"2026-11-14 08:28:23.574512+00:00"},{"kind":"timestamp","value":"2026-11-14 08:28:23.574512+00:00"}],"sql_ref":"updateAgentAllocations_f51ca2f"},
-{"rows":[],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (COALESCE(billing_owner, runtime_principal) = '{{uuid4}}') AND (\"agent_allocation\".\"id\" = -1) FOR UPDATE","bindings":[{"kind":"uuid4","value":"8d8a2cee-f061-435e-a0ff-ad6e793247a8"}],"columns_ref":"agentAllocationsFields_db3de35"},
+{"rows":[],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_ref\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (COALESCE(billing_owner, runtime_principal) = '{{uuid4}}') AND (\"agent_allocation\".\"id\" = -1) FOR UPDATE","bindings":[{"kind":"uuid4","value":"8d8a2cee-f061-435e-a0ff-ad6e793247a8"}],"columns_ref":"agentAllocationsFields_db3de35"},
 {"tx":"rollback"},
 {"tx":"begin"},
 {"rows":[[1,7,"user","8d8a2cee-f061-435e-a0ff-ad6e793247a8","8d8a2cee-f061-435e-a0ff-ad6e793247a8","8d8a2cee-f061-435e-a0ff-ad6e793247a8","aor-logical-3714ecc8-6e0f-5b50-ad2a-c294d7ba98f7-6d5p6kaxlzps",null,0,null,"released","deleting",1,null,null,null,null,null,{"clock_offset_us":2909},{"clock_offset_us":2909}]],"bindings":[{"kind":"uuid4","value":"8d8a2cee-f061-435e-a0ff-ad6e793247a8"}],"sql_ref":"selectAgentAllocations_bb73fc5","columns_ref":"agentAllocationsFields_db3de35"},
@@ -7245,6 +7599,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"columns":["exists"],"rows":[[false]],"bindings":[{"kind":"uuid4","value":"24026e5e-d839-4e23-9071-36e0509b0c36"}],"sql_ref":"selectUserStatus_2804aee"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"banTargetIsManager45"},
 {"columns":["id"],"rows":[[6]],"bindings":[{"kind":"uuid4","value":"24026e5e-d839-4e23-9071-36e0509b0c36"}],"sql_ref":"insertUserStatus_2e542de"},
+` + testutil.CredentialRevocationSQL(45, "{{uuid4}}", "admin", "ban") + `
 {"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 45))) AND \"access_token\".\"deleted_at\" IS NULL"},
 {"affected":1,"sql":"UPDATE \"users\" AS \"user\" SET account_status = 'banned', status_id = 6 WHERE (id = 45) AND \"user\".\"deleted_at\" IS NULL"},
 {"rows":[],"bindings":[{"kind":"uuid4","value":"24026e5e-d839-4e23-9071-36e0509b0c36"}],"sql_ref":"selectAgentInstanceSchedulers_1c18555","columns_ref":"agentInstanceSchedulersFields_ef104af"},
@@ -7347,6 +7702,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"columns":["exists"],"rows":[[false]],"bindings":[{"kind":"uuid4","value":"ff90f897-f6da-4390-899d-59c4357bc012"}],"sql_ref":"selectUserStatus_2804aee"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"banTargetIsManager39"},
 {"columns":["id"],"rows":[[1]],"bindings":[{"kind":"uuid4","value":"ff90f897-f6da-4390-899d-59c4357bc012"}],"sql_ref":"insertUserStatus_c078bb8"},
+` + testutil.CredentialRevocationSQL(39, "{{uuid4}}", "operator", "ban") + `
 {"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 39))) AND \"access_token\".\"deleted_at\" IS NULL"},
 {"affected":0,"error":"ERROR: new row for relation \"users\" violates check constraint \"account_test_transition_failure\" (SQLSTATE=23514)","sql":"UPDATE \"users\" AS \"user\" SET account_status = 'banned', status_id = 1 WHERE (id = 39) AND \"user\".\"deleted_at\" IS NULL","pg_error":{"S":"ERROR","C":"23514","M":"new row for relation \"users\" violates check constraint \"account_test_transition_failure\"","t":"users","n":"account_test_transition_failure"}},
 {"tx":"rollback"}
@@ -7362,6 +7718,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"columns":["exists"],"rows":[[false]],"bindings":[{"kind":"uuid4","value":"c0bd3047-4966-41e7-98fa-62cb66d0747d"}],"sql_ref":"selectUserStatus_2804aee"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"banTargetIsManager40"},
 {"columns":["id"],"rows":[[2]],"bindings":[{"kind":"uuid4","value":"c0bd3047-4966-41e7-98fa-62cb66d0747d"}],"sql_ref":"insertUserStatus_c078bb8"},
+` + testutil.CredentialRevocationSQL(40, "{{uuid4}}", "operator", "ban") + `
 {"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 40))) AND \"access_token\".\"deleted_at\" IS NULL"},
 {"affected":1,"sql":"UPDATE \"users\" AS \"user\" SET account_status = 'banned', status_id = 2 WHERE (id = 40) AND \"user\".\"deleted_at\" IS NULL"},
 {"tx":"commit"},
@@ -7369,6 +7726,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"tx":"begin"},
 {"rows":[[40,"c0bd3047-4966-41e7-98fa-62cb66d0747d","banned",2]],"bindings":[{"kind":"uuid4","value":"c0bd3047-4966-41e7-98fa-62cb66d0747d"}],"sql_ref":"selectUsers_13e9e58","columns_ref":"usersFields_ed5c0af"},
 {"rows":[[2,"c0bd3047-4966-41e7-98fa-62cb66d0747d","ban",true,"","operator",{"clock_offset_us":3193},null,null,null]],"bindings":[{"kind":"uuid4","value":"c0bd3047-4966-41e7-98fa-62cb66d0747d"}],"sql_ref":"selectUserStatus_1197489","columns_ref":"userStatusFields_db3d0da"},
+` + testutil.CredentialRevocationSQL(40, "{{uuid4}}", "operator", "unban") + `
 {"affected":1,"bindings":[{"kind":"timestamp","value":"2026-11-14 08:28:23.539339+00:00"},{"kind":"uuid4","value":"c0bd3047-4966-41e7-98fa-62cb66d0747d"}],"sql_ref":"updateUserStatus_1fa9ab0"},
 {"affected":0,"error":"ERROR: new row for relation \"users\" violates check constraint \"account_test_transition_failure\" (SQLSTATE=23514)","sql":"UPDATE \"users\" AS \"user\" SET account_status = 'active', status_id = NULL WHERE (id = 40) AND \"user\".\"deleted_at\" IS NULL","pg_error":{"S":"ERROR","C":"23514","M":"new row for relation \"users\" violates check constraint \"account_test_transition_failure\"","t":"users","n":"account_test_transition_failure"}},
 {"tx":"rollback"}
@@ -7386,6 +7744,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"columns":["exists"],"rows":[[false]],"bindings":[{"kind":"uuid4","value":"a8765b03-684f-4af6-8f08-41c03b685620"}],"sql_ref":"selectUserStatus_2804aee"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"banTargetIsManager41"},
 {"columns":["id"],"rows":[[3]],"bindings":[{"kind":"uuid4","value":"a8765b03-684f-4af6-8f08-41c03b685620"}],"sql_ref":"insertUserStatus_c078bb8"},
+` + testutil.CredentialRevocationSQL(41, "{{uuid4}}", "operator", "ban") + `
 {"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 41))) AND \"access_token\".\"deleted_at\" IS NULL"},
 {"affected":1,"sql":"UPDATE \"users\" AS \"user\" SET account_status = 'banned', status_id = 3 WHERE (id = 41) AND \"user\".\"deleted_at\" IS NULL"},
 {"tx":"commit"},
@@ -7439,6 +7798,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"columns":["exists"],"rows":[[false]],"bindings":[{"kind":"uuid4","value":"872e9426-f136-4c51-a16c-9f7676e2f8a7"}],"sql_ref":"selectUserStatus_2804aee"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"banTargetIsManager1"},
 {"columns":["id"],"rows":[[1]],"bindings":[{"kind":"uuid4","value":"872e9426-f136-4c51-a16c-9f7676e2f8a7"}],"sql_ref":"insertUserStatus_2e542de"},
+` + testutil.CredentialRevocationSQL(1, "{{uuid4}}", "admin", "ban") + `
 {"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 1))) AND \"access_token\".\"deleted_at\" IS NULL"},
 {"affected":1,"sql_ref":"updateUsers_aee2cae"},
 {"bindings":[{"kind":"uuid4","value":"872e9426-f136-4c51-a16c-9f7676e2f8a7"}],"sql_ref":"selectAgentInstanceSchedulers_1c18555","columns_ref":"agentInstanceSchedulersFields_ef104af","rows":[
@@ -7571,6 +7931,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"columns":["exists"],"rows":[[false]],"bindings":[{"kind":"uuid4","value":"0a2e6c6f-64bc-4043-b7c0-c21ccd240224"}],"sql_ref":"selectUserStatus_2804aee"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"banTargetIsManager1"},
 {"columns":["id"],"rows":[[1]],"bindings":[{"kind":"uuid4","value":"0a2e6c6f-64bc-4043-b7c0-c21ccd240224"}],"sql_ref":"insertUserStatus_2e542de"},
+` + testutil.CredentialRevocationSQL(1, "{{uuid4}}", "admin", "ban") + `
 {"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 1))) AND \"access_token\".\"deleted_at\" IS NULL"},
 {"affected":1,"sql_ref":"updateUsers_aee2cae"},
 {"rows":[],"bindings":[{"kind":"uuid4","value":"0a2e6c6f-64bc-4043-b7c0-c21ccd240224"}],"sql_ref":"selectAgentInstanceSchedulers_1c18555","columns_ref":"agentInstanceSchedulersFields_ef104af"},
@@ -7652,7 +8013,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"affected":0,"bindings":[{"kind":"timestamp","value":"2026-11-14 09:16:42.622985+00:00"}],"sql_ref":"updateDeploys_387185a"},
 {"affected":0,"bindings":[{"kind":"uuid4","value":"0a2e6c6f-64bc-4043-b7c0-c21ccd240224"}],"sql_ref":"updateUserResources_c70f746"},
 {"tx":"commit"},
-{"rows":[[2,8,"user","0a2e6c6f-64bc-4043-b7c0-c21ccd240224","0a2e6c6f-64bc-4043-b7c0-c21ccd240224","0a2e6c6f-64bc-4043-b7c0-c21ccd240224","aor-logical-a6bd88a1-aa65-5165-ad89-422596995e33-7815wj5ifw4s",2,0,0,"released","released",1,null,null,null,{"time":"2026-11-14T09:16:42.622097Z"},{"time":"2026-11-14T09:16:42.622097Z"},{"clock_offset_us":50495},{"clock_offset_us":50495}]],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (id = 2)","columns_ref":"agentAllocationsFields_db3de35"},
+{"rows":[[2,8,"user","0a2e6c6f-64bc-4043-b7c0-c21ccd240224","0a2e6c6f-64bc-4043-b7c0-c21ccd240224","0a2e6c6f-64bc-4043-b7c0-c21ccd240224","aor-logical-a6bd88a1-aa65-5165-ad89-422596995e33-7815wj5ifw4s",2,0,0,"released","released",1,null,null,null,{"time":"2026-11-14T09:16:42.622097Z"},{"time":"2026-11-14T09:16:42.622097Z"},{"clock_offset_us":50495},{"clock_offset_us":50495}]],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_ref\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (id = 2)","columns_ref":"agentAllocationsFields_db3de35"},
 {"rows":[[2,0,27,"","","","","","",null,"",1,0,0,null,0,null,0,0,"aor-logical-a6bd88a1-aa65-5165-ad89-422596995e33-7815wj5ifw4s","","",0,7,null,"0a2e6c6f-64bc-4043-b7c0-c21ccd240224","",0,"",null,null,null,"","","",{"bytes":"bnVsbA=="},null,{"bytes":"bnVsbA=="},null,null,null,0,{"clock_offset_us":52748},{"clock_offset_us":52748},{"time":"2026-11-14T09:16:42.622097Z"}]],"sql":"SELECT \"deploy\".\"id\", \"deploy\".\"space_id\", \"deploy\".\"status\", \"deploy\".\"git_path\", \"deploy\".\"git_branch\", \"deploy\".\"env\", \"deploy\".\"secret\", \"deploy\".\"template\", \"deploy\".\"hardware\", \"deploy\".\"image_id\", \"deploy\".\"deploy_name\", \"deploy\".\"user_id\", \"deploy\".\"model_id\", \"deploy\".\"repo_id\", \"deploy\".\"runtime_framework\", \"deploy\".\"container_port\", \"deploy\".\"annotation\", \"deploy\".\"min_replica\", \"deploy\".\"max_replica\", \"deploy\".\"svc_name\", \"deploy\".\"endpoint\", \"deploy\".\"cluster_id\", \"deploy\".\"secure_level\", \"deploy\".\"type\", \"deploy\".\"task\", \"deploy\".\"user_uuid\", \"deploy\".\"sku\", \"deploy\".\"order_detail_id\", \"deploy\".\"engine_args\", \"deploy\".\"variables\", \"deploy\".\"message\", \"deploy\".\"reason\", \"deploy\".\"cluster_node\", \"deploy\".\"queue_name\", \"deploy\".\"owner_namespace\", \"deploy\".\"instances\", \"deploy\".\"node_affinity\", \"deploy\".\"tolerations\", \"deploy\".\"pd\", \"deploy\".\"volume_mounts\", \"deploy\".\"readiness_probe\", \"deploy\".\"timeout\", \"deploy\".\"status_update_at\", \"deploy\".\"created_at\", \"deploy\".\"updated_at\" FROM \"deploys\" AS \"deploy\" WHERE (\"deploy\".\"id\" = 2)","columns_ref":"deploysFields_d81a837"},
 {"rows":[["user","0a2e6c6f-64bc-4043-b7c0-c21ccd240224","agent_runtime_instance",2,0,0,{"clock_offset_us":42430},{"clock_offset_us":42430}]],"bindings":[{"kind":"uuid4","value":"0a2e6c6f-64bc-4043-b7c0-c21ccd240224"}],"sql_ref":"selectAgentCapacityCounters_63155ab","columns_ref":"agentCapacityCountersFields_987f34d"},
 {"columns":["count"],"rows":[[0]],"sql":"SELECT count(*) FROM \"agent_allocation_sessions\" AS \"agent_allocation_session\" WHERE (allocation_id = 2)"},
@@ -7660,6 +8021,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"tx":"begin"},
 {"rows":[[1,"0a2e6c6f-64bc-4043-b7c0-c21ccd240224","banned",1]],"bindings":[{"kind":"uuid4","value":"0a2e6c6f-64bc-4043-b7c0-c21ccd240224"}],"sql_ref":"selectUsers_13e9e58","columns_ref":"usersFields_ed5c0af"},
 {"rows":[[1,"0a2e6c6f-64bc-4043-b7c0-c21ccd240224","ban",true,"","admin",{"clock_offset_us":56274},null,null,null]],"bindings":[{"kind":"uuid4","value":"0a2e6c6f-64bc-4043-b7c0-c21ccd240224"}],"sql_ref":"selectUserStatus_59b43d0","columns_ref":"userStatusFields_db3d0da"},
+` + testutil.CredentialRevocationSQL(1, "{{uuid4}}", "admin", "unban") + `
 {"affected":1,"bindings":[{"kind":"timestamp","value":"2026-11-14 09:16:42.624434+00:00"},{"kind":"uuid4","value":"0a2e6c6f-64bc-4043-b7c0-c21ccd240224"}],"sql_ref":"updateUserStatus_1314ce6"},
 {"affected":1,"sql_ref":"updateUsers_89bb5cb"},
 {"tx":"commit"},
@@ -7703,7 +8065,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"tx":"commit"},
 {"tx":"begin"},
 {"rows":[[7,0,"publisher-ea7ccbd2-a9e9-5323-9d88-c0f2008c9b3c","csgclaw","logical-58b1db65-b5df-5753-8f00-6284a3a862d8","deployed",false,true,"logical-58b1db65-b5df-5753-8f00-6284a3a862d8",null,false,{"bytes":"e30="},null,"logical","platform",null,null,"read_only","none",{"bytes":"eyJpbWFnZV9pZCI6ICJpbWFnZTp0YWcifQ=="},"blueprint-hash",{"clock_offset_us":45005},{"clock_offset_us":45005}]],"sql":"SELECT \"agent_instance\".\"id\", \"agent_instance\".\"template_id\", \"agent_instance\".\"user_uuid\", \"agent_instance\".\"type\", \"agent_instance\".\"content_id\", \"agent_instance\".\"publication_state\", \"agent_instance\".\"draft_public\", \"agent_instance\".\"public\", \"agent_instance\".\"name\", \"agent_instance\".\"description\", \"agent_instance\".\"built_in\", \"agent_instance\".\"metadata\", \"agent_instance\".\"deleted_at\", \"agent_instance\".\"kind\", \"agent_instance\".\"source\", \"agent_instance\".\"relay_agent_id\", \"agent_instance\".\"deletion_started_at\", \"agent_instance\".\"effective_mode\", \"agent_instance\".\"storage_policy\", \"agent_instance\".\"blueprint\", \"agent_instance\".\"blueprint_sha256\", \"agent_instance\".\"sandbox_provider\", \"agent_instance\".\"created_at\", \"agent_instance\".\"updated_at\" FROM \"agent_instances\" AS \"agent_instance\" WHERE (id = 7) FOR UPDATE","columns_ref":"agentInstancesFields_f6737d4"},
-{"rows":[[1,7,"user","2de5eb0e-558c-44fb-b717-ff995772d5b2","2de5eb0e-558c-44fb-b717-ff995772d5b2","2de5eb0e-558c-44fb-b717-ff995772d5b2","aor-logical-58b1db65-b5df-5753-8f00-6284a3a862d8-gnuduewu06av",null,0,null,"running","pending",1,null,null,null,null,null,{"clock_offset_us":45410},{"clock_offset_us":45410}]],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 7 AND binding_ended_at IS NULL) ORDER BY agent_allocation.id ASC FOR UPDATE OF agent_allocation","columns_ref":"agentAllocationsFields_db3de35"},
+{"rows":[[1,7,"user","2de5eb0e-558c-44fb-b717-ff995772d5b2","2de5eb0e-558c-44fb-b717-ff995772d5b2","2de5eb0e-558c-44fb-b717-ff995772d5b2","aor-logical-58b1db65-b5df-5753-8f00-6284a3a862d8-gnuduewu06av",null,0,null,"running","pending",1,null,null,null,null,null,{"clock_offset_us":45410},{"clock_offset_us":45410}]],"sql":"SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_ref\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 7 AND binding_ended_at IS NULL) ORDER BY agent_allocation.id ASC FOR UPDATE OF agent_allocation","columns_ref":"agentAllocationsFields_db3de35"},
 {"affected":1,"sql":"UPDATE \"agent_instances\" AS \"agent_instance\" SET public = FALSE, deletion_started_at = '{{timestamp}}', updated_at = '{{timestamp}}' WHERE \"agent_instance\".\"deleted_at\" IS NULL AND (\"agent_instance\".\"id\" = 7)","bindings":[{"kind":"timestamp","value":"2026-11-14 09:16:42.534028+00:00"},{"kind":"timestamp","value":"2026-11-14 09:16:42.534028+00:00"}]},
 {"affected":1,"sql":"UPDATE \"agent_allocation_operations\" AS \"agent_allocation_operation\" SET status = 'canceled', completed_at = CURRENT_TIMESTAMP WHERE (allocation_id = 1 AND status IN ('pending', 'dispatching', 'dispatched'))"},
 {"affected":1,"sql":"UPDATE \"agent_allocations\" AS \"agent_allocation\" SET operation_sequence = 2, runtime_generation = 1 WHERE (\"agent_allocation\".\"id\" = 1)"},
@@ -7718,6 +8080,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"columns":["exists"],"rows":[[false]],"bindings":[{"kind":"uuid4","value":"2de5eb0e-558c-44fb-b717-ff995772d5b2"}],"sql_ref":"selectUserStatus_2804aee"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"banTargetIsManager1"},
 {"columns":["id"],"rows":[[1]],"bindings":[{"kind":"uuid4","value":"2de5eb0e-558c-44fb-b717-ff995772d5b2"}],"sql_ref":"insertUserStatus_2e542de"},
+` + testutil.CredentialRevocationSQL(1, "{{uuid4}}", "admin", "ban") + `
 {"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 1))) AND \"access_token\".\"deleted_at\" IS NULL"},
 {"affected":1,"sql_ref":"updateUsers_aee2cae"},
 {"rows":[],"bindings":[{"kind":"uuid4","value":"2de5eb0e-558c-44fb-b717-ff995772d5b2"}],"sql_ref":"selectAgentInstanceSchedulers_1c18555","columns_ref":"agentInstanceSchedulersFields_ef104af"},
@@ -7762,7 +8125,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"rows":[[1,7,"user","2de5eb0e-558c-44fb-b717-ff995772d5b2","2de5eb0e-558c-44fb-b717-ff995772d5b2","2de5eb0e-558c-44fb-b717-ff995772d5b2","aor-logical-58b1db65-b5df-5753-8f00-6284a3a862d8-gnuduewu06av",null,1,null,"released","released",2,null,null,null,{"time":"2026-11-14T09:16:42.540961Z"},{"time":"2026-11-14T09:16:42.540961Z"},{"clock_offset_us":45410},{"clock_offset_us":45410}]],"sql_ref":"selectAgentAllocations_ae94a1c","columns_ref":"agentAllocationsFields_db3de35"},
 {"rows":[[2,1,2,"agent-allocation/aor-logical-58b1db65-b5df-5753-8f00-6284a3a862d8-gnuduewu06av/2","delete","running",1,{"bytes":"e30="},"agent-allocation/aor-logical-58b1db65-b5df-5753-8f00-6284a3a862d8-gnuduewu06av/2",1,null,null,{"clock_offset_us":57010},null,null,{"clock_offset_us":48472},{"clock_offset_us":48472}]],"sql_ref":"selectAgentAllocationOperations_ac68aa2","columns_ref":"agentAllocationOperationsFields_c8d5a9a"},
 {"affected":1,"bindings":[{"kind":"timestamp","value":"2026-11-14 09:16:42.54372+00:00"}],"sql_ref":"updateAgentAllocationOperations_7a64ad7"},
-{"columns":["exists"],"rows":[[false]],"sql":"SELECT EXISTS (SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 7 AND binding_ended_at IS NULL))"},
+{"columns":["exists"],"rows":[[false]],"sql":"SELECT EXISTS (SELECT \"agent_allocation\".\"id\", \"agent_allocation\".\"logical_instance_id\", \"agent_allocation\".\"actor_kind\", \"agent_allocation\".\"actor_id\", \"agent_allocation\".\"runtime_principal\", \"agent_allocation\".\"billing_owner\", \"agent_allocation\".\"resource_key\", \"agent_allocation\".\"deploy_id\", \"agent_allocation\".\"runtime_ref\", \"agent_allocation\".\"runtime_generation\", \"agent_allocation\".\"accepted_generation\", \"agent_allocation\".\"desired_state\", \"agent_allocation\".\"observed_state\", \"agent_allocation\".\"operation_sequence\", \"agent_allocation\".\"last_error\", \"agent_allocation\".\"idle_expires_at\", \"agent_allocation\".\"absolute_expires_at\", \"agent_allocation\".\"binding_ended_at\", \"agent_allocation\".\"resource_released_at\", \"agent_allocation\".\"created_at\", \"agent_allocation\".\"updated_at\" FROM \"agent_allocations\" AS \"agent_allocation\" WHERE (logical_instance_id = 7 AND binding_ended_at IS NULL))"},
 {"affected":0,"sql":"DELETE FROM \"agent_resource_curations\" AS \"agent_resource_curation\" WHERE (entity_type = 'agent_instance') AND (entity_id = '7')"},
 {"affected":1,"sql":"UPDATE \"agent_instances\" AS \"agent_instance\" SET deleted_at = '{{timestamp}}' WHERE (id = 7 AND kind = 'logical' AND deletion_started_at IS NOT NULL AND deleted_at IS NULL) AND \"agent_instance\".\"deleted_at\" IS NULL","bindings":[{"kind":"timestamp","value":"2026-11-14 09:16:42.54372+00:00"}]},
 {"tx":"commit"},
@@ -8200,6 +8563,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"columns":["exists"],"rows":[[false]],"bindings":[{"kind":"uuid4","value":"029d1076-893f-4fd6-9f5b-b8848af0c2a0"}],"sql_ref":"selectUserStatus_2804aee"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"banTargetIsManager1"},
 {"columns":["id"],"rows":[[1]],"bindings":[{"kind":"uuid4","value":"029d1076-893f-4fd6-9f5b-b8848af0c2a0"}],"sql_ref":"insertUserStatus_2e542de"},
+` + testutil.CredentialRevocationSQL(1, "{{uuid4}}", "admin", "ban") + `
 {"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 1))) AND \"access_token\".\"deleted_at\" IS NULL"},
 {"affected":1,"sql_ref":"updateUsers_aee2cae"},
 {"rows":[],"bindings":[{"kind":"uuid4","value":"029d1076-893f-4fd6-9f5b-b8848af0c2a0"}],"sql_ref":"selectAgentInstanceSchedulers_1c18555","columns_ref":"agentInstanceSchedulersFields_ef104af"},
@@ -8639,6 +9003,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"tx":"begin"},
 {"rows":[[1,"029d1076-893f-4fd6-9f5b-b8848af0c2a0","banned",1]],"bindings":[{"kind":"uuid4","value":"029d1076-893f-4fd6-9f5b-b8848af0c2a0"}],"sql_ref":"selectUsers_13e9e58","columns_ref":"usersFields_ed5c0af"},
 {"rows":[[1,"029d1076-893f-4fd6-9f5b-b8848af0c2a0","ban",true,"","admin",{"clock_offset_us":114224},null,null,null]],"bindings":[{"kind":"uuid4","value":"029d1076-893f-4fd6-9f5b-b8848af0c2a0"}],"sql_ref":"selectUserStatus_59b43d0","columns_ref":"userStatusFields_db3d0da"},
+` + testutil.CredentialRevocationSQL(1, "{{uuid4}}", "admin", "unban") + `
 {"affected":1,"bindings":[{"kind":"timestamp","value":"2026-11-14 09:16:42.403614+00:00"},{"kind":"uuid4","value":"029d1076-893f-4fd6-9f5b-b8848af0c2a0"}],"sql_ref":"updateUserStatus_1314ce6"},
 {"affected":1,"sql_ref":"updateUsers_89bb5cb"},
 {"tx":"commit"}
@@ -8715,6 +9080,7 @@ var sqlFixturesUser = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitio
 {"columns":["exists"],"rows":[[false]],"bindings":[{"kind":"uuid4","value":"a7142b16-4092-4262-8a51-0d7ad73dce4b"}],"sql_ref":"selectUserStatus_2804aee"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"banTargetIsManager1"},
 {"columns":["id"],"rows":[[1]],"bindings":[{"kind":"uuid4","value":"a7142b16-4092-4262-8a51-0d7ad73dce4b"}],"sql_ref":"insertUserStatus_2e542de"},
+` + testutil.CredentialRevocationSQL(1, "{{uuid4}}", "admin", "ban") + `
 {"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 1))) AND \"access_token\".\"deleted_at\" IS NULL"},
 {"affected":1,"sql_ref":"updateUsers_aee2cae"},
 {"rows":[],"bindings":[{"kind":"uuid4","value":"a7142b16-4092-4262-8a51-0d7ad73dce4b"}],"sql_ref":"selectAgentInstanceSchedulers_1c18555","columns_ref":"agentInstanceSchedulersFields_ef104af"},
@@ -8820,6 +9186,7 @@ func expectAssociationUserRead(h namespaceAssociationMock, query string, user da
 
 // TestUserStoreNamespaceAssociation verifies personal identity, legacy collection and protected profile updates.
 func TestUserStoreNamespaceAssociation(t *testing.T) {
+	t.Parallel()
 	runNamespaceAssociationTest(t, func(t *testing.T, h namespaceAssociationMock) {
 		core := h.db.BunDB
 		ctx := t.Context()
@@ -8868,6 +9235,7 @@ func TestUserStoreNamespaceAssociation(t *testing.T) {
 // TestUserStoreNamespaceAssociationRollback checks failure after linking does not publish an in-memory relation.
 // Rollback calls are verified; real database data restoration is outside this mock test.
 func TestUserStoreNamespaceAssociationRollback(t *testing.T) {
+	t.Parallel()
 	runNamespaceAssociationTest(t, func(t *testing.T, h namespaceAssociationMock) {
 		jobs := testutil.SQLMockTupleJobs{DB: h.db.BunDB}
 		store := database.NewUserStoreWithDBAndJobClients(h.db, nil, failingTupleJobs{delegate: jobs})
@@ -8886,6 +9254,7 @@ func TestUserStoreNamespaceAssociationRollback(t *testing.T) {
 
 // TestUserStoreNamespaceAssociationRejectsWrongOwner requires every rename to constrain namespace ID, owner and kind.
 func TestUserStoreNamespaceAssociationRejectsWrongOwner(t *testing.T) {
+	t.Parallel()
 	for _, method := range []string{"update", "profile", "change username"} {
 		t.Run(method, func(t *testing.T) {
 			runNamespaceAssociationTest(t, func(t *testing.T, h namespaceAssociationMock) {
@@ -8928,6 +9297,7 @@ func TestUserStoreNamespaceAssociationRejectsWrongOwner(t *testing.T) {
 
 // TestCapturedResourceStopJobsRequireBusinessTransaction rejects foreign and completed transactions without recording shutdown intents.
 func TestCapturedResourceStopJobsRequireBusinessTransaction(t *testing.T) {
+	t.Parallel()
 	testutil.CheckSQLMockTransactionCapture(t, func(core *bun.DB) testutil.SQLMockTransactionCapture {
 		jobs := &capturedResourceStopJobs{db: &database.DB{Operator: database.Operator{Core: core}, BunDB: core}}
 		return testutil.SQLMockTransactionCapture{
@@ -8941,6 +9311,7 @@ func TestCapturedResourceStopJobsRequireBusinessTransaction(t *testing.T) {
 
 // TestUserDeletionCaptureRequiresBusinessTransaction rejects transaction substitution before recording repository cleanup.
 func TestUserDeletionCaptureRequiresBusinessTransaction(t *testing.T) {
+	t.Parallel()
 	testutil.CheckSQLMockTransactionCapture(t, func(core *bun.DB) testutil.SQLMockTransactionCapture {
 		jobs := &userDeletionJobClient{db: &database.DB{Operator: database.Operator{Core: core}, BunDB: core}}
 		return testutil.SQLMockTransactionCapture{

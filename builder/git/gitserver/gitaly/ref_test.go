@@ -3,6 +3,7 @@ package gitaly
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,8 +14,36 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"opencsg.com/csghub-server/builder/git/gitserver"
+	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/types"
 )
+
+func TestCreateBranchOnlyIfAbsent(t *testing.T) {
+	ctx := context.Background()
+	tester := newGitalyTester(t)
+	req := gitserver.CreateBranchReq{
+		ExpectedRepoID: 7, OnlyIfAbsent: true, RepoType: types.ModelRepo,
+		Namespace: "ns", Name: "r", BranchName: "pr/new-file", CommitID: strings.Repeat("1", 40),
+	}
+	tester.mocks.repoStore.EXPECT().FindByPath(ctx, req.RepoType, req.Namespace, req.Name).
+		Return(&database.Repository{ID: 7}, nil).Twice()
+	stream := &MockGrpcStreamClientFull[*gitalypb.UpdateReferencesRequest, *gitalypb.UpdateReferencesResponse]{
+		data: []*gitalypb.UpdateReferencesResponse{{}},
+	}
+	tester.mocks.refClient.EXPECT().UpdateReferences(ctx).Return(stream, nil).Once()
+	tester.mocks.refClient.EXPECT().UpdateReferences(ctx).
+		Return(&updateRefErrorStream{receiveErr: status.Error(codes.Aborted, "reference already exists")}, nil).Once()
+
+	require.NoError(t, tester.CreateBranch(ctx, req))
+	require.Len(t, stream.sends, 1)
+	update := stream.sends[0].GetUpdates()[0]
+	require.Equal(t, "refs/heads/pr/new-file", string(update.GetReference()))
+	require.Equal(t, strings.Repeat("0", 40), string(update.GetOldObjectId()))
+	require.Equal(t, req.CommitID, string(update.GetNewObjectId()))
+
+	err := tester.CreateBranch(ctx, req)
+	require.ErrorIs(t, err, gitserver.ErrBranchUpdateConflict)
+}
 
 // updateRefErrorStream injects typed send and receive failures without losing their identity.
 type updateRefErrorStream struct {

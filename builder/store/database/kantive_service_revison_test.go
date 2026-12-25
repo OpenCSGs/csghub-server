@@ -10,6 +10,7 @@ import (
 )
 
 func TestAddRevision(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesKantiveServiceRevison)
 
 	store := database.NewKnativeServiceRevisionStoreWithDB(db)
@@ -63,6 +64,7 @@ func TestAddRevision(t *testing.T) {
 }
 
 func TestGetRevision(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesKantiveServiceRevison)
 	store := database.NewKnativeServiceRevisionStoreWithDB(db)
 	result, err := store.ListRevisions(context.Background(), "test-svc")

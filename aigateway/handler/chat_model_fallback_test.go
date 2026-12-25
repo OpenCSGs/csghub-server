@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -528,4 +532,220 @@ func TestChatReasoningFallbackAfterUpstream503(t *testing.T) {
 			require.Equal(t, int64(3), primary.Upstream.ID)
 		})
 	}
+}
+
+func TestApplyChatAlternateModel_PropagatesPhase1CandidateFilter(t *testing.T) {
+	tester, c, _ := setupTest(t)
+	tester.mocks.openAIComp.ExpectedCalls = nil
+
+	incompat := commontypes.UpstreamConfig{ID: 10, URL: "https://incompat.example/v1/chat/completions", Enabled: true, ModelName: "bad-up", Priority: 10}
+	compat := commontypes.UpstreamConfig{ID: 11, URL: "https://compat.example/v1/chat/completions", Enabled: true, ModelName: "good-up", Priority: 1}
+	second := &types.Model{
+		BaseModel: types.BaseModel{ID: "second-model"},
+		Upstreams: []commontypes.UpstreamConfig{incompat, compat},
+	}
+	tester.mocks.openAIComp.EXPECT().GetModelByID(mock.Anything, mock.Anything).Return(second, nil).Once()
+	tester.mocks.openAIComp.EXPECT().CheckBalance(mock.Anything, "testuuid", mock.Anything).Return(nil).Once()
+
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	p := autoRoutePlan()
+	p.CandidateFilter = func(_ context.Context, _ types.Model, u commontypes.UpstreamConfig) error {
+		if u.ID == 10 {
+			return fmt.Errorf("unsupported_feature:chat_incompatible")
+		}
+		return nil
+	}
+
+	target := chatModelFallbackTarget("first-model", "https://first.example/v1/chat/completions")
+	chatReq := &types.ChatCompletionRequest{Model: "first-model"}
+	err := tester.handler.applyChatAlternateModel(c, &chatContext{}, target, chatReq, "second-model", p, types.ProtocolChat)
+	require.NoError(t, err)
+	require.Equal(t, int64(11), target.Upstream.ID, "higher-priority incompatible upstream must be excluded by Phase 1 CandidateFilter")
+	require.Equal(t, "good-up", target.ModelName)
+}
+
+func TestChatFallback_NonAdmissionProxyErrorFallsBackToSameModelAndAlternate(t *testing.T) {
+	t.Run("falls back to same-model upstream after primary proxy build error", func(t *testing.T) {
+		tester, c, _ := setupTest(t)
+		tester.mocks.openAIComp.ExpectedCalls = nil
+		tester.mocks.openAIComp.EXPECT().AcquireCapacityAdmission(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+
+		var authSeen string
+		good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			authSeen = r.Header.Get("Authorization")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"recovered same-model"}}]}`))
+		}))
+		defer good.Close()
+
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader([]byte(`{}`)))
+		c.Request.Header.Set("Authorization", "Bearer gateway-key")
+		baseHeaders := c.Request.Header.Clone()
+
+		primary := chatModelFallbackTarget("model-a", "://malformed-primary-url")
+		primary.Upstream.ID = 1
+		primary.Upstream.AuthHeader = `{"Authorization":"Bearer secret-primary"}`
+		primary.Model.AuthHead = primary.Upstream.AuthHeader
+		primary.AttemptTargets = []commontypes.UpstreamConfig{
+			{ID: 2, URL: good.URL + "/v1/chat/completions", Enabled: true, ModelName: "model-a-backup"},
+		}
+		downstream := newTestCommonResponseWriter()
+		chatCtx := &chatContext{responseWriter: downstream, baseHeaders: baseHeaders}
+		chatReq := &types.ChatCompletionRequest{Model: "model-a"}
+		p := &types.RequestPlan{ClientProtocol: string(types.ProtocolChat)}
+
+		final, err := tester.handler.executeChatFallbackAfterPrimaryError(
+			c, chatCtx, primary, chatReq, fmt.Errorf("invalid proxy url"), "testuser", "model-a", p, types.ProtocolChat,
+		)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, final.StatusCode())
+		require.Contains(t, downstream.body.String(), "recovered same-model")
+		require.Equal(t, int64(2), primary.Upstream.ID)
+		require.Empty(t, authSeen, "primary upstream auth header must not leak to unauthenticated fallback upstream")
+	})
+
+	t.Run("falls back to alternate model when primary proxy build error has no same-model targets", func(t *testing.T) {
+		tester, c, _ := setupTest(t)
+		tester.mocks.openAIComp.ExpectedCalls = nil
+		tester.mocks.openAIComp.EXPECT().AcquireCapacityAdmission(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+
+		good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"recovered alternate"}}]}`))
+		}))
+		defer good.Close()
+
+		second := chatModelFallbackTarget("model-b", good.URL+"/v1/chat/completions").Model
+		second.Upstreams[0].ID = 20
+		tester.mocks.openAIComp.EXPECT().GetModelByID(mock.Anything, mock.Anything).Return(second, nil).Once()
+		tester.mocks.openAIComp.EXPECT().CheckBalance(mock.Anything, "testuuid", mock.Anything).Return(nil).Once()
+
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader([]byte(`{}`)))
+		primary := chatModelFallbackTarget("model-a", "://malformed-primary-url")
+		primary.Upstream.ID = 10
+		downstream := newTestCommonResponseWriter()
+		chatReq := &types.ChatCompletionRequest{Model: "model-a"}
+		p := autoRoutePlan(types.AutoRouteCandidate{ModelID: "model-b", Rank: 2})
+		p.ClientProtocol = string(types.ProtocolChat)
+
+		final, err := tester.handler.executeChatFallbackAfterPrimaryError(
+			c, &chatContext{responseWriter: downstream, baseHeaders: c.Request.Header.Clone()}, primary, chatReq, fmt.Errorf("invalid proxy url"), "testuser", "auto", p, types.ProtocolChat,
+		)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, final.StatusCode())
+		require.Contains(t, downstream.body.String(), "recovered alternate")
+		require.Equal(t, "model-b", primary.Model.ID)
+	})
+}
+
+func TestChatFallback_BoundAndCanceledRequestsNeverSwitch(t *testing.T) {
+	t.Run("pinned request does not switch upstream or model", func(t *testing.T) {
+		tester, c, _ := setupTest(t)
+		tester.mocks.openAIComp.ExpectedCalls = nil
+		var fallbackHits atomic.Int32
+		fallbackSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fallbackHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer fallbackSrv.Close()
+
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader([]byte(`{}`)))
+		downstream := newTestCommonResponseWriter()
+		primary := chatModelFallbackTarget("model-a", "https://first.example/v1/chat/completions")
+		primary.Upstream.ID = 1
+		primary.AttemptTargets = []commontypes.UpstreamConfig{{ID: 2, URL: fallbackSrv.URL + "/v1/chat/completions", Enabled: true}}
+		p := autoRoutePlan(types.AutoRouteCandidate{ModelID: "model-b", Rank: 2})
+		p.AutoRoute.Pinned = true
+
+		failed := newChatRetryResponseWriterWithOptions(downstream, retryBufferOptions{})
+		failed.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = failed.Write([]byte(`{"error":"pinned down"}`))
+
+		final, err := tester.handler.executeChatWithFallback(c, &chatContext{responseWriter: downstream}, primary, &types.ChatCompletionRequest{Model: "model-a"}, failed, "testuser", "auto", p, types.ProtocolChat)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusServiceUnavailable, final.StatusCode())
+		require.Zero(t, fallbackHits.Load())
+		require.Equal(t, 1, p.AutoRouteAlternatesRemaining(), "pinned request must not consume alternates")
+	})
+
+	t.Run("canceled context stops switching", func(t *testing.T) {
+		tester, c, _ := setupTest(t)
+		tester.mocks.openAIComp.ExpectedCalls = nil
+		var fallbackHits atomic.Int32
+		fallbackSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fallbackHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer fallbackSrv.Close()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader([]byte(`{}`))).WithContext(ctx)
+		downstream := newTestCommonResponseWriter()
+		primary := chatModelFallbackTarget("model-a", "https://first.example/v1/chat/completions")
+		primary.Upstream.ID = 1
+		primary.AttemptTargets = []commontypes.UpstreamConfig{{ID: 2, URL: fallbackSrv.URL + "/v1/chat/completions", Enabled: true}}
+		p := autoRoutePlan(types.AutoRouteCandidate{ModelID: "model-b", Rank: 2})
+
+		failed := newChatRetryResponseWriter(downstream)
+		failed.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = failed.Write([]byte(`{"error":"canceled"}`))
+
+		final, err := tester.handler.executeChatWithFallback(c, &chatContext{responseWriter: downstream}, primary, &types.ChatCompletionRequest{Model: "model-a"}, failed, "testuser", "auto", p, types.ProtocolChat)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusServiceUnavailable, final.StatusCode())
+		require.Zero(t, fallbackHits.Load())
+		require.Equal(t, 1, p.AutoRouteAlternatesRemaining())
+	})
+}
+
+func TestChatFallback_ReasoningRewriteErrorStopsImmediatelyAndCircuitNeutral(t *testing.T) {
+	tester, c, _ := setupTest(t)
+	tester.mocks.openAIComp.ExpectedCalls = nil
+	tester.mocks.openAIComp.EXPECT().AcquireCapacityAdmission(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+	am := &recordingAvailabilityManager{}
+	tester.handler.config.AIGateway.CircuitBreakerEnabled = true
+	tester.handler.availabilityManager = am
+
+	var backupHits atomic.Int32
+	backupSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		backupHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer backupSrv.Close()
+
+	decision := &types.AutoRouteDecision{
+		ModelID: "model-a",
+		RewriteReasoning: func(upstreamID int64, _ string, body []byte) ([]byte, error) {
+			if upstreamID == 2 {
+				return nil, &types.ReasoningRewriteError{Err: errors.New("missing reasoning profile")}
+			}
+			return body, nil
+		},
+	}
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader([]byte(`{}`))).
+		WithContext(types.WithAutoRouteDecision(context.Background(), decision))
+	downstream := newTestCommonResponseWriter()
+	primary := chatModelFallbackTarget("model-a", "https://first.example/v1/chat/completions")
+	primary.Upstream.ID = 1
+	primary.AttemptTargets = []commontypes.UpstreamConfig{{ID: 2, URL: backupSrv.URL + "/v1/chat/completions", Enabled: true}}
+	p := autoRoutePlan(types.AutoRouteCandidate{ModelID: "model-b", Rank: 2})
+
+	failed := newChatRetryResponseWriter(downstream)
+	failed.WriteHeader(http.StatusServiceUnavailable)
+	_, _ = failed.Write([]byte(`{"error":"primary down"}`))
+
+	_, err := tester.handler.executeChatWithFallback(c, &chatContext{responseWriter: downstream, baseHeaders: c.Request.Header.Clone()}, primary, &types.ChatCompletionRequest{Model: "model-a"}, failed, "testuser", "auto", p, types.ProtocolChat)
+	require.Error(t, err)
+	var rewriteErr *types.ReasoningRewriteError
+	require.ErrorAs(t, err, &rewriteErr)
+	require.Zero(t, backupHits.Load())
+	require.Eventually(t, func() bool {
+		return len(am.callsSnapshot()) == 1
+	}, 2*time.Second, 10*time.Millisecond, "primary 503 should record one circuit failure")
+	calls := am.callsSnapshot()
+	require.Len(t, calls, 1, "ReasoningRewriteError on upstream 2 must stay circuit-neutral")
+	require.Equal(t, int64(1), calls[0].upstreamID)
+	require.False(t, calls[0].success)
+	require.Equal(t, 1, p.AutoRouteAlternatesRemaining(), "must not fall back to alternates on ReasoningRewriteError")
 }

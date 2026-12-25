@@ -33,15 +33,21 @@ func (h *OpenAIHandlerImpl) newResponsesTokenCounter(modelTarget *resolvedModelT
 	return token.NewResponsesTokenCounter(tokenizer)
 }
 
-func (h *OpenAIHandlerImpl) recordResponsesUsageWithTrace(c *gin.Context, counter token.ResponsesTokenCounter, preUsage *token.Usage, nsUUID string, modelTarget *resolvedModelTarget, recorder *responsespkg.LLMLogRecorder, traceInput responsesTracePostProcessInput, admissionLease *types.AdmissionLease) {
+func (h *OpenAIHandlerImpl) recordResponsesUsageWithTrace(c *gin.Context, counter token.ResponsesTokenCounter, preUsage *token.Usage, nsUUID string, modelTarget *resolvedModelTarget, recorder *responsespkg.LLMLogRecorder, traceInput responsesTracePostProcessInput, plan *types.RequestPlan) {
 	if modelTarget == nil || modelTarget.Model == nil {
 		return
 	}
-	baseCtx := context.WithoutCancel(c.Request.Context())
+	requestCtx := c.Request.Context()
+	baseCtx := context.WithoutCancel(requestCtx)
+	// Capture values from *gin.Context synchronously before spawning the
+	// goroutine; Gin pools and reuses *gin.Context once the handler returns.
+	tokenID := httpbase.GetCurrentTokenID(c)
+	admissionLease := plan.TakeSuccessfulAdmissionLease(requestCtx, traceInput.StatusCode)
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
 				slog.ErrorContext(baseCtx, "panic in responses usage post-process", slog.Any("panic", r))
+				finalizeAdmissionLease(baseCtx, h, admissionLease, nil)
 				if traceInput.Recorder != nil {
 					traceInput.Recorder.End()
 				}
@@ -85,16 +91,11 @@ func (h *OpenAIHandlerImpl) recordResponsesUsageWithTrace(c *gin.Context, counte
 			recordResponsesTraceCompletion(traceInput, modelTarget.Model.Provider, modelTarget.ModelName, tokenUsage, inputMsgs, outputMsgs, recorderTraceInfo(recorder))
 			traceInput.Recorder.End()
 		}
-		if tokenUsage != nil {
-			commitCtx, cancel := context.WithTimeout(baseCtx, time.Second)
-			if admissionLease != nil {
-				h.openaiComponent.FinalizeCapacityAdmission(commitCtx, admissionLease, tokenUsage)
-			}
-			cancel()
-		}
+		lease := admissionLease
+		admissionLease = nil
+		finalizeAdmissionLease(baseCtx, h, lease, tokenUsage)
 		if tokenUsage != nil && isSuccessfulStatus(traceInput.StatusCode) {
 			recordCtx, cancel := context.WithTimeout(baseCtx, time.Second)
-			tokenID := httpbase.GetCurrentTokenID(c)
 			if err := h.openaiComponent.RecordUsageFromTokenUsage(recordCtx, nsUUID, modelTarget.Model, modelTarget.ModelName, tokenUsage, tokenID); err != nil {
 				slog.ErrorContext(baseCtx, "failed to record responses usage",
 					slog.String("step", "record_usage"),

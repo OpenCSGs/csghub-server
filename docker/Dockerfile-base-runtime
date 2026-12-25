@@ -11,3 +11,11 @@ RUN mkdir -p ~/.duckdb/extensions/v0.9.2/linux_${TARGETARCH} && \
     wget -qO- https://extensions.duckdb.org/v0.9.2/linux_${TARGETARCH}/json.duckdb_extension.gz | gunzip > ~/.duckdb/extensions/v0.9.2/linux_${TARGETARCH}/json.duckdb_extension && \
     wget -qO- https://extensions.duckdb.org/v0.9.2/linux_${TARGETARCH}/httpfs.duckdb_extension.gz | gunzip > ~/.duckdb/extensions/v0.9.2/linux_${TARGETARCH}/httpfs.duckdb_extension && \
     chmod 755 ~/.duckdb/extensions/v0.9.2/linux_${TARGETARCH}/*
+
+ARG GEOIP_URL=https://opencsg-public-resource.oss-cn-beijing.aliyuncs.com/geoip/GeoLite2-City.mmdb
+ARG VOCABULARY_URL=https://opencsg-public-resource.oss-cn-beijing.aliyuncs.com/sensitive-lexicon/vocabulary_0130.tar.gz
+RUN mkdir -p /starhub-bin/vocabulary && \
+    curl -fsSL -o /starhub-bin/GeoLite2-City.mmdb "${GEOIP_URL}" && \
+    curl -fsSL -o /starhub-bin/vocabulary.tar.gz "${VOCABULARY_URL}" && \
+    tar -C /starhub-bin/vocabulary -xzf /starhub-bin/vocabulary.tar.gz && \
+    rm -f /starhub-bin/vocabulary.tar.gz

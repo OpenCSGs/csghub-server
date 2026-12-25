@@ -11,6 +11,7 @@ import (
 )
 
 func TestAccountRechargeStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountRecharge)
 
 	ctx := context.TODO()

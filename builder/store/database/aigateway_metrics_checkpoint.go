@@ -12,11 +12,13 @@ import (
 // AIGatewayMetricsCheckpoint stores the resume position for the aigateway
 // metrics collector at minute granularity.  Unlike CronCheckpoint (which uses
 // a SQL date column suited for daily jobs), this table uses a timestamp column
-// so the exact minute is preserved across restarts.
+// so the exact minute is preserved across restarts.  The timestamp is stored as
+// a UTC wall clock like every other absolute instant; see
+// docs/agent/utc-timestamps.md.
 type AIGatewayMetricsCheckpoint struct {
 	bun.BaseModel `bun:"table:aigateway_metrics_checkpoints,alias:amc"`
 	JobName       string    `bun:"job_name,pk" json:"job_name"`
-	LastMinute    time.Time `bun:"last_minute,type:timestamp with time zone,notnull" json:"last_minute"`
+	LastMinute    time.Time `bun:"last_minute,notnull" json:"last_minute"`
 	times
 }
 

@@ -59,19 +59,28 @@ func NewDataflowComponent(config *config.Config, clusterPool cluster.Pool) Dataf
 	return df
 }
 
+// ErrDataflowWorkflowNotCreated marks a dataflow creation failure that proves
+// the Argo object was not created: the runner reports it as a 4xx so the
+// server knows its creation reservation may be released. A failure while
+// creating the Argo object is marked only when Argo definitively rejected it.
+var ErrDataflowWorkflowNotCreated = errors.New("dataflow workflow was not created")
+
 func (d *dataflowComponentImpl) CreateWorkflow(ctx context.Context, req *types.DataflowArgoJobReq) (*types.DataflowArgoJobResp, error) {
 	cluster, err := d.clusterPool.GetClusterByID(ctx, req.ClusterID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get cluster %s for dataflow job %s error: %w", req.ClusterID, req.JobID, err)
+		return nil, fmt.Errorf("%w: failed to get cluster %s for dataflow job %s error: %v",
+			ErrDataflowWorkflowNotCreated, req.ClusterID, req.JobID, err)
 	}
 
 	dwf, err := d.buildWorkflow(req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to build dataflow workflow job %s error: %w", req.JobID, err)
+		return nil, fmt.Errorf("%w: failed to build dataflow workflow job %s error: %v",
+			ErrDataflowWorkflowNotCreated, req.JobID, err)
 	}
 
 	if err := d.createPVC(ctx, cluster, req); err != nil {
-		return nil, fmt.Errorf("failed to create pvc for dataflow workflow job %s error: %w", req.JobID, err)
+		return nil, fmt.Errorf("%w: failed to create pvc for dataflow workflow job %s error: %v",
+			ErrDataflowWorkflowNotCreated, req.JobID, err)
 	}
 
 	dfWorkflow, err := cluster.ArgoClient.ArgoprojV1alpha1().Workflows(d.namespace).Create(ctx, dwf, v1.CreateOptions{})
@@ -79,6 +88,10 @@ func (d *dataflowComponentImpl) CreateWorkflow(ctx context.Context, req *types.D
 		delErr := d.deletePVC(ctx, cluster, &types.DataflowArgoReq{ClusterID: req.ClusterID, ArgoTaskID: req.ArgoTaskID})
 		if delErr != nil {
 			slog.ErrorContext(ctx, "delete pvc due to create dataflow workflow job %s failed error: %w", req.ArgoTaskID, delErr)
+		}
+		if definiteArgoCreateFailure(err) {
+			return nil, fmt.Errorf("%w: failed to create dataflow workflow job %s error: %v",
+				ErrDataflowWorkflowNotCreated, req.JobID, err)
 		}
 		return nil, fmt.Errorf("failed to create dataflow workflow job %s error: %w", req.JobID, err)
 	}
@@ -238,7 +251,27 @@ func (d *dataflowComponentImpl) buildWorkflow(req *types.DataflowArgoJobReq) (*v
 		},
 	}
 
+	applyJobPriority(dataflowObject, d.config, req.Priority)
 	return dataflowObject, nil
+}
+
+// applyJobPriority gates a workflow behind the cluster's priority semaphore, so
+// Argo runs the higher priority first and keeps same-priority workflows FIFO.
+// A zero priority (a job without a tier) leaves the workflow unchanged.
+func applyJobPriority(wf *v1alpha1.Workflow, cfg *config.Config, priority int32) {
+	if priority <= 0 {
+		return
+	}
+	wf.Spec.Priority = ptr.To(priority)
+	wf.Spec.Synchronization = &v1alpha1.Synchronization{
+		Semaphores: []*v1alpha1.SemaphoreRef{{
+			ConfigMapKeyRef: &corev1.ConfigMapKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: cfg.Runner.SemaphoreConfigMapName},
+				Key:                  types.JobPrioritySemaphoreKey,
+			},
+			Namespace: cfg.Cluster.SpaceNamespace,
+		}},
+	}
 }
 
 func (d *dataflowComponentImpl) buildRuntimeTemplate(

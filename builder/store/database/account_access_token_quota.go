@@ -186,7 +186,7 @@ func CalcCurrentDayPeriod() (int64, int64) {
 // Plaintext remains available in memory for existing callers and create responses.
 func (t *AccountAccessTokenQuota) encryptCredentials() error {
 	var err error
-	t.EncryptedAPIKey, err = encryptStoredCredential(t.APIKey, "api-key-quota", credentialOwner(t.TokenID))
+	t.EncryptedAPIKey, err = encryptStoredCredential(t.APIKey, CredentialPurposeAPIKeyQuota, credentialOwner(t.TokenID))
 	if err != nil {
 		return err
 	}
@@ -197,7 +197,7 @@ func (t *AccountAccessTokenQuota) encryptCredentials() error {
 // decryptCredentials restores stored values explicitly after a successful query.
 func (t *AccountAccessTokenQuota) decryptCredentials() error {
 	var err error
-	t.APIKey, err = decryptStoredCredential(t.EncryptedAPIKey, t.CredentialVersion, "api-key-quota", credentialOwner(t.TokenID))
+	t.APIKey, err = decryptStoredCredential(t.EncryptedAPIKey, t.CredentialVersion, CredentialPurposeAPIKeyQuota, credentialOwner(t.TokenID))
 	return err
 }
 

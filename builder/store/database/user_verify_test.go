@@ -19,6 +19,7 @@ import (
 
 // TestUserVerifyStore verifies manual review commits both statuses without a separate mirroring call.
 func TestUserVerifyStore(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesUserVerify)
@@ -64,6 +65,7 @@ func TestUserVerifyStore(t *testing.T) {
 
 // TestIdentityStoreLifecycle covers atomic status mirroring, restarts, stale updates and manual guards.
 func TestIdentityStoreLifecycle(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesUserVerify)
@@ -120,6 +122,7 @@ func TestIdentityStoreLifecycle(t *testing.T) {
 
 // TestUserVerifyStoreExternalConflict preserves external records and user status for both guarded manual writes.
 func TestUserVerifyStoreExternalConflict(t *testing.T) {
+	t.Parallel()
 	sqlFixturesUserVerify.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -164,6 +167,7 @@ func TestUserVerifyStoreExternalConflict(t *testing.T) {
 
 // TestUserVerifyStoreUpdateErrors distinguishes zero-row conflicts from execution and row-count failures.
 func TestUserVerifyStoreUpdateErrors(t *testing.T) {
+	t.Parallel()
 	backendErr := errors.New("database result unavailable")
 	for _, tc := range []struct {
 		name     string
@@ -210,6 +214,7 @@ func TestUserVerifyStoreUpdateErrors(t *testing.T) {
 
 // TestUserVerifyStoreAtomicRollback ensures failed user-status mirroring rolls back the review.
 func TestUserVerifyStoreAtomicRollback(t *testing.T) {
+	t.Parallel()
 	sqlDB, sqlMock, err := sqlmock.New()
 	require.NoError(t, err)
 	core := bun.NewDB(sqlDB, pgdialect.New())
@@ -230,6 +235,7 @@ func TestUserVerifyStoreAtomicRollback(t *testing.T) {
 
 // TestVerificationCompletionRejectsRepeatedGeneration checks business outcomes and ordered SQL calls with mocks.
 func TestVerificationCompletionRejectsRepeatedGeneration(t *testing.T) {
+	t.Parallel()
 	sqlFixturesUserVerify.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -272,6 +278,7 @@ func TestVerificationCompletionRejectsRepeatedGeneration(t *testing.T) {
 
 // TestManualVerificationGeneration rejects a decision computed before replacement material was submitted.
 func TestManualVerificationGeneration(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesUserVerify)
 
 	ctx := context.Background()
@@ -301,6 +308,7 @@ func TestManualVerificationGeneration(t *testing.T) {
 
 // TestIdentityStoreRestart replaces unfinished data while rejecting stale writes and approved identities.
 func TestIdentityStoreRestart(t *testing.T) {
+	t.Parallel()
 	sqlFixturesUserVerify.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -371,6 +379,7 @@ func TestIdentityStoreRestart(t *testing.T) {
 
 // TestIdentityJSONOmitsPersonalData checks both providers expose no removed fields.
 func TestIdentityJSONOmitsPersonalData(t *testing.T) {
+	t.Parallel()
 	for _, provider := range []string{"alipay", "manual"} {
 		encoded, err := json.Marshal(database.UserVerify{Provider: provider, VerificationID: "private-cert", IDNumberHash: "internal-hash-token"})
 		require.NoError(t, err)
@@ -386,6 +395,7 @@ func TestIdentityJSONOmitsPersonalData(t *testing.T) {
 
 // TestUserVerifyWritesWithoutIdentityText exercises both writers after the legacy identity columns are removed.
 func TestUserVerifyWritesWithoutIdentityText(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesUserVerify)
 
 	ctx := context.Background()
@@ -413,6 +423,7 @@ func TestUserVerifyWritesWithoutIdentityText(t *testing.T) {
 
 // TestIdentityRewardHasSingleOwner checks business outcomes and ordered SQL calls with mocks.
 func TestIdentityRewardHasSingleOwner(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesUserVerify)
 	ctx := context.Background()
 	store := database.NewIdentityStoreWithDB(db)
@@ -447,6 +458,7 @@ func TestIdentityRewardHasSingleOwner(t *testing.T) {
 
 // TestIdentityRewardStates permits rewards only for successful, identifiable verification.
 func TestIdentityRewardStates(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesUserVerify)
 
 	ctx := context.Background()
@@ -476,6 +488,7 @@ func TestIdentityRewardStates(t *testing.T) {
 
 // TestIdentityRewardHistoricalRecords uses existing approved records and ignores unsuccessful attempts.
 func TestIdentityRewardHistoricalRecords(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesUserVerify)
 
 	ctx := context.Background()
@@ -496,6 +509,7 @@ func TestIdentityRewardHistoricalRecords(t *testing.T) {
 
 // TestIdentityRewardCompletionOrder uses approval order, even when the older submission finishes later.
 func TestIdentityRewardCompletionOrder(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesUserVerify)
 
 	ctx := context.Background()

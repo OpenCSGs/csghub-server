@@ -9,6 +9,7 @@ import (
 )
 
 func TestAIGatewayReasoningProfileStoreRejectsUninitializedDB(t *testing.T) {
+	t.Parallel()
 	store := database.NewAIGatewayReasoningProfileStoreWithDB(nil)
 	_, err := store.List(context.Background())
 	require.ErrorContains(t, err, "not initialized")

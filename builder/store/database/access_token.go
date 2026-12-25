@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/uptrace/bun"
+	"github.com/uptrace/bun/dialect"
 	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 )
@@ -18,7 +19,8 @@ type accessTokenStoreImpl struct {
 
 type AccessTokenStore interface {
 	Create(ctx context.Context, token *AccessToken, quota []AccountAccessTokenQuota) error
-	// Refresh will disable existing access token, and then generate new one
+	// Refresh disables the old secret and issues a new one with the selected expiry.
+	// A zero expiry stores NULL, including when replacing a previously dated token.
 	Refresh(ctx context.Context, token *AccessToken, newTokenValue string, newExpiredAt time.Time) (*AccessToken, error)
 	FindByID(ctx context.Context, id int64) (token *AccessToken, err error)
 	// FindByIDs returns the tokens for the given ids, keyed by id; unknown ids
@@ -90,6 +92,8 @@ type AccessToken struct {
 
 	// CreationLimit is an optional, non-persisted creation cap enforced atomically; nil leaves creation unrestricted.
 	CreationLimit *uint `bun:"-" json:"-"`
+	// ClearExpiration distinguishes a deliberate removal from an omitted API key edit.
+	ClearExpiration bool `bun:"-" json:"-"`
 }
 
 // Create checks name and count restrictions before atomically inserting encrypted tokens and quotas.
@@ -103,6 +107,9 @@ func (s *accessTokenStoreImpl) Create(ctx context.Context, token *AccessToken, q
 			if err := validateBoundAPIKeyMember(ctx, tx, token); err != nil {
 				return err
 			}
+		}
+		if err := lockIssuingAccount(ctx, tx, token); err != nil {
+			return fmt.Errorf("lock credential owner: %w", err)
 		}
 		if token.CreationLimit != nil && token.Application == types.AccessTokenAppGit && token.NsUUID == "" {
 			if err := checkPersonalTokenCreation(ctx, tx, token); err != nil {
@@ -141,7 +148,7 @@ func (s *accessTokenStoreImpl) Create(ctx context.Context, token *AccessToken, q
 
 		return nil
 	})
-	if errors.Is(err, errorx.ErrAPIKeyLimitReached) || errors.Is(err, errorx.ErrAPIKeyNameConflict) ||
+	if errors.Is(err, errorx.ErrAPIKeyLimitReached) || errors.Is(err, errorx.ErrAPIKeyNameConflict) || errors.Is(err, errorx.ErrAPIKeyEditConflict) ||
 		errors.Is(err, errorx.ErrAccessTokenLimitReached) || errors.Is(err, errorx.ErrAccessTokenNameExists) ||
 		errors.Is(err, errorx.ErrReqParamInvalid) {
 		return err
@@ -226,8 +233,11 @@ func boundAPIKeyRevocation(tx bun.Tx) *bun.UpdateQuery {
 
 // checkAccessTokenCreation shares the namespace lock between name and capacity checks.
 func checkAccessTokenCreation(ctx context.Context, tx bun.Tx, token *AccessToken) error {
-	if token.Application != types.AccessTokenAppAIGateway || token.NsUUID == "" || token.TokenType == types.AccessTokenTypeBuiltIn {
+	if token.Application != types.AccessTokenAppAIGateway || token.NsUUID == "" {
 		return nil
+	}
+	if token.TokenType == types.AccessTokenTypeBuiltIn {
+		return checkBuiltinCreation(ctx, tx, token.NsUUID)
 	}
 	organizationKey := token.CredentialKind == "organization-api-key"
 	limit := token.CreationLimit
@@ -259,11 +269,31 @@ func checkAccessTokenCreation(ctx context.Context, tx bun.Tx, token *AccessToken
 	return nil
 }
 
+// The namespace row exists even on first use. At READ COMMITTED, a separate
+// query after the lock also sees a competing insert that just committed.
+func checkBuiltinCreation(ctx context.Context, tx bun.Tx, namespace string) error {
+	if err := lockAPIKeyNamespace(ctx, tx, namespace); err != nil {
+		return err
+	}
+	exists, err := builtinKeyQuery(tx, namespace, string(types.AccessTokenAppAIGateway)).ColumnExpr("1").Exists(ctx)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return errorx.ErrAPIKeyEditConflict
+	}
+	return nil
+}
+
 // lockAPIKeyNamespace serializes creates and renames even when no keys exist yet.
 // Take it before token row locks, matching organization deletion's lock order.
 func lockAPIKeyNamespace(ctx context.Context, tx bun.Tx, uuid string) error {
 	var ns Namespace
-	if err := tx.NewSelect().Model(&ns).Column("id").Where("uuid = ?", uuid).For("UPDATE").Scan(ctx); err != nil {
+	query := tx.NewSelect().Model(&ns).Column("id").Where("uuid = ?", uuid)
+	if tx.Dialect().Name() != dialect.SQLite {
+		query.For("UPDATE")
+	}
+	if err := query.Scan(ctx); err != nil {
 		return fmt.Errorf("lock API key namespace: %w", err)
 	}
 	return nil
@@ -296,17 +326,21 @@ func checkOrganizationAPIKeyName(ctx context.Context, tx bun.Tx, key *AccessToke
 	return nil
 }
 
-// Refresh will disable existing access token, and then generate new one
+// Refresh disables the old secret and issues a new one with the selected expiry.
+// A zero expiry stores NULL, including when replacing a previously dated token.
 func (s *accessTokenStoreImpl) Refresh(ctx context.Context, token *AccessToken, newTokenValue string, newExpiredAt time.Time) (*AccessToken, error) {
 	if err := token.prepareCredentialKind(ctx, s.db.Core); err != nil {
 		return nil, err
 	}
 	var newToken *AccessToken
 	err := s.db.Core.RunInTx(ctx, &sql.TxOptions{}, func(ctx context.Context, tx bun.Tx) error {
-		_, err := tx.NewUpdate().Model(token).
+		if err := lockIssuingAccount(ctx, tx, token); err != nil {
+			return fmt.Errorf("lock credential owner: %w", err)
+		}
+		err := assertAffectedOneRow(tx.NewUpdate().Model(token).
 			Set("is_active = false").
-			Where("user_id = ? and name = ? and app = ? and (is_active is null or is_active = true) ", token.UserID, token.Name, token.Application).
-			Exec(ctx)
+			Where("id = ? AND user_id = ? AND app = ? AND is_active = TRUE", token.ID, token.UserID, token.Application).
+			Exec(ctx))
 		if err != nil {
 			return fmt.Errorf("failed to disable old token, err:%w", err)
 		}
@@ -321,12 +355,10 @@ func (s *accessTokenStoreImpl) Refresh(ctx context.Context, token *AccessToken, 
 			Permission:     token.Permission,
 			IsActive:       true,
 		}
-		if newExpiredAt.After(time.Now()) {
-			newToken.ExpiredAt = newExpiredAt
-		} else {
-			//don't change old key's expire time
-			newToken.ExpiredAt = token.ExpiredAt
+		if !newExpiredAt.IsZero() && !newExpiredAt.After(time.Now()) {
+			return errorx.ErrReqParamInvalid
 		}
+		newToken.ExpiredAt = newExpiredAt
 		if err := newToken.encryptCredentials(); err != nil {
 			return err
 		}
@@ -338,8 +370,11 @@ func (s *accessTokenStoreImpl) Refresh(ctx context.Context, token *AccessToken, 
 		return nil
 	})
 
+	if err != nil {
+		return nil, errorx.HandleDBError(err, nil)
+	}
 	newToken.User = token.User
-	return newToken, errorx.HandleDBError(err, nil)
+	return newToken, nil
 }
 
 // FindByID explicitly restores access token credentials after database reads.
@@ -471,16 +506,17 @@ const organizationAPIKeyPredicate = `app = ? AND (credential_kind = 'organizatio
 
 // FindByToken explicitly restores access token credentials after database reads.
 func (s *accessTokenStoreImpl) FindByToken(ctx context.Context, tokenValue, app string) (*AccessToken, error) {
-	digest, err := CredentialLookupHash(tokenValue)
+	digests, err := CredentialLookupHashes(tokenValue)
 	if err != nil {
 		return nil, err
 	}
+	predicate, predicateArgs := credentialLookupPredicate("", digests)
 	var token AccessToken
 	q := s.db.Operator.Core.
 		NewSelect().
 		Model(&token).
 		Relation("User").
-		Where("(token_lookup_hash = ? OR (credential_version = 0 AND token = ?)) AND is_active = true", digest, tokenValue).
+		Where(predicate+" AND is_active = true", predicateArgs...).
 		Where(`"user".login_frozen IS NOT TRUE OR (`+organizationAPIKeyPredicate+")", types.AccessTokenAppAIGateway, OrgNamespace)
 	if len(app) > 0 {
 		q = q.Where("app = ?", app)
@@ -653,11 +689,25 @@ func updateAccessTokenRow(ctx context.Context, tx bun.Tx, key *AccessToken) erro
 			return err
 		}
 	}
+	editExpiry := (key.ClearExpiration || !key.ExpiredAt.IsZero()) && key.TokenType != types.AccessTokenTypeBuiltIn
+	if gatewayKey && editExpiry {
+		row := tx.NewSelect().Model((*AccessToken)(nil)).Where("id = ? AND app = ? AND is_active = TRUE", key.ID, key.Application)
+		if err := checkExpirationEdit(ctx, row, key.ExpiredAt); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return errorx.ErrAPIKeyEditConflict
+			}
+			return err
+		}
+	}
 	if err := key.encryptCredentials(); err != nil {
 		return err
 	}
 	query := tx.NewUpdate().Model(key).WherePK()
 	if gatewayKey {
+		// Omission and Builtin quota changes leave the stored deadline alone.
+		if !editExpiry {
+			query.ExcludeColumn("expired_at")
+		}
 		query.Where("is_active = TRUE")
 		if !key.UpdatedAt.IsZero() {
 			query.Where("updated_at = ?", key.UpdatedAt)
@@ -668,7 +718,7 @@ func updateAccessTokenRow(ctx context.Context, tx bun.Tx, key *AccessToken) erro
 
 // accessTokenEditError preserves API errors for the handler's conflict response.
 func accessTokenEditError(err error) error {
-	if errors.Is(err, errorx.ErrAPIKeyNameConflict) || errors.Is(err, errorx.ErrAPIKeyEditConflict) {
+	if errors.Is(err, errorx.ErrAPIKeyNameConflict) || errors.Is(err, errorx.ErrAPIKeyEditConflict) || errors.Is(err, errorx.ErrReqParamInvalid) {
 		return err
 	}
 	return errorx.HandleDBError(err, nil)
@@ -754,15 +804,15 @@ func (s *accessTokenStoreImpl) FindByNsUUID(ctx context.Context, nsUUID string, 
 	return tokens, nil
 }
 
-// FindBuiltinByNsUUID finds first builtin API key by namespace uuid
+func builtinKeyQuery(db bun.IDB, nsUUID, app string) *bun.SelectQuery {
+	return db.NewSelect().Model((*AccessToken)(nil)).
+		Where("app = ? and ns_uuid = ? and token_type = ? and is_active = true", app, nsUUID, types.AccessTokenTypeBuiltIn)
+}
+
+// FindBuiltinByNsUUID also finds an expired key so authorized callers can rotate it.
 func (s *accessTokenStoreImpl) FindBuiltinByNsUUID(ctx context.Context, nsUUID string, app string) (*AccessToken, error) {
 	var token AccessToken
-	err := s.db.Operator.Core.
-		NewSelect().
-		Model(&token).
-		Where("app = ? and ns_uuid = ? and token_type = ? and is_active = true", app, nsUUID, types.AccessTokenTypeBuiltIn).
-		Limit(1).
-		Scan(ctx)
+	err := builtinKeyQuery(s.db.Operator.Core, nsUUID, app).Limit(1).Scan(ctx, &token)
 	if err == nil {
 		err = token.decryptCredentials()
 	}
@@ -787,6 +837,11 @@ func (s *accessTokenStoreImpl) UpdateToken(ctx context.Context, token *AccessTok
 		query := tx.NewUpdate().Model(token).WherePK()
 		if token.Application == types.AccessTokenAppAIGateway {
 			query.Column("token", "token_lookup_hash", "credential_version", "credential_kind", "expired_at", "is_active", "updated_at")
+			if token.CredentialKind == "organization-api-key" && token.TokenType == types.AccessTokenTypeBuiltIn {
+				// The authenticated organization administrator becomes the new
+				// issuer. Encryption and the persisted issuer must change together.
+				query.Column("user_id")
+			}
 			if !token.UpdatedAt.IsZero() {
 				query.Where("updated_at = ?", token.UpdatedAt)
 			}
@@ -862,7 +917,7 @@ func (t *AccessToken) encryptCredentials() error {
 		t.CredentialKind = string(t.Application)
 	}
 	var err error
-	t.EncryptedToken, err = encryptStoredCredential(t.Token, "access-token/"+t.CredentialKind, credentialOwner(t.UserID), t.NsUUID)
+	t.EncryptedToken, err = encryptStoredCredential(t.Token, CredentialPurposeAccessTokenPrefix+t.CredentialKind, credentialOwner(t.UserID), t.NsUUID)
 	if err != nil {
 		return err
 	}
@@ -877,7 +932,7 @@ func (t *AccessToken) encryptCredentials() error {
 // decryptCredentials restores stored values explicitly after a successful query.
 func (t *AccessToken) decryptCredentials() error {
 	var err error
-	t.Token, err = decryptStoredCredential(t.EncryptedToken, t.CredentialVersion, "access-token/"+t.CredentialKind, credentialOwner(t.UserID), t.NsUUID)
+	t.Token, err = decryptStoredCredential(t.EncryptedToken, t.CredentialVersion, CredentialPurposeAccessTokenPrefix+t.CredentialKind, credentialOwner(t.UserID), t.NsUUID)
 	return err
 }
 

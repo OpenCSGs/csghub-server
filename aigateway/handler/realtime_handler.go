@@ -51,6 +51,14 @@ func (h *RealtimeHandlerImpl) Realtime(c *gin.Context) {
 	h.orchestrator.Dispatch(c, h.realtimeHandler, h.realtimeHandler)
 }
 
+// Transcription serves the explicit transcription aliases of the Realtime API.
+func (h *RealtimeHandlerImpl) Transcription(c *gin.Context) {
+	query := c.Request.URL.Query()
+	query.Set("intent", realtime.IntentTranscription)
+	c.Request.URL.RawQuery = query.Encode()
+	h.Realtime(c)
+}
+
 // Shutdown closes realtime sessions and waits for their metering publishes.
 func (h *RealtimeHandlerImpl) Shutdown(ctx context.Context) error {
 	return h.realtimeHandler.Shutdown(ctx)

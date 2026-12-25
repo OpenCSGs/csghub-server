@@ -12,6 +12,7 @@ import (
 
 // TestBillDetailDBStore_CreateBillDetails_OverlappingOrders checks business outcomes and ordered SQL calls with mocks.
 func TestBillDetailDBStore_CreateBillDetails_OverlappingOrders(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesPaymentBillDetailTestContracts)
 	ctx := context.TODO()
 

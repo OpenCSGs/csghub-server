@@ -11,6 +11,7 @@ import (
 )
 
 func TestAccountSyncQuotaStatementStore_CreateGet(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountSyncQuotaStatement)
 
 	ctx := context.TODO()
@@ -54,6 +55,7 @@ func TestAccountSyncQuotaStatementStore_CreateGet(t *testing.T) {
 }
 
 func TestAccountSyncQuotaStatementStore_CountByRepoPath(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountSyncQuotaStatement)
 
 	ctx := context.TODO()

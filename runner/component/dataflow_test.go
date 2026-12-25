@@ -10,7 +10,9 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 	mockCluster "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/deploy/cluster"
 	mockdb "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/builder/deploy/cluster"
@@ -97,6 +99,7 @@ func TestDataflowComponent_CreateWorkflow(t *testing.T) {
 		require.Error(t, err)
 		require.Nil(t, resp)
 		require.Contains(t, err.Error(), "failed to get cluster")
+		require.ErrorIs(t, err, ErrDataflowWorkflowNotCreated)
 	})
 
 	t.Run("argo create fails and cleans up pvc", func(t *testing.T) {
@@ -148,11 +151,44 @@ func TestDataflowComponent_CreateWorkflow(t *testing.T) {
 		require.Error(t, err)
 		require.Nil(t, resp)
 		require.Contains(t, err.Error(), "failed to create dataflow workflow")
+		// AlreadyExists is a definite 4xx rejection: no object was created by
+		// this request.
+		require.ErrorIs(t, err, ErrDataflowWorkflowNotCreated)
 
 		pvcName := types.DFPVCNamePrefix + req.ArgoTaskID
 		_, err = kubeClient.CoreV1().PersistentVolumeClaims(df.namespace).Get(ctx, pvcName, metav1.GetOptions{})
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "not found")
+	})
+
+	t.Run("an argo create timeout leaves the outcome unknown", func(t *testing.T) {
+		df, pool := newTestDataflowComponent(t)
+		kubeClient := fake.NewClientset()
+		argoClient := argofake.NewSimpleClientset()
+		argoClient.PrependReactor("create", "workflows", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+			return true, nil, errors.New("timeout")
+		})
+		testCluster := &cluster.Cluster{
+			CID:        "config",
+			ID:         "test-cluster",
+			Client:     kubeClient,
+			ArgoClient: argoClient,
+		}
+		pool.EXPECT().GetClusterByID(ctx, "test-cluster").Return(testCluster, nil)
+		req := &types.DataflowArgoJobReq{
+			ID: 1, ClusterID: "test-cluster", ArgoTaskID: "df-test-timeout",
+			JobID: "df-test-job", JobName: "test-job", StorageSize: "10Gi",
+			Entrypoint: "main",
+			Template:   types.ArgoFlowTemplate{Name: "echo", Image: "alpine:latest"},
+			DagTasks:   []types.ArgoDagTask{{ID: "task-1", Name: "task1", Template: "echo"}},
+			Nodes:      []types.Node{{Name: "node-1"}},
+		}
+
+		_, err := df.CreateWorkflow(ctx, req)
+		require.Error(t, err)
+		// A timeout does not prove the Argo object was not created, so the
+		// server must not treat it as a definite failure.
+		require.NotErrorIs(t, err, ErrDataflowWorkflowNotCreated)
 	})
 }
 

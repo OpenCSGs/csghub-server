@@ -6,7 +6,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -540,4 +542,337 @@ func TestIdentityLookupHash(t *testing.T) {
 	rh, err := rotated.LookupHash("11010519491231002X", "id-number")
 	require.NoError(t, err)
 	require.NotEqual(t, h, rh)
+}
+
+func TestNewKeyRingValidation(t *testing.T) {
+	keyV1 := []byte("11111111111111111111111111111111")
+	keyV2 := []byte("22222222222222222222222222222222")
+
+	cases := []struct {
+		name string
+		cfg  KeyRingConfig
+	}{
+		{
+			name: "missing active key id",
+			cfg:  KeyRingConfig{Keys: map[string][]byte{"v1": keyV1}, Salt: testSalt},
+		},
+		{
+			name: "invalid active key id with colon",
+			cfg:  KeyRingConfig{ActiveKeyID: "v2:bad", Keys: map[string][]byte{"v2:bad": keyV2}, Salt: testSalt},
+		},
+		{
+			name: "empty keys map",
+			cfg:  KeyRingConfig{ActiveKeyID: "v2", Salt: testSalt},
+		},
+		{
+			name: "active key id absent from keys",
+			cfg:  KeyRingConfig{ActiveKeyID: "v2", Keys: map[string][]byte{"v1": keyV1}, Salt: testSalt},
+		},
+		{
+			name: "duplicate trimmed key id",
+			cfg: KeyRingConfig{
+				ActiveKeyID: "v2",
+				Keys:        map[string][]byte{"v2": keyV2, "v1": keyV1, " v1 ": keyV1},
+				Salt:        testSalt,
+			},
+		},
+		{
+			name: "short key in ring",
+			cfg: KeyRingConfig{
+				ActiveKeyID: "v2",
+				Keys:        map[string][]byte{"v2": keyV2, "v1": []byte("short")},
+				Salt:        testSalt,
+			},
+		},
+		{
+			name: "short salt",
+			cfg: KeyRingConfig{
+				ActiveKeyID: "v2",
+				Keys:        map[string][]byte{"v2": keyV2},
+				Salt:        []byte("short"),
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ring, err := NewKeyRing(tc.cfg)
+			require.Nil(t, ring)
+			require.ErrorIs(t, err, ErrInvalidConfig)
+		})
+	}
+}
+
+func TestKeyRingEncryptDecryptAndRotation(t *testing.T) {
+	keyV1 := []byte("11111111111111111111111111111111")
+	keyV2 := []byte("22222222222222222222222222222222")
+	keyV3 := []byte("33333333333333333333333333333333")
+
+	legacyCipher, err := NewCipher(Config{MasterKey: keyV1, Salt: testSalt, InfoPrefix: "cred/"})
+	require.NoError(t, err)
+	v1Ciphertext, err := legacyCipher.EncryptString("legacy-secret", "access-token", "42")
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(v1Ciphertext, "v1:"))
+
+	ringV2, err := NewKeyRing(KeyRingConfig{
+		ActiveKeyID: "v2",
+		Keys:        map[string][]byte{"v2": keyV2, "v1": keyV1},
+		Salt:        testSalt,
+		InfoPrefix:  "cred/",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "v2", ringV2.ActiveKeyID())
+	require.Equal(t, "v2:v2:", ringV2.ActiveCiphertextPrefix())
+	require.False(t, ringV2.IsActiveCiphertext(v1Ciphertext))
+
+	// Legacy v1 ciphertext decrypts via v1 key and signals NeedsUpgrade.
+	plain, meta, err := ringV2.DecryptWithMetadata(v1Ciphertext, "access-token", "42")
+	require.NoError(t, err)
+	require.Equal(t, "legacy-secret", string(plain))
+	require.Equal(t, DecryptMetadata{Version: "v1", KeyID: "v1", IsActiveKey: false, NeedsUpgrade: true}, meta)
+
+	// New encryption writes v2:<activeID>: envelope.
+	v2Ciphertext, err := ringV2.EncryptString("v2-secret", "access-token", "42")
+	require.NoError(t, err)
+	require.True(t, ringV2.IsActiveCiphertext(v2Ciphertext))
+	require.NotContains(t, v2Ciphertext, "v2-secret")
+
+	plain, meta, err = ringV2.DecryptWithMetadata(v2Ciphertext, "access-token", "42")
+	require.NoError(t, err)
+	require.Equal(t, "v2-secret", string(plain))
+	require.Equal(t, DecryptMetadata{Version: "v2", KeyID: "v2", IsActiveKey: true, NeedsUpgrade: false}, meta)
+
+	// Multi-generation rotation v1 -> v2 -> v3 decrypts all generations cleanly.
+	ringV3, err := NewKeyRing(KeyRingConfig{
+		ActiveKeyID: "v3",
+		Keys:        map[string][]byte{"v3": keyV3, "v2": keyV2, "v1": keyV1},
+		OrderedIDs:  []string{"v3", "v2", "v1"},
+		Salt:        testSalt,
+		InfoPrefix:  "cred/",
+	})
+	require.NoError(t, err)
+
+	plain, meta, err = ringV3.DecryptWithMetadata(v1Ciphertext, "access-token", "42")
+	require.NoError(t, err)
+	require.Equal(t, "legacy-secret", string(plain))
+	require.Equal(t, DecryptMetadata{Version: "v1", KeyID: "v1", IsActiveKey: false, NeedsUpgrade: true}, meta)
+
+	plain, meta, err = ringV3.DecryptWithMetadata(v2Ciphertext, "access-token", "42")
+	require.NoError(t, err)
+	require.Equal(t, "v2-secret", string(plain))
+	require.Equal(t, DecryptMetadata{Version: "v2", KeyID: "v2", IsActiveKey: false, NeedsUpgrade: true}, meta)
+
+	v3Ciphertext, err := ringV3.EncryptString("v3-secret", "access-token", "42")
+	require.NoError(t, err)
+	require.True(t, ringV3.IsActiveCiphertext(v3Ciphertext))
+	plainStr, err := ringV3.DecryptString(v3Ciphertext, "access-token", "42")
+	require.NoError(t, err)
+	require.Equal(t, "v3-secret", plainStr)
+}
+
+func TestKeyRingSecurityAndErrors(t *testing.T) {
+	keyV1 := []byte("11111111111111111111111111111111")
+	keyV2 := []byte("22222222222222222222222222222222")
+
+	ring, err := NewKeyRing(KeyRingConfig{
+		ActiveKeyID: "v2",
+		Keys:        map[string][]byte{"v2": keyV2, "v1": keyV1},
+		Salt:        testSalt,
+		InfoPrefix:  "sec/",
+	})
+	require.NoError(t, err)
+
+	encoded, err := ring.EncryptString("secret-token", "scope-a")
+	require.NoError(t, err)
+	payload := strings.TrimPrefix(encoded, "v2:v2:")
+
+	t.Run("swapping key id to another valid key fails auth", func(t *testing.T) {
+		_, err := ring.DecryptString("v2:v1:"+payload, "scope-a")
+		require.ErrorIs(t, err, ErrInvalidCiphertext)
+	})
+
+	t.Run("swapping key id to unknown key returns ErrUnknownKeyID", func(t *testing.T) {
+		_, err := ring.DecryptString("v2:v99:"+payload, "scope-a")
+		require.ErrorIs(t, err, ErrUnknownKeyID)
+	})
+
+	t.Run("wrong scope fails auth", func(t *testing.T) {
+		_, err := ring.DecryptString(encoded, "scope-b")
+		require.ErrorIs(t, err, ErrInvalidCiphertext)
+	})
+
+	t.Run("tampered v2 payload byte fails auth", func(t *testing.T) {
+		raw, decErr := base64.RawURLEncoding.DecodeString(payload)
+		require.NoError(t, decErr)
+		raw[len(raw)-1] ^= 0x01
+		tampered := "v2:v2:" + base64.RawURLEncoding.EncodeToString(raw)
+		_, err := ring.DecryptString(tampered, "scope-a")
+		require.ErrorIs(t, err, ErrInvalidCiphertext)
+	})
+
+	t.Run("malformed envelopes fail closed", func(t *testing.T) {
+		_, err := ring.DecryptString("v2:missingcolon", "scope-a")
+		require.ErrorIs(t, err, ErrInvalidCiphertext)
+
+		_, err = ring.DecryptString("v2::"+payload, "scope-a")
+		require.ErrorIs(t, err, ErrInvalidCiphertext)
+
+		_, err = ring.DecryptString("v3:v2:"+payload, "scope-a")
+		require.ErrorIs(t, err, ErrUnsupportedVersion)
+
+		_, err = ring.DecryptString("v1:not valid base64", "scope-a")
+		require.ErrorIs(t, err, ErrInvalidCiphertext)
+	})
+
+	t.Run("nil keyring fails closed", func(t *testing.T) {
+		var nilRing *KeyRing
+		require.Empty(t, nilRing.ActiveKeyID())
+		require.Empty(t, nilRing.ActiveCiphertextPrefix())
+		require.False(t, nilRing.IsActiveCiphertext(encoded))
+		_, ok := nilRing.CipherByID("v2")
+		require.False(t, ok)
+		_, err := nilRing.EncryptString("x", "s")
+		require.ErrorIs(t, err, ErrInvalidConfig)
+		_, err = nilRing.DecryptString(encoded, "s")
+		require.ErrorIs(t, err, ErrInvalidConfig)
+		_, err = nilRing.LookupHash("x", "s")
+		require.ErrorIs(t, err, ErrInvalidConfig)
+		_, err = nilRing.LookupHashes("x", "s")
+		require.ErrorIs(t, err, ErrInvalidConfig)
+	})
+}
+
+func TestKeyRingLookupHashes(t *testing.T) {
+	keyV1 := []byte("11111111111111111111111111111111")
+	keyV2 := []byte("22222222222222222222222222222222")
+
+	ring, err := NewKeyRing(KeyRingConfig{
+		ActiveKeyID: "v2",
+		Keys:        map[string][]byte{"v2": keyV2, "v1": keyV1},
+		Salt:        testSalt,
+		InfoPrefix:  "lookup/",
+	})
+	require.NoError(t, err)
+
+	activeHash, err := ring.LookupHash("token-123", "id")
+	require.NoError(t, err)
+	allHashes, err := ring.LookupHashes("token-123", "id")
+	require.NoError(t, err)
+	require.Len(t, allHashes, 2)
+	require.Equal(t, activeHash, allHashes[0])
+
+	c1, ok := ring.CipherByID("v1")
+	require.True(t, ok)
+	v1Hash, err := c1.LookupHash("token-123", "id")
+	require.NoError(t, err)
+	require.Equal(t, v1Hash, allHashes[1])
+}
+
+func TestKeyRingConcurrentUseIsRaceFree(t *testing.T) {
+	keyV1 := []byte("11111111111111111111111111111111")
+	keyV2 := []byte("22222222222222222222222222222222")
+
+	legacy, err := NewCipher(Config{MasterKey: keyV1, Salt: testSalt, InfoPrefix: "conc/"})
+	require.NoError(t, err)
+	v1CT, err := legacy.EncryptString("legacy", "shared")
+	require.NoError(t, err)
+
+	ring, err := NewKeyRing(KeyRingConfig{
+		ActiveKeyID: "v2",
+		Keys:        map[string][]byte{"v2": keyV2, "v1": keyV1},
+		Salt:        testSalt,
+		InfoPrefix:  "conc/",
+	})
+	require.NoError(t, err)
+
+	const goroutines = 16
+	var wg sync.WaitGroup
+	wg.Add(goroutines)
+	errCh := make(chan error, goroutines)
+	for g := 0; g < goroutines; g++ {
+		go func(id int) {
+			defer wg.Done()
+			scope := "worker-" + strconv.Itoa(id)
+			for i := 0; i < 30; i++ {
+				ct, encErr := ring.EncryptString("payload", scope)
+				if encErr != nil {
+					errCh <- encErr
+					return
+				}
+				pt, decErr := ring.DecryptString(ct, scope)
+				if decErr != nil || pt != "payload" {
+					errCh <- errors.New("v2 round-trip failed")
+					return
+				}
+				oldPT, oldErr := ring.DecryptString(v1CT, "shared")
+				if oldErr != nil || oldPT != "legacy" {
+					errCh <- errors.New("v1 concurrent decrypt failed")
+					return
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+	close(errCh)
+	for e := range errCh {
+		t.Fatalf("concurrent keyring use failed: %v", e)
+	}
+}
+
+func TestLogThrottleAtomic(t *testing.T) {
+	var throttle LogThrottle
+	var allowed atomic.Int32
+	const workers = 32
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func() {
+			defer wg.Done()
+			if throttle.Allow("same-key", time.Minute) {
+				allowed.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	require.Equal(t, int32(1), allowed.Load())
+	require.True(t, throttle.Allow("other-key", time.Minute))
+	require.True(t, throttle.Allow("same-key", 0))
+}
+
+func TestKeyRingZeroClearsAndDisablesUse(t *testing.T) {
+	ring, err := NewKeyRing(KeyRingConfig{
+		ActiveKeyID: "v2",
+		Keys: map[string][]byte{
+			"v2": []byte("22222222222222222222222222222222"),
+			"v1": []byte("11111111111111111111111111111111"),
+		},
+		Salt:       testSalt,
+		InfoPrefix: "zero/",
+	})
+	require.NoError(t, err)
+
+	ct, err := ring.EncryptString("secret", "scope")
+	require.NoError(t, err)
+	v1PRK := ring.ciphers["v1"].prk
+	v2PRK := ring.ciphers["v2"].prk
+
+	ring.Zero()
+
+	for _, b := range v1PRK {
+		require.Zero(t, b)
+	}
+	for _, b := range v2PRK {
+		require.Zero(t, b)
+	}
+	require.Empty(t, ring.ActiveKeyID())
+	_, err = ring.EncryptString("secret", "scope")
+	require.ErrorIs(t, err, ErrInvalidConfig)
+	_, err = ring.DecryptString(ct, "scope")
+	require.ErrorIs(t, err, ErrInvalidConfig)
+
+	// Nil receivers are safe no-ops.
+	var nilCipher *Cipher
+	var nilRing *KeyRing
+	nilCipher.Zero()
+	nilRing.Zero()
 }

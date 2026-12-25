@@ -38,6 +38,7 @@ var (
 	ErrAgentExecutionRecoveryRequired = errors.New("agent runtime recovery required for unknown-fenced session")
 	ErrAgentExecutionLeaseLost        = errors.New("agent execution lease was lost")
 	errAgentAllocationReuseRetry      = errors.New("agent allocation reuse retry required")
+	errAgentAllocationRuntimeRequired = errors.New("exactly one of deploy id and runtime ref is required")
 )
 
 type AgentAllocation struct {
@@ -49,6 +50,7 @@ type AgentAllocation struct {
 	BillingOwner       *string                                  `bun:"billing_owner" json:"billing_owner,omitempty"`
 	ResourceKey        string                                   `bun:",notnull" json:"resource_key"`
 	DeployID           *int64                                   `bun:"deploy_id" json:"deploy_id,omitempty"`
+	RuntimeRef         *string                                  `bun:"runtime_ref" json:"runtime_ref,omitempty"`
 	RuntimeGeneration  int64                                    `bun:",notnull" json:"runtime_generation"`
 	AcceptedGeneration *int64                                   `bun:"accepted_generation" json:"accepted_generation,omitempty"`
 	DesiredState       commontypes.AgentAllocationDesiredState  `bun:",notnull" json:"desired_state"`
@@ -195,23 +197,24 @@ type AgentAllocationLifecycleStore interface {
 	MarkOperationDispatched(ctx context.Context, operationID int64, owner, workflowID string) error
 	FindOperationContext(ctx context.Context, operationID int64) (*AgentAllocationOperationContext, error)
 	MarkProvisionOperationRunning(ctx context.Context, operationID int64) error
-	CompleteProvisionOperation(ctx context.Context, operationID, deployID int64) error
+	CompleteProvisionOperation(ctx context.Context, operationID int64, runtime commontypes.AgentAllocationRuntime) error
 	FailProvisionOperation(ctx context.Context, operationID int64, message string, releaseReservation bool) error
 	MarkDeleteOperationRunning(ctx context.Context, operationID int64) error
 	CompleteDeleteOperation(ctx context.Context, operationID, deployID int64) error
 	FailDeleteOperation(ctx context.Context, operationID int64, message string) error
 	BeginAllocationRecovery(ctx context.Context, allocationID int64, actor commontypes.AgentActor) (*AgentAllocationOperation, error)
+	BeginAllocationRecoveryWithResource(ctx context.Context, allocationID int64, actor commontypes.AgentActor, target *commontypes.AgentAllocationRestartTarget) (*AgentAllocationOperation, error)
 	MarkRestartOperationRunning(ctx context.Context, operationID int64) error
-	CompleteRestartOperation(ctx context.Context, operationID, deployID int64) error
+	CompleteRestartOperation(ctx context.Context, operationID int64, runtime commontypes.AgentAllocationRuntime) error
 	FailRestartOperation(ctx context.Context, operationID int64, message string) error
-	RecordAllocationSuspended(ctx context.Context, deployID int64) error
+	RecordAllocationSuspended(ctx context.Context, runtime commontypes.AgentAllocationRuntime) error
 	MarkAllocationRuntimeMissing(ctx context.Context, allocationID, deployID, generation int64) (bool, error)
 	BeginAllocationSuspend(ctx context.Context, allocationID int64, actor commontypes.AgentActor) (*AgentAllocationOperation, error)
 	MarkSuspendOperationRunning(ctx context.Context, operationID int64) error
 	CompleteSuspendOperation(ctx context.Context, operationID int64) error
 	BeginAllocationResume(ctx context.Context, allocationID int64, actor commontypes.AgentActor) (*AgentAllocationOperation, error)
 	MarkResumeOperationRunning(ctx context.Context, operationID int64) error
-	CompleteResumeOperation(ctx context.Context, operationID, deployID int64) error
+	CompleteResumeOperation(ctx context.Context, operationID int64, runtime commontypes.AgentAllocationRuntime) error
 	FailResumeOperation(ctx context.Context, operationID int64, message string) error
 }
 
@@ -513,7 +516,7 @@ func lockUsableLogicalAgent(ctx context.Context, tx bun.Tx, logicalInstanceID in
 	if logical.UserUUID != actorID && !logical.Public {
 		return nil, errorx.ErrForbidden
 	}
-	if logical.PublicationState == commontypes.AgentPublicationStateUndeployed || logical.PublicationState == commontypes.AgentPublicationStateDeleting {
+	if logical.PublicationState.Unpublished() {
 		return nil, errorx.AgentAllocationLifecycleConflict(fmt.Errorf("agent is not deployed"), nil)
 	}
 	return logical, nil
@@ -1394,58 +1397,27 @@ func (s *agentOrchestratorStoreImpl) MarkProvisionOperationRunning(ctx context.C
 		if err != nil {
 			return err
 		}
-		if operation.Status == commontypes.AgentAllocationOperationStatusRunning || operation.Status == commontypes.AgentAllocationOperationStatusCompleted {
-			return nil
-		}
-		if operation.Status != commontypes.AgentAllocationOperationStatusDispatched {
-			return fmt.Errorf("provision operation %d cannot run from status %s", operationID, operation.Status)
-		}
-		if allocation.DesiredState != commontypes.AgentAllocationDesiredStateRunning || operation.RuntimeGeneration != allocation.RuntimeGeneration {
-			return fmt.Errorf("provision operation %d is stale", operationID)
-		}
-		if _, err := tx.NewUpdate().Model(operation).Set("status = ?", commontypes.AgentAllocationOperationStatusRunning).
-			Set("dispatch_lease_owner = NULL").Set("dispatch_lease_expires_at = NULL").WherePK().Exec(ctx); err != nil {
-			return err
-		}
-		_, err = tx.NewUpdate().Model(allocation).Set("observed_state = ?", commontypes.AgentAllocationObservedStateProvisioning).Set("last_error = NULL").WherePK().Exec(ctx)
-		return err
+		return startProvisioningOperation(ctx, tx, operation, allocation)
 	})
 }
 
-func (s *agentOrchestratorStoreImpl) CompleteProvisionOperation(ctx context.Context, operationID, deployID int64) error {
-	if deployID <= 0 {
-		return errorx.BadRequest(fmt.Errorf("deploy id is required"), nil)
+func (s *agentOrchestratorStoreImpl) CompleteProvisionOperation(ctx context.Context, operationID int64, runtime commontypes.AgentAllocationRuntime) error {
+	if !runtime.Valid() {
+		return errorx.BadRequest(errAgentAllocationRuntimeRequired, nil)
 	}
 	return s.db.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		operation, allocation, err := lockProvisionOperation(ctx, tx, operationID)
 		if err != nil {
 			return err
 		}
-		if operation.Status == commontypes.AgentAllocationOperationStatusCompleted {
-			if allocation.DeployID != nil && *allocation.DeployID == deployID {
-				return nil
-			}
-			return fmt.Errorf("completed provision operation %d has another deploy", operationID)
-		}
-		if operation.Status != commontypes.AgentAllocationOperationStatusRunning {
-			return fmt.Errorf("provision operation %d cannot complete from status %s", operationID, operation.Status)
-		}
-		if allocation.DesiredState != commontypes.AgentAllocationDesiredStateRunning || operation.RuntimeGeneration != allocation.RuntimeGeneration {
-			return fmt.Errorf("provision operation %d is stale", operationID)
+		done, err := checkRuntimeOperationCompletion(operation, allocation, runtime)
+		if err != nil || done {
+			return err
 		}
 		if err := consumeAgentRuntimeReservation(ctx, tx, allocation.ID); err != nil {
 			return err
 		}
-		now := time.Now()
-		if _, err := tx.NewUpdate().Model(operation).Set("status = ?", commontypes.AgentAllocationOperationStatusCompleted).Set("completed_at = ?", now).WherePK().Exec(ctx); err != nil {
-			return err
-		}
-		if _, err := tx.NewUpdate().Model(allocation).
-			Set("observed_state = ?", commontypes.AgentAllocationObservedStateReady).Set("deploy_id = ?", deployID).
-			Set("accepted_generation = ?", operation.RuntimeGeneration).Set("last_error = NULL").WherePK().Exec(ctx); err != nil {
-			return err
-		}
-		return nil
+		return completeRuntimeOperation(ctx, tx, operation, allocation, runtime)
 	})
 }
 
@@ -1466,15 +1438,13 @@ func (s *agentOrchestratorStoreImpl) FailProvisionOperation(ctx context.Context,
 			return nil
 		}
 		now := time.Now()
-		if _, err := tx.NewUpdate().Model(operation).Set("status = ?", commontypes.AgentAllocationOperationStatusFailed).Set("last_error = ?", message).Set("completed_at = ?", now).WherePK().Exec(ctx); err != nil {
+		if err := failOperationRow(ctx, tx, operation, message, now); err != nil {
 			return err
 		}
-		query := tx.NewUpdate().Model(allocation)
 		if allocation.DesiredState == commontypes.AgentAllocationDesiredStateReleased {
-			_, err = query.Set("last_error = ?", message).WherePK().Exec(ctx)
-			return err
+			return recordReleasedAllocationFailure(ctx, tx, allocation, message)
 		}
-		query = query.Set("observed_state = ?", commontypes.AgentAllocationObservedStateFailed).Set("last_error = ?", message)
+		query := tx.NewUpdate().Model(allocation).Set("observed_state = ?", commontypes.AgentAllocationObservedStateFailed).Set("last_error = ?", message)
 		if releaseReservation {
 			if err := releaseAgentRuntimeReservation(ctx, tx, allocation.ID); err != nil {
 				return err
@@ -1492,10 +1462,18 @@ func (s *agentOrchestratorStoreImpl) FailProvisionOperation(ctx context.Context,
 // Sibling sessions are interrupted as well; that is acceptable because an
 // allocation belongs to a single actor.
 func (s *agentOrchestratorStoreImpl) BeginAllocationRecovery(ctx context.Context, allocationID int64, actor commontypes.AgentActor) (*AgentAllocationOperation, error) {
+	return s.BeginAllocationRecoveryWithResource(ctx, allocationID, actor, nil)
+}
+
+func (s *agentOrchestratorStoreImpl) BeginAllocationRecoveryWithResource(ctx context.Context, allocationID int64, actor commontypes.AgentActor, target *commontypes.AgentAllocationRestartTarget) (*AgentAllocationOperation, error) {
 	if allocationID <= 0 || actor.ID == "" {
 		return nil, errorx.BadRequest(fmt.Errorf("invalid allocation recovery request"), nil)
 	}
 	actorKind := normalizedActorKind(string(actor.Kind))
+	var resourceID int64
+	if target != nil {
+		resourceID = target.ResourceID
+	}
 	operation := new(AgentAllocationOperation)
 	err := s.db.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		if err := lockRecoveryAgent(ctx, tx, allocationID); err != nil {
@@ -1516,11 +1494,24 @@ func (s *agentOrchestratorStoreImpl) BeginAllocationRecovery(ctx context.Context
 			Where("allocation_id = ? AND operation_type = ? AND status IN (?)", allocation.ID, commontypes.AgentAllocationOperationTypeRestart, bun.In(commontypes.AgentAllocationOperationActiveStatuses())).
 			Scan(ctx)
 		if err == nil {
+			requested := ""
+			if resourceID > 0 {
+				requested = strconv.FormatInt(resourceID, 10)
+			}
+			pending, _ := existing.Payload["resource_id"].(string)
+			if requested != pending {
+				return errorx.AgentAllocationLifecycleConflict(errors.New("restart with another resource is in progress"), nil)
+			}
 			*operation = *existing
 			return nil
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
+		}
+		// Deduplicate active requests first, then fence delayed callers before
+		// advancing a generation or interrupting a newer runtime.
+		if target != nil && (allocation.RuntimeGeneration != target.RuntimeGeneration || allocation.ObservedState != target.ObservedState) {
+			return errorx.AgentAllocationLifecycleConflict(errors.New("allocation changed during restart validation"), nil)
 		}
 		if allocation.ObservedState != commontypes.AgentAllocationObservedStateReady && allocation.ObservedState != commontypes.AgentAllocationObservedStateFailed && allocation.ObservedState != commontypes.AgentAllocationObservedStateSuspended {
 			return errorx.AgentAllocationLifecycleConflict(fmt.Errorf("allocation has a lifecycle operation in progress"), nil)
@@ -1559,6 +1550,9 @@ func (s *agentOrchestratorStoreImpl) BeginAllocationRecovery(ctx context.Context
 			OperationKey:  agentAllocationOperationKey(allocation.ResourceKey, operationSequence),
 			OperationType: commontypes.AgentAllocationOperationTypeRestart, Status: commontypes.AgentAllocationOperationStatusPending, RuntimeGeneration: runtimeGeneration,
 			Payload: map[string]any{},
+		}
+		if resourceID > 0 {
+			operation.Payload["resource_id"] = strconv.FormatInt(resourceID, 10)
 		}
 		_, err = tx.NewInsert().Model(operation).Exec(ctx)
 		return err
@@ -1680,53 +1674,24 @@ func (s *agentOrchestratorStoreImpl) MarkRestartOperationRunning(ctx context.Con
 		if err != nil {
 			return err
 		}
-		if operation.Status == commontypes.AgentAllocationOperationStatusRunning || operation.Status == commontypes.AgentAllocationOperationStatusCompleted {
-			return nil
-		}
-		if operation.Status != commontypes.AgentAllocationOperationStatusDispatched {
-			return fmt.Errorf("restart operation %d cannot run from status %s", operationID, operation.Status)
-		}
-		if allocation.DesiredState != commontypes.AgentAllocationDesiredStateRunning || operation.RuntimeGeneration != allocation.RuntimeGeneration {
-			return fmt.Errorf("restart operation %d is stale", operationID)
-		}
-		if _, err := tx.NewUpdate().Model(operation).Set("status = ?", commontypes.AgentAllocationOperationStatusRunning).
-			Set("dispatch_lease_owner = NULL").Set("dispatch_lease_expires_at = NULL").WherePK().Exec(ctx); err != nil {
-			return err
-		}
-		_, err = tx.NewUpdate().Model(allocation).Set("observed_state = ?", commontypes.AgentAllocationObservedStateProvisioning).Set("last_error = NULL").WherePK().Exec(ctx)
-		return err
+		return startProvisioningOperation(ctx, tx, operation, allocation)
 	})
 }
 
-func (s *agentOrchestratorStoreImpl) CompleteRestartOperation(ctx context.Context, operationID, deployID int64) error {
-	if deployID <= 0 {
-		return errorx.BadRequest(fmt.Errorf("deploy id is required"), nil)
+func (s *agentOrchestratorStoreImpl) CompleteRestartOperation(ctx context.Context, operationID int64, runtime commontypes.AgentAllocationRuntime) error {
+	if !runtime.Valid() {
+		return errorx.BadRequest(errAgentAllocationRuntimeRequired, nil)
 	}
 	return s.db.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		operation, allocation, err := lockAllocationOperation(ctx, tx, operationID, commontypes.AgentAllocationOperationTypeRestart)
 		if err != nil {
 			return err
 		}
-		if operation.Status == commontypes.AgentAllocationOperationStatusCompleted {
-			if allocation.DeployID != nil && *allocation.DeployID == deployID {
-				return nil
-			}
-			return fmt.Errorf("completed restart operation %d has another deploy", operationID)
-		}
-		if operation.Status != commontypes.AgentAllocationOperationStatusRunning {
-			return fmt.Errorf("restart operation %d cannot complete from status %s", operationID, operation.Status)
-		}
-		if allocation.DesiredState != commontypes.AgentAllocationDesiredStateRunning || operation.RuntimeGeneration != allocation.RuntimeGeneration {
-			return fmt.Errorf("restart operation %d is stale", operationID)
-		}
-		now := time.Now()
-		if _, err := tx.NewUpdate().Model(operation).Set("status = ?", commontypes.AgentAllocationOperationStatusCompleted).Set("completed_at = ?", now).WherePK().Exec(ctx); err != nil {
+		done, err := checkRuntimeOperationCompletion(operation, allocation, runtime)
+		if err != nil || done {
 			return err
 		}
-		_, err = tx.NewUpdate().Model(allocation).
-			Set("observed_state = ?", commontypes.AgentAllocationObservedStateReady).Set("deploy_id = ?", deployID).
-			Set("accepted_generation = ?", operation.RuntimeGeneration).Set("last_error = NULL").WherePK().Exec(ctx)
-		return err
+		return completeRuntimeOperation(ctx, tx, operation, allocation, runtime)
 	})
 }
 
@@ -1746,13 +1711,11 @@ func (s *agentOrchestratorStoreImpl) FailRestartOperation(ctx context.Context, o
 		if terminal {
 			return nil
 		}
-		now := time.Now()
-		if _, err := tx.NewUpdate().Model(operation).Set("status = ?", commontypes.AgentAllocationOperationStatusFailed).Set("last_error = ?", message).Set("completed_at = ?", now).WherePK().Exec(ctx); err != nil {
+		if err := failOperationRow(ctx, tx, operation, message, time.Now()); err != nil {
 			return err
 		}
 		if allocation.DesiredState == commontypes.AgentAllocationDesiredStateReleased {
-			_, err = tx.NewUpdate().Model(allocation).Set("last_error = ?", message).WherePK().Exec(ctx)
-			return err
+			return recordReleasedAllocationFailure(ctx, tx, allocation, message)
 		}
 		_, err = tx.NewUpdate().Model(allocation).Set("observed_state = ?", commontypes.AgentAllocationObservedStateFailed).Set("last_error = ?", message).WherePK().Exec(ctx)
 		return err
@@ -1789,15 +1752,20 @@ func (s *agentOrchestratorStoreImpl) MarkAllocationRuntimeMissing(ctx context.Co
 // RecordAllocationSuspended applies a confirmed sandbox suspension: the
 // allocation keeps its identity and generation, while open executions are
 // terminated (reserved → canceled, running/unknown → interrupted) and their
-// leases closed. Non-orchestrated deploys have no allocation and are ignored.
-func (s *agentOrchestratorStoreImpl) RecordAllocationSuspended(ctx context.Context, deployID int64) error {
-	if deployID <= 0 {
+// leases closed. A runtime with no allocation (a non-orchestrated deploy) is ignored.
+func (s *agentOrchestratorStoreImpl) RecordAllocationSuspended(ctx context.Context, runtime commontypes.AgentAllocationRuntime) error {
+	if !runtime.Valid() {
 		return nil
 	}
 	return s.db.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		allocation := new(AgentAllocation)
-		err := tx.NewSelect().Model(allocation).
-			Where("deploy_id = ? AND binding_ended_at IS NULL", deployID).For("UPDATE").Scan(ctx)
+		query := tx.NewSelect().Model(allocation)
+		if runtime.DeployID > 0 {
+			query = query.Where("deploy_id = ? AND binding_ended_at IS NULL", runtime.DeployID)
+		} else {
+			query = query.Where("runtime_ref = ? AND binding_ended_at IS NULL", runtime.RuntimeRef)
+		}
+		err := query.For("UPDATE").Scan(ctx)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -1922,9 +1890,9 @@ func (s *agentOrchestratorStoreImpl) MarkResumeOperationRunning(ctx context.Cont
 	})
 }
 
-func (s *agentOrchestratorStoreImpl) CompleteResumeOperation(ctx context.Context, operationID, deployID int64) error {
-	if deployID <= 0 {
-		return errorx.BadRequest(fmt.Errorf("deploy id is required"), nil)
+func (s *agentOrchestratorStoreImpl) CompleteResumeOperation(ctx context.Context, operationID int64, runtime commontypes.AgentAllocationRuntime) error {
+	if !runtime.Valid() {
+		return errorx.BadRequest(errAgentAllocationRuntimeRequired, nil)
 	}
 	return s.db.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		operation, allocation, err := lockAllocationOperation(ctx, tx, operationID, commontypes.AgentAllocationOperationTypeResume)
@@ -1938,11 +1906,10 @@ func (s *agentOrchestratorStoreImpl) CompleteResumeOperation(ctx context.Context
 			return fmt.Errorf("resume operation %d cannot complete from status %s", operationID, operation.Status)
 		}
 		if allocation.DesiredState != commontypes.AgentAllocationDesiredStateRunning || operation.RuntimeGeneration != allocation.RuntimeGeneration ||
-			allocation.DeployID == nil || *allocation.DeployID != deployID {
+			!runtime.Matches(allocation.DeployID, allocation.RuntimeRef) {
 			return fmt.Errorf("resume operation %d is stale", operationID)
 		}
-		now := time.Now()
-		if _, err := tx.NewUpdate().Model(operation).Set("status = ?", commontypes.AgentAllocationOperationStatusCompleted).Set("completed_at = ?", now).WherePK().Exec(ctx); err != nil {
+		if err := completeOperationRow(ctx, tx, operation, time.Now()); err != nil {
 			return err
 		}
 		_, err = tx.NewUpdate().Model(allocation).
@@ -1967,13 +1934,11 @@ func (s *agentOrchestratorStoreImpl) FailResumeOperation(ctx context.Context, op
 		if terminal {
 			return nil
 		}
-		now := time.Now()
-		if _, err := tx.NewUpdate().Model(operation).Set("status = ?", commontypes.AgentAllocationOperationStatusFailed).Set("last_error = ?", message).Set("completed_at = ?", now).WherePK().Exec(ctx); err != nil {
+		if err := failOperationRow(ctx, tx, operation, message, time.Now()); err != nil {
 			return err
 		}
 		if allocation.DesiredState == commontypes.AgentAllocationDesiredStateReleased {
-			_, err = tx.NewUpdate().Model(allocation).Set("last_error = ?", message).WherePK().Exec(ctx)
-			return err
+			return recordReleasedAllocationFailure(ctx, tx, allocation, message)
 		}
 		// Back to suspended so the next chat retries the resume.
 		_, err = tx.NewUpdate().Model(allocation).Set("observed_state = ?", commontypes.AgentAllocationObservedStateSuspended).Set("last_error = ?", message).WherePK().Exec(ctx)
@@ -2026,7 +1991,7 @@ func (s *agentOrchestratorStoreImpl) CompleteDeleteOperation(ctx context.Context
 			return err
 		}
 		now := time.Now()
-		if _, err := tx.NewUpdate().Model(operation).Set("status = ?", commontypes.AgentAllocationOperationStatusCompleted).Set("completed_at = ?", now).WherePK().Exec(ctx); err != nil {
+		if err := completeOperationRow(ctx, tx, operation, now); err != nil {
 			return err
 		}
 		return finalizeLogicalDeletion(ctx, tx, allocation.LogicalInstanceID, now)
@@ -2079,18 +2044,90 @@ func (s *agentOrchestratorStoreImpl) FailDeleteOperation(ctx context.Context, op
 		if terminal {
 			return nil
 		}
-		now := time.Now()
-		if _, err := tx.NewUpdate().Model(operation).Set("status = ?", commontypes.AgentAllocationOperationStatusFailed).Set("last_error = ?", message).
-			Set("completed_at = ?", now).WherePK().Exec(ctx); err != nil {
+		if err := failOperationRow(ctx, tx, operation, message, time.Now()); err != nil {
 			return err
 		}
-		_, err = tx.NewUpdate().Model(allocation).Set("last_error = ?", message).WherePK().Exec(ctx)
-		return err
+		return recordReleasedAllocationFailure(ctx, tx, allocation, message)
 	})
 }
 
 func lockDeleteOperation(ctx context.Context, tx bun.Tx, operationID int64) (*AgentAllocationOperation, *AgentAllocation, error) {
 	return lockAllocationOperation(ctx, tx, operationID, commontypes.AgentAllocationOperationTypeDelete)
+}
+
+// startProvisioningOperation moves a dispatched provision or restart operation
+// to running and its allocation to provisioning. A running or completed
+// operation is left as it is, so a retried call succeeds.
+func startProvisioningOperation(ctx context.Context, tx bun.Tx, operation *AgentAllocationOperation, allocation *AgentAllocation) error {
+	if operation.Status == commontypes.AgentAllocationOperationStatusRunning || operation.Status == commontypes.AgentAllocationOperationStatusCompleted {
+		return nil
+	}
+	if operation.Status != commontypes.AgentAllocationOperationStatusDispatched {
+		return fmt.Errorf("%s operation %d cannot run from status %s", operation.OperationType, operation.ID, operation.Status)
+	}
+	if allocation.DesiredState != commontypes.AgentAllocationDesiredStateRunning || operation.RuntimeGeneration != allocation.RuntimeGeneration {
+		return fmt.Errorf("%s operation %d is stale", operation.OperationType, operation.ID)
+	}
+	if _, err := tx.NewUpdate().Model(operation).Set("status = ?", commontypes.AgentAllocationOperationStatusRunning).
+		Set("dispatch_lease_owner = NULL").Set("dispatch_lease_expires_at = NULL").WherePK().Exec(ctx); err != nil {
+		return err
+	}
+	_, err := tx.NewUpdate().Model(allocation).Set("observed_state = ?", commontypes.AgentAllocationObservedStateProvisioning).Set("last_error = NULL").WherePK().Exec(ctx)
+	return err
+}
+
+// checkRuntimeOperationCompletion validates completing a provision or restart
+// operation with runtime. done is true when the operation already completed
+// with the same runtime.
+func checkRuntimeOperationCompletion(operation *AgentAllocationOperation, allocation *AgentAllocation, runtime commontypes.AgentAllocationRuntime) (bool, error) {
+	if operation.Status == commontypes.AgentAllocationOperationStatusCompleted {
+		if runtime.Matches(allocation.DeployID, allocation.RuntimeRef) {
+			return true, nil
+		}
+		return false, fmt.Errorf("completed %s operation %d has another runtime", operation.OperationType, operation.ID)
+	}
+	if operation.Status != commontypes.AgentAllocationOperationStatusRunning {
+		return false, fmt.Errorf("%s operation %d cannot complete from status %s", operation.OperationType, operation.ID, operation.Status)
+	}
+	if allocation.DesiredState != commontypes.AgentAllocationDesiredStateRunning || operation.RuntimeGeneration != allocation.RuntimeGeneration {
+		return false, fmt.Errorf("%s operation %d is stale", operation.OperationType, operation.ID)
+	}
+	return false, nil
+}
+
+// completeRuntimeOperation completes a provision or restart operation and
+// accepts runtime at the operation's generation.
+func completeRuntimeOperation(ctx context.Context, tx bun.Tx, operation *AgentAllocationOperation, allocation *AgentAllocation, runtime commontypes.AgentAllocationRuntime) error {
+	if err := completeOperationRow(ctx, tx, operation, time.Now()); err != nil {
+		return err
+	}
+	update := tx.NewUpdate().Model(allocation).Set("observed_state = ?", commontypes.AgentAllocationObservedStateReady)
+	if runtime.DeployID > 0 {
+		update = update.Set("deploy_id = ?", runtime.DeployID)
+	} else {
+		update = update.Set("runtime_ref = ?", runtime.RuntimeRef)
+	}
+	_, err := update.Set("accepted_generation = ?", operation.RuntimeGeneration).Set("last_error = NULL").WherePK().Exec(ctx)
+	return err
+}
+
+// completeOperationRow marks a provision, restart, resume or delete operation
+// completed. Suspend records completed_at with the database clock instead.
+func completeOperationRow(ctx context.Context, tx bun.Tx, operation *AgentAllocationOperation, now time.Time) error {
+	_, err := tx.NewUpdate().Model(operation).Set("status = ?", commontypes.AgentAllocationOperationStatusCompleted).Set("completed_at = ?", now).WherePK().Exec(ctx)
+	return err
+}
+
+func failOperationRow(ctx context.Context, tx bun.Tx, operation *AgentAllocationOperation, message string, now time.Time) error {
+	_, err := tx.NewUpdate().Model(operation).Set("status = ?", commontypes.AgentAllocationOperationStatusFailed).Set("last_error = ?", message).Set("completed_at = ?", now).WherePK().Exec(ctx)
+	return err
+}
+
+// recordReleasedAllocationFailure keeps a released allocation's state and
+// records only the failure message.
+func recordReleasedAllocationFailure(ctx context.Context, tx bun.Tx, allocation *AgentAllocation, message string) error {
+	_, err := tx.NewUpdate().Model(allocation).Set("last_error = ?", message).WherePK().Exec(ctx)
+	return err
 }
 
 func validateAllocationOperationFailure(operation *AgentAllocationOperation, allocation *AgentAllocation) (bool, error) {

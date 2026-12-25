@@ -26,6 +26,13 @@ func NewListHandler(config *config.Config) (*ListHandler, error) {
 	}, nil
 }
 
+func NewListHandlerWithComponents(c component.ListComponent, sc component.SpaceComponent) *ListHandler {
+	return &ListHandler{
+		c:  c,
+		sc: sc,
+	}
+}
+
 type ListHandler struct {
 	c  component.ListComponent
 	sc component.SpaceComponent
@@ -107,8 +114,9 @@ func (h *ListHandler) ListSpacesByPath(ctx *gin.Context) {
 		return
 	}
 
-	resp, err := h.sc.ListByPath(ctx.Request.Context(), listTrendingReq.Paths)
+	resp, err := h.sc.ListByPath(ctx.Request.Context(), listTrendingReq.Paths, httpbase.GetCurrentUser(ctx))
 	if err != nil {
+		slog.ErrorContext(ctx.Request.Context(), "Failed to list spaces by path", slog.Any("error", err))
 		httpbase.ServerError(ctx, err)
 		return
 	}

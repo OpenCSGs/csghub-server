@@ -93,13 +93,6 @@ var cmdLaunch = &cobra.Command{
 		}
 		defer stopWorkers()
 
-		r, err := router.NewRouter(cfg)
-		if err != nil {
-			return fmt.Errorf("failed to init router: %w", err)
-		}
-
-		// Substrate credential provider gRPC server (runs alongside HTTP
-		// when OPENCSG_USER_SERVER_GRPC_PORT is set).
 		accessTokenComp, err := component.NewAccessTokenComponent(cfg)
 		if err != nil {
 			return fmt.Errorf("failed to build access token component: %w", err)
@@ -108,6 +101,14 @@ var cmdLaunch = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("failed to build user component: %w", err)
 		}
+
+		r, err := router.NewRouterWithComponents(cfg, userComp, accessTokenComp)
+		if err != nil {
+			return fmt.Errorf("failed to init router: %w", err)
+		}
+
+		// Substrate credential provider gRPC server (runs alongside HTTP
+		// when OPENCSG_USER_SERVER_GRPC_PORT is set).
 		stopCredProvider, err := router.NewCredentialProviderServer(cfg, accessTokenComp, userComp)
 		if err != nil {
 			return fmt.Errorf("failed to start credential provider: %w", err)

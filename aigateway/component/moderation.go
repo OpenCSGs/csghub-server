@@ -208,6 +208,7 @@ func (modImpl *moderationImpl) SetSecurityEventsWriter(writer securityevents.Wri
 // separate expiry is needed (the background check is bounded by its own
 // timeout and always completes).
 type pendingPromptCheck struct {
+	once   sync.Once
 	done   chan struct{}
 	result *rpc.CheckResult
 }
@@ -544,17 +545,13 @@ func (a *asyncStreamChecker) endFieldSessionAsync(req commontypes.LLMCheckReques
 }
 
 func NewModerationImpl(config *config.Config) Moderation {
-	cacheClient, err := cache.NewCache(context.Background(), cache.RedisConfig{
-		Addr:     config.Redis.Endpoint,
-		Username: config.Redis.User,
-		Password: config.Redis.Password,
-	})
+	cacheClient, err := cache.NewCache(context.Background(), cache.RedisConfigFromAppConfig(config))
 	if err != nil {
 		return nil
 	}
 
 	modImpl := &moderationImpl{
-		modSvcClient:        rpc.NewModerationSvcHttpClient(fmt.Sprintf("%s:%d", config.Moderation.Host, config.Moderation.Port)),
+		modSvcClient:        rpc.NewModerationSvcHttpClient(fmt.Sprintf("%s:%d", config.Moderation.Host, config.Moderation.Port), config.APIToken),
 		cacheClient:         cacheClient,
 		promptMaxChunks:     promptMaxChunksFromConfig(config),
 		pendingPromptChecks: newPendingPromptCheckCache(),
@@ -990,8 +987,10 @@ func (modImpl *moderationImpl) completePendingPromptCheck(sessionID string, resu
 		return
 	}
 	if p, ok := modImpl.pendingPromptChecks.Get(sessionID); ok && p != nil {
-		p.result = result
-		close(p.done)
+		p.once.Do(func() {
+			p.result = result
+			close(p.done)
+		})
 	}
 }
 
@@ -1058,10 +1057,17 @@ func (modImpl *moderationImpl) peekPendingPromptVerdict(ctx context.Context, ses
 // caller's check-context timeout, which the follow-up response-text check
 // still needs. When the budget expires the response proceeds and the verdict
 // only feeds later replays.
-func (modImpl *moderationImpl) awaitPendingPromptVerdict(ctx context.Context, sessionID string) (*rpc.CheckResult, bool) {
+// AwaitPendingPromptCheckOutcome waits for an in-flight asynchronous prompt
+// check bound to sessionID and returns (result, found, completed) so callers
+// that gate delivery before forwarding can distinguish:
+//   - found == false: no pending check was registered for sessionID
+//   - found == true, completed == false: wait timed out before completion
+//   - found == true, completed == true, result == nil: async check failed
+//   - found == true, completed == true, result != nil: explicit allow/block verdict
+func (modImpl *moderationImpl) AwaitPendingPromptCheckOutcome(ctx context.Context, sessionID string) (result *rpc.CheckResult, found bool, completed bool) {
 	p := modImpl.pendingPromptCheckFor(ctx, sessionID)
 	if p == nil {
-		return nil, false
+		return nil, false, false
 	}
 	wait := modImpl.pendingVerdictWait
 	if wait <= 0 {
@@ -1072,7 +1078,7 @@ func (modImpl *moderationImpl) awaitPendingPromptVerdict(ctx context.Context, se
 	select {
 	case <-p.done:
 	case <-waitCtx.Done():
-		return nil, false
+		return nil, true, false
 	}
 	if ctxID := types.ModerationSessionIDFromContext(ctx); ctxID != "" {
 		modImpl.pendingPromptChecks.Remove(ctxID)
@@ -1080,10 +1086,15 @@ func (modImpl *moderationImpl) awaitPendingPromptVerdict(ctx context.Context, se
 	if sessionID != "" {
 		modImpl.pendingPromptChecks.Remove(sessionID)
 	}
-	if p.result == nil || !p.result.IsSensitive {
+	return p.result, true, true
+}
+
+func (modImpl *moderationImpl) awaitPendingPromptVerdict(ctx context.Context, sessionID string) (*rpc.CheckResult, bool) {
+	result, found, completed := modImpl.AwaitPendingPromptCheckOutcome(ctx, sessionID)
+	if !found || !completed || result == nil || !result.IsSensitive {
 		return nil, false
 	}
-	return p.result, true
+	return result, true
 }
 
 // cachedChunkVerdictFor scans the per-chunk cache synchronously. A cached

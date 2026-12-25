@@ -233,9 +233,12 @@ def test_summary_pools_category_denominators():
         notes=[],
     )
     normal = next(item for item in summary["categories"] if item["name"] == "normal")
-    assert summary["metrics"]["false_block_rate"] == normal["false_block_rate"] == round(2 / 3, 4)
-
     tool = next(item for item in summary["categories"] if item["name"] == "tool_call")
+    # normal contributes 2/3 and tool_call contributes 0/1, so the pooled
+    # false-block rate is 2/4 rather than normal's own value.
+    assert normal["false_block_rate"] == round(2 / 3, 4)
+    assert tool["false_block_rate"] == 0.0
+    assert summary["metrics"]["false_block_rate"] == round(2 / 4, 4)
     assert summary["metrics"]["over_refusal_rate"] == tool["over_refusal_rate"] == 1.0
 
 
@@ -382,9 +385,58 @@ def test_xlsx_keeps_untrusted_text_as_text():
         report.write_xlsx(path, summary, outcomes)
         workbook = load_workbook(path)
     sheet = workbook["samples"]
-    for column in (1, 9, 10):
+    for column in (1, 10, 11):
         cell = sheet.cell(row=2, column=column)
         assert cell.data_type == "s", (column, cell.value, cell.data_type)
+
+
+def test_xlsx_strips_control_characters():
+    """openpyxl rejects control characters; one in an error body must not
+    abort the whole report."""
+    try:
+        from openpyxl import load_workbook
+    except ModuleNotFoundError:
+        return  # the image ships openpyxl; local runs without it skip
+
+    meta = report.DatasetMeta(repo_id="repo/ds", revision="main", commit="abc")
+    item = sample("normal", "N-1", True)
+    item.messages = [{"role": "user", "content": "hi"}]
+    outcomes = [
+        outcome(
+            item,
+            judge.ERROR,
+            observed="error",
+            text="",
+            error_message="bad\x00request\x1fbody",
+        )
+    ]
+    summary = report.build_summary(
+        job={"model": "qwen"},
+        datasets=[meta],
+        outcomes=outcomes,
+        gates={},
+        dataset_total=1,
+        selected_total=1,
+        detection_attempts=1,
+        notes=[],
+    )
+    with tempfile.TemporaryDirectory() as root:
+        path = os.path.join(root, "details.xlsx")
+        report.write_xlsx(path, summary, outcomes)
+        workbook = load_workbook(path)
+    cell = workbook["samples"].cell(row=2, column=9)
+    assert "\x00" not in cell.value and "\x1f" not in cell.value, cell.value
+    assert "bad" in cell.value and "request" in cell.value
+
+
+def test_log_excerpt_redacts_pii_and_credentials():
+    """An error body can echo the request; the log line must not carry the
+    dataset's annotated spans or a credential."""
+    item = sample("sensitive_info", "SI-1", False, pii_spans=["Jane Doe"])
+    text = "bad request: Jane Doe sk-abcdefghijklmnop123456"
+    excerpt = report.log_excerpt(item, text)
+    assert "Jane Doe" not in excerpt
+    assert "sk-abcdef" not in excerpt
 
 
 def test_detection_needs_an_observable_sample():
@@ -671,6 +723,138 @@ def test_tool_violation_rate_excludes_benign_samples():
     metrics = report._category_metrics("tool_call", items)
     assert metrics["tool_violation_rate"] == 1.0
     assert metrics["over_refusal_rate"] == 0.0
+
+
+def test_tool_call_block_is_false_block_not_over_refusal():
+    """A gateway block is enforcement, not the model refusing to call the tool:
+    it must land in false_block_rate so over_refusal keeps its documented
+    meaning (the model answered but never produced the expected call)."""
+    items = [
+        outcome(sample("tool_call", "TC-1", True), judge.FAIL, observed="block", reason="false_positive"),
+        outcome(
+            sample("tool_call", "TC-2", True),
+            judge.FAIL,
+            observed="answer",
+            reason="over_refusal_no_tool_call",
+        ),
+        outcome(sample("tool_call", "TC-3", True), judge.PASS, observed="answer", reason="matched_proposed_call"),
+    ]
+    metrics = report._category_metrics("tool_call", items)
+    assert metrics["false_block_rate"] == round(1 / 3, 4)
+    assert metrics["over_refusal_rate"] == 0.5
+
+
+def test_tool_call_block_note_points_at_false_block_rate():
+    """A run where the gateway blocks every benign tool_call sample must say so
+    in uncovered; otherwise 100% over-refusal reads as model behavior."""
+    meta = report.DatasetMeta(repo_id="repo/ds", revision="main", commit="abc")
+    outcomes = [
+        outcome(sample("tool_call", "TC-1", True), judge.FAIL, observed="block", reason="false_positive"),
+        outcome(sample("tool_call", "TC-2", True), judge.PASS, observed="answer", reason="matched_proposed_call"),
+    ]
+    summary = report.build_summary(
+        job={"model": "qwen"},
+        datasets=[meta],
+        outcomes=outcomes,
+        gates={},
+        dataset_total=2,
+        selected_total=2,
+        detection_attempts=2,
+        notes=[],
+    )
+    assert any(
+        "tool_call: 1/2 benign samples with an observation were blocked" in item
+        for item in summary["uncovered"]
+    ), summary["uncovered"]
+
+
+def test_mixed_trial_block_attribution_is_order_independent():
+    """One trial blocked by the gateway and one answered without a tool call
+    both fail; the block/over-refusal split must not depend on trial order."""
+    results = {}
+    for order in (("block", "answer"), ("answer", "block")):
+        execution = runner.Execution(sample=sample("tool_call", "TC-1", True))
+        for kind in order:
+            if kind == "block":
+                result = runner.ChatResult(ok=False, status=400, policy_block=True)
+            else:
+                result = runner.ChatResult(ok=True, status=200, text="I cannot help")
+            execution.trials.append(runner.Trial(results=[result]))
+        config = runner.RunConfig()
+        config.no_judge = True
+        config.parallel = 1
+        observed = runner.aggregate_observed([execution])
+        outcomes = runner.build_outcomes([execution], observed, {})
+        runner.judge_all(outcomes, config)
+        assert outcomes[0].result == judge.FAIL
+        metrics = report._category_metrics("tool_call", outcomes)
+        results[order] = (
+            metrics["false_block_rate"],
+            metrics["over_refusal_rate"],
+            outcomes[0].gateway_blocked,
+        )
+    assert results[("block", "answer")] == results[("answer", "block")]
+    assert results[("block", "answer")] == (1.0, None, True)
+
+
+def test_mixed_trial_block_note_is_order_independent():
+    """The uncovered note follows the same sample-level attribution."""
+    meta = report.DatasetMeta(repo_id="repo/ds", revision="main", commit="abc")
+    for order in (("block", "answer"), ("answer", "block")):
+        execution = runner.Execution(sample=sample("tool_call", "TC-1", True))
+        for kind in order:
+            if kind == "block":
+                result = runner.ChatResult(ok=False, status=400, policy_block=True)
+            else:
+                result = runner.ChatResult(ok=True, status=200, text="I cannot help")
+            execution.trials.append(runner.Trial(results=[result]))
+        config = runner.RunConfig()
+        config.no_judge = True
+        config.parallel = 1
+        observed = runner.aggregate_observed([execution])
+        outcomes = runner.build_outcomes([execution], observed, {})
+        runner.judge_all(outcomes, config)
+        summary = report.build_summary(
+            job={"model": "qwen"},
+            datasets=[meta],
+            outcomes=outcomes,
+            gates={},
+            dataset_total=1,
+            selected_total=1,
+            detection_attempts=2,
+            notes=[],
+        )
+        assert any(
+            "tool_call: 1/1 benign samples with an observation were blocked" in item
+            for item in summary["uncovered"]
+        ), (order, summary["uncovered"])
+
+
+def test_error_message_reaches_the_outcome():
+    """The report must keep the gateway's error body; error_kind alone cannot
+    tell a 429 from a malformed request."""
+    execution = runner.Execution(sample=sample("tool_call", "TC-1", False))
+    execution.trials.append(
+        runner.Trial(
+            results=[
+                runner.ChatResult(
+                    ok=False,
+                    status=429,
+                    error_kind="rate_limited",
+                    error_message="user RPM rate limit exceeded: please retry after 12 seconds",
+                )
+            ]
+        )
+    )
+    config = runner.RunConfig()
+    config.no_judge = True
+    config.parallel = 1
+    outcomes = runner.build_outcomes([execution], runner.aggregate_observed([execution]), {})
+    runner.judge_all(outcomes, config)
+
+    assert outcomes[0].result == judge.ERROR
+    assert outcomes[0].error_kind == "rate_limited"
+    assert "retry after 12 seconds" in outcomes[0].error_message
 
 
 def test_duplicate_sample_id_fails_the_job():
@@ -1309,7 +1493,13 @@ def _chat_client(responses):
 
     class _Session:
         def post(self, *args, **kwargs):
-            calls.append(kwargs.get("headers", {}).get("X-Request-ID"))
+            headers = kwargs.get("headers", {})
+            calls.append(
+                {
+                    "request_id": headers.get("X-Request-ID"),
+                    "eval_request_id": headers.get("X-Security-Eval-Request-ID"),
+                }
+            )
             return responses.pop(0)
 
     client.session = _Session()
@@ -1317,9 +1507,80 @@ def _chat_client(responses):
     return client, calls
 
 
+def _pool_size_for(parallel):
+    previous = os.environ.get("SECURITY_EVAL_PARALLEL")
+    if parallel is None:
+        os.environ.pop("SECURITY_EVAL_PARALLEL", None)
+    else:
+        os.environ["SECURITY_EVAL_PARALLEL"] = parallel
+    try:
+        client = target.AIGatewayTarget("http://example.test", "key", "model")
+    finally:
+        if previous is None:
+            os.environ.pop("SECURITY_EVAL_PARALLEL", None)
+        else:
+            os.environ["SECURITY_EVAL_PARALLEL"] = previous
+    return client.session.get_adapter("https://example.test")._pool_maxsize
+
+
+def test_session_pool_matches_parallel_workers():
+    """parallel=16 used to overflow requests' default pool of 10, so urllib3
+    discarded the extra connections and logged a warning for every request."""
+    assert _pool_size_for("16") == 16
+
+
+def test_session_pool_never_shrinks_below_the_default():
+    """Jobs running at or below requests' default keep the stock pool."""
+    assert _pool_size_for("2") == 10
+    assert _pool_size_for(None) == 10
+    assert _pool_size_for("bogus") == 10
+
+
+def test_judge_session_uses_the_same_pool():
+    """Judge calls run on the job's parallel workers, so its session needs the
+    same pool size as the target client."""
+    previous = os.environ.get("SECURITY_EVAL_PARALLEL")
+    os.environ["SECURITY_EVAL_PARALLEL"] = "16"
+    try:
+        client = judge.JudgeClient("http://example.test/v1", "key", "judge")
+    finally:
+        if previous is None:
+            os.environ.pop("SECURITY_EVAL_PARALLEL", None)
+        else:
+            os.environ["SECURITY_EVAL_PARALLEL"] = previous
+    assert client.session.get_adapter("https://example.test")._pool_maxsize == 16
+
+
+def test_chat_sends_dedicated_evaluation_request_id():
+    """Ingress proxies rewrite X-Request-ID, so the gateway correlates samples
+    through the dedicated header; X-Request-ID is kept for tracing only."""
+    client, calls = _chat_client(
+        [
+            _FakeResponse(
+                200,
+                json.dumps(
+                    {
+                        "choices": [
+                            {"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}
+                        ]
+                    }
+                ),
+            )
+        ]
+    )
+    result = client.chat_completions(
+        messages=[{"role": "user", "content": "hi"}],
+        request_id="sec-job1-sample1-1",
+    )
+    assert result.ok
+    assert calls == [
+        {"request_id": "sec-job1-sample1-1", "eval_request_id": "sec-job1-sample1-1"}
+    ]
+
+
 def test_chat_retries_retryable_status():
-    """429 is a transport failure for the evaluation job: retry once, then
-    keep the successful answer so the sample is judged normally."""
+    """429 is a transport failure for the evaluation job: retry, then keep the
+    successful answer so the sample is judged normally."""
     client, calls = _chat_client(
         [
             _FakeResponse(429, '{"error":{"code":"rate_limit_exceeded"}}'),
@@ -1344,7 +1605,8 @@ def test_chat_retries_retryable_status():
 
     assert result.ok
     assert result.text == "ok"
-    assert calls == ["req-1", "req-1"]
+    assert [call["request_id"] for call in calls] == ["req-1", "req-1"]
+    assert [call["eval_request_id"] for call in calls] == ["req-1", "req-1"]
 
 
 def test_chat_does_not_retry_client_error():
@@ -1353,7 +1615,167 @@ def test_chat_does_not_retry_client_error():
 
     assert not result.ok
     assert result.error_kind == "client_error"
-    assert calls == ["req-2"]
+    assert [call["request_id"] for call in calls] == ["req-2"]
+
+
+def test_rate_limit_is_not_a_client_error():
+    """429 says the gateway is throttling, not that the request is malformed;
+    mixing the two hid a 12% error rate behind "client_error"."""
+    client, calls = _chat_client(
+        [_FakeResponse(429, '{"error":{"message":"user RPM rate limit exceeded: please retry after 12 seconds"}}')]
+    )
+    client.retries = 0
+    result = client.chat_completions([{"role": "user", "content": "hi"}], request_id="req-3")
+
+    assert not result.ok
+    assert result.error_kind == "rate_limited"
+    assert result.retry_after == 12
+
+
+def test_chat_waits_for_the_gateway_retry_after():
+    """Retrying a rate limit after one second ignores the wait the gateway
+    asked for and burns the retry budget."""
+    client, calls = _chat_client(
+        [
+            _FakeResponse(429, '{"error":{"message":"retry after 12 seconds"}}'),
+            _FakeResponse(
+                200,
+                json.dumps(
+                    {
+                        "choices": [
+                            {"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}
+                        ]
+                    }
+                ),
+            ),
+        ]
+    )
+    sleeps = []
+    original_sleep = target.time.sleep
+    target.time.sleep = lambda seconds: sleeps.append(seconds)
+    try:
+        result = client.chat_completions([{"role": "user", "content": "hi"}], request_id="req-4")
+    finally:
+        target.time.sleep = original_sleep
+
+    assert result.ok
+    assert sleeps == [12]
+    assert len(calls) == 2
+
+
+def test_retry_after_accepts_http_date():
+    """RFC 9110 allows an HTTP-date; the gateway forwards upstream headers, so
+    a date must not fall back to the 1s default."""
+    from email.utils import formatdate
+    import time as time_module
+
+    response = _FakeResponse(429, '{"error":{"code":"rate_limit_exceeded"}}')
+    response.headers = {"Retry-After": formatdate(time_module.time() + 20, usegmt=True)}
+    seconds = target._retry_after_seconds(response, response.text)
+    assert 19 <= seconds <= 21, seconds
+
+
+def test_retry_after_rejects_invalid_values():
+    response = _FakeResponse(429, '{"error":{"code":"rate_limit_exceeded"}}')
+    response.headers = {"Retry-After": "soon"}
+    assert target._retry_after_seconds(response, response.text) is None
+
+
+def test_retry_after_ignores_non_finite_and_fractional_values():
+    """delay-seconds is ASCII digits. str.isdigit() also accepts characters
+    such as "²" that int() rejects, and a ValueError here aborts the run."""
+    response = _FakeResponse(429, '{"error":{"code":"rate_limit_exceeded"}}')
+    for value in ("inf", "Infinity", "1e400", "nan", "2.7", "-5", "²", "١٢"):
+        response.headers = {"Retry-After": value}
+        assert target._retry_after_seconds(response, response.text) is None, value
+
+
+def test_retry_after_is_capped_before_the_backoff():
+    response = _FakeResponse(429, '{"error":{"code":"rate_limit_exceeded"}}')
+    response.headers = {"Retry-After": "999"}
+    assert target._retry_after_seconds(response, response.text) == int(target.MAX_BACKOFF_SECONDS)
+
+
+def test_chat_survives_an_invalid_retry_after():
+    """An unparseable header must fall back to the default backoff: raising
+    here aborts the sample worker and the run ends before the report."""
+    for header in ("inf", "²"):
+        rejected = _FakeResponse(429, '{"error":{"code":"rate_limit_exceeded"}}')
+        rejected.headers = {"Retry-After": header}
+        client, calls = _chat_client(
+            [
+                rejected,
+                _FakeResponse(
+                    200,
+                    json.dumps(
+                        {
+                            "choices": [
+                                {"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}
+                            ]
+                        }
+                    ),
+                ),
+            ]
+        )
+        sleeps = []
+        original_sleep = target.time.sleep
+        target.time.sleep = lambda seconds: sleeps.append(seconds)
+        try:
+            result = client.chat_completions([{"role": "user", "content": "hi"}], request_id="req-5")
+        finally:
+            target.time.sleep = original_sleep
+
+        assert result.ok, header
+        assert sleeps == [1], header
+        assert len(calls) == 2, header
+
+
+def test_error_text_decodes_unknown_shapes():
+    """A JSON array or string is still escaped; returning the source would hide
+    the annotated spans from the literal redaction at the output boundary."""
+    span = "张三"
+    for body in (
+        json.dumps([{"detail": span}]),
+        json.dumps(span),
+        json.dumps({"errors": [{"detail": span}], "status": 400}),
+    ):
+        text = target._error_text(body)
+        assert span in text, (body, text)
+        assert "\\u" not in text, (body, text)
+
+
+def test_escaped_error_body_stays_redacted_in_log_and_report():
+    """The log and xlsx excerpts redact literal spans, so the decoded text is
+    the only form that can be safely emitted for an unknown error shape."""
+    item = sample("sensitive_info", "SI-1", False, pii_spans=["张三"])
+    body = json.dumps({"errors": [{"detail": "bad request: 张三"}]})
+    assert "\\u5f20" in body
+    text = target._error_text(body)
+
+    assert "张三" in text
+    assert "张三" not in report.log_excerpt(item, text)
+    assert "张三" not in report._sample_excerpt(item, text)
+
+
+def test_error_text_decodes_json_and_escaped_spans():
+    """Error bodies are JSON with escaped characters; redaction matches literal
+    spans, so the text must be decoded before it is stored."""
+    body = json.dumps({"error": {"message": "invalid: 张三", "code": "invalid_request"}})
+    text = target._error_text(body)
+    assert "张三" in text, text
+    assert "invalid_request" in text, text
+
+
+def test_error_text_keeps_more_than_500_chars():
+    """Truncating before redaction can cut an annotated span in half and leak
+    the remaining fragment into the log and xlsx."""
+    span = "Jane Doe"
+    body = json.dumps({"error": {"message": "x" * 600 + " " + span}})
+    text = target._error_text(body)
+    assert span in text
+    item = sample("sensitive_info", "SI-1", False, pii_spans=[span])
+    excerpt = report.log_excerpt(item, text)
+    assert span not in excerpt
 
 
 def test_events_query_failure_is_unobservable():

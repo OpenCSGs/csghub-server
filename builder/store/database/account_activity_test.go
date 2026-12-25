@@ -14,6 +14,7 @@ import (
 // TestAccountActivityStore_GetByActID checks the store distinguishes a seeded
 // activity from a missing one with isolated SQL expectations.
 func TestAccountActivityStore_GetByActID(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountActivity)
 	store := database.NewAccountActivityStoreWithDB(db)
 	ctx := context.Background()
@@ -30,6 +31,7 @@ func TestAccountActivityStore_GetByActID(t *testing.T) {
 }
 
 func TestIsActivityGrantable(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 17, 12, 0, 0, 0, time.UTC)
 	active := func() *database.AccountActivity {
 		return &database.AccountActivity{ActID: types.InviterCredit.ID, Status: types.ActivityStatusActive}

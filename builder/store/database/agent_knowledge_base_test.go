@@ -13,6 +13,7 @@ import (
 )
 
 func TestAgentKnowledgeBaseStore_CRUD(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesAgentKnowledgeBase)
@@ -95,6 +96,7 @@ func TestAgentKnowledgeBaseStore_CRUD(t *testing.T) {
 }
 
 func TestAgentKnowledgeBaseStore_List_WithPublicAndPrivate(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesAgentKnowledgeBase)
@@ -153,6 +155,7 @@ func TestAgentKnowledgeBaseStore_List_WithPublicAndPrivate(t *testing.T) {
 }
 
 func TestAgentKnowledgeBaseStore_NotFound(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentKnowledgeBase)
 	ctx := context.TODO()
 
@@ -174,6 +177,7 @@ func TestAgentKnowledgeBaseStore_NotFound(t *testing.T) {
 }
 
 func TestAgentKnowledgeBaseStore_Update_NonExistent(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesAgentKnowledgeBase)
@@ -197,6 +201,7 @@ func TestAgentKnowledgeBaseStore_Update_NonExistent(t *testing.T) {
 }
 
 func TestAgentKnowledgeBaseStore_Delete_NonExistent(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesAgentKnowledgeBase)
@@ -211,6 +216,7 @@ func TestAgentKnowledgeBaseStore_Delete_NonExistent(t *testing.T) {
 }
 
 func TestAgentKnowledgeBaseStore_List_WithFilters(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesAgentKnowledgeBase)
@@ -357,6 +363,7 @@ func TestAgentKnowledgeBaseStore_List_WithFilters(t *testing.T) {
 }
 
 func TestAgentKnowledgeBaseStore_Create_WithEmptyDescription(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesAgentKnowledgeBase)
@@ -380,6 +387,7 @@ func TestAgentKnowledgeBaseStore_Create_WithEmptyDescription(t *testing.T) {
 }
 
 func TestAgentKnowledgeBaseStore_Create_WithEmptyMetadata(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesAgentKnowledgeBase)
@@ -404,6 +412,7 @@ func TestAgentKnowledgeBaseStore_Create_WithEmptyMetadata(t *testing.T) {
 }
 
 func TestAgentKnowledgeBaseStore_List_OrderByUpdatedAt(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesAgentKnowledgeBase)
@@ -461,6 +470,7 @@ func TestAgentKnowledgeBaseStore_List_OrderByUpdatedAt(t *testing.T) {
 }
 
 func TestAgentKnowledgeBaseStore_ExistsByContentID(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesAgentKnowledgeBase)
@@ -519,6 +529,7 @@ func TestAgentKnowledgeBaseStore_ExistsByContentID(t *testing.T) {
 }
 
 func TestAgentKnowledgeBaseStore_ExistsByContentID_MultipleKnowledgeBases(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesAgentKnowledgeBase)
@@ -574,6 +585,7 @@ func TestAgentKnowledgeBaseStore_ExistsByContentID_MultipleKnowledgeBases(t *tes
 }
 
 func TestAgentKnowledgeBaseStore_List_WithPinned(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesAgentKnowledgeBase)
@@ -658,6 +670,7 @@ func TestAgentKnowledgeBaseStore_List_WithPinned(t *testing.T) {
 }
 
 func TestAgentKnowledgeBaseStore_List_OrderByPinnedTypeAndUpdatedAt(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesAgentKnowledgeBase)
@@ -719,6 +732,7 @@ func TestAgentKnowledgeBaseStore_List_OrderByPinnedTypeAndUpdatedAt(t *testing.T
 }
 
 func TestAgentKnowledgeBaseStore_Exists(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesAgentKnowledgeBase)

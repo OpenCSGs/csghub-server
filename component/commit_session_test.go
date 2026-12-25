@@ -11,6 +11,7 @@ import (
 	"opencsg.com/csghub-server/builder/git/gitserver"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/commitsession"
+	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 )
 
@@ -93,6 +94,7 @@ func TestRepoComponent_CreateCommitSession(t *testing.T) {
 
 	repo := &database.Repository{ID: 1, Path: "user_name/repo_name", Private: true}
 	repoComp.mocks.stores.RepoMock().EXPECT().FindByPath(mock.Anything, types.ModelRepo, "user_name", "repo_name").Return(repo, nil)
+	repoComp.mocks.stores.ProtectedBranchMock().EXPECT().ListByRepoID(mock.Anything, repo.ID).Return(nil, nil).Once()
 	repoComp.mocks.gitServer.EXPECT().GetRepoBranchByName(mock.Anything, gitserver.GetBranchReq{ExpectedRepoID: repo.ID,
 		Namespace: "user_name",
 		Name:      "repo_name",
@@ -131,6 +133,7 @@ func TestRepoComponent_CreateCommitSessionRejectsEmptyRepository(t *testing.T) {
 
 	repo := &database.Repository{ID: 1, Path: "user_name/repo_name"}
 	repoComp.mocks.stores.RepoMock().EXPECT().FindByPath(mock.Anything, types.ModelRepo, "user_name", "repo_name").Return(repo, nil)
+	repoComp.mocks.stores.ProtectedBranchMock().EXPECT().ListByRepoID(mock.Anything, repo.ID).Return(nil, nil).Once()
 	repoComp.mocks.gitServer.EXPECT().GetRepoBranchByName(mock.Anything, mock.Anything).Return(nil, nil)
 
 	_, err := repoComp.CreateCommitSession(ctx, types.CreateCommitSessionReq{
@@ -141,6 +144,27 @@ func TestRepoComponent_CreateCommitSessionRejectsEmptyRepository(t *testing.T) {
 		CurrentUser: user.Username,
 	})
 	require.ErrorIs(t, err, ErrCommitSessionEmptyRepo)
+}
+
+func TestRepoComponent_CreateCommitSessionRejectsProtectedBranch(t *testing.T) {
+	ctx := context.TODO()
+	repoComp := initializeCommitSessionTestComponent(ctx, t)
+
+	user := database.User{Username: "user_name", UUID: "user-uuid"}
+	repo := &database.Repository{ID: 1, Path: "user_name/repo_name", Private: true}
+	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username).Return(user, nil).Maybe()
+	expectReBACCheck(repoComp, true)
+	repoComp.mocks.stores.RepoMock().EXPECT().FindByPath(mock.Anything, types.ModelRepo, "user_name", "repo_name").Return(repo, nil)
+	repoComp.mocks.stores.ProtectedBranchMock().EXPECT().ListByRepoID(mock.Anything, repo.ID).
+		Return([]database.ProtectedBranch{{ID: 1, RepositoryID: repo.ID, Pattern: "main"}}, nil).Once()
+	_, err := repoComp.CreateCommitSession(ctx, types.CreateCommitSessionReq{
+		Namespace:   "user_name",
+		Name:        "repo_name",
+		RepoType:    types.ModelRepo,
+		Revision:    "main",
+		CurrentUser: user.Username,
+	})
+	require.ErrorIs(t, err, errorx.ErrForbidden)
 }
 
 func TestRepoComponent_CommitSessionBatchFirstBatch(t *testing.T) {
@@ -248,7 +272,7 @@ func TestRepoComponent_FinalizeCommitSession(t *testing.T) {
 			ctx := context.Background()
 			c := initializeCommitSessionTestComponent(ctx, t)
 			p := testSessionPayload()
-			user := database.User{Username: p.Username, Email: "user@example.com"}
+			user := database.User{ID: 42, Username: p.Username, Email: "user@example.com"}
 			repo := &database.Repository{ID: 1, Path: p.Namespace + "/" + p.Name}
 			p.RepoID = repo.ID
 			p.StagingBranch = commitsession.NewRepositoryBranch(c.config.Git.CommitSessionSigningKey, p.RepoType, repo.ID, time.Now())
@@ -258,7 +282,8 @@ func TestRepoComponent_FinalizeCommitSession(t *testing.T) {
 				calls++
 			}
 			expectReBACCheckTimes(c, true, calls)
-			c.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, p.RepoType, p.Namespace, p.Name).Return(repo, nil).Times(calls)
+			c.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, p.RepoType, p.Namespace, p.Name).Return(repo, nil).Times(calls * 2)
+			c.mocks.stores.ProtectedBranchMock().EXPECT().ListByRepoID(ctx, repo.ID).Return(nil, nil).Times(calls)
 			c.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, p.Username).Return(user, nil).Times(calls + 1)
 			staging := gitserver.GetBranchReq{ExpectedRepoID: repo.ID, Namespace: p.Namespace, Name: p.Name, RepoType: p.RepoType, Ref: p.StagingBranch}
 			result := staging
@@ -268,6 +293,7 @@ func TestRepoComponent_FinalizeCommitSession(t *testing.T) {
 				Namespace: p.Namespace, Name: p.Name, RepoType: p.RepoType, Username: p.Username, Email: user.Email, StartSha: p.BaseSha, EndSha: "tip", Message: "release",
 			}).Return("ours", nil).Once()
 			c.mocks.gitServer.EXPECT().FFBranch(ctx, gitserver.FFBranchReq{
+				UserID:    user.ID,
 				Namespace: p.Namespace, Name: p.Name, RepoType: p.RepoType, Username: p.Username, Email: user.Email,
 				Branch: p.Revision, ExpectedOldOid: p.BaseSha, CommitID: "ours", StagingBranch: p.StagingBranch, StagingTip: "tip", ResultBranch: receipt,
 			}).Return(tc.publishErr).Once()

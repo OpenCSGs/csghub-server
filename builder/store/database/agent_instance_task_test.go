@@ -15,6 +15,7 @@ import (
 )
 
 func TestAgentInstanceTaskStore_Create(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstanceTask)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -56,6 +57,7 @@ func TestAgentInstanceTaskStore_Create(t *testing.T) {
 }
 
 func TestAgentInstanceTaskStore_Create_Duplicate(t *testing.T) {
+	t.Parallel()
 	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstanceTask)
 
@@ -101,6 +103,7 @@ func TestAgentInstanceTaskStore_Create_Duplicate(t *testing.T) {
 }
 
 func TestAgentInstanceTaskStore_Create_DifferentTaskType(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstanceTask)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -150,6 +153,7 @@ func TestAgentInstanceTaskStore_Create_DifferentTaskType(t *testing.T) {
 
 // TestAgentInstanceTaskStore_ListTasks owns setup and SQL expectations for each selected scenario.
 func TestAgentInstanceTaskStore_ListTasks(t *testing.T) {
+	t.Parallel()
 	sqlFixturesAgentInstanceTask.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -554,6 +558,7 @@ func TestAgentInstanceTaskStore_ListTasks(t *testing.T) {
 
 // TestAgentInstanceTaskStore_GetTaskByID owns setup and SQL expectations for each selected scenario.
 func TestAgentInstanceTaskStore_GetTaskByID(t *testing.T) {
+	t.Parallel()
 	sqlFixturesAgentInstanceTask.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 

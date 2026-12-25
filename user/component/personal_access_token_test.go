@@ -72,11 +72,11 @@ func TestPersonalAccessTokenCreateValidation(t *testing.T) {
 	}
 }
 
-// TestLegacyGitTokenCreateExpiration preserves the old creation contract.
+// TestLegacyGitTokenCreateExpiration checks permanent defaults and explicit dates.
 func TestLegacyGitTokenCreateExpiration(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now()
-	future := now.Add(time.Hour)
+	future := now.AddDate(3, 0, 0)
 	for _, tc := range []struct {
 		name  string
 		input time.Time
@@ -87,6 +87,11 @@ func TestLegacyGitTokenCreateExpiration(t *testing.T) {
 		{name: "future", input: future, want: future},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "past" {
+				_, err := (&accessTokenComponentImpl{}).Create(ctx, &types.CreateUserTokenRequest{ExpiredAt: tc.input})
+				require.ErrorIs(t, err, errorx.ErrReqParamInvalid)
+				return
+			}
 			users := mockdb.NewMockUserStore(t)
 			users.EXPECT().FindByUsername(ctx, "alice").Return(database.User{ID: 42}, nil).Once()
 			store := mockdb.NewMockAccessTokenStore(t)

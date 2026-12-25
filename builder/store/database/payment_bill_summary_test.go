@@ -14,6 +14,7 @@ import (
 // TestBillSummaryDBStore_ConcurrentCreateOrGetBillSummary checks the existing-row,
 // insert and conflict-reselect paths without claiming to verify PG concurrency.
 func TestBillSummaryDBStore_ConcurrentCreateOrGetBillSummary(t *testing.T) {
+	t.Parallel()
 	lookupErr := errors.New("lookup failed")
 	insertErr := errors.New("insert failed")
 	for _, tc := range []struct {

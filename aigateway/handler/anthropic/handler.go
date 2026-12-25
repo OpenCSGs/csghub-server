@@ -26,6 +26,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"opencsg.com/csghub-server/aigateway/handler/plan"
 	"opencsg.com/csghub-server/aigateway/handler/protocol"
+	"opencsg.com/csghub-server/aigateway/httparchive"
 	"opencsg.com/csghub-server/aigateway/types"
 	"opencsg.com/csghub-server/api/httpbase"
 	commontypes "opencsg.com/csghub-server/common/types"
@@ -76,16 +77,54 @@ func (h *Handler) Extract(c *gin.Context) (*types.RequestMetadata, error) {
 	plan.StripSecurityEvalHeaders(c)
 
 	return &types.RequestMetadata{
-		Protocol:      string(types.ProtocolMessages),
-		Task:          "messages",
-		Model:         req.Model,
-		TenantID:      nsUUID,
-		UserID:        username,
-		PriorityScope: httpbase.GetAPIKeyPriorityScope(c),
-		Streaming:     req.Stream,
-		Headers:       c.Request.Header,
-		ParsedBody:    req,
+		Protocol:        string(types.ProtocolMessages),
+		Task:            "messages",
+		Model:           req.Model,
+		TenantID:        nsUUID,
+		UserID:          username,
+		PriorityScope:   httpbase.GetAPIKeyPriorityScope(c),
+		Streaming:       req.Stream,
+		Headers:         c.Request.Header,
+		ParsedBody:      req,
+		CandidateFilter: messagesCandidateFilter(req),
 	}, nil
+}
+
+func messagesCandidateFilter(req *types.AnthropicMessagesRequest) types.UpstreamCandidateFilter {
+	if !plan.CandidateFilteringEnabled {
+		return nil
+	}
+	checked := make(map[protocol.AdapterKind]error)
+	return func(_ context.Context, model types.Model, upstream commontypes.UpstreamConfig) error {
+		if upstream.Source == commontypes.UpstreamSourceLite {
+			return nil
+		}
+		decision, err := plan.ResolveCandidateProtocol(types.ProtocolMessages, model, upstream, upstream.URL)
+		if err != nil || decision.Mode != protocol.ModeAdapter {
+			return err
+		}
+		if err, ok := checked[decision.AdapterKind]; ok {
+			return err
+		}
+		err = checkMessagesAdapterRequest(req, decision.AdapterKind, types.CapabilityFor(decision.UpstreamProtocol))
+		checked[decision.AdapterKind] = err
+		return err
+	}
+}
+
+func checkMessagesAdapterRequest(req *types.AnthropicMessagesRequest, kind protocol.AdapterKind, capability types.ProtocolCapability) error {
+	if missing := checkAdapterCapabilities(req, capability); len(missing) != 0 {
+		return unsupportedFeature(missing[0])
+	}
+	switch kind {
+	case protocol.AdapterMessagesToChat:
+		_, err := messagesToChatRequest(req, "", capability.Thinking)
+		return err
+	case protocol.AdapterMessagesToResponses:
+		_, err := messagesToResponsesRequest(req, "")
+		return err
+	}
+	return nil
 }
 
 // --- Phase 3: Execute ---
@@ -114,6 +153,10 @@ func (h *Handler) Execute(c *gin.Context, meta *types.RequestMetadata, p *types.
 	traceCtx, generationRecorder := h.startMessagesTrace(c.Request.Context(), c.Request.Header, meta, p, requestID)
 	c.Request = c.Request.WithContext(traceCtx)
 
+	if h.FallbackCoordinator != nil {
+		return h.executeWithFallback(c, meta, p, requestID, generationRecorder)
+	}
+
 	// Create LLM log recorder for training log capture.
 	logCapture := h.createLogCapture(c.Request.Context(), meta, p, requestID)
 
@@ -134,15 +177,15 @@ func (h *Handler) Execute(c *gin.Context, meta *types.RequestMetadata, p *types.
 	c.Request.ContentLength = int64(len(adapted.Body))
 
 	// 2. Apply auth headers. This must run even when the upstream has no
-	// configured auth: ApplyRequestAuthHeaders also removes the gateway's inbound
-	// bearer, which must never reach a model provider.
+	// configured auth: ApplyRequestAuthHeadersToRequest also removes the gateway's
+	// inbound bearer and clears any stale upstream Proxy-Authorization context.
 	upstreamAuthHeader := ""
 	modelName := ""
 	if p.ModelTarget != nil {
 		upstreamAuthHeader = p.ModelTarget.Upstream.AuthHeader
 		modelName = p.ModelTarget.ModelName
 	}
-	if err := types.ApplyRequestAuthHeaders(c.Request.Header, upstreamAuthHeader); err != nil {
+	if err := types.ApplyRequestAuthHeadersToRequest(c.Request, upstreamAuthHeader); err != nil {
 		finishLLMTraceWithError(generationRecorder, err, types.TraceErrUpstreamUnavailable)
 		slog.ErrorContext(c.Request.Context(), "invalid auth header",
 			slog.String("model", modelName),
@@ -209,7 +252,7 @@ func (h *Handler) Execute(c *gin.Context, meta *types.RequestMetadata, p *types.
 			StatusCode: statusCode,
 		},
 		StatusCode:     statusCode,
-		AdmissionLease: admissionLeaseFromMessagesPlan(p),
+		AdmissionLease: h.takeAdmissionLease(usageCtx, p, statusCode),
 	})
 
 	return nil
@@ -308,6 +351,9 @@ func (h *Handler) runPostProcessAsync(ctx context.Context, input postProcessInpu
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Error("panic in messages post-process", slog.Any("panic", r))
+				if h.AdmissionFinalizer != nil && input.AdmissionLease != nil {
+					h.AdmissionFinalizer.FinalizeCapacityAdmission(context.WithoutCancel(ctx), input.AdmissionLease, nil)
+				}
 				if input.Trace.Recorder != nil {
 					input.Trace.Recorder.End()
 				}
@@ -331,14 +377,15 @@ func (h *Handler) runPostProcessAsync(ctx context.Context, input postProcessInpu
 			input.Trace.Recorder.End()
 		}
 
-		// Finalize the capacity admission lease with the real usage
-		// (idempotent with the Orchestrator's safety-net release).
+		// Finalize the capacity admission lease owned by this worker.
 		if h.AdmissionFinalizer != nil && input.AdmissionLease != nil {
 			var admissionUsage *types.AdmissionUsage
 			if input.Usage != nil {
 				admissionUsage = &types.AdmissionUsage{TotalTokens: input.Usage.TotalTokens}
 			}
-			h.AdmissionFinalizer.FinalizeCapacityAdmission(usageCtx, input.AdmissionLease, admissionUsage)
+			lease := input.AdmissionLease
+			input.AdmissionLease = nil
+			h.AdmissionFinalizer.FinalizeCapacityAdmission(usageCtx, lease, admissionUsage)
 		}
 
 		// Record usage (only on successful status).
@@ -373,13 +420,11 @@ func (h *Handler) runPostProcessAsync(ctx context.Context, input postProcessInpu
 	}()
 }
 
-// admissionLeaseFromMessagesPlan extracts the current capacity admission
-// lease from the plan (nil when admission did not run).
-func admissionLeaseFromMessagesPlan(p *types.RequestPlan) *types.AdmissionLease {
-	if p == nil || p.Admission == nil {
+func (h *Handler) takeAdmissionLease(ctx context.Context, p *types.RequestPlan, statusCode int) *types.AdmissionLease {
+	if h.AdmissionFinalizer == nil {
 		return nil
 	}
-	return p.Admission.Lease
+	return p.TakeSuccessfulAdmissionLease(ctx, statusCode)
 }
 
 // adapt transforms the request for the upstream protocol and creates the
@@ -391,6 +436,7 @@ func (h *Handler) adapt(c *gin.Context, meta *types.RequestMetadata, p *types.Re
 	case protocol.ModeNative:
 		return h.adaptNative(c, req, p, logCapture)
 	case protocol.ModeAdapter:
+		c.Request = c.Request.WithContext(httparchive.WithAdaptedMessagesQuery(c.Request.Context(), func() []byte { return mixedArchiveQuery(req) }))
 		switch protocol.AdapterKind(p.AdapterKind) {
 		case protocol.AdapterMessagesToChat:
 			return h.adaptToChat(c, req, p, logCapture)
@@ -483,6 +529,10 @@ func (h *Handler) HandlePlanError(c *gin.Context, meta *types.RequestMetadata, p
 			writeError(c, http.StatusTooManyRequests, ErrTypeRateLimit, message)
 			return
 		case types.PlanErrDisabled:
+			if missing := extractUnsupportedCapabilities(err); len(missing) > 0 {
+				writeUnsupportedCapability(c, missing)
+				return
+			}
 			writeError(c, http.StatusBadRequest, ErrTypeUnsupported,
 				fmt.Sprintf("/v1/messages is not available for this model: %v", err))
 			return

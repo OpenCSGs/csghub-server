@@ -18,6 +18,7 @@ import (
 // The fixture verifies the ordinary table upsert contract; TimescaleDB extension
 // and migration behavior remain outside this SQL mock test.
 func TestAIGatewayMetricMinuteStore_UpsertBatch(t *testing.T) {
+	t.Parallel()
 	db := tests.InitSQLMockDB(t, sqlFixturesAigatewayMetricMinute)
 
 	ctx := context.TODO()
@@ -92,6 +93,7 @@ func TestAIGatewayMetricMinuteStore_UpsertBatch(t *testing.T) {
 }
 
 func TestAIGatewayMetricMinuteStore_QueryByTimeRange_AllModels(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAigatewayMetricMinute)
 
 	ctx := context.TODO()
@@ -128,6 +130,7 @@ func TestAIGatewayMetricMinuteStore_QueryByTimeRange_AllModels(t *testing.T) {
 }
 
 func TestAIGatewayMetricMinuteStore_UpsertBatch_Empty(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAigatewayMetricMinute)
 
 	store := database.NewAIGatewayMetricMinuteStoreWithDB(db)

@@ -13,6 +13,7 @@ import (
 
 // TestRepositoryStatisticsStore_Create checks insert columns, sizes, and returned identity.
 func TestRepositoryStatisticsStore_Create(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewRepositoryStatisticsStoreWithDB(db)
 	mock.ExpectQuery(mockSQLPattern(
@@ -28,6 +29,7 @@ func TestRepositoryStatisticsStore_Create(t *testing.T) {
 
 // TestRepositoryStatisticsStore_FindByRepositoryID checks repository scope and numeric field mapping.
 func TestRepositoryStatisticsStore_FindByRepositoryID(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewRepositoryStatisticsStoreWithDB(db)
 	mock.ExpectQuery(mockSQLPattern(
@@ -47,6 +49,7 @@ func TestRepositoryStatisticsStore_FindByRepositoryID(t *testing.T) {
 
 // TestRepositoryStatisticsStore_FindByRepositoryIDAndBranch checks repository scope and numeric field mapping.
 func TestRepositoryStatisticsStore_FindByRepositoryIDAndBranch(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewRepositoryStatisticsStoreWithDB(db)
 	mock.ExpectQuery(mockSQLPattern(
@@ -66,6 +69,7 @@ func TestRepositoryStatisticsStore_FindByRepositoryIDAndBranch(t *testing.T) {
 
 // TestRepositoryStatisticsStore_Update checks all size updates and the record ID.
 func TestRepositoryStatisticsStore_Update(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewRepositoryStatisticsStoreWithDB(db)
 	mock.ExpectExec(mockSQLPattern(
@@ -79,6 +83,7 @@ func TestRepositoryStatisticsStore_Update(t *testing.T) {
 
 // TestRepositoryStatisticsStore_Delete checks delete scope and database errors.
 func TestRepositoryStatisticsStore_Delete(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewRepositoryStatisticsStoreWithDB(db)
 	query := mockSQLPattern(`DELETE FROM "repository_statistics" AS "repository_statistics" WHERE (id = 7)`)
@@ -90,6 +95,7 @@ func TestRepositoryStatisticsStore_Delete(t *testing.T) {
 
 // TestRepositoryStatisticsStore_BatchUpdate checks per-record updates and stops after a write failure.
 func TestRepositoryStatisticsStore_BatchUpdate(t *testing.T) {
+	t.Parallel()
 	for _, fail := range []bool{false, true} {
 		t.Run(fmt.Sprint(fail), func(t *testing.T) {
 			db, mock := newMockStoreDB(t)
@@ -118,6 +124,7 @@ func TestRepositoryStatisticsStore_BatchUpdate(t *testing.T) {
 
 // TestRepositoryStatisticsStore_FindByRepositoryIDs checks IN filtering and the empty-input fast path.
 func TestRepositoryStatisticsStore_FindByRepositoryIDs(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewRepositoryStatisticsStoreWithDB(db)
 	got, err := store.FindByRepositoryIDs(context.Background(), nil)

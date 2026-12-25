@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -45,6 +46,10 @@ type SpaceHandler struct {
 	sensitive                component.SensitiveComponent
 	repo                     component.RepoComponent
 	spaceStatusCheckInterval time.Duration
+}
+
+type spaceShareAccessChecker interface {
+	AllowSharedReadAccess(ctx context.Context, namespace, name, currentUser string) (bool, error)
 }
 
 // GetAllSpaces   godoc
@@ -156,6 +161,10 @@ func (h *SpaceHandler) Show(ctx *gin.Context) {
 		}
 		if errors.Is(err, errorx.ErrUnauthorized) {
 			httpbase.UnauthorizedError(ctx, err)
+			return
+		}
+		if errors.Is(err, errorx.ErrForbidden) || errors.Is(err, errorx.ErrInstanceShareExpiredOrRevoked) {
+			httpbase.ForbiddenError(ctx, err)
 			return
 		}
 		slog.ErrorContext(ctx.Request.Context(), "Failed to get space detail", slog.Any("error", err))
@@ -308,6 +317,7 @@ func (h *SpaceHandler) Delete(ctx *gin.Context) {
 // @Param        current_user query string true "current_user"
 // @Success      200  {object}  string "OK"
 // @Failure      400  {object}  types.APIBadRequest "Bad request"
+// @Failure      403  {object}  types.APIForbidden "Space operation or release denied"
 // @Failure      500  {object}  types.APIInternalServerError "Internal server error"
 // @Router       /spaces/{namespace}/{name}/run [post]
 func (h *SpaceHandler) Run(ctx *gin.Context) {
@@ -324,7 +334,7 @@ func (h *SpaceHandler) Run(ctx *gin.Context) {
 			slog.String("name", name), slog.Any("error", err))
 		if errors.Is(err, errorx.ErrNoEntryFile) {
 			httpbase.BadRequestWithExt(ctx, err)
-		} else if errors.Is(err, errorx.ErrForbidden) {
+		} else if errors.Is(err, errorx.ErrForbidden) || errors.Is(err, errorx.ErrSpaceSecurityAdmissionBlocked) {
 			httpbase.ForbiddenError(ctx, err)
 		} else {
 			httpbase.ServerError(ctx, err)
@@ -346,6 +356,7 @@ func (h *SpaceHandler) Run(ctx *gin.Context) {
 // @Param        namespace path string true "namespace"
 // @Param        name path string true "name"
 // @Failure      400  {object}  types.APIBadRequest "Bad request"
+// @Failure      403  {object}  types.APIForbidden "Space operation or release denied"
 // @Failure      500  {object}  types.APIInternalServerError "Internal server error"
 // @Router       /spaces/{namespace}/{name}/wakeup [post]
 func (h *SpaceHandler) Wakeup(ctx *gin.Context) {
@@ -364,6 +375,8 @@ func (h *SpaceHandler) Wakeup(ctx *gin.Context) {
 			httpbase.NotFoundError(ctx, err)
 		} else if errors.Is(err, errorx.ErrNoEntryFile) {
 			httpbase.BadRequestWithExt(ctx, err)
+		} else if errors.Is(err, errorx.ErrForbidden) || errors.Is(err, errorx.ErrSpaceSecurityAdmissionBlocked) {
+			httpbase.ForbiddenError(ctx, err)
 		} else {
 			httpbase.ServerError(ctx, err)
 		}
@@ -447,6 +460,24 @@ func (h *SpaceHandler) Status(ctx *gin.Context) {
 		return
 	}
 
+	var shareChecker spaceShareAccessChecker
+	if checker, ok := h.space.(spaceShareAccessChecker); ok {
+		shareChecker = checker
+	}
+	if !allow && currentUser != "" && shareChecker != nil {
+		sharedAllowed, shareErr := shareChecker.AllowSharedReadAccess(ctx.Request.Context(), namespace, name, currentUser)
+		if shareErr != nil {
+			if errors.Is(shareErr, errorx.ErrInstanceShareExpiredOrRevoked) {
+				httpbase.ForbiddenError(ctx, shareErr)
+				return
+			}
+			slog.WarnContext(ctx.Request.Context(), "failed to check space share permission",
+				slog.String("namespace", namespace), slog.String("name", name), slog.Any("error", shareErr))
+		} else if sharedAllowed {
+			allow = true
+		}
+	}
+
 	if !allow {
 		slog.Warn("user not allowed to query space status", slog.String("namespace", namespace),
 			slog.String("name", name), slog.Any("username", currentUser))
@@ -471,9 +502,22 @@ func (h *SpaceHandler) Status(ctx *gin.Context) {
 			return
 		default:
 			time.Sleep(h.spaceStatusCheckInterval)
+			switch h.recheckSpaceStatusAccess(ctx, shareChecker, namespace, name, currentUser) {
+			case streamAccessDenied:
+				return
+			case streamAccessTransientError:
+				continue
+			}
 			//user http request context instead of gin context, so that server knows the life cycle of the request
 			_, status, err := h.space.Status(ctx.Request.Context(), namespace, name)
 			if err != nil {
+				if isSpaceStatusTerminalShareError(err) {
+					slog.WarnContext(ctx.Request.Context(), "closing space status stream on terminal error",
+						slog.String("namespace", namespace), slog.String("name", name), slog.Any("error", err))
+					ctx.SSEvent("error", spaceStatusTerminalErrorMessage(err))
+					ctx.Writer.Flush()
+					return
+				}
 				if deadline, ok := ctx.Request.Context().Deadline(); ok {
 					slog.ErrorContext(ctx.Request.Context(), "failed to get space status in stream", slog.Any("error", err),
 						slog.String("namespace", namespace), slog.String("name", name),
@@ -482,10 +526,9 @@ func (h *SpaceHandler) Status(ctx *gin.Context) {
 					slog.ErrorContext(ctx.Request.Context(), "failed to get space status in stream", slog.Any("error", err),
 						slog.String("namespace", namespace), slog.String("name", name))
 				}
-				ctx.SSEvent("error", err.Error())
-			} else {
-				ctx.SSEvent("status", status)
+				continue
 			}
+			ctx.SSEvent("status", status)
 			ctx.Writer.Flush()
 		}
 	}
@@ -522,6 +565,67 @@ func (h *SpaceHandler) status(ctx *gin.Context) {
 	}
 }
 
+func (h *SpaceHandler) recheckSpaceStatusAccess(
+	ctx *gin.Context,
+	shareChecker spaceShareAccessChecker,
+	namespace, name, currentUser string,
+) streamAccessState {
+	publicAllowed, readErr := h.repo.AllowReadAccess(ctx.Request.Context(), types.SpaceRepo, namespace, name, currentUser)
+	if readErr == nil && publicAllowed {
+		return streamAccessAllowed
+	}
+	if readErr != nil && !isSpaceStatusTerminalShareError(readErr) {
+		slog.WarnContext(ctx.Request.Context(), "transient error rechecking space read access; pausing stream delivery",
+			slog.String("namespace", namespace), slog.String("name", name), slog.Any("error", readErr))
+		return streamAccessTransientError
+	}
+	if currentUser != "" && shareChecker != nil {
+		stillAllowed, shareErr := shareChecker.AllowSharedReadAccess(ctx.Request.Context(), namespace, name, currentUser)
+		if shareErr == nil && stillAllowed {
+			return streamAccessAllowed
+		}
+		if shareErr != nil && !isSpaceStatusTerminalShareError(shareErr) {
+			slog.WarnContext(ctx.Request.Context(), "transient error checking space share status; pausing stream delivery",
+				slog.String("namespace", namespace), slog.String("name", name), slog.Any("error", shareErr))
+			return streamAccessTransientError
+		}
+		if shareErr != nil {
+			ctx.SSEvent("error", spaceStatusTerminalErrorMessage(shareErr))
+			ctx.Writer.Flush()
+			return streamAccessDenied
+		}
+	}
+	errMsg := errorx.ErrForbidden.Error()
+	if readErr != nil {
+		errMsg = spaceStatusTerminalErrorMessage(readErr)
+	}
+	ctx.SSEvent("error", errMsg)
+	ctx.Writer.Flush()
+	return streamAccessDenied
+}
+
+func isSpaceStatusTerminalShareError(err error) bool {
+	return errors.Is(err, errorx.ErrInstanceShareExpiredOrRevoked) ||
+		errors.Is(err, errorx.ErrForbidden) ||
+		errors.Is(err, errorx.ErrUnauthorized) ||
+		errors.Is(err, errorx.ErrUserNotFound) ||
+		errors.Is(err, errorx.ErrDatabaseNoRows) ||
+		errors.Is(err, sql.ErrNoRows)
+}
+
+func spaceStatusTerminalErrorMessage(err error) string {
+	switch {
+	case errors.Is(err, errorx.ErrInstanceShareExpiredOrRevoked):
+		return errorx.ErrInstanceShareExpiredOrRevoked.Error()
+	case errors.Is(err, errorx.ErrUnauthorized):
+		return errorx.ErrUnauthorized.Error()
+	case errors.Is(err, errorx.ErrDatabaseNoRows), errors.Is(err, sql.ErrNoRows):
+		return errorx.ErrDatabaseNoRows.Error()
+	default:
+		return errorx.ErrForbidden.Error()
+	}
+}
+
 // GetSpaceLogs   godoc
 // @Security     JWT token
 // @Summary      get space logs
@@ -536,10 +640,12 @@ func (h *SpaceHandler) status(ctx *gin.Context) {
 // @Failure      500  {object}  types.APIInternalServerError "Internal server error"
 // @Router       /spaces/{namespace}/{name}/logs [get]
 func (h *SpaceHandler) Logs(ctx *gin.Context) {
-	if ctx.Query("test") == "true" {
-		h.testLogs(ctx)
+	currentUser := httpbase.GetCurrentUser(ctx)
+	if currentUser == "" {
+		httpbase.UnauthorizedError(ctx, errorx.ErrUserNotFound)
 		return
 	}
+
 	since := ctx.Query("since")
 	namespace, name, err := common.GetNamespaceAndNameFromContext(ctx)
 	if err != nil {
@@ -549,9 +655,12 @@ func (h *SpaceHandler) Logs(ctx *gin.Context) {
 	}
 
 	instance := ctx.Query("instance")
+	if instance != "" && !isValidLogLabelValue(instance) {
+		httpbase.BadRequest(ctx, "invalid instance format")
+		return
+	}
 
-	currentUser := httpbase.GetCurrentUser(ctx)
-	allow, err := h.repo.AllowReadAccess(ctx.Request.Context(), types.SpaceRepo, namespace, name, currentUser)
+	allow, err := h.repo.AllowWriteAccess(ctx.Request.Context(), types.SpaceRepo, namespace, name, currentUser)
 	if err != nil {
 		slog.ErrorContext(ctx.Request.Context(), "failed to check user permission", "error", err)
 		httpbase.ServerError(ctx, errors.New("failed to check user permission"))
@@ -562,6 +671,11 @@ func (h *SpaceHandler) Logs(ctx *gin.Context) {
 		slog.Warn("user not allowed to read space logs", slog.String("namespace", namespace),
 			slog.String("name", name), slog.Any("username", currentUser))
 		httpbase.ForbiddenError(ctx, errors.New("user not allowed to read space logs"))
+		return
+	}
+
+	if ctx.Query("test") == "true" {
+		h.testLogs(ctx)
 		return
 	}
 

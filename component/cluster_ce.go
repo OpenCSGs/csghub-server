@@ -4,6 +4,7 @@ package component
 
 import (
 	"context"
+	"errors"
 
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/config"
@@ -82,3 +83,33 @@ func (c *clusterComponentImpl) DeleteClusterNode(ctx context.Context, id int64) 
 func StartResourceStopWorker(context.Context, *config.Config) (func(), error) {
 	return func() {}, nil
 }
+
+func (c *clusterComponentImpl) GetJobPriorities(ctx context.Context, clusterID string) (*types.ClusterJobPriorityRes, error) {
+	return nil, errJobPriorityNotSupported
+}
+
+func (c *clusterComponentImpl) ListJobPriorityTiers(ctx context.Context, clusterID string) ([]types.JobPriorityTierRes, error) {
+	return nil, errJobPriorityNotSupported
+}
+
+func (c *clusterComponentImpl) CreateJobPriorityTier(ctx context.Context, clusterID string, req types.JobPriorityTierReq) (*types.JobPriorityTierRes, error) {
+	return nil, errJobPriorityNotSupported
+}
+
+func (c *clusterComponentImpl) UpdateJobPriorityTier(ctx context.Context, clusterID string, tierID int64, req types.JobPriorityTierReq) (*types.JobPriorityTierRes, error) {
+	return nil, errJobPriorityNotSupported
+}
+
+func (c *clusterComponentImpl) DeleteJobPriorityTier(ctx context.Context, clusterID string, tierID int64) error {
+	return errJobPriorityNotSupported
+}
+
+func (c *clusterComponentImpl) UpdateClusterSemaphore(ctx context.Context, req types.ClusterSemaphoreUpdate) error {
+	return errJobPriorityNotSupported
+}
+
+func (c *clusterComponentImpl) ChangeWorkflowPriority(ctx context.Context, req types.WorkflowPriorityChangeReq) error {
+	return errJobPriorityNotSupported
+}
+
+var errJobPriorityNotSupported = errors.New("job priority is not supported in this edition")

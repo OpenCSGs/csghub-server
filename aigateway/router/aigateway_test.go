@@ -26,8 +26,13 @@ func TestInferenceRouteAuthentication(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	userService := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Server handlers run outside the test goroutine, so assertions must not call FailNow.
-		if !assert.Equal(t, "/api/v1/token/key", r.URL.Path) {
+		if !assert.Equal(t, http.MethodPost, r.Method) || !assert.Equal(t, "/api/v1/internal/token/verify", r.URL.Path) {
 			http.Error(w, "unexpected token verification path", http.StatusInternalServerError)
+			return
+		}
+		var req types.CheckAccessTokenReq
+		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&req)) || !assert.Equal(t, "key", req.Token) {
+			http.Error(w, "unexpected token verification body", http.StatusInternalServerError)
 			return
 		}
 		if !assert.Equal(t, "Bearer system-key", r.Header.Get("Authorization")) {

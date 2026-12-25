@@ -23,6 +23,7 @@ var secretTextPatterns = []*regexp.Regexp{
 }
 
 var credentialPathPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`^(/(?:api/v1/)?(?:admin/common/)?user/email-verification-code/).+`),
 	regexp.MustCompile(`^(/(?:api/v1/)?jwt/).+`),
 	regexp.MustCompile(`^(/(?:api/v1/)?token/)[^/]+(/quotas)?/?$`),
 }
@@ -148,20 +149,17 @@ func redactReflect(value reflect.Value, depth int) (any, bool) {
 		result := make(map[string]any, value.NumField())
 		changed := false
 		typeOfValue := value.Type()
+		hasSensitiveEntryKey := structHasSensitiveEntryKey(value)
 		for i := 0; i < value.NumField(); i++ {
 			fieldType := typeOfValue.Field(i)
 			if !fieldType.IsExported() {
 				continue
 			}
-			name := fieldType.Name
-			tag := strings.TrimSpace(strings.Split(fieldType.Tag.Get("json"), ",")[0])
-			if tag == "-" {
+			name := structFieldLogName(fieldType)
+			if name == "-" {
 				continue
 			}
-			if tag != "" {
-				name = tag
-			}
-			if isSensitiveLogKey(name) {
+			if isSensitiveLogKey(name) || isSensitiveLogKey(fieldType.Name) || (hasSensitiveEntryKey && isStructEntryValueField(fieldType, name)) {
 				result[name] = redactedValue
 				changed = true
 				continue
@@ -246,13 +244,17 @@ func SafeURL(requestURL *url.URL) *url.URL {
 	if redacted.Path != requestURL.Path {
 		redacted.RawPath = ""
 	}
-	callbackPath := strings.TrimRight(redacted.Path, "/")
-	isOAuthCallback := strings.HasSuffix(callbackPath, "/oauth/callback") || strings.HasSuffix(callbackPath, "/callback/casdoor")
+	oauthPath := strings.TrimRight(redacted.Path, "/")
+	isOAuthFlowPath := strings.HasSuffix(oauthPath, "/oauth/callback") ||
+		strings.HasSuffix(oauthPath, "/callback/casdoor") ||
+		strings.HasSuffix(oauthPath, "/callback/portico") ||
+		strings.HasSuffix(oauthPath, "/signin/casdoor") ||
+		strings.HasSuffix(oauthPath, "/signin/portico")
 	query := redacted.Query()
 	for key := range query {
-		oauthCallbackValue := isOAuthCallback &&
+		oauthFlowValue := isOAuthFlowPath &&
 			(normalizeLogKey(key) == "code" || normalizeLogKey(key) == "state")
-		if isSensitiveLogKey(key) || oauthCallbackValue {
+		if isSensitiveLogKey(key) || oauthFlowValue {
 			query[key] = []string{redactedValue}
 		}
 	}
@@ -323,6 +325,11 @@ func isURLLogKey(key string) bool {
 		normalized == "path" || normalized == "request" || normalized == "endpoint"
 }
 
+// IsSensitiveHeader reports whether an HTTP header name carries credentials or session secrets.
+func IsSensitiveHeader(key string) bool {
+	return isSensitiveHeader(key)
+}
+
 func isSensitiveHeader(key string) bool {
 	normalized := normalizeLogKey(key)
 	if strings.HasSuffix(normalized, "token") || strings.HasSuffix(normalized, "apikey") ||
@@ -337,10 +344,65 @@ func isSensitiveHeader(key string) bool {
 	}
 }
 
+func structFieldLogName(fieldType reflect.StructField) string {
+	tag := strings.TrimSpace(strings.Split(fieldType.Tag.Get("json"), ",")[0])
+	if tag == "-" {
+		return "-"
+	}
+	if tag != "" {
+		return tag
+	}
+	return fieldType.Name
+}
+
+func reflectStringValue(value reflect.Value) (string, bool) {
+	for value.Kind() == reflect.Interface || value.Kind() == reflect.Pointer {
+		if value.IsNil() {
+			return "", false
+		}
+		value = value.Elem()
+	}
+	if value.Kind() != reflect.String {
+		return "", false
+	}
+	return value.String(), true
+}
+
+func isStructEntryKeyField(fieldType reflect.StructField, logName string) bool {
+	if logName != "-" && (strings.EqualFold(logName, "name") || strings.EqualFold(logName, "key")) {
+		return true
+	}
+	return strings.EqualFold(fieldType.Name, "Name") || strings.EqualFold(fieldType.Name, "Key")
+}
+
+func isStructEntryValueField(fieldType reflect.StructField, logName string) bool {
+	return strings.EqualFold(logName, "value") || strings.EqualFold(fieldType.Name, "Value")
+}
+
+func structHasSensitiveEntryKey(value reflect.Value) bool {
+	typeOfValue := value.Type()
+	for i := 0; i < value.NumField(); i++ {
+		fieldType := typeOfValue.Field(i)
+		if !fieldType.IsExported() {
+			continue
+		}
+		name := structFieldLogName(fieldType)
+		if isStructEntryKeyField(fieldType, name) {
+			if strVal, ok := reflectStringValue(value.Field(i)); ok && isSensitiveLogKey(strVal) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func isSensitiveLogKey(key string) bool {
 	normalized := normalizeLogKey(key)
 	if strings.HasSuffix(normalized, "token") || strings.HasSuffix(normalized, "apikey") || strings.HasSuffix(normalized, "password") ||
-		strings.HasSuffix(normalized, "secret") || strings.HasSuffix(normalized, "credential") {
+		strings.HasSuffix(normalized, "secret") || strings.HasSuffix(normalized, "credential") ||
+		strings.HasSuffix(normalized, "accessid") || strings.HasSuffix(normalized, "accesskey") ||
+		strings.HasSuffix(normalized, "accesskeyid") || strings.HasSuffix(normalized, "secretkey") ||
+		strings.HasSuffix(normalized, "privatekey") {
 		return true
 	}
 	switch normalized {

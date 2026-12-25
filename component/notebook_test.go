@@ -102,6 +102,158 @@ func TestNotebookComponentImpl_CreateNotebook(t *testing.T) {
 	require.Equal(t, int64(123), res.ID)
 }
 
+// TestNotebookComponentImpl_CreateNotebook_DeviceSeriesMismatch rejects an
+// image built for one Ascend series when the selected resource is another one.
+func TestNotebookComponentImpl_CreateNotebook_DeviceSeriesMismatch(t *testing.T) {
+	ctx := context.TODO()
+	nc := initializeTestNotebookComponent(ctx, t)
+	resource := &database.SpaceResource{
+		ID:        1,
+		ClusterID: "1",
+		Name:      "Ascend 910B",
+		Resources: `{"npu":{"type":"Ascend910B4","num":"1"},"replicas":1}`,
+	}
+	nc.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "testuser", types.UserWithAdminPermissions).Return(database.User{ID: 1, Username: "testuser"}, nil)
+	nc.mocks.components.repo.EXPECT().CheckCurrentUserPermission(ctx, "testuser", "testuser", rebac.NamespaceCanWrite).Return(true, nil).Once()
+	nc.mocks.stores.RuntimeFrameworkMock().EXPECT().FindEnabledByID(ctx, int64(1)).Return(&database.RuntimeFramework{
+		ID:          1,
+		FrameName:   "notebook",
+		FrameImage:  "opencsghq/notebook:ubuntu-22.04-cann9.0.1-py311-torch2.7.1-npu-310p",
+		ComputeType: string(types.ResourceTypeNPU),
+	}, nil)
+	nc.mocks.stores.SpaceResourceMock().EXPECT().FindByID(ctx, int64(1)).Return(resource, nil)
+	nc.mocks.components.repo.EXPECT().CheckAccountAndResource(ctx, types.CheckResourceAndAccountReq{
+		UserName:    "testuser",
+		ClusterID:   "1",
+		CurrentUser: "testuser",
+	}, resource).Return(&types.CheckExclusiveResp{}, nil)
+
+	_, err := nc.CreateNotebook(ctx, &types.CreateNotebookReq{
+		CurrentUser:        "testuser",
+		DeployName:         "notebook-deploy",
+		ResourceID:         1,
+		RuntimeFrameworkID: 1,
+	})
+	require.ErrorIs(t, err, errorx.ErrNotebookDeviceSeriesMismatch)
+}
+
+// TestNotebookComponentImpl_CreateNotebook_DeviceSeriesMismatchByResourceName
+// covers a SKU whose npu.type is generic and whose device series is only in the
+// extended resource name the runner requests.
+func TestNotebookComponentImpl_CreateNotebook_DeviceSeriesMismatchByResourceName(t *testing.T) {
+	ctx := context.TODO()
+	nc := initializeTestNotebookComponent(ctx, t)
+	resource := &database.SpaceResource{
+		ID:        1,
+		ClusterID: "1",
+		Name:      "Ascend 910B",
+		Resources: `{"npu":{"type":"ascend","resource_name":"huawei.com/Ascend910","num":"1"},"replicas":1}`,
+	}
+	nc.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "testuser", types.UserWithAdminPermissions).Return(database.User{ID: 1, Username: "testuser"}, nil)
+	nc.mocks.components.repo.EXPECT().CheckCurrentUserPermission(ctx, "testuser", "testuser", rebac.NamespaceCanWrite).Return(true, nil).Once()
+	nc.mocks.stores.RuntimeFrameworkMock().EXPECT().FindEnabledByID(ctx, int64(1)).Return(&database.RuntimeFramework{
+		ID:          1,
+		FrameName:   "notebook",
+		FrameImage:  "opencsghq/notebook:ubuntu-22.04-cann9.0.1-py311-torch2.7.1-npu-310p",
+		ComputeType: string(types.ResourceTypeNPU),
+	}, nil)
+	nc.mocks.stores.SpaceResourceMock().EXPECT().FindByID(ctx, int64(1)).Return(resource, nil)
+	nc.mocks.components.repo.EXPECT().CheckAccountAndResource(ctx, types.CheckResourceAndAccountReq{
+		UserName:    "testuser",
+		ClusterID:   "1",
+		CurrentUser: "testuser",
+	}, resource).Return(&types.CheckExclusiveResp{}, nil)
+
+	_, err := nc.CreateNotebook(ctx, &types.CreateNotebookReq{
+		CurrentUser:        "testuser",
+		DeployName:         "notebook-deploy",
+		ResourceID:         1,
+		RuntimeFrameworkID: 1,
+	})
+	require.ErrorIs(t, err, errorx.ErrNotebookDeviceSeriesMismatch)
+}
+
+func TestNotebookImageSupportsHardware(t *testing.T) {
+	image310P := "opencsghq/notebook:ubuntu-22.04-cann9.0.1-py311-torch2.7.1-npu-310p"
+	image910B := "opencsghq/notebook:ubuntu-22.04-cann9.0.1-py311-torch2.7.1-npu-910b"
+	npuFrame := func(image string) *database.RuntimeFramework {
+		return &database.RuntimeFramework{FrameImage: image, ComputeType: string(types.ResourceTypeNPU)}
+	}
+
+	tests := []struct {
+		name      string
+		frame     *database.RuntimeFramework
+		hardware  types.HardWare
+		supported bool
+	}{
+		{
+			name:      "310p image on 310p resource",
+			frame:     npuFrame(image310P),
+			hardware:  types.HardWare{Npu: types.Processor{Type: "Ascend310P3", Num: "1"}},
+			supported: true,
+		},
+		{
+			name:      "310p image on 910b resource",
+			frame:     npuFrame(image310P),
+			hardware:  types.HardWare{Npu: types.Processor{Type: "Ascend910B4", Num: "1"}},
+			supported: false,
+		},
+		{
+			name:      "910b image on 310p resource",
+			frame:     npuFrame(image910B),
+			hardware:  types.HardWare{Npu: types.Processor{Type: "Ascend310P3", Num: "1"}},
+			supported: false,
+		},
+		{
+			name:      "310p image on resource with unknown npu type",
+			frame:     npuFrame(image310P),
+			hardware:  types.HardWare{Npu: types.Processor{Type: "ascend", Num: "1"}},
+			supported: true,
+		},
+		{
+			name:      "310p image on resource without npu type",
+			frame:     npuFrame(image310P),
+			hardware:  types.HardWare{Npu: types.Processor{Num: "1"}},
+			supported: true,
+		},
+		{
+			name:      "310p image on 910b resource identified by label only",
+			frame:     npuFrame(image310P),
+			hardware:  types.HardWare{Npu: types.Processor{Num: "1", Labels: map[string]string{"ascend.com/npu-name": "Ascend910B4"}}},
+			supported: false,
+		},
+		{
+			name:      "310p image on 910b resource identified by resource name only",
+			frame:     npuFrame(image310P),
+			hardware:  types.HardWare{Npu: types.Processor{Type: "ascend", Num: "1", ResourceName: "huawei.com/Ascend910"}},
+			supported: false,
+		},
+		{
+			name:      "310p image on 310p resource identified by resource name only",
+			frame:     npuFrame(image310P),
+			hardware:  types.HardWare{Npu: types.Processor{Type: "ascend", Num: "1", ResourceName: "huawei.com/Ascend310P"}},
+			supported: true,
+		},
+		{
+			name:      "310p image on resource with generic resource name",
+			frame:     npuFrame(image310P),
+			hardware:  types.HardWare{Npu: types.Processor{Type: "ascend", Num: "1", ResourceName: "huawei.com/npu"}},
+			supported: true,
+		},
+		{
+			name:      "cpu image on 310p resource",
+			frame:     &database.RuntimeFramework{FrameImage: "opencsghq/notebook:ubuntu-22.04-py311-torch2.3.1", ComputeType: "cpu"},
+			hardware:  types.HardWare{Npu: types.Processor{Type: "Ascend310P3", Num: "1"}},
+			supported: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.supported, notebookImageSupportsHardware(tt.frame, tt.hardware))
+		})
+	}
+}
+
 // TestNotebookComponentImpl_CreateNotebook_NonAdminOwnerNamespace checks the expected user query options.
 func TestNotebookComponentImpl_CreateNotebook_NonAdminOwnerNamespace(t *testing.T) {
 	ctx := context.TODO()
@@ -141,6 +293,7 @@ func TestNotebookComponentImpl_GetNotebookByID(t *testing.T) {
 	nc := initializeTestNotebookComponent(ctx, t)
 	deploy := &database.Deploy{
 		ID:         1,
+		Type:       types.NotebookType,
 		DeployName: "notebook-deploy",
 		SvcName:    "notebook-svc",
 		ClusterID:  "1",
@@ -174,6 +327,7 @@ func TestNotebookComponentImpl_DeleteNotebook_Success(t *testing.T) {
 	user := &database.User{ID: 1, Username: "testuser"}
 	deploy := &database.Deploy{
 		ID:        10,
+		Type:      types.NotebookType,
 		SvcName:   "notebook-svc",
 		ClusterID: "1",
 	}
@@ -230,6 +384,7 @@ func TestNotebookComponentImpl_DeleteNotebook_PurgeFails(t *testing.T) {
 	user := &database.User{ID: 1, Username: "testuser"}
 	deploy := &database.Deploy{
 		ID:        10,
+		Type:      types.NotebookType,
 		SvcName:   "notebook-svc",
 		ClusterID: "1",
 	}
@@ -267,6 +422,7 @@ func TestNotebookComponentImpl_DeleteNotebook_DeleteDeployFails(t *testing.T) {
 	user := &database.User{ID: 1, Username: "testuser"}
 	deploy := &database.Deploy{
 		ID:        10,
+		Type:      types.NotebookType,
 		SvcName:   "notebook-svc",
 		ClusterID: "1",
 	}
@@ -587,6 +743,105 @@ func TestNotebookComponentImpl_UpdateNotebook_MultiHostNotSupported(t *testing.T
 		ResourceID:  2,
 	})
 	require.Error(t, err)
+}
+
+func TestNotebookComponentImpl_UpdateNotebook_DeviceSeriesMismatch(t *testing.T) {
+	ctx := context.TODO()
+	nc := initializeTestNotebookComponent(ctx, t)
+	user := &database.User{ID: 1, Username: "testuser"}
+	deploy := &database.Deploy{
+		ID:            27,
+		SvcName:       "notebook-svc",
+		ClusterID:     "1",
+		OrderDetailID: 0,
+		ImageID:       "opencsghq/notebook:ubuntu-22.04-cann9.0.1-py311-torch2.7.1-npu-310p",
+	}
+	resource := &database.SpaceResource{
+		ID:        2,
+		ClusterID: "1",
+		Resources: `{"npu":{"type":"Ascend910B4","num":"1"},"replicas":1}`,
+	}
+
+	nc.mocks.components.repo.EXPECT().
+		CheckDeployOperateAccess(ctx, types.DeployActReq{
+			DeployID:    27,
+			CurrentUser: "testuser",
+		}).
+		Return(user, deploy, nil)
+
+	nc.mocks.deployer.EXPECT().
+		Exist(ctx, types.DeployRequest{
+			DeployID:  deploy.ID,
+			SvcName:   deploy.SvcName,
+			ClusterID: deploy.ClusterID,
+		}).
+		Return(false, nil)
+
+	nc.mocks.stores.SpaceResourceMock().EXPECT().
+		FindByID(ctx, int64(2)).
+		Return(resource, nil)
+
+	nc.mocks.components.repo.EXPECT().
+		CheckAccountAndResource(ctx, types.CheckResourceAndAccountReq{UserName: "testuser", ClusterID: "1", OrderDetailID: 0, CurrentUser: "testuser"}, resource).
+		Return(&types.CheckExclusiveResp{}, nil)
+
+	err := nc.UpdateNotebook(ctx, &types.UpdateNotebookReq{
+		ID:          27,
+		CurrentUser: "testuser",
+		ResourceID:  2,
+	})
+	require.ErrorIs(t, err, errorx.ErrNotebookDeviceSeriesMismatch)
+}
+
+// TestNotebookComponentImpl_UpdateNotebook_DeviceSeriesMismatchByResourceName
+// covers a SKU whose npu.type is generic and whose device series is only in the
+// extended resource name the runner requests.
+func TestNotebookComponentImpl_UpdateNotebook_DeviceSeriesMismatchByResourceName(t *testing.T) {
+	ctx := context.TODO()
+	nc := initializeTestNotebookComponent(ctx, t)
+	user := &database.User{ID: 1, Username: "testuser"}
+	deploy := &database.Deploy{
+		ID:            28,
+		SvcName:       "notebook-svc",
+		ClusterID:     "1",
+		OrderDetailID: 0,
+		ImageID:       "opencsghq/notebook:ubuntu-22.04-cann9.0.1-py311-torch2.7.1-npu-310p",
+	}
+	resource := &database.SpaceResource{
+		ID:        2,
+		ClusterID: "1",
+		Resources: `{"npu":{"type":"ascend","resource_name":"huawei.com/Ascend910","num":"1"},"replicas":1}`,
+	}
+
+	nc.mocks.components.repo.EXPECT().
+		CheckDeployOperateAccess(ctx, types.DeployActReq{
+			DeployID:    28,
+			CurrentUser: "testuser",
+		}).
+		Return(user, deploy, nil)
+
+	nc.mocks.deployer.EXPECT().
+		Exist(ctx, types.DeployRequest{
+			DeployID:  deploy.ID,
+			SvcName:   deploy.SvcName,
+			ClusterID: deploy.ClusterID,
+		}).
+		Return(false, nil)
+
+	nc.mocks.stores.SpaceResourceMock().EXPECT().
+		FindByID(ctx, int64(2)).
+		Return(resource, nil)
+
+	nc.mocks.components.repo.EXPECT().
+		CheckAccountAndResource(ctx, types.CheckResourceAndAccountReq{UserName: "testuser", ClusterID: "1", OrderDetailID: 0, CurrentUser: "testuser"}, resource).
+		Return(&types.CheckExclusiveResp{}, nil)
+
+	err := nc.UpdateNotebook(ctx, &types.UpdateNotebookReq{
+		ID:          28,
+		CurrentUser: "testuser",
+		ResourceID:  2,
+	})
+	require.ErrorIs(t, err, errorx.ErrNotebookDeviceSeriesMismatch)
 }
 
 func TestNotebookComponentImpl_UpdateNotebook_UpdateDeployFails(t *testing.T) {
@@ -1023,6 +1278,7 @@ func TestNotebookComponentImpl_StatusNotebook(t *testing.T) {
 	user := &database.User{ID: 1, Username: "testuser"}
 	deploy := &database.Deploy{
 		ID:        46,
+		Type:      types.NotebookType,
 		SvcName:   "notebook-svc",
 		ClusterID: "1",
 	}
@@ -1082,6 +1338,7 @@ func TestNotebookComponentImpl_DeleteNotebook_OrgMemberOperator(t *testing.T) {
 	operator := &database.User{ID: 777, Username: "orgmember"}
 	deploy := &database.Deploy{
 		ID:        60,
+		Type:      types.NotebookType,
 		SvcName:   "notebook-svc",
 		ClusterID: "1",
 		UserID:    1,
@@ -1156,4 +1413,15 @@ func TestNotebookComponentImpl_StopNotebook_OrgMemberOperator(t *testing.T) {
 		CurrentUser: "orgmember",
 	})
 	require.NoError(t, err)
+}
+
+func TestSpaceResourceNotebookIsolation(t *testing.T) {
+	ctx := t.Context()
+	nc := initializeTestNotebookComponent(ctx, t)
+	nc.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "testuser", types.UserWithAdminPermissions).Return(database.User{ID: 1, Username: "testuser"}, nil)
+	nc.mocks.components.repo.EXPECT().CheckCurrentUserPermission(ctx, "testuser", "testuser", rebac.NamespaceCanWrite).Return(true, nil)
+	nc.mocks.stores.RuntimeFrameworkMock().EXPECT().FindEnabledByID(ctx, int64(1)).Return(&database.RuntimeFramework{ID: 1}, nil)
+	nc.mocks.stores.SpaceResourceMock().EXPECT().FindByID(ctx, int64(5)).Return(&database.SpaceResource{ID: 5, Scenarios: int64(types.ScenarioSubstrateActor)}, nil)
+	_, err := nc.CreateNotebook(ctx, &types.CreateNotebookReq{CurrentUser: "testuser", ResourceID: 5, RuntimeFrameworkID: 1})
+	require.ErrorIs(t, err, errorx.ErrBadRequest)
 }

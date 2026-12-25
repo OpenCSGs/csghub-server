@@ -56,10 +56,12 @@ type AdminUser struct {
 	Roles    []AdminRoleSummary `json:"roles"`
 }
 
-// AdminUserListRequest filters a page of administrators by an optional role code.
+// AdminUserListRequest filters a page of administrators by an optional role code
+// and an optional username or nickname substring.
 // The server can restrict selection and role summaries to stored global administrator grants.
 type AdminUserListRequest struct {
 	RoleCode string
+	Search   string
 	Page     int
 	Per      int
 	// GlobalOnly restricts selection and role summaries to administrator roles carrying *.
@@ -183,6 +185,8 @@ const (
 	AdminComputeNode AdminPermission = "compute/node"
 	// AdminComputeInstance grants access to compute instances.
 	AdminComputeInstance AdminPermission = "compute/instance"
+	// AdminComputeSandbox grants access to the platform sandbox panel.
+	AdminComputeSandbox AdminPermission = "compute/sandbox"
 
 	// AdminAPIGatewayGateway grants access to AI gateway administration.
 	AdminAPIGatewayGateway AdminPermission = "apigateway/api_gateway"
@@ -218,6 +222,8 @@ const (
 	AdminAssetSkill AdminPermission = "asset/skill"
 	// AdminAssetMirror grants access to mirror administration.
 	AdminAssetMirror AdminPermission = "asset/mirror"
+	// AdminAssetAgentConfig gates agent configuration reads and updates.
+	AdminAssetAgentConfig AdminPermission = "asset/agent_config"
 	// AdminAssetSync grants access to multi-source synchronization administration.
 	AdminAssetSync AdminPermission = "asset/sync"
 	// AdminAssetRuntimeFramework grants access to runtime framework administration.
@@ -228,8 +234,6 @@ const (
 	AdminAssetSensitiveWord AdminPermission = "asset/sensitive_word"
 	// AdminAssetModerationWhitelist grants access to moderation exemption administration.
 	AdminAssetModerationWhitelist AdminPermission = "asset/moderation_whitelist"
-	// AdminAssetResourcePrice grants access to resource price administration.
-	AdminAssetResourcePrice AdminPermission = "asset/resource_price"
 
 	// AdminMarketingPhoto grants access to photo administration.
 	AdminMarketingPhoto AdminPermission = "marketing/photo"
@@ -270,6 +274,8 @@ const (
 	AdminAccountingInvoice AdminPermission = "accounting/invoice"
 	// AdminAccountingDiscount grants access to account discount administration.
 	AdminAccountingDiscount AdminPermission = "accounting/discount"
+	// AdminAccountingResourcePrice grants access to resource price administration.
+	AdminAccountingResourcePrice AdminPermission = "accounting/resource_price"
 
 	// AdminLicenseManagement grants access to license issuance administration.
 	AdminLicenseManagement AdminPermission = "license/management"
@@ -318,6 +324,7 @@ var assignableAdminGrants = map[AdminPermission]bool{
 	AdminComputeCluster:                true,
 	AdminComputeNode:                   true,
 	AdminComputeInstance:               true,
+	AdminComputeSandbox:                true,
 	AdminAPIGatewayGateway:             true,
 	AdminAPIGatewayPublicInference:     true,
 	AdminAPIGatewayCommercialAPI:       true,
@@ -339,7 +346,6 @@ var assignableAdminGrants = map[AdminPermission]bool{
 	AdminAssetModerationConfig:         true,
 	AdminAssetSensitiveWord:            true,
 	AdminAssetModerationWhitelist:      true,
-	AdminAssetResourcePrice:            true,
 	AdminMarketingPhoto:                true,
 	AdminMarketingDailyPaper:           true,
 	AdminMarketingCampaign:             true,
@@ -359,6 +365,7 @@ var assignableAdminGrants = map[AdminPermission]bool{
 	AdminAccountingTokenPlanReport:     true,
 	AdminAccountingInvoice:             true,
 	AdminAccountingDiscount:            true,
+	AdminAccountingResourcePrice:       true,
 	AdminLicenseManagement:             true,
 	AdminAcademyCourse:                 true,
 	AdminAcademyCollection:             true,
@@ -439,4 +446,10 @@ func WithAdminAuthorization(ctx context.Context) context.Context {
 func IsAdminAuthorized(ctx context.Context) bool {
 	authorized, _ := ctx.Value(adminAuthorizationKey{}).(bool)
 	return authorized
+}
+
+// WithoutAdminAuthorization clears the administrator authorization marker so a
+// narrower check keeps the no-implicit-admin policy for dedicated instances.
+func WithoutAdminAuthorization(ctx context.Context) context.Context {
+	return context.WithValue(ctx, adminAuthorizationKey{}, false)
 }

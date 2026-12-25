@@ -29,7 +29,7 @@ import (
 //	AfterExecute — the Orchestrator's safety-net defer finalizes the lease
 //	               that is still on the plan (release only).
 //	Usage commit — the async post-process finalizes the lease with the real
-//	               usage (commit + release). Both paths are idempotent.
+//	               usage (commit + release) after taking it from the plan.
 func ensureAdmissionForAttempt(ctx context.Context, h *OpenAIHandlerImpl, p *types.RequestPlan, modelTarget *resolvedModelTarget) error {
 	if p == nil || modelTarget == nil || modelTarget.Model == nil {
 		return nil
@@ -120,14 +120,6 @@ func admissionTokenAttr(decision *types.AdmissionDecision) slog.Attr {
 		return slog.String("admission_credential_fingerprint", "")
 	}
 	return slog.String("admission_credential_fingerprint", commonlog.CredentialFingerprint("admission", decision.Lease.Token))
-}
-
-// admissionLeaseFromPlan extracts the current admission lease from the plan.
-func admissionLeaseFromPlan(p *types.RequestPlan) *types.AdmissionLease {
-	if p == nil || p.Admission == nil {
-		return nil
-	}
-	return p.Admission.Lease
 }
 
 // admissionStatusForReason maps an admission rejection reason to its HTTP

@@ -37,12 +37,8 @@ func NewAvailabilityManagerFromConfig(cfg *config.Config) (AvailabilityManager, 
 	// Create Redis client
 	var redisClient cache.RedisClient
 	var err error
-	if cfg.Redis.Endpoint != "" {
-		redisClient, err = cache.NewCache(context.Background(), cache.RedisConfig{
-			Addr:     cfg.Redis.Endpoint,
-			Username: cfg.Redis.User,
-			Password: cfg.Redis.Password,
-		})
+	if cfg.Redis.Endpoint != "" || cfg.Redis.SentinelMode {
+		redisClient, err = cache.NewCache(context.Background(), cache.RedisConfigFromAppConfig(cfg))
 		if err != nil {
 			return nil, fmt.Errorf("failed to create redis client: %w", err)
 		}
@@ -101,4 +97,8 @@ func (m *availabilityManagerImpl) RecordRequestResult(ctx context.Context, upstr
 
 func (m *availabilityManagerImpl) GetCircuitState(ctx context.Context, upstreamID int64) (*types.ProviderCircuitStatus, error) {
 	return m.circuitBreaker.GetCircuitState(ctx, upstreamID)
+}
+
+func (m *availabilityManagerImpl) GetHealthState(ctx context.Context, upstreamID int64) (*types.ProviderHealthStatus, error) {
+	return m.healthChecker.GetHealthState(ctx, upstreamID)
 }

@@ -2,6 +2,7 @@ package component
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 
-	"opencsg.com/csghub-server/builder/deploy"
 	"opencsg.com/csghub-server/builder/deploy/common"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/errorx"
@@ -51,7 +51,7 @@ func validateResources(resources string) error {
 	if err := json.Unmarshal([]byte(resources), &hw); err != nil {
 		return errorx.BadRequest(err, errorx.Ctx().Set("field", "resources"))
 	}
-	if len(strings.TrimSpace(hw.Cpu.Type)) < 1 ||
+	if (hw.WorkerPool == nil && len(strings.TrimSpace(hw.Cpu.Type)) < 1) ||
 		len(strings.TrimSpace(hw.Cpu.Num)) < 1 ||
 		len(strings.TrimSpace(hw.Memory)) < 1 {
 		return errorx.BadRequest(errors.New("cpu resource is required"), errorx.Ctx().Set("field", "resources"))
@@ -97,6 +97,9 @@ func (c *spaceResourceComponentImpl) Index(ctx context.Context, req *types.Space
 			slog.Int("code", req.DeployType), slog.Any("error", err))
 		return nil, 0, fmt.Errorf("load scenario by code failed: %w", err)
 	}
+	if req.DeployType == types.SubstrateActorType && (scenarioRow == nil || scenarioRow.Scenario != types.ScenarioNameSubstrateActor) {
+		return []types.SpaceResource{}, 0, nil
+	}
 	var scenarioMask int64
 	var constraint *database.ScenarioConstraint
 	if scenarioRow != nil {
@@ -123,42 +126,45 @@ func (c *spaceResourceComponentImpl) Index(ctx context.Context, req *types.Space
 			continue
 		}
 
-		clusterResources, err := c.deployer.GetClusterById(ctx, clusterID)
-		if err != nil {
-			slog.ErrorContext(ctx, "failed to get cluster by id", slog.String("clusterID", clusterID), slog.Any("error", err))
-			continue
+		var nodeCheck, actorCheck capacityCheck
+		var nodeRegion, actorRegion string
+
+		if req.DeployType != types.SubstrateActorType {
+			nodeRegion, nodeCheck = c.nodeCapacity(ctx, clusterID)
 		}
-		slog.InfoContext(ctx, "get space cluster resource", slog.Any("clusterResources", clusterResources))
 		for _, r := range databaseSpaceResources {
-			// Filter by the resource's scenarios bitmask: skip resources that do
-			// not support the requested scenario. scenarioMask == 0 (no known
-			// scenario code passed) disables this filter.
-			if scenarioMask != 0 && r.Scenarios&scenarioMask == 0 {
+			actor := types.IsExclusiveActorScenario(r.Scenarios)
+			if scenarioMask != 0 && (actor != (req.DeployType == types.SubstrateActorType) || r.Scenarios&scenarioMask == 0) {
 				continue
 			}
-			var isAvailable bool
 			var hardware types.HardWare
-			var availableStatusList []types.ResourceAvailableStatus
-			err := json.Unmarshal([]byte(r.Resources), &hardware)
-			if err != nil {
-				slog.ErrorContext(ctx, "invalid hardware setting", slog.Any("error", err), slog.String("hardware", r.Resources))
-			} else {
-				isAvailable, availableStatusList = deploy.CheckResource(clusterResources, &hardware, c.config)
-				for i := range availableStatusList {
-					availableStatusList[i].NodeName = maskNodeName(availableStatusList[i].NodeName)
-				}
+			if err := json.Unmarshal([]byte(r.Resources), &hardware); err != nil {
+				slog.WarnContext(ctx, "skipping invalid resource", "resource_id", r.ID, "error", err)
+				continue
 			}
 			if !constraint.Satisfies(hardware) {
-				// resource hardware/replicas do not meet the scenario's constraint
-				// (required_hardware / exclude_hardware / max_replica)
 				continue
 			}
+			var check capacityCheck
+			var region string
+			if actor {
+				if actorCheck == nil {
+					actorRegion, actorCheck = c.actorCapacity(ctx, clusterID)
+				}
+				region, check = actorRegion, actorCheck
+			} else {
+				region, check = nodeRegion, nodeCheck
+			}
+			if check == nil {
+				continue
+			}
+			isAvailable, availableStatusList := check(hardware)
 			resourceType := common.ResourceType(hardware)
 			scenarios := maskToScenarioNames(catalog, r.Scenarios)
 			singleClusterResult = append(singleClusterResult, types.SpaceResource{
 				ID:                  r.ID,
 				ClusterID:           r.ClusterID,
-				ClusterRegion:       clusterResources.Region,
+				ClusterRegion:       region,
 				Name:                r.Name,
 				Resources:           r.Resources,
 				IsAvailable:         isAvailable,
@@ -237,11 +243,10 @@ func (c *spaceResourceComponentImpl) Update(ctx context.Context, req *types.Upda
 	}
 	sr, err := c.spaceResourceStore.FindByID(ctx, req.ID)
 	if err != nil {
-		slog.Error("error getting space resource", slog.Any("error", err))
-		return nil, err
+		return nil, resourceWriteError(err)
 	}
 	sr.Name = req.Name
-	sr.Resources = req.Resources
+	oldActor := types.IsExclusiveActorScenario(sr.Scenarios)
 
 	// Determine the scenarios that will be in effect after this update:
 	//   - req.Scenarios != nil: the caller is setting a new scenario list.
@@ -281,10 +286,16 @@ func (c *spaceResourceComponentImpl) Update(ctx context.Context, req *types.Upda
 		sr.Scenarios = mask
 	}
 
+	if types.IsExclusiveActorScenario(sr.Scenarios) != (hardware.WorkerPool != nil) || oldActor != (hardware.WorkerPool != nil) {
+		return nil, errorx.BadRequest(errors.New("cannot change resource mode"), errorx.Ctx().Set("field", "scenarios").Set("resource_id", sr.ID))
+	}
+	sr.Resources, err = c.prepareUpdate(ctx, sr, effectiveScenarios, hardware, req.Resources)
+	if err != nil {
+		return nil, err
+	}
 	sr, err = c.spaceResourceStore.Update(ctx, *sr)
 	if err != nil {
-		slog.Error("error updating space resource", slog.Any("error", err))
-		return nil, err
+		return nil, resourceWriteError(err)
 	}
 
 	scenarios := maskToScenarioNames(catalog, sr.Scenarios)
@@ -327,6 +338,10 @@ func (c *spaceResourceComponentImpl) Create(ctx context.Context, req *types.Crea
 		return nil, err
 	}
 	sr.Scenarios = mask
+	sr.Resources, err = c.prepareResource(ctx, sr.ClusterID, scenarios, hardware, req.Resources)
+	if err != nil {
+		return nil, err
+	}
 	res, err := c.spaceResourceStore.Create(ctx, sr)
 	if err != nil {
 		slog.Error("error creating space resource", slog.Any("error", err))
@@ -347,12 +362,12 @@ func (c *spaceResourceComponentImpl) Create(ctx context.Context, req *types.Crea
 func (c *spaceResourceComponentImpl) Delete(ctx context.Context, id int64) error {
 	sr, err := c.spaceResourceStore.FindByID(ctx, id)
 	if err != nil {
-		return fmt.Errorf("error finding space resource %d failed: %w", id, err)
+		return resourceWriteError(err)
 	}
 
 	err = c.spaceResourceStore.Delete(ctx, *sr)
 	if err != nil {
-		return fmt.Errorf("error deleting space resource %d failed: %w", id, err)
+		return resourceWriteError(err)
 	}
 
 	// Off-line the corresponding price info
@@ -474,7 +489,9 @@ func maskToScenarioNames(catalog []database.ScenarioConstraint, mask int64) []st
 	if mask == int64(types.ScenarioAll) {
 		result := make([]string, 0, len(catalog))
 		for _, s := range catalog {
-			result = append(result, s.Scenario)
+			if s.Scenario != types.ScenarioNameSubstrateActor {
+				result = append(result, s.Scenario)
+			}
 		}
 		return result
 	}
@@ -540,4 +557,31 @@ func validateScenariosAgainstHardware(catalog []database.ScenarioConstraint, sce
 		}
 	}
 	return nil
+}
+
+func resourceWriteError(err error) error {
+	switch {
+	case errors.Is(err, sql.ErrNoRows), errors.Is(err, errorx.ErrDatabaseNoRows):
+		return errorx.ErrResourceNotFound
+	case errors.Is(err, database.ErrActorResourceReferenced):
+		return errorx.BadRequest(err, nil)
+	default:
+		return err
+	}
+}
+
+// Explicit Kubernetes lookups must enforce the same runtime boundary as the picker.
+// Preserve each caller's existing handling of lookup failures.
+func lookupKubernetesResource(ctx context.Context, store database.SpaceResourceStore, id int64) (*database.SpaceResource, error) {
+	r, err := store.FindByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if r == nil {
+		return nil, errorx.ErrResourceNotFound
+	}
+	if err := types.ValidateKubernetesResource(r.ID, r.Scenarios); err != nil {
+		return nil, err
+	}
+	return r, nil
 }

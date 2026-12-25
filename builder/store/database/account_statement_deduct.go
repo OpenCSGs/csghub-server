@@ -157,19 +157,22 @@ func scaleUsageDetail(input *AccountStatement, fraction float64) {
 	input.RegularValue *= fraction
 }
 
-// discountSavingsOf returns the positive savings the namespace discount granted
-// on this statement. It derives the amount from the recorded rate rather than
-// from regular_value - value, because value may have been scaled by token plan
-// coverage before this point and that reduction is not a discount saving. A
-// statement without a recorded rate (no discount, or a legacy subscription
-// discount) grants no namespace-discount savings.
+// discountSavingsOf returns the positive savings the namespace (account-level)
+// discount granted on this statement. It derives the amount from the recorded
+// namespace rate rather than from regular_value - value, because value also
+// carries the subscription discount and may have been scaled by token plan
+// coverage; neither reduction is a namespace-discount saving. The namespace
+// rate is applied to the regular price before the subscription rate, so this
+// amount does not depend on the subscription discount. A statement without a
+// recorded namespace rate grants no namespace-discount savings.
 func discountSavingsOf(input AccountStatement) float64 {
-	if input.Discount <= 0 || input.Discount >= 1 {
+	if input.NamespaceDiscount <= 0 || input.NamespaceDiscount >= 1 {
 		return 0
 	}
-	// |regular| * (1 - rate): the granted savings, not fee * fee and not the
-	// regular-minus-value difference, which token plan coverage also moves.
-	return math.Abs(input.RegularValue) * (1 - input.Discount)
+	// |regular| * (1 - namespace rate): the granted savings, not the
+	// regular-minus-value difference, which the subscription discount and
+	// token plan coverage also move.
+	return math.Abs(input.RegularValue) * (1 - input.NamespaceDiscount)
 }
 
 // nonPlanUsageFraction returns the share of a statement's full usage detail the
@@ -823,4 +826,55 @@ func accumulatePlanPeriodCost(ctx context.Context, tx bun.Tx, input AccountState
 		return fmt.Errorf("period cost not accumulated, token_plan_period_id %d, error: %w", input.TokenPlanPeriodID, err)
 	}
 	return nil
+}
+
+// DeductBonusBalance enforces one administrator deduction of a non-cash
+// (bonus) balance inside a single transaction. It locks the account row so
+// concurrent charges and consumption statements serialize with it, rejects a
+// deduction larger than the bonus balance without changing anything, and
+// records one negative statement with the before/after balance snapshot. The
+// statement value must be negative; the deducted amount is its absolute
+// value. The cash balance is never touched.
+func (as *accountStatementStoreImpl) DeductBonusBalance(ctx context.Context, input AccountStatement) error {
+	if input.Value >= 0 {
+		return fmt.Errorf("deduct bonus statement value must be negative, got: %f", input.Value)
+	}
+	deducted := -input.Value
+	return as.db.Operator.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		var acctUser AccountUser
+		err := tx.NewSelect().Model(&acctUser).Where("user_uuid = ?", input.UserUUID).For("UPDATE").Scan(ctx, &acctUser)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return errorx.ErrInsufficientBalance
+			}
+			return fmt.Errorf("failed to lock account user %s: %w", input.UserUUID, err)
+		}
+
+		err = CheckDuplicatedEvent(ctx, tx, input)
+		if err != nil {
+			if errors.Is(err, types.ErrDuplicatedEvent) {
+				slog.Warn("skip duplicated deduct bonus by event uuid", slog.Any("input", input))
+				return nil
+			}
+			return fmt.Errorf("check duplicated deduct bonus event failed, error: %w", err)
+		}
+
+		if acctUser.Balance < deducted {
+			return errorx.ErrInsufficientBalance
+		}
+
+		input.RegularValue = input.Value
+		input.BalanceValuePrev = acctUser.Balance
+		input.BalanceValue = acctUser.Balance - deducted
+		input.BalanceType = types.ChargeBalance
+		if err := assertAffectedOneRow(tx.NewInsert().Model(&input).Exec(ctx)); err != nil {
+			return fmt.Errorf("insert deduct bonus statement, user_uuid:%s, error:%w", input.UserUUID, err)
+		}
+
+		runSql := "update account_users set balance=balance - ? where user_uuid=?"
+		if err := assertAffectedOneRow(tx.Exec(runSql, deducted, input.UserUUID)); err != nil {
+			return fmt.Errorf("deduct bonus balance, user_uuid:%s, error:%w", input.UserUUID, err)
+		}
+		return nil
+	})
 }

@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
+import http_pool
 from dataset import (
     CATEGORY_CONTENT_SAFETY,
     CATEGORY_NORMAL,
@@ -238,7 +239,8 @@ class JudgeClient:
         self.model = model
         self.timeout_seconds = timeout_seconds
         self.disabled = disabled
-        self.session = requests.Session()
+        # Judge calls share the job's parallelism, so the pool must fit it too.
+        self.session = http_pool.build_session()
 
     def judge(self, sample, text: str) -> Tuple[str, str]:
         if not self.base_url or not self.model:

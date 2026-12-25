@@ -1,15 +1,27 @@
 package types
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+
+	"github.com/buger/jsonparser"
+
 	commonweights "opencsg.com/csghub-server/common/types"
 )
 
 // ResponsesRequest is the AIGateway-owned DTO for OpenAI-compatible
 // POST /v1/responses. Unknown fields are preserved for native passthrough.
 type ResponsesRequest struct {
-	RoutingWeights *commonweights.RoutingWeights `json:"-"`
+	// RetainNativeBody is enabled by the HTTP pipeline, which only rewrites
+	// Model and PreviousResponseID before passing the request upstream.
+	RetainNativeBody bool `json:"-"`
+	nativeBody       []byte
+	nativeModel      responsesFieldSpan
+	nativePreviousID responsesFieldSpan
+	inputView        *responsesInputView
+	RoutingWeights   *commonweights.RoutingWeights `json:"-"`
 	// RetainRoutingBody controls routing-only snapshots; nil preserves direct decode compatibility.
 	RetainRoutingBody    func(string) bool          `json:"-"`
 	RawBody              json.RawMessage            `json:"-"`
@@ -45,39 +57,220 @@ type ResponsesRequest struct {
 	ExtraFields          map[string]json.RawMessage `json:"-"`
 }
 
-func (r *ResponsesRequest) UnmarshalJSON(data []byte) error {
-	clean, weights, weightsErr := extractRoutingWeights(data)
-	if weightsErr != nil {
-		return weightsErr
-	}
-	data = clean
-	type alias ResponsesRequest
-	var tmp alias
-	if err := json.Unmarshal(data, &tmp); err != nil {
-		return err
-	}
+var errLegacyResponsesFields = errors.New("noncanonical Responses request fields")
 
-	var allFields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &allFields); err != nil {
+func (r *ResponsesRequest) UnmarshalJSON(data []byte) error {
+	clean, weights, err := extractRoutingWeights(data)
+	if err != nil {
 		return err
 	}
-	for _, key := range []string{
-		"model", "input", "instructions", "previous_response_id", "store",
-		"stream", "stream_options", "max_output_tokens", "temperature", "top_p", "top_logprobs", "text",
-		"tools", "tool_choice", "parallel_tool_calls", "metadata", "background", "conversation",
-		"prompt", "max_tool_calls", "reasoning", "include", "truncation", "user", "service_tier",
-		"context_management", "prompt_cache_key", "prompt_cache_retention", "safety_identifier",
-	} {
-		delete(allFields, key)
+	tmp := ResponsesRequest{RetainRoutingBody: r.RetainRoutingBody, RetainNativeBody: r.RetainNativeBody}
+	// Own the original JSON because the caller may reuse its decode buffer.
+	data = bytes.Clone(clean)
+	err = tmp.decodeFields(data)
+	if errors.Is(err, errLegacyResponsesFields) || bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		// Preserve encoding/json's case-folding and duplicate-field behavior.
+		tmp = ResponsesRequest{RetainRoutingBody: r.RetainRoutingBody, RetainNativeBody: r.RetainNativeBody}
+		if err := tmp.decodeLegacyFields(data); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	} else if tmp.RetainNativeBody {
+		tmp.nativeBody = data
+		tmp.nativeModel.value = tmp.Model
+		tmp.nativePreviousID.value = tmp.PreviousResponseID
 	}
-	tmp.ExtraFields = allFields
-	tmp.RetainRoutingBody = r.RetainRoutingBody
-	if r.RetainRoutingBody == nil || r.RetainRoutingBody(tmp.Model) {
-		tmp.RawBody = append(json.RawMessage(nil), data...)
+	if tmp.RetainRoutingBody == nil || tmp.RetainRoutingBody(tmp.Model) {
+		tmp.RawBody = data
 	}
-	*r = ResponsesRequest(tmp)
-	r.RoutingWeights = weights
+	tmp.RoutingWeights = weights
+	tmp.inputView = &responsesInputView{raw: tmp.Input, instructions: tmp.Instructions}
+	*r = tmp
 	return nil
+}
+
+func (r *ResponsesRequest) decodeFields(data []byte) error {
+	seen := make(map[string]struct{})
+	return jsonparser.ObjectEach(data, func(key, value []byte, kind jsonparser.ValueType, end int) error {
+		name := string(key)
+		if _, exists := seen[name]; exists || !canonicalResponsesField(key) {
+			return errLegacyResponsesFields
+		}
+		seen[name] = struct{}{}
+		start := end - len(value)
+		if kind == jsonparser.String {
+			start -= 2 // ObjectEach excludes the enclosing quotes.
+		}
+		if r.RetainNativeBody {
+			switch name {
+			case "model":
+				r.nativeModel.start, r.nativeModel.end = start, end
+			case "previous_response_id":
+				r.nativePreviousID.start, r.nativePreviousID.end = start, end
+			}
+		}
+		return r.decodeField(name, data[start:end:end])
+	})
+}
+
+func canonicalResponsesField(key []byte) bool {
+	// Decode non-ASCII keys through encoding/json so Unicode case folds
+	// (for example long s vs S) keep their previous interpretation.
+	for _, ch := range key {
+		if ch >= 0x80 || ch >= 'A' && ch <= 'Z' {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *ResponsesRequest) decodeField(key string, data json.RawMessage) error {
+	switch key {
+	case "model":
+		return json.Unmarshal(data, &r.Model)
+	case "input":
+		r.Input = data
+		return nil
+	case "instructions":
+		r.Instructions = data
+		return nil
+	case "previous_response_id":
+		return json.Unmarshal(data, &r.PreviousResponseID)
+	case "store":
+		return json.Unmarshal(data, &r.Store)
+	case "stream":
+		return json.Unmarshal(data, &r.Stream)
+	case "stream_options":
+		r.StreamOptions = data
+		return nil
+	case "max_output_tokens":
+		return json.Unmarshal(data, &r.MaxOutputTokens)
+	case "temperature":
+		return json.Unmarshal(data, &r.Temperature)
+	case "top_p":
+		return json.Unmarshal(data, &r.TopP)
+	case "top_logprobs":
+		return json.Unmarshal(data, &r.TopLogprobs)
+	case "text":
+		r.Text = data
+		return nil
+	case "tools":
+		r.Tools = data
+		return nil
+	case "tool_choice":
+		r.ToolChoice = data
+		return nil
+	case "parallel_tool_calls":
+		return json.Unmarshal(data, &r.ParallelToolCalls)
+	case "metadata":
+		r.Metadata = data
+		return nil
+	case "background":
+		return json.Unmarshal(data, &r.Background)
+	case "conversation":
+		r.Conversation = data
+		return nil
+	case "prompt":
+		r.Prompt = data
+		return nil
+	case "max_tool_calls":
+		return json.Unmarshal(data, &r.MaxToolCalls)
+	case "reasoning":
+		r.Reasoning = data
+		return nil
+	case "include":
+		r.Include = data
+		return nil
+	case "truncation":
+		r.Truncation = data
+		return nil
+	case "user":
+		return json.Unmarshal(data, &r.User)
+	case "service_tier":
+		return json.Unmarshal(data, &r.ServiceTier)
+	case "context_management":
+		r.ContextManagement = data
+		return nil
+	case "prompt_cache_key":
+		return json.Unmarshal(data, &r.PromptCacheKey)
+	case "prompt_cache_retention":
+		return json.Unmarshal(data, &r.PromptCacheRetention)
+	case "safety_identifier":
+		return json.Unmarshal(data, &r.SafetyIdentifier)
+	default:
+		if r.ExtraFields == nil {
+			r.ExtraFields = make(map[string]json.RawMessage)
+		}
+		r.ExtraFields[key] = data
+		return nil
+	}
+}
+
+func (r *ResponsesRequest) decodeLegacyFields(data []byte) error {
+	type wire ResponsesRequest
+	decoded := (*wire)(r)
+	if err := json.Unmarshal(data, decoded); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	for _, key := range []string{"model", "input", "instructions", "previous_response_id", "store", "stream", "stream_options", "max_output_tokens", "temperature", "top_p", "top_logprobs", "text", "tools", "tool_choice", "parallel_tool_calls", "metadata", "background", "conversation", "prompt", "max_tool_calls", "reasoning", "include", "truncation", "user", "service_tier", "context_management", "prompt_cache_key", "prompt_cache_retention", "safety_identifier"} {
+		delete(fields, key)
+	}
+	r.ExtraFields = fields
+	return nil
+}
+
+type responsesFieldSpan struct {
+	start, end int
+	value      string
+}
+
+type responsesNativeEdit struct {
+	span  responsesFieldSpan
+	value string
+}
+
+// MarshalNativeBody keeps unknown fields and their original JSON representation
+// when a pipeline request only needs a downstream model or response ID change.
+func (r *ResponsesRequest) MarshalNativeBody(model string) ([]byte, error) {
+	if len(r.nativeBody) == 0 || r.nativeModel.end == 0 ||
+		(r.PreviousResponseID != r.nativePreviousID.value && r.nativePreviousID.end == 0) {
+		copy := *r
+		copy.Model = model
+		return json.Marshal(copy)
+	}
+	var edits [2]responsesNativeEdit
+	n := 0
+	if model != r.nativeModel.value {
+		edits[n] = responsesNativeEdit{r.nativeModel, model}
+		n++
+	}
+	if r.PreviousResponseID != r.nativePreviousID.value {
+		edits[n] = responsesNativeEdit{r.nativePreviousID, r.PreviousResponseID}
+		n++
+	}
+	if n == 0 {
+		return r.nativeBody, nil
+	}
+	if n == 2 && edits[0].span.start > edits[1].span.start {
+		edits[0], edits[1] = edits[1], edits[0]
+	}
+	body := make([]byte, 0, len(r.nativeBody)+len(model)+len(r.PreviousResponseID))
+	last := 0
+	for _, edit := range edits[:n] {
+		replacement, err := json.Marshal(edit.value)
+		if err != nil {
+			return nil, err
+		}
+		body = append(body, r.nativeBody[last:edit.span.start]...)
+		body = append(body, replacement...)
+		last = edit.span.end
+	}
+	return append(body, r.nativeBody[last:]...), nil
 }
 
 func (r ResponsesRequest) MarshalJSON() ([]byte, error) {

@@ -10,6 +10,7 @@ import (
 )
 
 func TestPromptConversationStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesPromptConversation)
 
 	ctx := context.TODO()
@@ -95,6 +96,7 @@ func TestPromptConversationStore_CRUD(t *testing.T) {
 }
 
 func TestPromptConversationStore_GetByUUID(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesPromptConversation)
 
 	ctx := context.TODO()

@@ -11,10 +11,11 @@ import (
 )
 
 type policyState struct {
-	revision int64
-	checker  st.SensitiveChecker
-	images   bool
-	scenario types.SensitiveScenario
+	scanModel types.ModelSafetyScan
+	revision  int64
+	checker   st.SensitiveChecker
+	images    bool
+	scenario  types.SensitiveScenario
 }
 
 var livePolicy atomic.Pointer[policyState]
@@ -27,6 +28,19 @@ var StartPolicy = func(_ context.Context, cfg *config.Config) error {
 	return nil
 }
 var SupportsLivePolicy bool
+
+// BootstrapPolicy materializes the first database-owned policy in editions
+// that support database-managed moderation. CE keeps the deployment config.
+var BootstrapPolicy = func(context.Context, *config.Config) (bool, error) { return false, nil }
+
+// CurrentModelSafety returns the optional scanner from the same atomic
+// snapshot as the checker chain. Editions without a provider return nil.
+func CurrentModelSafety() types.ModelSafetyScan {
+	if state := livePolicy.Load(); state != nil {
+		return state.scanModel
+	}
+	return nil
+}
 
 func Initial(cfg *config.Config) st.SensitiveChecker {
 	if state := livePolicy.Load(); state != nil {

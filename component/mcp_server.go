@@ -630,7 +630,7 @@ func (m *mcpServerComponentImpl) Deploy(ctx context.Context, req *types.DeployMC
 		return nil, errorx.ErrForbidden
 	}
 
-	resource, err := m.spaceResourceStore.FindByID(ctx, req.ResourceID)
+	resource, err := lookupKubernetesResource(ctx, m.spaceResourceStore, req.ResourceID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find space resource by id %d for deploy mcp server %s/%s, error: %w",
 			req.ResourceID, req.MCPRepo.Namespace, req.MCPRepo.Name, err)

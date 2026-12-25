@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strconv"
 	"strings"
@@ -563,8 +564,14 @@ func (s *agentInstanceStoreImpl) IsInstanceExistsByContentID(ctx context.Context
 func (s *agentInstanceStoreImpl) applyAgentInstanceFilters(query *bun.SelectQuery, userUUID string, filter types.AgentInstanceFilter) *bun.SelectQuery {
 	filter.Search = strings.TrimSpace(filter.Search)
 	if filter.Search != "" {
-		searchPattern := "%" + filter.Search + "%"
-		query = query.Where("LOWER(ai.name) LIKE LOWER(?) OR LOWER(ai.description) LIKE LOWER(?)", searchPattern, searchPattern)
+		if filter.MergeByUpdated {
+			// Match the managed catalog's literal substring search on both fields.
+			pattern := "%" + escapeLikePattern(filter.Search) + "%"
+			query = query.Where(`LOWER(ai.name) LIKE LOWER(?) ESCAPE '\' OR LOWER(ai.description) LIKE LOWER(?) ESCAPE '\'`, pattern, pattern)
+		} else {
+			searchPattern := "%" + filter.Search + "%"
+			query = query.Where("LOWER(ai.name) LIKE LOWER(?) OR LOWER(ai.description) LIKE LOWER(?)", searchPattern, searchPattern)
+		}
 	}
 
 	if filter.Type != "" {
@@ -614,63 +621,94 @@ func (s *agentInstanceStoreImpl) applyAgentInstanceFilters(query *bun.SelectQuer
 	return query
 }
 
-func (s *agentInstanceStoreImpl) ListByUserUUID(ctx context.Context, userUUID string, filter types.AgentInstanceFilter, per int, page int) ([]AgentInstance, int, error) {
-	var instances []AgentInstance
-
-	// Create query with LEFT JOIN to agent_user_preferences
-	query := s.db.Core.NewSelect().
-		TableExpr("agent_instances AS ai").
-		ColumnExpr("ai.*").
-		ColumnExpr("(pin_pref.id IS NOT NULL) AS is_pinned").
-		ColumnExpr("pin_pref.created_at AS pinned_at").
-		ColumnExpr("config_pref.value AS config").
-		ColumnExpr("(EXISTS(SELECT 1 FROM agent_shares ash WHERE ash.instance_id = ai.id)) AS is_shared").
-		ColumnExpr("COALESCE(cur.recommended, false) AS recommended").
-		Join(`
+func (s *agentInstanceStoreImpl) instanceCatalogQuery(userUUID string, keysOnly bool) *bun.SelectQuery {
+	query := s.db.Core.NewSelect().TableExpr("agent_instances AS ai")
+	if keysOnly {
+		query.ColumnExpr("ai.id, ai.updated_at").
+			ColumnExpr("(pin_pref.id IS NOT NULL) AS is_pinned").
+			ColumnExpr("COALESCE(cur.recommended, false) AS recommended")
+	} else {
+		query.ColumnExpr("ai.*").
+			ColumnExpr("(pin_pref.id IS NOT NULL) AS is_pinned").
+			ColumnExpr("pin_pref.created_at AS pinned_at").
+			ColumnExpr("config_pref.value AS config").
+			ColumnExpr("(EXISTS(SELECT 1 FROM agent_shares ash WHERE ash.instance_id = ai.id)) AS is_shared").
+			ColumnExpr("COALESCE(cur.recommended, false) AS recommended")
+	}
+	query.Join(`
         LEFT JOIN agent_user_preferences pin_pref
           ON pin_pref.user_uuid = ?
          AND pin_pref.action = ?
          AND pin_pref.entity_type = ?
          AND pin_pref.entity_id = CAST(ai.id AS TEXT)
-    `, userUUID, types.AgentUserPreferenceActionPin, types.AgentUserPreferenceEntityTypeAgentInstance).
-		Join(`
+    `, userUUID, types.AgentUserPreferenceActionPin, types.AgentUserPreferenceEntityTypeAgentInstance)
+	if !keysOnly {
+		query.Join(`
         LEFT JOIN agent_user_preferences config_pref
           ON config_pref.user_uuid = ?
          AND config_pref.action = ?
          AND config_pref.entity_type = ?
          AND config_pref.entity_id = CAST(ai.id AS TEXT)
-    `, userUUID, types.AgentUserPreferenceActionConfigInstance, types.AgentUserPreferenceEntityTypeAgentInstance).
-		Join(`
+    `, userUUID, types.AgentUserPreferenceActionConfigInstance, types.AgentUserPreferenceEntityTypeAgentInstance)
+	}
+	return query.Join(`
         LEFT JOIN agent_resource_curations cur
           ON cur.entity_type = ?
          AND cur.entity_id = CAST(ai.id AS TEXT)
     `, string(types.AgentCurationEntityTypeAgentInstance)).
 		Where("ai.deleted_at IS NULL").
 		Where("ai.user_uuid = ? OR (ai.public = ? AND COALESCE(cur.unlisted, false) = ?)", userUUID, true, false)
+}
 
+func (s *agentInstanceStoreImpl) ListByUserUUID(ctx context.Context, userUUID string, filter types.AgentInstanceFilter, per int, page int) ([]AgentInstance, int, error) {
+	var instances []AgentInstance
+	query := s.instanceCatalogQuery(userUUID, filter.CatalogKeysOffset != nil)
 	query = s.applyAgentInstanceFilters(query, userUUID, filter)
+	if len(filter.ExcludeImportedIDs) > 0 {
+		query = query.Where("ai.id NOT IN (?)", bun.In(filter.ExcludeImportedIDs))
+	}
 	if filter.IncludeUndeployed {
 		query = query.Where("ai.publication_state = ? OR ai.user_uuid = ?", types.AgentPublicationStateDeployed, userUUID)
 	} else {
 		query = query.Where("ai.publication_state = ?", types.AgentPublicationStateDeployed)
 	}
 
-	total, err := query.Count(ctx)
-	if err != nil {
-		return nil, 0, errorx.HandleDBError(err, map[string]any{
-			"user_uuid": userUUID,
-		})
+	var total int
+	var err error
+	if filter.CatalogPageIDs != nil {
+		// The key read already counted all visible instances. Repeat every
+		// visibility filter so a concurrent deletion or ownership change wins.
+		if len(filter.CatalogPageIDs) == 0 {
+			return instances, 0, nil
+		}
+		query.Where("ai.id IN (?)", bun.In(filter.CatalogPageIDs))
+	} else {
+		total, err = query.Count(ctx)
+		if err != nil {
+			return nil, 0, errorx.HandleDBError(err, map[string]any{"user_uuid": userUUID})
+		}
 	}
-
+	offset := (page - 1) * per
+	if filter.CatalogKeysOffset != nil {
+		offset = *filter.CatalogKeysOffset
+	}
+	order := "pin_pref.created_at DESC NULLS LAST, recommended DESC, cur.weight DESC NULLS LAST, ai.updated_at DESC"
+	if filter.MergeByUpdated {
+		// Unrecommended rows must be time-ordered for the bounded cross-service merge.
+		order = "pin_pref.created_at DESC NULLS LAST, recommended DESC, CASE WHEN cur.recommended THEN cur.weight END DESC NULLS LAST, ai.updated_at DESC, ai.id DESC"
+	}
 	err = query.
-		OrderExpr("pin_pref.created_at DESC NULLS LAST, recommended DESC, cur.weight DESC NULLS LAST, ai.updated_at DESC").
+		OrderExpr(order).
 		Limit(per).
-		Offset((page-1)*per).
+		Offset(offset).
 		Scan(ctx, &instances)
 	if err != nil {
 		return nil, 0, errorx.HandleDBError(err, map[string]any{
 			"user_uuid": userUUID,
 		})
+	}
+	if filter.CatalogPageIDs != nil {
+		total = len(instances)
 	}
 	return instances, total, nil
 }
@@ -746,13 +784,40 @@ func (s *agentInstanceStoreImpl) ListVisiblePublicOrder(ctx context.Context) ([]
 	return items, nil
 }
 
-// Update updates an existing AgentInstance
+// Update saves an AgentInstance as the caller read it. It never writes the
+// publication state, and matches only while the row still has the state the
+// caller read, so a save cannot undo a deletion that started meanwhile: that
+// is a lifecycle conflict.
 func (s *agentInstanceStoreImpl) Update(ctx context.Context, instance *AgentInstance) error {
-	res, err := s.db.Core.NewUpdate().Model(instance).Where("id = ?", instance.ID).Exec(ctx)
-	if err = assertAffectedOneRow(res, err); err != nil {
+	res, err := agentInstanceUpdateQuery(s.db.Core, instance).Exec(ctx)
+	if err != nil {
 		return errorx.HandleDBError(err, map[string]any{
 			"instance_id": instance.ID,
 		})
+	}
+	return requireAgentInstanceUpdated(res)
+}
+
+// agentInstanceUpdateQuery updates the columns a save may change, only while
+// the row still has the publication state of instance. An empty state is a
+// row written before the column existed, which the column default made
+// deployed.
+func agentInstanceUpdateQuery(db bun.IDB, instance *AgentInstance) *bun.UpdateQuery {
+	state := instance.PublicationState
+	if state == "" {
+		state = types.AgentPublicationStateDeployed
+	}
+	return db.NewUpdate().Model(instance).ExcludeColumn("publication_state", "deletion_started_at").
+		Where("id = ? AND publication_state = ?", instance.ID, state)
+}
+
+func requireAgentInstanceUpdated(res sql.Result) error {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return errorx.AgentAllocationLifecycleConflict(errors.New("agent changed state or was deleted"), nil)
 	}
 	return nil
 }

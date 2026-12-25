@@ -278,6 +278,7 @@ func (h *ModelHandler) Create(ctx *gin.Context) {
 // @Param        body body types.UpdateModelReq true "body"
 // @Success      200  {object}  types.Response{data=database.Model} "OK"
 // @Failure      400  {object}  types.APIBadRequest "Bad request"
+// @Failure      409  {object}  types.APIBadRequest "XNET_MIGRATION_REQUIRED: current default branch is not ready for XNet"
 // @Failure      500  {object}  types.APIInternalServerError "Internal server error"
 // @Router       /models/{namespace}/{name} [put]
 func (h *ModelHandler) Update(ctx *gin.Context) {
@@ -309,6 +310,13 @@ func (h *ModelHandler) Update(ctx *gin.Context) {
 
 	model, err := h.model.Update(stdCtx, req)
 	if err != nil {
+		if errors.Is(err, errorx.ErrXnetMigrationRequired) {
+			ctx.PureJSON(http.StatusConflict, httpbase.R{
+				Code: errorx.CodeXnetMigrationRequired,
+				Msg:  err.Error(),
+			})
+			return
+		}
 		if errors.Is(err, errorx.ErrForbidden) {
 			httpbase.ForbiddenError(ctx, err)
 			return
@@ -1221,7 +1229,7 @@ func (h *ModelHandler) DeployStart(ctx *gin.Context) {
 
 	err = h.repo.DeployStart(ctx.Request.Context(), startReq)
 	if err != nil {
-		if errors.Is(err, errorx.ErrForbidden) {
+		if errors.Is(err, errorx.ErrForbidden) || errors.Is(err, errorx.ErrSpaceSecurityAdmissionBlocked) {
 			slog.Info("not allowed to start inference", slog.Any("error", err), slog.Any("req", startReq))
 			httpbase.ForbiddenError(ctx, err)
 			return
@@ -1439,7 +1447,7 @@ func (h *ModelHandler) FinetuneStart(ctx *gin.Context) {
 	}
 	err = h.repo.DeployStart(ctx.Request.Context(), startReq)
 	if err != nil {
-		if errors.Is(err, errorx.ErrForbidden) {
+		if errors.Is(err, errorx.ErrForbidden) || errors.Is(err, errorx.ErrSpaceSecurityAdmissionBlocked) {
 			slog.Info("not allowed to start finetune", slog.Any("error", err), slog.Any("req", startReq))
 			httpbase.ForbiddenError(ctx, err)
 			return
@@ -1841,7 +1849,7 @@ func (h *ModelHandler) ServerlessStart(ctx *gin.Context) {
 
 	err = h.repo.DeployStart(ctx.Request.Context(), startReq)
 	if err != nil {
-		if errors.Is(err, errorx.ErrForbidden) {
+		if errors.Is(err, errorx.ErrForbidden) || errors.Is(err, errorx.ErrSpaceSecurityAdmissionBlocked) {
 			slog.Info("not allowed to start model serverless deploy", slog.Any("error", err), slog.Any("req", startReq))
 
 			httpbase.ForbiddenError(ctx, err)

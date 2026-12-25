@@ -10,6 +10,7 @@ const (
 	notEnoughResource
 	clusterUnavailable
 	resourceStatusUncertain
+	notebookDeviceSeriesMismatch
 )
 
 var (
@@ -100,6 +101,18 @@ var (
 	//
 	// zh-HK: 無法確定資源狀態
 	ErrResourceStatusUncertain = CustomError{prefix: errTaskPrefix, code: resourceStatusUncertain}
+	// the selected notebook image is built for a different Ascend device series
+	//
+	// Description: The notebook image is built for a specific Ascend device series (for example 310P) and cannot use the NPU of the selected resource, which belongs to another series. Select an image that matches the resource.
+	//
+	// Description_ZH: 所选 Notebook 镜像是为特定昇腾设备系列（例如 310P）构建的，无法使用所选资源所属系列的 NPU。请选择与该资源匹配的镜像。
+	//
+	// en-US: The selected image does not support the NPU of the selected resource
+	//
+	// zh-CN: 所选镜像不支持所选资源的 NPU 型号
+	//
+	// zh-HK: 所選鏡像不支援所選資源的 NPU 型號
+	ErrNotebookDeviceSeriesMismatch = CustomError{prefix: errTaskPrefix, code: notebookDeviceSeriesMismatch}
 )
 
 func NoEntryFile(err error, ctx context) error {

@@ -686,6 +686,7 @@ func TestClawHubComponent_CommitSkillFilesSyncsExistingRepo(t *testing.T) {
 		require.Equal(t, types.SkillRepo, req.RepoType)
 		require.Equal(t, types.MainBranch, req.Revision)
 		require.Equal(t, "u", req.Username)
+		require.Equal(t, int64(123), req.UserId)
 		require.Equal(t, "u@users.noreply.csghub.com", req.Email)
 		require.Equal(t, "Publish version v1.0.0", req.Message)
 		require.Equal(t, []gitserver.CommitFile{
@@ -710,7 +711,7 @@ func TestClawHubComponent_CommitSkillFilesSyncsExistingRepo(t *testing.T) {
 	err := component.commitSkillFiles(ctx, map[string][]byte{
 		"README.md": []byte("new readme"),
 		"skill.go":  []byte("package skill"),
-	}, "u", "u", "test-skill", "Publish version v1.0.0")
+	}, database.User{ID: 123, Username: "u"}, "test-skill", "Publish version v1.0.0")
 
 	require.NoError(t, err)
 }
@@ -764,7 +765,7 @@ func TestClawHubComponent_CommitSkillFilesRetriesWithLatestTree(t *testing.T) {
 
 	err := component.commitSkillFiles(ctx, map[string][]byte{
 		"new.txt": []byte("content"),
-	}, "u", "u", "test-skill", "Publish version v1.0.0")
+	}, database.User{ID: 123, Username: "u"}, "test-skill", "Publish version v1.0.0")
 
 	require.NoError(t, err)
 }

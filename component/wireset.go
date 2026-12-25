@@ -224,6 +224,7 @@ func NewTestUserComponent(
 		userResourcesStore:  stores.UserResources,
 		promptStore:         stores.Prompt,
 		workflowStore:       stores.Workflow,
+		clusterStore:        stores.ClusterInfo,
 		mcpServerStore:      stores.MCPServerStore,
 		skillStore:          stores.Skill,
 	}
@@ -484,7 +485,6 @@ func NewTestInternalComponent(config *config.Config, stores *tests.MockStores, r
 		config:         config,
 		sshKeyStore:    stores.SSH,
 		repoStore:      stores.Repo,
-		tokenStore:     stores.AccessToken,
 		namespaceStore: stores.Namespace,
 		repoComponent:  repoComponent,
 		gitServer:      gitServer,
@@ -495,6 +495,19 @@ func NewTestInternalComponent(config *config.Config, stores *tests.MockStores, r
 }
 
 var InternalComponentSet = wire.NewSet(NewTestInternalComponent)
+
+func NewTestPullRequestComponent(config *config.Config, stores *tests.MockStores, repoComponent RepoComponent, gitServer gitserver.GitServer) *pullRequestComponentImpl {
+	return &pullRequestComponentImpl{
+		pullRequestStore:     stores.PullRequest,
+		protectedBranchStore: stores.ProtectedBranch,
+		repoStore:            stores.Repo,
+		userStore:            stores.User,
+		gitServer:            gitServer,
+		repoComponent:        repoComponent,
+	}
+}
+
+var PullRequestComponentSet = wire.NewSet(NewTestPullRequestComponent)
 
 func NewTestMirrorSourceComponent(config *config.Config, stores *tests.MockStores) *mirrorSourceComponentImpl {
 	return &mirrorSourceComponentImpl{
@@ -741,6 +754,10 @@ func NewTestLLMServiceComponent(config *config.Config, stores *tests.MockStores)
 		llmConfigStore:    stores.LLMConfig,
 		promptPrefixStore: stores.PromptPrefix,
 		sampleRegistry:    sample.NewDefaultRegistry(),
+		aigatewayClient: rpc.NewHttpClient(
+			config.InternalAIGatewayURL(),
+			rpc.AuthWithApiKey(config.APIToken),
+		),
 	}
 }
 

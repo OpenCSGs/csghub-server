@@ -100,21 +100,54 @@ func NewCommentMediaPolicyFromConfig(cfg *config.Config, images SensitiveCompone
 	return p
 }
 
+type commentMediaSettings struct {
+	imagesEnabled bool
+	mediaEnabled  bool
+	maxAVRefs     int
+	maxImageRefs  int
+	maxTotalRefs  int
+	scenario      types.SensitiveScenario
+}
+
+// settings follows the live policy snapshot so administrator changes to image
+// and audio/video moderation apply without restarting the API service.
+func (p *commentMediaPolicyImpl) settings() commentMediaSettings {
+	s := commentMediaSettings{
+		imagesEnabled: p.imagesEnabled, mediaEnabled: p.mediaEnabled,
+		maxAVRefs: p.maxAVRefs, maxImageRefs: p.maxImageRefs, maxTotalRefs: p.maxTotalRefs,
+		scenario: types.ScenarioImageBaseLineCheck,
+	}
+	if p.config == nil {
+		return s
+	}
+	live := moderationpolicy.Settings(p.config)
+	s.imagesEnabled = live.ImageCheckEnable
+	s.mediaEnabled = live.MediaModerationEnable
+	s.maxAVRefs = positiveOrDefault(live.MediaModerationMaxRefsPerComment, defaultCommentMediaMaxAVRefs)
+	s.maxImageRefs = positiveOrDefault(live.ImageCheckMaxRefsPerComment, defaultCommentMediaMaxImageRefs)
+	s.maxTotalRefs = positiveOrDefault(live.CommentMediaMaxRefsPerComment, defaultCommentMediaMaxTotalRefs)
+	if live.ImageCheckScenario != "" {
+		s.scenario = types.SensitiveScenario(live.ImageCheckScenario)
+	}
+	return s
+}
+
 func (p *commentMediaPolicyImpl) Check(ctx context.Context, content string) (types.CommentMediaDecision, error) {
-	if !moderationpolicy.Enabled(p.config) || (!p.imagesEnabled && !p.mediaEnabled) {
+	s := p.settings()
+	if !moderationpolicy.Enabled(p.config) || (!s.imagesEnabled && !s.mediaEnabled) {
 		return types.CommentMediaDecision{Decision: types.MediaModerationDecisionPass}, nil
 	}
-	imageRefs, avRefs, err := p.parseAndValidate(content)
+	imageRefs, avRefs, err := p.parseAndValidate(content, s)
 	if err != nil {
 		return types.CommentMediaDecision{Decision: types.MediaModerationDecisionError}, fmt.Errorf("%w: %v", ErrInvalidCommentMedia, err)
 	}
-	if p.imagesEnabled {
-		decision, err := p.checkImages(ctx, imageRefs)
+	if s.imagesEnabled {
+		decision, err := p.checkImages(ctx, imageRefs, s.scenario)
 		if err != nil || decision.Decision == types.MediaModerationDecisionReject {
 			return decision, err
 		}
 	}
-	if !p.mediaEnabled || len(avRefs) == 0 {
+	if !s.mediaEnabled || len(avRefs) == 0 {
 		return types.CommentMediaDecision{Decision: types.MediaModerationDecisionPass}, nil
 	}
 	if p.media == nil {
@@ -124,14 +157,15 @@ func (p *commentMediaPolicyImpl) Check(ctx context.Context, content string) (typ
 }
 
 func (p *commentMediaPolicyImpl) CheckUpdate(ctx context.Context, content string) (types.CommentMediaDecision, error) {
-	if !moderationpolicy.Enabled(p.config) || (!p.imagesEnabled && !p.mediaEnabled) {
+	s := p.settings()
+	if !moderationpolicy.Enabled(p.config) || (!s.imagesEnabled && !s.mediaEnabled) {
 		return types.CommentMediaDecision{Decision: types.MediaModerationDecisionPass}, nil
 	}
-	imageRefs, avRefs, err := p.parseAndValidate(content)
+	imageRefs, avRefs, err := p.parseAndValidate(content, s)
 	if err != nil {
 		return types.CommentMediaDecision{Decision: types.MediaModerationDecisionError}, fmt.Errorf("%w: %v", ErrInvalidCommentMedia, err)
 	}
-	if p.mediaEnabled && len(avRefs) > 0 {
+	if s.mediaEnabled && len(avRefs) > 0 {
 		if p.media == nil {
 			return types.CommentMediaDecision{Decision: types.MediaModerationDecisionError}, fmt.Errorf("audio/video checker is not configured")
 		}
@@ -140,8 +174,8 @@ func (p *commentMediaPolicyImpl) CheckUpdate(ctx context.Context, content string
 			return decision, err
 		}
 	}
-	if p.imagesEnabled {
-		decision, err := p.checkImages(ctx, imageRefs)
+	if s.imagesEnabled {
+		decision, err := p.checkImages(ctx, imageRefs, s.scenario)
 		if err != nil || decision.Decision == types.MediaModerationDecisionReject {
 			return decision, err
 		}
@@ -149,9 +183,9 @@ func (p *commentMediaPolicyImpl) CheckUpdate(ctx context.Context, content string
 	return types.CommentMediaDecision{Decision: types.MediaModerationDecisionPass}, nil
 }
 
-func (p *commentMediaPolicyImpl) parseAndValidate(content string) ([]types.MediaRef, []types.MediaRef, error) {
+func (p *commentMediaPolicyImpl) parseAndValidate(content string, s commentMediaSettings) ([]types.MediaRef, []types.MediaRef, error) {
 	refs, err := utils.ExtractEnabledCommentMediaRefs(
-		content, p.publicBucket, p.publicEndpoint, p.publicRegion, p.maxTotalRefs, p.imagesEnabled, p.mediaEnabled,
+		content, p.publicBucket, p.publicEndpoint, p.publicRegion, s.maxTotalRefs, s.imagesEnabled, s.mediaEnabled,
 	)
 	if err != nil {
 		return nil, nil, err
@@ -168,16 +202,16 @@ func (p *commentMediaPolicyImpl) parseAndValidate(content string) ([]types.Media
 			return nil, nil, fmt.Errorf("unsupported comment media type %q", ref.Type)
 		}
 	}
-	if len(images) > p.maxImageRefs {
-		return nil, nil, fmt.Errorf("comment references too many images: %d > %d", len(images), p.maxImageRefs)
+	if len(images) > s.maxImageRefs {
+		return nil, nil, fmt.Errorf("comment references too many images: %d > %d", len(images), s.maxImageRefs)
 	}
-	if len(av) > p.maxAVRefs {
-		return nil, nil, fmt.Errorf("comment references too many audio/video items: %d > %d", len(av), p.maxAVRefs)
+	if len(av) > s.maxAVRefs {
+		return nil, nil, fmt.Errorf("comment references too many audio/video items: %d > %d", len(av), s.maxAVRefs)
 	}
 	return images, av, nil
 }
 
-func (p *commentMediaPolicyImpl) checkImages(ctx context.Context, refs []types.MediaRef) (types.CommentMediaDecision, error) {
+func (p *commentMediaPolicyImpl) checkImages(ctx context.Context, refs []types.MediaRef, scenario types.SensitiveScenario) (types.CommentMediaDecision, error) {
 	if len(refs) == 0 {
 		return types.CommentMediaDecision{Decision: types.MediaModerationDecisionPass}, nil
 	}
@@ -185,7 +219,7 @@ func (p *commentMediaPolicyImpl) checkImages(ctx context.Context, refs []types.M
 		return types.CommentMediaDecision{Decision: types.MediaModerationDecisionError}, fmt.Errorf("image checker is not configured")
 	}
 	for _, ref := range refs {
-		pass, err := p.images.CheckImageURL(ctx, types.ScenarioImageBaseLineCheck, ref.URL)
+		pass, err := p.images.CheckImageURL(ctx, scenario, ref.URL)
 		if err != nil {
 			return types.CommentMediaDecision{Decision: types.MediaModerationDecisionError}, fmt.Errorf("check image URL: %w", err)
 		}

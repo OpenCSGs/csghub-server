@@ -33,6 +33,15 @@ const (
 	lfsMaxPointerSize     = 400
 )
 
+// commitFilesGlID returns the Gitaly hook actor. A real user ID lets the
+// pre-receive hook authorize protected-branch writes. Zero marks an internal operation.
+func commitFilesGlID(userID int64) string {
+	if userID > 0 {
+		return "user-" + strconv.FormatInt(userID, 10)
+	}
+	return "user-" + commitsession.InternalHookUserID
+}
+
 func (c *Client) GetRepoFileRaw(ctx context.Context, req gitserver.GetRepoInfoByPathReq) (string, error) {
 	var data []byte
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
@@ -117,7 +126,7 @@ func (c *Client) GetRepoFileReader(ctx context.Context, req gitserver.GetRepoInf
 	// ctx, cancel := context.WithTimeout(ctx, c.config.Git.OperationTimeout * time.Second)
 	// defer cancel()
 
-	relativePath, err := c.BuildRelativePath(ctx, req.RepoType, req.Namespace, req.Name)
+	relativePath, err := c.branchRepositoryPath(ctx, req.RepoType, req.Namespace, req.Name, req.ExpectedRepoID)
 	if err != nil {
 		return nil, size, err
 	}
@@ -224,7 +233,7 @@ func (c *Client) CreateRepoFile(req *types.CreateFileReq) (err error) {
 		return errorx.ErrGitCommitFilesFailed(err, errorx.Ctx())
 	}
 
-	relativePath, err := c.BuildRelativePath(ctx, req.RepoType, req.Namespace, req.Name)
+	relativePath, err := c.branchRepositoryPath(ctx, req.RepoType, req.Namespace, req.Name, req.ExpectedRepoID)
 	if err != nil {
 		return err
 	}
@@ -250,12 +259,13 @@ func (c *Client) CreateRepoFile(req *types.CreateFileReq) (err error) {
 	header := &gitalypb.UserCommitFilesRequestHeader{
 		Repository: repository,
 		User: &gitalypb.User{
-			GlId:       "user-1",
+			GlId:       commitFilesGlID(req.UserId),
 			Name:       []byte(req.Username),
 			GlUsername: req.Username,
 			Email:      []byte(req.Email),
 		},
 		BranchName:        []byte(req.NewBranch),
+		ExpectedOldOid:    req.ExpectedOldOID,
 		CommitMessage:     []byte(req.Message),
 		CommitAuthorName:  []byte(req.Username),
 		CommitAuthorEmail: []byte(req.Email),
@@ -315,7 +325,10 @@ func (c *Client) CreateRepoFile(req *types.CreateFileReq) (err error) {
 			return errorx.ErrGitCommitFilesFailed(err, errorx.Ctx())
 		}
 	}
-	_, err = userCommitFilesClient.CloseAndRecv()
+	resp, err := userCommitFilesClient.CloseAndRecv()
+	if rejection := fileCommitRejection(resp, err); rejection != nil {
+		return rejection
+	}
 	if err != nil {
 		return errorx.ErrGitCommitFilesFailed(err, errorx.Ctx())
 	}
@@ -335,7 +348,7 @@ func (c *Client) UpdateRepoFile(req *types.UpdateFileReq) (err error) {
 	if err != nil {
 		return errorx.ErrGitCommitFilesFailed(err, errorx.Ctx())
 	}
-	relativePath, err := c.BuildRelativePath(ctx, req.RepoType, req.Namespace, req.Name)
+	relativePath, err := c.branchRepositoryPath(ctx, req.RepoType, req.Namespace, req.Name, req.ExpectedRepoID)
 	if err != nil {
 		return err
 	}
@@ -350,7 +363,7 @@ func (c *Client) UpdateRepoFile(req *types.UpdateFileReq) (err error) {
 		FilePath:      []byte(req.FilePath),
 	}
 
-	if req.OriginPath != "" {
+	if req.OriginPath != "" && req.OriginPath != req.FilePath {
 		header.Action = gitalypb.UserCommitFilesActionHeader_MOVE
 		header.PreviousPath = []byte(req.OriginPath)
 	}
@@ -373,12 +386,13 @@ func (c *Client) UpdateRepoFile(req *types.UpdateFileReq) (err error) {
 	fileReqHeader := &gitalypb.UserCommitFilesRequestHeader{
 		Repository: repository,
 		User: &gitalypb.User{
-			GlId:       "user-1",
+			GlId:       commitFilesGlID(req.UserId),
 			Name:       []byte(req.Username),
 			GlUsername: req.Username,
 			Email:      []byte(req.Email),
 		},
 		BranchName:        []byte(req.Branch),
+		ExpectedOldOid:    req.ExpectedOldOID,
 		CommitMessage:     []byte(req.Message),
 		CommitAuthorName:  []byte(req.Username),
 		CommitAuthorEmail: []byte(req.Email),
@@ -434,8 +448,14 @@ func (c *Client) UpdateRepoFile(req *types.UpdateFileReq) (err error) {
 	if err != nil {
 		return errorx.ErrGitCommitFilesFailed(err, errorx.Ctx())
 	}
-	_, err = userCommitFilesClient.CloseAndRecv()
+	resp, err := userCommitFilesClient.CloseAndRecv()
+	if rejection := fileCommitRejection(resp, err); rejection != nil {
+		return rejection
+	}
 	if err != nil {
+		if req.ExpectedOldOID != "" && status.Code(err) == codes.FailedPrecondition {
+			return fmt.Errorf("%w: %v", gitserver.ErrBranchUpdateConflict, err)
+		}
 		return errorx.ErrGitCommitFilesFailed(err, errorx.Ctx())
 	}
 
@@ -474,7 +494,7 @@ func (c *Client) DeleteRepoFile(req *types.DeleteFileReq) (err error) {
 				Header: &gitalypb.UserCommitFilesRequestHeader{
 					Repository: repository,
 					User: &gitalypb.User{
-						GlId:       "user-1",
+						GlId:       commitFilesGlID(req.UserId),
 						Name:       []byte(req.Name),
 						GlUsername: req.Username,
 						Email:      []byte(req.Email),
@@ -511,7 +531,10 @@ func (c *Client) DeleteRepoFile(req *types.DeleteFileReq) (err error) {
 	if err != nil {
 		return errorx.ErrGitCommitFilesFailed(err, errorx.Ctx())
 	}
-	_, err = userCommitFilesClient.CloseAndRecv()
+	resp, err := userCommitFilesClient.CloseAndRecv()
+	if rejection := fileCommitRejection(resp, err); rejection != nil {
+		return rejection
+	}
 	if err != nil {
 		return errorx.ErrGitCommitFilesFailed(err, errorx.Ctx())
 	}
@@ -631,7 +654,7 @@ func (c *Client) GetRepoFileTree(ctx context.Context, req gitserver.GetRepoInfoB
 	if req.Ref == "" {
 		req.Ref = "main"
 	}
-	relativePath, err := c.BuildRelativePath(ctx, req.RepoType, req.Namespace, req.Name)
+	relativePath, err := c.branchRepositoryPath(ctx, req.RepoType, req.Namespace, req.Name, req.ExpectedRepoID)
 	if err != nil {
 		return nil, err
 	}
@@ -829,7 +852,7 @@ func (c *Client) GetTree(ctx context.Context, req types.GetTreeRequest) (*types.
 	if req.Ref == "" {
 		req.Ref = "main"
 	}
-	relativePath, err := c.BuildRelativePath(ctx, req.RepoType, req.Namespace, req.Name)
+	relativePath, err := c.branchRepositoryPath(ctx, req.RepoType, req.Namespace, req.Name, req.ExpectedRepoID)
 	if err != nil {
 		return nil, err
 	}
@@ -884,6 +907,9 @@ func (c *Client) GetTree(ctx context.Context, req types.GetTreeRequest) (*types.
 		entries := treeEntries.Entries
 		if len(entries) > 0 {
 			for _, e := range entries {
+				if req.RequireComplete && e.Type != gitalypb.TreeEntry_BLOB {
+					continue
+				}
 				revisionPaths = append(revisionPaths, &gitalypb.GetBlobsRequest_RevisionPath{
 					Revision: req.Ref,
 					Path:     e.Path,
@@ -899,9 +925,15 @@ func (c *Client) GetTree(ctx context.Context, req types.GetTreeRequest) (*types.
 		return c.unpagedTreeMetadata(requestCtx, repository, revisionPaths)
 	}
 
+	if req.RequireComplete && len(revisionPaths) == 0 {
+		return &types.GetRepoFileTreeResp{Cursor: cursor}, nil
+	}
 	files, err := c.getBlobInfo(ctx, repository, revisionPaths)
 	if err != nil {
 		return nil, errorx.ErrGitGetBlobInfoFailed(err, errorx.Ctx())
+	}
+	if req.RequireComplete && len(files) != len(revisionPaths) {
+		return nil, fmt.Errorf("incomplete tree metadata: got %d of %d entries", len(files), len(revisionPaths))
 	}
 	return &types.GetRepoFileTreeResp{
 		Files:  files,
@@ -1060,9 +1092,8 @@ func (c *Client) GetRepoAllFiles(ctx context.Context, req gitserver.GetRepoAllFi
 	return files, nil
 }
 
-// GetRepoAllLfsPointers returns every LFS pointer reachable in the requested repository revision.
+// GetRepoAllLfsPointers scans the object database unless an admitted set of revisions is requested.
 func (c *Client) GetRepoAllLfsPointers(ctx context.Context, req gitserver.GetRepoAllFilesReq) ([]*types.LFSPointer, error) {
-	var pointers []*types.LFSPointer
 	ctx, cancel := context.WithTimeout(ctx, c.treeTimeout)
 	defer cancel()
 
@@ -1070,41 +1101,46 @@ func (c *Client) GetRepoAllLfsPointers(ctx context.Context, req gitserver.GetRep
 	if err != nil {
 		return nil, err
 	}
-	allPointersReq := &gitalypb.ListAllLFSPointersRequest{
-		Repository: &gitalypb.Repository{
-			StorageName:  c.config.GitalyServer.Storage,
-			RelativePath: relativePath,
-		},
+	repo := &gitalypb.Repository{StorageName: c.config.GitalyServer.Storage, RelativePath: relativePath}
+	limit := max(req.Limit, 0)
+	if len(req.LFSRevisions) > 0 {
+		stream, err := c.blobClient.ListLFSPointers(ctx, &gitalypb.ListLFSPointersRequest{
+			Repository: repo,
+			Revisions:  req.LFSRevisions,
+			Limit:      limit,
+		})
+		if err != nil {
+			return nil, errorx.ErrGitGetLfsPointersFailed(err, errorx.Ctx())
+		}
+		return readLFSPointerStream(stream.Recv)
 	}
 
-	if req.Limit > 0 {
-		allPointersReq.Limit = req.Limit
-	}
-
-	allPointersStream, err := c.blobClient.ListAllLFSPointers(ctx, allPointersReq)
+	stream, err := c.blobClient.ListAllLFSPointers(ctx, &gitalypb.ListAllLFSPointersRequest{Repository: repo, Limit: limit})
 	if err != nil {
 		return nil, errorx.ErrGitGetLfsPointersFailed(err, errorx.Ctx())
 	}
+	return readLFSPointerStream(stream.Recv)
+}
+
+func readLFSPointerStream[T interface{ GetLfsPointers() []*gitalypb.LFSPointer }](recv func() (T, error)) ([]*types.LFSPointer, error) {
+	var pointers []*types.LFSPointer
 	for {
-		allPointersResp, err := allPointersStream.Recv()
+		response, err := recv()
 		if err != nil {
 			if err == io.EOF {
 				break
 			}
 			return nil, errorx.ErrGitGetLfsPointersFailed(err, errorx.Ctx())
 		}
-		if allPointersResp != nil {
-			for _, pointer := range allPointersResp.LfsPointers {
-				var p types.Pointer
-				p, _ = ReadPointerFromBuffer(pointer.Data)
-				pointers = append(pointers, &types.LFSPointer{
-					Oid:      pointer.Oid,
-					Size:     pointer.Size,
-					FileOid:  string(p.Oid),
-					FileSize: p.Size,
-					Data:     string(pointer.Data),
-				})
-			}
+		for _, pointer := range response.GetLfsPointers() {
+			p, _ := ReadPointerFromBuffer(pointer.Data)
+			pointers = append(pointers, &types.LFSPointer{
+				Oid:      pointer.Oid,
+				Size:     pointer.Size,
+				FileOid:  string(p.Oid),
+				FileSize: p.Size,
+				Data:     string(pointer.Data),
+			})
 		}
 	}
 	return pointers, nil
@@ -1233,7 +1269,7 @@ func (c *Client) CommitFilesWithResult(ctx context.Context, req gitserver.Commit
 	if err != nil {
 		return "", errorx.ErrGitCommitFilesFailed(err, errorx.Ctx())
 	}
-	relativePath, err := c.BuildRelativePath(ctx, req.RepoType, req.Namespace, req.Name)
+	relativePath, err := c.branchRepositoryPath(ctx, req.RepoType, req.Namespace, req.Name, req.ExpectedRepoID)
 	if err != nil {
 		return "", err
 	}
@@ -1245,7 +1281,7 @@ func (c *Client) CommitFilesWithResult(ctx context.Context, req gitserver.Commit
 
 	startRepo := repository
 
-	glID := "user-1"
+	glID := commitFilesGlID(req.UserId)
 	if req.CommitSession {
 		glID = "user-" + commitsession.HookUserID
 	}
@@ -1326,6 +1362,9 @@ func (c *Client) CommitFilesWithResult(ctx context.Context, req gitserver.Commit
 		}
 	}
 	resp, err := userCommitFilesClient.CloseAndRecv()
+	if rejection := fileCommitRejection(resp, err); rejection != nil {
+		return "", rejection
+	}
 	if err != nil {
 		if status.Code(err) == codes.FailedPrecondition && req.StartSha != "" {
 			return "", fmt.Errorf("%w: %v", gitserver.ErrBranchUpdateConflict, err)
@@ -1365,6 +1404,9 @@ func (c *Client) GetFilesByRevisionAndPaths(ctx context.Context, req gitserver.G
 		})
 	}
 
+	if req.TreeMetadata {
+		return c.getBlobInfo(ctx, repository, revision_paths)
+	}
 	res, err := c.blobClient.GetBlobs(ctx, &gitalypb.GetBlobsRequest{
 		Repository:    repository,
 		RevisionPaths: revision_paths,
@@ -1435,4 +1477,41 @@ func (c *Client) GetFilesByRevisionAndPaths(ctx context.Context, req gitserver.G
 	}
 
 	return files, nil
+}
+
+// Gitaly versions report a denied UserCommitFiles either in the response
+// or as a gRPC error. Only access checks can supply a policy message.
+func fileCommitRejection(resp *gitalypb.UserCommitFilesResponse, err error) error {
+	if err == nil {
+		if msg := resp.GetPreReceiveError(); msg != "" {
+			return &gitserver.PreReceiveRejection{Message: strings.TrimPrefix(strings.TrimSpace(msg), "GitLab: ")}
+		}
+		return nil
+	}
+	st, ok := status.FromError(err)
+	if !ok {
+		return nil
+	}
+	if st.Code() == codes.PermissionDenied {
+		for _, d := range st.Details() {
+			detail, ok := d.(*gitalypb.UserCommitFilesError)
+			if !ok {
+				continue
+			}
+			if access := detail.GetAccessCheck(); access != nil {
+				return &gitserver.PreReceiveRejection{Message: access.GetErrorMessage()}
+			}
+			switch detail.GetCustomHook().GetHookType() {
+			case gitalypb.CustomHookError_HOOK_TYPE_PRERECEIVE, gitalypb.CustomHookError_HOOK_TYPE_UPDATE:
+				return gitserver.ErrPreReceiveRejected
+			}
+		}
+	}
+	// v16.10 wraps NotAllowedError in the operation and reference updater.
+	if st.Code() == codes.Unknown || st.Code() == codes.Internal || st.Code() == codes.PermissionDenied {
+		if msg, ok := strings.CutPrefix(st.Message(), "update reference: running pre-receive hooks: GitLab: "); ok {
+			return &gitserver.PreReceiveRejection{Message: msg}
+		}
+	}
+	return nil
 }

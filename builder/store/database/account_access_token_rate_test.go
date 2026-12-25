@@ -12,6 +12,7 @@ import (
 
 // TestAccountAccessTokenRateStore_Create checks inserted rate values and generated ID mapping.
 func TestAccountAccessTokenRateStore_Create(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	mock.ExpectQuery(mockSQLPattern(`INSERT INTO "account_access_token_rates" ("id", "token_id", "access_time", "token") VALUES (DEFAULT, 9001, 1760000000, 120) RETURNING "id"`)).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(7))
@@ -22,6 +23,7 @@ func TestAccountAccessTokenRateStore_Create(t *testing.T) {
 
 // TestAccountAccessTokenRateStore_GetStatByTokenID checks inclusive windows, empty aggregates, and token isolation in SQL.
 func TestAccountAccessTokenRateStore_GetStatByTokenID(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		token, since int64
 		count        int
@@ -41,6 +43,7 @@ func TestAccountAccessTokenRateStore_GetStatByTokenID(t *testing.T) {
 
 // TestAccountAccessTokenRateStore_DeleteOldByTokenID checks inclusive cutoff and accepts empty deletions.
 func TestAccountAccessTokenRateStore_DeleteOldByTokenID(t *testing.T) {
+	t.Parallel()
 	for _, affected := range []int64{2, 0} {
 		db, mock := newMockStoreDB(t)
 		mock.ExpectExec(mockSQLPattern(`DELETE FROM "account_access_token_rates" AS "account_access_token_rate" WHERE (token_id = 9300) AND (access_time <= 1760000060)`)).

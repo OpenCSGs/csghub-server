@@ -116,8 +116,7 @@ func (w *webHookComponentImpl) DispatchWebHookEvent() error {
 }
 
 func (w *webHookComponentImpl) dispatchMsgWithRetry(raw []byte, meta bldmq.MessageMeta) error {
-	strData := string(raw)
-	slog.Debug("mq.webhook.received", slog.Any("msg.subject", meta.Topic), slog.Any("msg.data", strData))
+	slog.Debug("mq.webhook.received", slog.Any("msg.subject", meta.Topic), slog.Int("bytes", len(raw)))
 
 	var err error = nil
 	for range 3 {
@@ -129,7 +128,7 @@ func (w *webHookComponentImpl) dispatchMsgWithRetry(raw []byte, meta bldmq.Messa
 	}
 
 	if err != nil {
-		slog.Error("webhook dispatch a single msg with 3 retries", slog.Any("subject", meta.Topic), slog.Any("msg.data", strData), slog.Any("error", err))
+		slog.Error("webhook dispatch a single msg with 3 retries", slog.Any("subject", meta.Topic), slog.Int("bytes", len(raw)), slog.Any("error", err))
 		// return fmt.Errorf("failed to dispatch webhook event error: %w", err)
 	}
 

@@ -12,6 +12,7 @@ import (
 )
 
 func TestClusterStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesCluster)
 
 	ctx := context.TODO()
@@ -60,6 +61,7 @@ func TestClusterStore_CRUD(t *testing.T) {
 }
 
 func TestClusterStore_BatchUpdateStatus(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesCluster)
 
 	ctx := context.TODO()
@@ -171,6 +173,7 @@ func TestClusterStore_BatchUpdateStatus(t *testing.T) {
 }
 
 func TestClusterStore_UpdateByClusterID(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesCluster)
 
 	ctx := context.TODO()
@@ -211,6 +214,7 @@ func TestClusterStore_UpdateByClusterID(t *testing.T) {
 }
 
 func TestClusterStore_BatchUpdateStatus_OfflineTimeout(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesCluster)
 
 	ctx := context.TODO()
@@ -258,6 +262,7 @@ func TestClusterStore_BatchUpdateStatus_OfflineTimeout(t *testing.T) {
 }
 
 func TestClusterStore_BatchUpdateStatus_AllNodesOffline(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesCluster)
 
 	ctx := context.TODO()
@@ -312,6 +317,7 @@ func TestClusterStore_BatchUpdateStatus_AllNodesOffline(t *testing.T) {
 }
 
 func TestClusterStore_BatchUpdateStatus_PartialNodesOffline(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesCluster)
 
 	ctx := context.TODO()
@@ -376,6 +382,7 @@ func TestClusterStore_BatchUpdateStatus_PartialNodesOffline(t *testing.T) {
 }
 
 func TestClusterStore_ListAllNodes(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesCluster)
 
 	ctx := context.TODO()
@@ -453,6 +460,7 @@ func TestClusterStore_ListAllNodes(t *testing.T) {
 }
 
 func TestClusterStore_GetNodeByID(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesCluster)
 
 	ctx := context.TODO()
@@ -520,6 +528,7 @@ func TestClusterStore_GetNodeByID(t *testing.T) {
 }
 
 func TestClusterStore_UpdateNode(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesCluster)
 
 	ctx := context.TODO()
@@ -563,6 +572,7 @@ func TestClusterStore_UpdateNode(t *testing.T) {
 }
 
 func TestClusterStore_ClusterNodeOperations(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesCluster)
 
 	ctx := context.TODO()
@@ -625,6 +635,7 @@ func TestClusterStore_ClusterNodeOperations(t *testing.T) {
 }
 
 func TestClusterStore_DeleteClusterNodeByID_NotLastNode(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesCluster)
 
 	ctx := context.TODO()
@@ -692,6 +703,7 @@ func TestClusterStore_DeleteClusterNodeByID_NotLastNode(t *testing.T) {
 }
 
 func TestClusterStore_DeleteClusterNodeByID_LastNode(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesCluster)
 
 	ctx := context.TODO()
@@ -749,6 +761,7 @@ func TestClusterStore_DeleteClusterNodeByID_LastNode(t *testing.T) {
 }
 
 func TestClusterStore_DeleteClusterNodeByID_NonExistentNode(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesCluster)
 
 	ctx := context.TODO()
@@ -760,6 +773,7 @@ func TestClusterStore_DeleteClusterNodeByID_NonExistentNode(t *testing.T) {
 }
 
 func TestClusterStore_UpdateNodeSchedulable(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesCluster)
 
 	ctx := context.TODO()
@@ -857,6 +871,7 @@ func TestClusterStore_UpdateNodeSchedulable(t *testing.T) {
 }
 
 func TestClusterStore_FindSchedulableNodesByClusterID(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesCluster)
 
 	ctx := context.TODO()
@@ -925,6 +940,7 @@ func TestClusterStore_FindSchedulableNodesByClusterID(t *testing.T) {
 // only their own column, and, like UpdateNodeSchedulable, must not refresh
 // updated_at (the heartbeat freshness signal).
 func TestClusterStore_SchedulableSurvivesInterleavedConfigUpdates(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesCluster)
 
 	ctx := context.TODO()
@@ -995,6 +1011,7 @@ func TestClusterStore_SchedulableSurvivesInterleavedConfigUpdates(t *testing.T) 
 }
 
 func TestClusterNode_ToSchedulingNode(t *testing.T) {
+	t.Parallel()
 	t.Run("schedulable node", func(t *testing.T) {
 		node := database.ClusterNode{
 			Name:        "node-1",

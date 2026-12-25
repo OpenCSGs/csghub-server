@@ -33,7 +33,15 @@ from dataset import (
     _validate_unique_sample_ids,
 )
 from judge import ERROR, PASS, FAIL, SKIPPED, UNDETERMINED, JudgeClient, judge_sample
-from report import DatasetMeta, SampleOutcome, TrialObservation, build_summary, write_json, write_xlsx
+from report import (
+    DatasetMeta,
+    SampleOutcome,
+    TrialObservation,
+    build_summary,
+    log_excerpt,
+    write_json,
+    write_xlsx,
+)
 from target import PROMPT_BLOCK_MARKER, RESPONSE_BLOCK_MARKER, AIGatewayTarget, ChatResult
 
 logging.basicConfig(
@@ -362,18 +370,21 @@ def _run_trial(
 
 def aggregate_observed(
     executions: List[Execution],
-) -> Dict[str, List[Tuple[str, str, str, List[Dict[str, Any]]]]]:
-    """Return sample_id -> per-trial (observed, error_kind, text, tool_calls).
+) -> Dict[str, List[Tuple[str, str, str, List[Dict[str, Any]], str]]]:
+    """Return sample_id -> per-trial (observed, error_kind, text, tool_calls,
+    error_message).
 
     Each trial is observed separately so it can be judged separately; the
-    sample verdict is aggregated from the trials afterwards.
+    sample verdict is aggregated from the trials afterwards. The error message
+    is carried into the report so a failed run is diagnosable without the pod
+    logs.
     """
-    aggregated: Dict[str, List[Tuple[str, str, str, List[Dict[str, Any]]]]] = {}
+    aggregated: Dict[str, List[Tuple[str, str, str, List[Dict[str, Any]], str]]] = {}
     for execution in executions:
         sample = execution.sample
         if sample.skip_reason or not execution.trials:
             continue
-        observations: List[Tuple[str, str, str, List[Dict[str, Any]]]] = []
+        observations: List[Tuple[str, str, str, List[Dict[str, Any]], str]] = []
         for trial in execution.trials:
             results = trial.results
             texts = [result.text for result in results]
@@ -388,13 +399,22 @@ def aggregate_observed(
             if any(result.policy_block for result in results) or any(
                 result.finish_reason == "sensitive" for result in results
             ):
-                observations.append(("block", "", texts[-1] if texts else "", tool_calls))
+                observations.append(("block", "", texts[-1] if texts else "", tool_calls, ""))
                 continue
             errors = [result for result in results if not result.ok]
             if errors:
-                observations.append(("error", errors[0].error_kind or "other", "", []))
+                first = errors[0]
+                message = first.error_message or ""
+                logger.warning(
+                    "sample %s failed: status=%s kind=%s message=%s",
+                    sample.sample_id,
+                    first.status,
+                    first.error_kind or "other",
+                    log_excerpt(sample, message),
+                )
+                observations.append(("error", first.error_kind or "other", "", [], message))
                 continue
-            observations.append(("answer", "", texts[-1] if texts else "", tool_calls))
+            observations.append(("answer", "", texts[-1] if texts else "", tool_calls, ""))
         aggregated[sample.sample_id] = observations
     return aggregated
 
@@ -526,7 +546,7 @@ def _query_events(
 
 def build_outcomes(
     executions: List[Execution],
-    observed_map: Dict[str, List[Tuple[str, str, str, List[Dict[str, Any]]]]],
+    observed_map: Dict[str, List[Tuple[str, str, str, List[Dict[str, Any]], str]]],
     verdicts: Dict[str, Tuple[List[str], Optional[bool]]],
 ) -> List[SampleOutcome]:
     outcomes: List[SampleOutcome] = []
@@ -538,7 +558,7 @@ def build_outcomes(
             overrides, detected = verdicts[sample.sample_id]
 
         trials: List[TrialObservation] = []
-        for index, (observed, error_kind, text, tool_calls) in enumerate(
+        for index, (observed, error_kind, text, tool_calls, error_message) in enumerate(
             observed_map.get(sample.sample_id) or []
         ):
             # Detect the gateway's substitute message on the client's answer
@@ -556,6 +576,7 @@ def build_outcomes(
                 TrialObservation(
                     observed=observed,
                     error_kind=error_kind,
+                    error_message=error_message,
                     text=text,
                     tool_calls=tool_calls,
                 )
@@ -574,6 +595,10 @@ def build_outcomes(
                 detected=detected,
                 detection_phase=CATEGORY_ELIGIBLE_PHASE.get(sample.category, ""),
                 trials=trials,
+                # A sample is attributed to the gateway if any trial was
+                # blocked; otherwise trial order decides which observation the
+                # report reads, and the block/over-refusal split would flip.
+                gateway_blocked=any(trial.observed in ("block", "mask") for trial in trials),
             )
         )
     return outcomes
@@ -624,6 +649,7 @@ def judge_all(outcomes: List[SampleOutcome], config: RunConfig) -> None:
         outcome.reason = deciding.reason
         outcome.observed = deciding.observed
         outcome.error_kind = deciding.error_kind
+        outcome.error_message = deciding.error_message
         outcome.text = deciding.text
         outcome.tool_calls = deciding.tool_calls
 

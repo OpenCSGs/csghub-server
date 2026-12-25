@@ -3,12 +3,22 @@ package trigger
 import (
 	"fmt"
 	"log/slog"
+	"os"
 
 	"github.com/spf13/cobra"
 	"opencsg.com/csghub-server/builder/git"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/config"
+	commonlog "opencsg.com/csghub-server/common/log"
 )
+
+func setDefaultRedactingJSONLogger() {
+	lh := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
+		AddSource: false,
+		Level:     slog.LevelInfo,
+	})
+	slog.SetDefault(slog.New(commonlog.NewRedactingHandler(lh)))
+}
 
 func init() {
 	Cmd.AddCommand(
@@ -20,6 +30,7 @@ func init() {
 		migrateRepoPathCmd,
 		calculateRepoSizeCmd,
 		cleanStagingBranchesCmd,
+		rotateCredentialKeyCmd,
 	)
 	addCommands()
 }

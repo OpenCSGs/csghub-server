@@ -13,6 +13,7 @@ import (
 )
 
 func TestCreateNotificationMessageForUsers(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesNotification)
 
 	ns := database.NewNotificationStoreWithDB(db)
@@ -58,6 +59,7 @@ func TestCreateNotificationMessageForUsers(t *testing.T) {
 
 // TestListNotifications checks message filters, ordering, pagination, JSON decoding, and empty pages.
 func TestListNotifications(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		unread bool
@@ -93,6 +95,7 @@ func TestListNotifications(t *testing.T) {
 
 // TestGetSetting checks user lookup, duration/JSON mapping, and missing settings.
 func TestGetSetting(t *testing.T) {
+	t.Parallel()
 	for _, found := range []bool{true, false} {
 		db, mock := newMockStoreDB(t)
 		rows := sqlmock.NewRows([]string{"user_uuid", "sub_notification_type", "email_address", "message_ttl", "is_email_notification_enabled"})
@@ -118,6 +121,7 @@ func TestGetSetting(t *testing.T) {
 
 // TestUpdateSetting checks user primary-key scope and affected-row validation.
 func TestUpdateSetting(t *testing.T) {
+	t.Parallel()
 	for _, affected := range []int64{1, 0} {
 		db, mock := newMockStoreDB(t)
 		mock.ExpectExec(mockSQLPattern(
@@ -138,6 +142,7 @@ func TestUpdateSetting(t *testing.T) {
 
 // TestCreateSetting checks subscription serialization and insert error propagation.
 func TestCreateSetting(t *testing.T) {
+	t.Parallel()
 	for _, fail := range []bool{false, true} {
 		db, mock := newMockStoreDB(t)
 		query := mock.ExpectQuery(mockSQLPattern(
@@ -162,6 +167,7 @@ func TestCreateSetting(t *testing.T) {
 
 // TestGetUnreadCount checks user, unread, and expiration predicates on the aggregate.
 func TestGetUnreadCount(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	mock.ExpectQuery(mockSQLPattern(
 		`SELECT count(*) FROM "notification_user_messages" AS "notification_user_message" WHERE (user_uuid = 'user-a') AND (read_at IS NULL OR read_at = '0001-01-01 00:00:00') AND (expire_at > `,
@@ -175,6 +181,7 @@ func TestGetUnreadCount(t *testing.T) {
 
 // TestMarkAsRead checks owner-scoped mutations and propagates database failures.
 func TestMarkAsRead(t *testing.T) {
+	t.Parallel()
 	for _, fail := range []bool{false, true} {
 		db, mock := newMockStoreDB(t)
 		query := mock.ExpectExec(mockSQLPattern(
@@ -198,6 +205,7 @@ func TestMarkAsRead(t *testing.T) {
 
 // TestMarkAsUnread checks owner-scoped mutations and propagates database failures.
 func TestMarkAsUnread(t *testing.T) {
+	t.Parallel()
 	for _, fail := range []bool{false, true} {
 		db, mock := newMockStoreDB(t)
 		query := mock.ExpectExec(mockSQLPattern(`UPDATE "notification_user_messages" AS "notification_user_message" SET read_at = NULL WHERE (user_uuid ='user-a') AND (id IN (7, 8))`))
@@ -218,6 +226,7 @@ func TestMarkAsUnread(t *testing.T) {
 
 // TestMarkAllAsRead checks owner-scoped mutations and propagates database failures.
 func TestMarkAllAsRead(t *testing.T) {
+	t.Parallel()
 	for _, fail := range []bool{false, true} {
 		db, mock := newMockStoreDB(t)
 		query := mock.ExpectExec(mockSQLPattern(
@@ -242,6 +251,7 @@ func TestMarkAllAsRead(t *testing.T) {
 
 // TestMarkAllAsUnread checks owner-scoped mutations and propagates database failures.
 func TestMarkAllAsUnread(t *testing.T) {
+	t.Parallel()
 	for _, fail := range []bool{false, true} {
 		db, mock := newMockStoreDB(t)
 		query := mock.ExpectExec(mockSQLPattern(
@@ -265,6 +275,7 @@ func TestMarkAllAsUnread(t *testing.T) {
 
 // TestDeleteNotifications checks owner-scoped mutations and propagates database failures.
 func TestDeleteNotifications(t *testing.T) {
+	t.Parallel()
 	for _, fail := range []bool{false, true} {
 		db, mock := newMockStoreDB(t)
 		query := mock.ExpectExec(mockSQLPattern(`DELETE FROM "notification_user_messages" AS "notification_user_message" WHERE (user_uuid ='user-a') AND (id IN (7, 8))`))
@@ -285,6 +296,7 @@ func TestDeleteNotifications(t *testing.T) {
 
 // TestDeleteAllNotifications checks owner-scoped mutations and propagates database failures.
 func TestDeleteAllNotifications(t *testing.T) {
+	t.Parallel()
 	for _, fail := range []bool{false, true} {
 		db, mock := newMockStoreDB(t)
 		query := mock.ExpectExec(mockSQLPattern(

@@ -52,6 +52,38 @@ func (t *AccessTokenTester) WithUserAndUUID() *AccessTokenTester {
 	return t
 }
 
+type namespaceAPIKeyListFunc func(context.Context, *types.GetAccessTokenRequest) (*types.NamespaceAPIKeyList, error)
+
+func (f namespaceAPIKeyListFunc) ListNamespaceAPIKeys(ctx context.Context, req *types.GetAccessTokenRequest) (*types.NamespaceAPIKeyList, error) {
+	return f(ctx, req)
+}
+
+// TestNamespaceAPIKeyListLimit verifies the optional cap without changing the key array.
+func TestNamespaceAPIKeyListLimit(t *testing.T) {
+	zero, seven := uint(0), uint(7)
+	for _, tc := range []struct {
+		name  string
+		limit *uint
+	}{
+		{"unrestricted", nil}, {"creation disabled", &zero}, {"configured cap", &seven},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tester := NewAccessTokenTester(t).WithHandleFunc(func(h *AccessTokenHandler) gin.HandlerFunc { return h.GetAPIKeys })
+			keys := []types.CheckAccessTokenResp{{ID: 1, TokenType: "builtin"}}
+			tester.handler.namespaceKeys = namespaceAPIKeyListFunc(func(ctx context.Context, req *types.GetAccessTokenRequest) (*types.NamespaceAPIKeyList, error) {
+				require.Equal(t, &types.GetAccessTokenRequest{Username: "u", OpUUID: "user-uuid", NSUUID: "ns", Application: types.AccessTokenAppAIGateway}, req)
+				return &types.NamespaceAPIKeyList{Tokens: keys, Limit: tc.limit}, nil
+			})
+			tester.WithUserAndUUID().WithParam("uuid", "ns").Execute()
+			expected := gin.H{"msg": "OK", "data": keys}
+			if tc.limit != nil {
+				expected["limit"] = *tc.limit
+			}
+			tester.ResponseEqSimple(t, 200, expected)
+		})
+	}
+}
+
 func TestAccessTokenHandler_Get(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
@@ -68,7 +100,7 @@ func TestAccessTokenHandler_Get(t *testing.T) {
 		tester.ResponseEqCode(t, 503)
 	})
 
-	t.Run("token not found returns 404", func(t *testing.T) {
+	t.Run("token not found returns 401", func(t *testing.T) {
 		tester := NewAccessTokenTester(t).WithHandleFunc(func(h *AccessTokenHandler) gin.HandlerFunc {
 			return h.Get
 		})
@@ -81,7 +113,7 @@ func TestAccessTokenHandler_Get(t *testing.T) {
 		tester.WithParam("token_value", "invalid-token-value").
 			Execute()
 
-		tester.ResponseEqCode(t, 404)
+		tester.ResponseEqCode(t, 401)
 	})
 
 	t.Run("token found returns 200", func(t *testing.T) {
@@ -150,6 +182,17 @@ func TestAccessTokenHandler_Get(t *testing.T) {
 
 		tester.ResponseEq(t, 200, "OK", expectedResp)
 	})
+}
+
+func TestAccessTokenHandler_GetBannedAccount(t *testing.T) {
+	tester := NewAccessTokenTester(t).WithHandleFunc(func(h *AccessTokenHandler) gin.HandlerFunc { return h.Get })
+	req := &types.CheckAccessTokenReq{Token: "unusable-token"}
+	tester.mocks.token.EXPECT().Check(tester.Gctx().Request.Context(), req).
+		Return(types.CheckAccessTokenResp{}, errorx.ErrAccountBanned).Once()
+	tester.WithParam("token_value", req.Token).Execute()
+	tester.ResponseEqCode(t, 401)
+	require.Contains(t, tester.Response().Body.String(), errorx.ErrInvalidAuthHeader.Error())
+	require.NotContains(t, tester.Response().Body.String(), errorx.ErrAccountBanned.Code())
 }
 
 func TestAccessTokenHandler_DeleteAppToken(t *testing.T) {
@@ -615,8 +658,7 @@ func TestAccessTokenRuntimeLimit(t *testing.T) {
 	tester.ResponseEqSimple(t, 400, httpbase.R{Code: "USER-ERR-32", Msg: "USER-ERR-32"})
 }
 
-// TestAccessTokenListCompatibility checks that display projection does not change
-// legacy plaintext reads, application filtering, or missing-token behavior.
+// Both legacy and display routes mask tokens and preserve application filters.
 func TestAccessTokenListCompatibility(t *testing.T) {
 	for _, app := range []types.AccessTokenApp{types.AccessTokenAppGit, types.AccessTokenAppStarship, types.AccessTokenAppMirror} {
 		for _, masked := range []bool{false, true} {
@@ -629,10 +671,7 @@ func TestAccessTokenListCompatibility(t *testing.T) {
 				})
 				tester.mocks.token.EXPECT().GetTokens(tester.Gctx(), &types.GetAccessTokenRequest{Username: "u", Application: app}).Return([]types.CheckAccessTokenResp{{Token: "original-secret-value", Application: app}}, nil)
 				tester.WithUser().WithQuery("app", string(app)).Execute()
-				value := "original-secret-value"
-				if masked {
-					value = "or********ue"
-				}
+				value := "or********ue"
 				tester.ResponseEq(t, 200, "OK", []types.CheckAccessTokenResp{{Token: value, Application: app}})
 			})
 		}
@@ -789,5 +828,65 @@ func TestAccessTokenHandler_GetPlaygroundBuiltinKey(t *testing.T) {
 		tester.Execute()
 
 		tester.ResponseEqCode(t, 401)
+	})
+}
+
+func TestAccessTokenHandler_VerifyInternal(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("verifies token and include_quotas from JSON body", func(t *testing.T) {
+		tester := NewAccessTokenTester(t).WithHandleFunc(func(h *AccessTokenHandler) gin.HandlerFunc {
+			return h.VerifyInternal
+		})
+		tester.mocks.token.EXPECT().Check(tester.Gctx().Request.Context(), &types.CheckAccessTokenReq{
+			Token:         "gk_secret_key",
+			Application:   "aigateway",
+			IncludeQuotas: true,
+		}).Return(types.CheckAccessTokenResp{
+			Username:     "alice",
+			UserUUID:     "u-1",
+			QuotasLoaded: true,
+		}, nil).Once()
+
+		tester.WithBody(t, types.CheckAccessTokenReq{
+			Token:         "gk_secret_key",
+			Application:   "aigateway",
+			IncludeQuotas: true,
+		}).Execute()
+
+		tester.ResponseEqCode(t, 200)
+	})
+
+	t.Run("missing token returns 400", func(t *testing.T) {
+		tester := NewAccessTokenTester(t).WithHandleFunc(func(h *AccessTokenHandler) gin.HandlerFunc {
+			return h.VerifyInternal
+		})
+		tester.WithBody(t, map[string]string{"application": "aigateway"}).Execute()
+		tester.ResponseEqCode(t, 400)
+	})
+}
+
+func TestAccessTokenHandler_GetAPIKeyQuotasInternal(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("fetches quotas from JSON body", func(t *testing.T) {
+		tester := NewAccessTokenTester(t).WithHandleFunc(func(h *AccessTokenHandler) gin.HandlerFunc {
+			return h.GetAPIKeyQuotasInternal
+		})
+		tester.mocks.token.EXPECT().GetAPIKeyQuotas(tester.Gctx().Request.Context(), "gk_secret_key").
+			Return([]database.AccountAccessTokenQuota{
+				{QuotaType: types.AccountingQuotaTypeDaily, ValueType: types.AccountingQuotaValueTypeToken, Quota: 100},
+			}, nil).Once()
+
+		tester.WithBody(t, types.GetTokenQuotasReq{Token: "gk_secret_key"}).Execute()
+		tester.ResponseEqCode(t, 200)
+	})
+
+	t.Run("missing token returns 400", func(t *testing.T) {
+		tester := NewAccessTokenTester(t).WithHandleFunc(func(h *AccessTokenHandler) gin.HandlerFunc {
+			return h.GetAPIKeyQuotasInternal
+		})
+		tester.WithBody(t, map[string]string{}).Execute()
+		tester.ResponseEqCode(t, 400)
 	})
 }

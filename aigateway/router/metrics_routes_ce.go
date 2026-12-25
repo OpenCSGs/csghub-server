@@ -14,6 +14,6 @@ import (
 //
 // Returns a no-op cleanup function alongside the handler to match the EE/SaaS
 // signature.
-func newMetricsMiddleware(_ *config.Config, _ types.UpstreamLoadLookup) (gin.HandlerFunc, func()) {
-	return func(c *gin.Context) { c.Next() }, func() {}
+func newMetricsMiddleware(_ *config.Config, _ types.UpstreamLoadLookup, _ measuredInferenceRoutes) (inferenceMetricsMiddleware, func()) {
+	return inferenceMetricsMiddleware{requests: func(c *gin.Context) { c.Next() }}, func() {}
 }

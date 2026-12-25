@@ -29,6 +29,8 @@ func (a *modelResolverAdapter) ResolveModelTarget(ctx context.Context, nsUUID, m
 		Headers:            headers,
 		RequiredUpstreamID: opts.RequiredUpstreamID,
 		ClientProtocol:     opts.ClientProtocol,
+		EdgeFormat:         opts.EdgeFormat,
+		CandidateFilter:    opts.CandidateFilter,
 	})
 	if err != nil {
 		return nil, err
@@ -45,7 +47,52 @@ type contentSafetyAdapter struct {
 	policy  component.SensitivePolicy
 }
 
+// isPlanContentSafetyTaskExempt reports tasks whose prompt-side moderation is
+// handled synchronously in Execute rather than in the Planner, preventing
+// duplicate moderation calls and unnecessary prompt extraction.
+func isPlanContentSafetyTaskExempt(task string) bool {
+	return task == "speech"
+}
+
+// NeedsCheck reports whether the planner should extract PromptText and run
+// prompt-side content moderation for this model and task.
+func (a *contentSafetyAdapter) NeedsCheck(model *types.Model, task string) bool {
+	return model != nil && model.NeedSensitiveCheck && !isPlanContentSafetyTaskExempt(task)
+}
+
 func (a *contentSafetyAdapter) Check(ctx context.Context, req plan.ContentSafetyCheckRequest) (bool, string, error) {
+	verdict, reason, err := a.CheckDetailed(ctx, req)
+	return verdict == types.InputSafetyVerdictBlock, reason, err
+}
+
+// classifyContentSafetyResult is the single source of truth mapping a policy
+// check outcome (shouldCheck, *rpc.CheckResult, err) to an explicit
+// types.InputSafetyVerdict. It strictly separates policy exemptions
+// (NotRequired), authoritative verdicts (Allow / Block / Pending), and
+// unverified outcomes (Unavailable: error, missing nil result, or Skipped).
+func classifyContentSafetyResult(shouldCheck bool, result *rpc.CheckResult, err error) (types.InputSafetyVerdict, string) {
+	if err != nil {
+		return types.InputSafetyVerdictUnavailable, ""
+	}
+	if !shouldCheck {
+		return types.InputSafetyVerdictNotRequired, ""
+	}
+	if result == nil {
+		return types.InputSafetyVerdictUnavailable, ""
+	}
+	if result.IsSensitive {
+		return types.InputSafetyVerdictBlock, result.Reason
+	}
+	if result.Skipped {
+		return types.InputSafetyVerdictUnavailable, ""
+	}
+	if result.Pending {
+		return types.InputSafetyVerdictPending, ""
+	}
+	return types.InputSafetyVerdictAllow, ""
+}
+
+func (a *contentSafetyAdapter) CheckDetailed(ctx context.Context, req plan.ContentSafetyCheckRequest) (types.InputSafetyVerdict, string, error) {
 	// Whether a request is checked is decided by the model configuration
 	// (need_sensitive_check plus the namespace/provider whitelist), not by the
 	// protocol: retrieval prompts such as embedding and rerank are checked
@@ -54,13 +101,16 @@ func (a *contentSafetyAdapter) Check(ctx context.Context, req plan.ContentSafety
 	// Speech is the one exception: its handler checks the prompt
 	// synchronously in Execute (there is no response-side consumer for an
 	// asynchronous verdict), so checking it here would duplicate the call.
-	if req.Task == "speech" {
-		return false, "", nil
+	if isPlanContentSafetyTaskExempt(req.Task) {
+		return types.InputSafetyVerdictNotRequired, "", nil
 	}
 
 	policy := a.policy
 	if a.handler != nil {
 		policy = a.handler.policyFor(ctx).sensitive
+	}
+	if policy == nil {
+		return types.InputSafetyVerdictNotRequired, "", nil
 	}
 	shouldCheck, result, err := policy.CheckResponsesSensitive(ctx, types.SensitiveCheckRequest{
 		Model:        req.Model,
@@ -73,16 +123,11 @@ func (a *contentSafetyAdapter) Check(ctx context.Context, req plan.ContentSafety
 		SecurityEval: req.SecurityEval,
 		Reliable:     req.Reliable,
 	})
-	if err != nil {
-		return false, "", err
-	}
-	if result == nil {
-		return false, "", nil
-	}
-	if shouldCheck {
+	if err == nil && shouldCheck && result != nil {
 		a.recordPromptEvent(ctx, req, result)
 	}
-	return shouldCheck && result.IsSensitive, result.Reason, nil
+	verdict, reason := classifyContentSafetyResult(shouldCheck, result, err)
+	return verdict, reason, err
 }
 
 // recordPromptEvent persists the prompt-check verdict. Ordinary traffic only

@@ -72,6 +72,9 @@ func routingIdentityFromHeaders(h http.Header) (session, turn string) {
 type AutoRouteMessage struct {
 	Role    string
 	Content string
+	// BodyParts holds decoded text from structured content for query statistics.
+	// A nil slice uses Content verbatim; an empty slice denotes no text.
+	BodyParts []string `json:"-"`
 }
 
 // AutoRouteInput describes the current turn to the model ranking service.
@@ -82,7 +85,15 @@ type AutoRouteMessage struct {
 // same context the upstream model would. SessionID and TurnID are the
 // routing identity supplied by the client and are forwarded as-is.
 type AutoRouteInput struct {
+	// ResolveRankedCandidates defers static candidate checks to the Planner.
+	ResolveRankedCandidates bool
+	legacyMessages          *autoRouteMessageSlots
 	ResolveUpstreamProtocol func(Model, commontypes.UpstreamConfig) (string, bool) `json:"-"`
+	// UpstreamRejectsReasoningInput reports whether the upstream's Responses
+	// implementation refuses replayed reasoning items (encrypted_content).
+	// Set only by the server; nil means no capability information is known and
+	// no candidate is dropped.
+	UpstreamRejectsReasoningInput func(Model, commontypes.UpstreamConfig) bool `json:"-"`
 
 	// DefaultAutoFallback preserves the unweighted base Auto's unranked cache-loss fallback.
 	// Set only by the server after resolving the configured profile, never by the client.
@@ -90,7 +101,7 @@ type AutoRouteInput struct {
 	RequestedProfile    string `json:"-"` // Client header; empty selects balanced.
 	RoutingProfile      string
 	RoutingWeights      *commontypes.RoutingWeights
-	AvailableModelIDs   *[]string // Trusted service-side scope; never parsed from client messages.
+	RoutingCandidates   []Model `json:"-"` // Gateway catalog projected into IDs only for a fresh rank.
 	PreviousCall        *commontypes.RouterPreviousCall
 	CacheUpstreams      map[string]string // Server-only eligible upstream identity.
 	GenerationRaw       json.RawMessage   `json:"-"`
@@ -134,6 +145,12 @@ type AutoRouteCandidate struct {
 	ModelID     string
 	BenchmarkID string
 	Rank        int
+	// Unavailable reports that the live catalog currently has no available
+	// upstream for this model.  Static selection still visits such a model so
+	// an all-unavailable ranking can be reported as a temporary failure, but
+	// it must not consume one of the bounded execution-time fallback slots:
+	// unhealthy models would otherwise crowd out a healthy lower-ranked model.
+	Unavailable bool
 }
 
 // AutoRouteDecision records which concrete model automatic routing chose
@@ -176,6 +193,8 @@ type AutoRouteDecision struct {
 	// It is empty for a shadowed or pinned decision, where the model was
 	// not ranked at all and there is nothing to fall back to.
 	Alternates []AutoRouteCandidate
+	// RankedCandidates includes the full static ordering before target resolution.
+	RankedCandidates []AutoRouteCandidate
 	// Shadowed reports that a real model owns the virtual model's ID, so
 	// no ranking took place and ModelID is that model's own ID.  The
 	// request is an ordinary one and must be recorded as such.
@@ -255,19 +274,16 @@ func normalizeAutoRouteRole(role string) string {
 	return "user"
 }
 
-// newAutoRouteInput assigns the flattened messages to the ranking
-// service's three slots: system/developer text becomes the system prompt,
-// everything before the last user message becomes history, and the last
-// user message with whatever follows it becomes the current input.  The
-// routing identity is not part of the body; it is overlaid by
-// RequestMetadata.AutoRouteContext from the request headers.
-func newAutoRouteInput(messages []AutoRouteMessage) AutoRouteInput {
-	systemPrompt, history, currentInput := splitAutoRouteMessages(messages)
-	return AutoRouteInput{
-		SystemPrompt: systemPrompt,
-		History:      history,
-		CurrentInput: currentInput,
+func (m AutoRouteMessage) hasQueryBody() bool {
+	if m.BodyParts == nil {
+		return m.Content != ""
 	}
+	for _, part := range m.BodyParts {
+		if part != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // splitAutoRouteMessages splits a flattened message list into the semantic
@@ -278,8 +294,8 @@ func newAutoRouteInput(messages []AutoRouteMessage) AutoRouteInput {
 // rejects them.  The last user message is located among the non-empty
 // messages, so a trailing empty user turn cannot become the current input
 // and leave it empty.
-func splitAutoRouteMessages(messages []AutoRouteMessage) (systemPrompt string, history, currentInput []AutoRouteMessage) {
-	lastUser := -1
+func splitAutoRouteMessages(messages []AutoRouteMessage, legacy bool) (slots autoRouteMessageSlots, needsLegacySplit bool) {
+	lastUser, lastTextUser := -1, -1
 	var sysParts []string
 	for i, m := range messages {
 		switch m.Role {
@@ -287,32 +303,52 @@ func splitAutoRouteMessages(messages []AutoRouteMessage) (systemPrompt string, h
 			if text := strings.TrimSpace(m.Content); text != "" {
 				sysParts = append(sysParts, m.Content)
 			}
-		case "user":
-			if strings.TrimSpace(m.Content) != "" {
+		case "user", "tool":
+			if m.Content == "" {
+				continue
+			}
+			if strings.TrimSpace(m.Content) == "" {
+				needsLegacySplit = true
+				if legacy {
+					continue
+				}
+			}
+			if m.Role == "user" {
 				lastUser = i
+				if !legacy && m.hasQueryBody() {
+					lastTextUser = i
+				}
 			}
 		}
 	}
-	systemPrompt = strings.Join(sysParts, "\n")
+	// Keep the protocol-specific fallback for requests without a textual user turn.
+	if lastTextUser >= 0 {
+		lastUser = lastTextUser
+	}
+	slots.system = strings.Join(sysParts, "\n")
 
 	for i, m := range messages {
 		role := m.Role
-		if role == "system" || role == "developer" {
+		if role == "system" || role == "developer" || m.Content == "" {
 			continue
 		}
-		if strings.TrimSpace(m.Content) == "" {
+		if (legacy || role != "user" && role != "tool") && strings.TrimSpace(m.Content) == "" {
 			continue
 		}
 		switch {
 		case lastUser < 0 || i < lastUser:
-			history = append(history, m)
+			slots.history = append(slots.history, m)
 		case role == "user" || role == "tool":
-			currentInput = append(currentInput, m)
+			if lastTextUser >= 0 && !m.hasQueryBody() {
+				needsLegacySplit = true
+				continue
+			}
+			slots.current = append(slots.current, m)
 		default:
-			history = append(history, m)
+			slots.history = append(slots.history, m)
 		}
 	}
-	return systemPrompt, history, currentInput
+	return slots, needsLegacySplit
 }
 
 // AutoRouteContext flattens a Chat Completions request.  Roles map one to
@@ -333,11 +369,12 @@ func (r *ChatCompletionRequest) AutoRouteContext() AutoRouteInput {
 			role = *r
 		}
 		messages = append(messages, AutoRouteMessage{
-			Role:    normalizeAutoRouteRole(role),
-			Content: text,
+			Role:      normalizeAutoRouteRole(role),
+			Content:   text,
+			BodyParts: chatQueryBodyParts(msg),
 		})
 	}
-	input := newAutoRouteInput(messages)
+	input := messageOverrides(nil).split(messages)
 	input.RoutingWeights = r.RoutingWeights
 	input.GenerationRaw, input.GenerationProtocol = r.RawBody, "openai_chat"
 	for _, tool := range r.Tools {
@@ -357,6 +394,7 @@ func (r *ResponsesRequest) AutoRouteContext() AutoRouteInput {
 		return AutoRouteInput{}
 	}
 	var messages []AutoRouteMessage
+	var legacy messageOverrides
 	if instructions := ResponsesInstructionText(r.Instructions); instructions != "" {
 		messages = append(messages, AutoRouteMessage{Role: "system", Content: instructions})
 	}
@@ -371,16 +409,25 @@ func (r *ResponsesRequest) AutoRouteContext() AutoRouteInput {
 			case "function_call_output":
 				role = "tool"
 			}
-			messages = append(messages, AutoRouteMessage{
-				Role:    normalizeAutoRouteRole(role),
-				Content: responsesItemText(item),
-			})
+			message := AutoRouteMessage{
+				Role:      normalizeAutoRouteRole(role),
+				Content:   responsesItemText(item),
+				BodyParts: responsesQueryBodyParts(item),
+			}
+			if item["type"] == "custom_tool_call_output" {
+				legacy.replace(len(messages), message)
+				message.Role = "tool"
+				parts := appendResponsesBodyParts(nil, item["output"])
+				message.Content = strings.Join(parts, "")
+				message.BodyParts = parts
+			}
+			messages = append(messages, message)
 		}
 	} else if text := ResponsesInputText(r.Input); text != "" {
 		messages = append(messages, AutoRouteMessage{Role: "user", Content: text})
 	}
 
-	input := newAutoRouteInput(messages)
+	input := legacy.split(messages)
 	input.RoutingWeights = r.RoutingWeights
 	input.GenerationRaw, input.GenerationProtocol = r.RawBody, "openai_responses"
 	if len(r.Tools) > 0 {
@@ -405,13 +452,23 @@ func (r *AnthropicMessagesRequest) AutoRouteContext() AutoRouteInput {
 			messages = append(messages, AutoRouteMessage{Role: "system", Content: text})
 		}
 	}
+	var legacy messageOverrides
 	for _, msg := range r.Messages {
-		messages = append(messages, AutoRouteMessage{
-			Role:    normalizeAutoRouteRole(msg.Role),
-			Content: AnthropicMessageContentText(msg.Content),
-		})
+		parts, extended := anthropicRoutingParts(msg.Content, msg.Role == "assistant")
+		message := AutoRouteMessage{
+			Role:      normalizeAutoRouteRole(msg.Role),
+			Content:   strings.Join(parts, "\n"),
+			BodyParts: parts,
+		}
+		if extended {
+			old := AnthropicMessageContentText(msg.Content)
+			if old != message.Content {
+				legacy.replace(len(messages), AutoRouteMessage{Role: message.Role, Content: old})
+			}
+		}
+		messages = append(messages, message)
 	}
-	input := newAutoRouteInput(messages)
+	input := legacy.split(messages)
 	input.RoutingWeights = r.RoutingWeights
 	input.GenerationRaw, input.GenerationProtocol = r.RawBody, "anthropic_messages"
 	for _, tool := range r.Tools {

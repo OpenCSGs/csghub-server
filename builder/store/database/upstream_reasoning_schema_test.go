@@ -13,6 +13,7 @@ import (
 
 // TestUpstreamReasoningSchemaForwardRollback verifies the SQL emitted by both migration directions.
 func TestUpstreamReasoningSchemaForwardRollback(t *testing.T) {
+	t.Parallel()
 	db, mock := testutil.NewMockBunDB(t)
 	schema := reasoningMigration(t, "20261116074529")
 	require.NotNil(t, schema.Up)

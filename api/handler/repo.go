@@ -22,6 +22,7 @@ import (
 	"opencsg.com/csghub-server/api/httpbase"
 	"opencsg.com/csghub-server/api/workflow"
 	"opencsg.com/csghub-server/builder/analytics"
+	"opencsg.com/csghub-server/builder/git/gitserver"
 	"opencsg.com/csghub-server/builder/temporal"
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/errorx"
@@ -244,6 +245,8 @@ func (h *RepoHandler) ValidateYaml(ctx *gin.Context) {
 // @Param        req body types.CreateFileReq true  "create file request"
 // @Success      200  {object}  types.ResponseWithTotal{data=types.CreateFileResp} "OK"
 // @Failure      400  {object}  types.APIBadRequest "Bad request"
+// @Failure      403  {object}  types.APIForbidden "Protected branch"
+// @Failure      409  {object}  types.Response "New branch already exists"
 // @Failure      500  {object}  types.APIInternalServerError "Internal server error"
 // @Router       /{repo_type}/{namespace}/{name}/raw/{file_path} [post]
 func (h *RepoHandler) CreateFile(ctx *gin.Context) {
@@ -272,8 +275,7 @@ func (h *RepoHandler) CreateFile(ctx *gin.Context) {
 
 	resp, err := h.c.CreateFile(ctx.Request.Context(), req)
 	if err != nil {
-		slog.ErrorContext(ctx.Request.Context(), "Failed to create repo file", slog.String("repo_type", string(req.RepoType)), slog.Any("error", err), slog.Any("req", req))
-		httpbase.ServerError(ctx, err)
+		writeFileChangeError(ctx, err)
 		return
 	}
 	slog.Debug("Create repo file succeed", slog.String("repo_type", string(req.RepoType)), slog.String("name", name))
@@ -294,6 +296,8 @@ func (h *RepoHandler) CreateFile(ctx *gin.Context) {
 // @Param        req body types.UpdateFileReq true  "create file request"
 // @Success      200  {object}  types.ResponseWithTotal{data=types.UpdateFileResp} "OK"
 // @Failure      400  {object}  types.APIBadRequest "Bad request"
+// @Failure      403  {object}  types.APIForbidden "Protected branch"
+// @Failure      409  {object}  types.Response "Branch update conflict"
 // @Failure      500  {object}  types.APIInternalServerError "Internal server error"
 // @Router       /{repo_type}/{namespace}/{name}/raw/{file_path} [put]
 func (h *RepoHandler) UpdateFile(ctx *gin.Context) {
@@ -323,12 +327,31 @@ func (h *RepoHandler) UpdateFile(ctx *gin.Context) {
 
 	resp, err := h.c.UpdateFile(ctx.Request.Context(), req)
 	if err != nil {
-		slog.ErrorContext(ctx.Request.Context(), "Failed to update repo file", slog.String("repo_type", string(req.RepoType)), slog.Any("error", err), slog.Any("req", req))
-		httpbase.ServerError(ctx, err)
+		writeFileChangeError(ctx, err)
 		return
 	}
 	slog.Debug("Update repo file succeed", slog.String("repo_type", string(req.RepoType)), slog.String("name", name))
 	httpbase.OK(ctx, resp)
+}
+
+func writeFileChangeError(ctx *gin.Context, err error) {
+	switch {
+	case errors.Is(err, errorx.ErrForbidden):
+		httpbase.ForbiddenError(ctx, err)
+	case errors.Is(err, gitserver.ErrPreReceiveRejected):
+		if rejection := modelSafetyHookError(err); rejection != nil {
+			httpbase.ForbiddenError(ctx, rejection)
+			return
+		}
+		httpbase.ForbiddenError(ctx, errorx.ErrForbiddenMsg("repository rejected this change"))
+	case errors.Is(err, gitserver.ErrBranchUpdateConflict):
+		httpbase.ConflictError(ctx, err)
+	case errors.Is(err, errorx.ErrBadRequest):
+		httpbase.BadRequest(ctx, err.Error())
+	default:
+		slog.ErrorContext(ctx.Request.Context(), "failed to commit repository file", "error", err)
+		respondCommitSessionError(ctx, err)
+	}
 }
 
 // DeleteRepoFile godoc
@@ -1130,6 +1153,10 @@ func (h *RepoHandler) UploadFile(ctx *gin.Context) {
 		err = h.c.UploadFile(ctx.Request.Context(), upload)
 		if err != nil {
 			slog.ErrorContext(ctx.Request.Context(), "Failed to upload repo file", slog.String("repo_type", string(upload.RepoType)), slog.Any("error", err), slog.String("file_path", filePath))
+			if errors.Is(err, gitserver.ErrPreReceiveRejected) || modelSafetyHookMessage(err) != "" {
+				writeFileChangeError(ctx, err)
+				return
+			}
 			httpbase.ServerError(ctx, err)
 			return
 		}
@@ -2069,8 +2096,7 @@ func (h *RepoHandler) CommitFiles(ctx *gin.Context) {
 
 	err = h.c.CommitFiles(ctx.Request.Context(), req)
 	if err != nil {
-		slog.ErrorContext(ctx.Request.Context(), "failed to commit files", slog.Any("error", err))
-		respondCommitSessionError(ctx, err)
+		writeFileChangeError(ctx, err)
 		return
 	}
 	httpbase.OK(ctx, nil)
@@ -2101,8 +2127,7 @@ func (h *RepoHandler) CommitFilesHF(ctx *gin.Context) {
 
 	err = h.c.CommitFiles(ctx.Request.Context(), *req)
 	if err != nil {
-		slog.ErrorContext(ctx.Request.Context(), "failed to commit files", slog.Any("error", err))
-		respondCommitSessionError(ctx, err)
+		writeFileChangeError(ctx, err)
 		return
 	}
 	ctx.JSON(http.StatusOK, gin.H{

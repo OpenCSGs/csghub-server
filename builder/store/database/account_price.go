@@ -123,6 +123,19 @@ type GatewayModelTimePrice struct {
 	RuleStartMinute  int16             `bun:"rule_start_minute"`
 	RuleEndMinute    int16             `bun:"rule_end_minute"`
 	RulePriority     int               `bun:"rule_priority"`
+	// RuleExcludeHolidays and RuleHolidayRegion are the rule's holiday veto.
+	RuleExcludeHolidays bool   `bun:"rule_exclude_holidays"`
+	RuleHolidayRegion   string `bun:"rule_holiday_region"`
+	// RuleSpans are all windows of the rule, loaded with the price; empty for
+	// a rule without windows, whose legacy start and end minutes then apply.
+	RuleSpans []GatewayTimeSpan `bun:"-"`
+}
+
+// GatewayTimeSpan is one window of a time rule: local minutes of the day,
+// StartMinute inclusive and EndMinute exclusive.
+type GatewayTimeSpan struct {
+	StartMinute int16
+	EndMinute   int16
 }
 
 // gatewayModelTimePricesQuery keeps the newest enabled time-rule price per
@@ -133,7 +146,8 @@ const gatewayModelTimePricesQuery = `SELECT DISTINCT ON (ap.resource_id, ap.sku_
 	ap.resource_id, ap.sku_kind, ap.sku_price, ap.sku_unit, ap.sku_price_currency,
 	ap.sku_cached_price, ap.sku_unit_type, ap.resolution, ap.sku_desc, ap.time_rule_id,
 	r.name AS rule_name, r.timezone AS rule_timezone, r.weekdays AS rule_weekdays,
-	r.start_minute AS rule_start_minute, r.end_minute AS rule_end_minute, r.priority AS rule_priority
+	r.start_minute AS rule_start_minute, r.end_minute AS rule_end_minute, r.priority AS rule_priority,
+	r.exclude_holidays AS rule_exclude_holidays, r.holiday_region AS rule_holiday_region
 FROM account_prices ap
 JOIN account_price_time_rules r ON r.id = ap.time_rule_id
 WHERE ap.sku_type = 1
@@ -592,5 +606,47 @@ func (a *accountPriceStoreImpl) ListGatewayModelTimePrices(ctx context.Context, 
 	}
 	var prices []GatewayModelTimePrice
 	err := a.db.Core.NewRaw(gatewayModelTimePricesQuery, bun.In(resourceIDs)).Scan(ctx, &prices)
-	return prices, errorx.HandleDBError(err, nil)
+	if err != nil {
+		return prices, errorx.HandleDBError(err, nil)
+	}
+	return a.attachGatewayTimeSpans(ctx, prices)
+}
+
+// gatewayTimeRuleSpan is one row of account_price_time_rule_windows.
+type gatewayTimeRuleSpan struct {
+	RuleID      int64 `bun:"rule_id"`
+	StartMinute int16 `bun:"start_minute"`
+	EndMinute   int16 `bun:"end_minute"`
+}
+
+// attachGatewayTimeSpans loads the windows of the rules the prices reference,
+// so a multi-window rule is priced and listed the same way charging evaluates
+// it.
+func (a *accountPriceStoreImpl) attachGatewayTimeSpans(ctx context.Context, prices []GatewayModelTimePrice) ([]GatewayModelTimePrice, error) {
+	seen := map[int64]struct{}{}
+	ruleIDs := []int64{}
+	for _, p := range prices {
+		if _, ok := seen[p.TimeRuleID]; !ok {
+			seen[p.TimeRuleID] = struct{}{}
+			ruleIDs = append(ruleIDs, p.TimeRuleID)
+		}
+	}
+	if len(ruleIDs) == 0 {
+		return prices, nil
+	}
+	var rows []gatewayTimeRuleSpan
+	err := a.db.Core.NewRaw(
+		`SELECT rule_id, start_minute, end_minute FROM account_price_time_rule_windows WHERE rule_id IN (?) ORDER BY rule_id, id`,
+		bun.In(ruleIDs)).Scan(ctx, &rows)
+	if err != nil {
+		return nil, errorx.HandleDBError(err, nil)
+	}
+	spans := map[int64][]GatewayTimeSpan{}
+	for _, r := range rows {
+		spans[r.RuleID] = append(spans[r.RuleID], GatewayTimeSpan{StartMinute: r.StartMinute, EndMinute: r.EndMinute})
+	}
+	for i := range prices {
+		prices[i].RuleSpans = spans[prices[i].TimeRuleID]
+	}
+	return prices, nil
 }

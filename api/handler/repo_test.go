@@ -3,6 +3,7 @@ package handler
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,8 +25,10 @@ import (
 	workflow_mock "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/temporal"
 	mockcomponent "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/component"
 	"opencsg.com/csghub-server/api/httpbase"
+	"opencsg.com/csghub-server/api/middleware"
 	"opencsg.com/csghub-server/api/workflow"
 	"opencsg.com/csghub-server/builder/deploy"
+	"opencsg.com/csghub-server/builder/git/gitserver"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/builder/temporal"
 	"opencsg.com/csghub-server/builder/testutil"
@@ -1927,6 +1930,75 @@ func TestRepoHandler_DeployDetail(t *testing.T) {
 	tester.ResponseEq(t, 200, tester.OKText, &types.DeployRequest{DeployName: "n"})
 }
 
+func TestRepoHandler_DeployDetail_WithRepoExistsMiddleware(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	mockRepo := mockcomponent.NewMockRepoComponent(t)
+	repoHandler := &RepoHandler{c: mockRepo}
+
+	engine := gin.New()
+	authUser := func(c *gin.Context) {
+		httpbase.SetCurrentUser(c, "chenxi")
+		c.Next()
+	}
+	modelsGroup := engine.Group("/api/v1/models", middleware.RepoType(types.ModelRepo), middleware.RepoExistsWithComponent(mockRepo))
+	modelsGroup.GET("/:namespace/:name/run/:id", authUser, repoHandler.DeployDetail)
+
+	spacesGroup := engine.Group("/api/v1/spaces", middleware.RepoType(types.SpaceRepo), middleware.RepoExistsWithComponent(mockRepo))
+	spacesGroup.GET("/:namespace/:name/run/:id", authUser, repoHandler.DeployDetail)
+
+	// 1. Nonexistent model repo is aborted with 404 by real RepoExists middleware before reaching DeployDetail.
+	mockRepo.EXPECT().IsExists(mock.Anything, types.ModelRepo, "missing", "model").Return(false, nil).Once()
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/models/missing/model/run/71", nil))
+	require.Equal(t, http.StatusNotFound, rec.Code)
+
+	// 2. Existing unrelated model repo passes RepoExists and is rejected with 403 by DeployDetail.
+	mockRepo.EXPECT().IsExists(mock.Anything, types.ModelRepo, "other", "model").Return(true, nil).Once()
+	mockRepo.EXPECT().DeployDetail(mock.Anything, types.DeployActReq{
+		RepoType:    types.ModelRepo,
+		Namespace:   "other",
+		Name:        "model",
+		CurrentUser: "chenxi",
+		DeployID:    71,
+		DeployType:  types.InferenceType,
+	}).Return(nil, fmt.Errorf("invalid deploy found: %w", errorx.ErrForbidden)).Once()
+	rec = httptest.NewRecorder()
+	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/models/other/model/run/71", nil))
+	require.Equal(t, http.StatusForbidden, rec.Code)
+
+	// 3. Existing Space repo passes RepoExists and is rejected with 403 (cross-resource-type) by DeployDetail.
+	mockRepo.EXPECT().IsExists(mock.Anything, types.SpaceRepo, "any", "space").Return(true, nil).Once()
+	mockRepo.EXPECT().DeployDetail(mock.Anything, types.DeployActReq{
+		RepoType:    types.SpaceRepo,
+		Namespace:   "any",
+		Name:        "space",
+		CurrentUser: "chenxi",
+		DeployID:    71,
+		DeployType:  types.SpaceType,
+	}).Return(nil, errorx.ErrForbidden).Once()
+	rec = httptest.NewRecorder()
+	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/spaces/any/space/run/71", nil))
+	require.Equal(t, http.StatusForbidden, rec.Code)
+
+	// 4. Matching existing model repo passes RepoExists and returns 200 from DeployDetail.
+	mockRepo.EXPECT().IsExists(mock.Anything, types.ModelRepo, "linzhou", "m1").Return(true, nil).Once()
+	mockRepo.EXPECT().DeployDetail(mock.Anything, types.DeployActReq{
+		RepoType:    types.ModelRepo,
+		Namespace:   "linzhou",
+		Name:        "m1",
+		CurrentUser: "chenxi",
+		DeployID:    71,
+		DeployType:  types.InferenceType,
+	}).Return(&types.DeployRequest{
+		DeployID:    71,
+		DeployName:  "ep-1",
+		ShareAccess: &types.InstanceShareAccess{IsShared: true, Permission: types.InstanceSharePermUseInference},
+	}, nil).Once()
+	rec = httptest.NewRecorder()
+	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/models/linzhou/m1/run/71", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+}
+
 func TestRepoHandler_DeployInstanceLogs(t *testing.T) {
 	tester := NewRepoTester(t).WithHandleFunc(func(rp *RepoHandler) gin.HandlerFunc {
 		return rp.DeployInstanceLogs
@@ -2015,6 +2087,446 @@ func TestRepoHandler_DeployStatus(t *testing.T) {
 		tester.Response().Body.String(),
 	)
 
+}
+
+func TestRepoHandler_DeployStatus_StopsOnShareRevocation(t *testing.T) {
+	tester := NewRepoTester(t).WithHandleFunc(func(rp *RepoHandler) gin.HandlerFunc {
+		return rp.DeployStatus
+	})
+	tester.handler.deployStatusCheckInterval = 0
+	tester.WithUser()
+	tester.WithKV("repo_type", types.ModelRepo)
+	tester.WithParam("id", "1")
+
+	expectedReq := types.DeployActReq{
+		RepoType:    types.ModelRepo,
+		Namespace:   "u",
+		Name:        "r",
+		CurrentUser: "u",
+		DeployID:    1,
+		DeployType:  types.InferenceType,
+	}
+	tester.mocks.repo.EXPECT().AllowAccessDeploy(mock.Anything, expectedReq).Return(true, nil).Twice()
+	tester.mocks.repo.EXPECT().DeployStatus(
+		mock.Anything, types.ModelRepo, "u", "r", int64(1),
+	).Return(types.ModelStatusEventData{Status: "Running"}, nil).Once()
+	tester.mocks.repo.EXPECT().AllowAccessDeploy(mock.Anything, expectedReq).
+		Return(false, errorx.ErrInstanceShareExpiredOrRevoked).Once()
+
+	tester.Execute()
+	require.Equal(t, http.StatusOK, tester.Response().Code)
+	body := tester.Response().Body.String()
+	require.Contains(t, body, "event:status")
+	require.Contains(t, body, "event:error")
+	require.Contains(t, body, errorx.ErrInstanceShareExpiredOrRevoked.Error())
+}
+
+func TestRepoHandler_FinetuneInstanceLogs_StopsOnShareRevocation(t *testing.T) {
+	tester := NewRepoTester(t).WithHandleFunc(func(rp *RepoHandler) gin.HandlerFunc {
+		return rp.FinetuneInstanceLogs
+	})
+	tester.handler.deployStatusCheckInterval = 10 * time.Millisecond
+	tester.WithUser()
+	tester.WithKV("repo_type", types.ModelRepo)
+	tester.WithParam("id", "1")
+
+	ctx, cancel := context.WithTimeout(tester.Gctx().Request.Context(), 2*time.Second)
+	defer cancel()
+	tester.Gctx().Request = tester.Gctx().Request.WithContext(ctx)
+
+	expectedReq := types.DeployActReq{
+		RepoType:    types.ModelRepo,
+		Namespace:   "u",
+		Name:        "r",
+		CurrentUser: "u",
+		DeployID:    1,
+		DeployType:  types.FinetuneType,
+	}
+	runlogChan := make(chan string, 1)
+	runlogChan <- "train step 1"
+	tester.mocks.repo.EXPECT().DeployInstanceLogs(mock.Anything, expectedReq).
+		Return(deploy.NewMultiLogReader(nil, runlogChan), nil).Once()
+	tester.mocks.repo.EXPECT().AllowAccessDeploy(mock.Anything, expectedReq).
+		Return(false, errorx.ErrInstanceShareExpiredOrRevoked).Once()
+
+	tester.Execute()
+	require.NoError(t, ctx.Err())
+	require.Equal(t, http.StatusOK, tester.Response().Code)
+	body := tester.Response().Body.String()
+	require.Contains(t, body, "event:error")
+	require.Contains(t, body, errorx.ErrInstanceShareExpiredOrRevoked.Error())
+}
+
+func TestRepoHandler_DeployStatus_StopsOnDeletedDeployAndLogs404(t *testing.T) {
+	t.Run("DeployStatus closes stream on ErrDatabaseNoRows", func(t *testing.T) {
+		tester := NewRepoTester(t).WithHandleFunc(func(rp *RepoHandler) gin.HandlerFunc {
+			return rp.DeployStatus
+		})
+		tester.handler.deployStatusCheckInterval = 0
+		tester.WithUser()
+		tester.WithKV("repo_type", types.ModelRepo)
+		tester.WithParam("id", "1")
+
+		expectedReq := types.DeployActReq{
+			RepoType:    types.ModelRepo,
+			Namespace:   "u",
+			Name:        "r",
+			CurrentUser: "u",
+			DeployID:    1,
+			DeployType:  types.InferenceType,
+		}
+		tester.mocks.repo.EXPECT().AllowAccessDeploy(mock.Anything, expectedReq).Return(true, nil).Once()
+		tester.mocks.repo.EXPECT().AllowAccessDeploy(mock.Anything, expectedReq).Return(false, errorx.ErrDatabaseNoRows).Once()
+
+		tester.Execute()
+		require.Equal(t, http.StatusOK, tester.Response().Code)
+		body := tester.Response().Body.String()
+		require.Contains(t, body, "event:error")
+		require.Contains(t, body, errorx.ErrDatabaseNoRows.Error())
+	})
+
+	t.Run("DeployStatus closes stream on deleted user ErrUserNotFound", func(t *testing.T) {
+		tester := NewRepoTester(t).WithHandleFunc(func(rp *RepoHandler) gin.HandlerFunc {
+			return rp.DeployStatus
+		})
+		tester.handler.deployStatusCheckInterval = 0
+		tester.WithUser()
+		tester.WithKV("repo_type", types.ModelRepo)
+		tester.WithParam("id", "1")
+
+		expectedReq := types.DeployActReq{
+			RepoType:    types.ModelRepo,
+			Namespace:   "u",
+			Name:        "r",
+			CurrentUser: "u",
+			DeployID:    1,
+			DeployType:  types.InferenceType,
+		}
+		tester.mocks.repo.EXPECT().AllowAccessDeploy(mock.Anything, expectedReq).Return(true, nil).Once()
+		tester.mocks.repo.EXPECT().AllowAccessDeploy(mock.Anything, expectedReq).Return(false, fmt.Errorf("user does not exist: %w", errorx.ErrUserNotFound)).Once()
+
+		tester.Execute()
+		require.Equal(t, http.StatusOK, tester.Response().Code)
+		body := tester.Response().Body.String()
+		require.Contains(t, body, "event:error\ndata:"+errorx.ErrForbidden.Error())
+		require.NotContains(t, body, "user does not exist")
+	})
+
+	t.Run("FinetuneInstanceLogs closes stream on cross-repo mismatch ErrForbidden", func(t *testing.T) {
+		tester := NewRepoTester(t).WithHandleFunc(func(rp *RepoHandler) gin.HandlerFunc {
+			return rp.FinetuneInstanceLogs
+		})
+		tester.handler.deployStatusCheckInterval = 10 * time.Millisecond
+		tester.WithUser()
+		tester.WithKV("repo_type", types.ModelRepo)
+		tester.WithParam("id", "1")
+
+		ctx, cancel := context.WithTimeout(tester.Gctx().Request.Context(), 2*time.Second)
+		defer cancel()
+		tester.Gctx().Request = tester.Gctx().Request.WithContext(ctx)
+
+		expectedReq := types.DeployActReq{
+			RepoType:    types.ModelRepo,
+			Namespace:   "u",
+			Name:        "r",
+			CurrentUser: "u",
+			DeployID:    1,
+			DeployType:  types.FinetuneType,
+		}
+		runlogChan := make(chan string, 1)
+		runlogChan <- "train step 1"
+		tester.mocks.repo.EXPECT().DeployInstanceLogs(mock.Anything, expectedReq).
+			Return(deploy.NewMultiLogReader(nil, runlogChan), nil).Once()
+		tester.mocks.repo.EXPECT().AllowAccessDeploy(mock.Anything, expectedReq).
+			Return(false, fmt.Errorf("invalid deploy found: %w", errorx.ErrForbidden)).Once()
+
+		tester.Execute()
+		require.NoError(t, ctx.Err())
+		body := tester.Response().Body.String()
+		require.Contains(t, body, "event:error\ndata:"+errorx.ErrForbidden.Error())
+		require.NotContains(t, body, "invalid deploy found")
+	})
+
+	t.Run("DeployStatus skips transient status error and closes on terminal status error", func(t *testing.T) {
+		tester := NewRepoTester(t).WithHandleFunc(func(rp *RepoHandler) gin.HandlerFunc {
+			return rp.DeployStatus
+		})
+		tester.handler.deployStatusCheckInterval = 0
+		tester.WithUser()
+		tester.WithKV("repo_type", types.ModelRepo)
+		tester.WithParam("id", "1")
+
+		expectedReq := types.DeployActReq{
+			RepoType:    types.ModelRepo,
+			Namespace:   "u",
+			Name:        "r",
+			CurrentUser: "u",
+			DeployID:    1,
+			DeployType:  types.InferenceType,
+		}
+		tester.mocks.repo.EXPECT().AllowAccessDeploy(mock.Anything, expectedReq).Return(true, nil).Times(4)
+		tester.mocks.repo.EXPECT().DeployStatus(mock.Anything, types.ModelRepo, "u", "r", int64(1)).
+			Return(types.ModelStatusEventData{}, fmt.Errorf("pq: connection reset")).Once()
+		tester.mocks.repo.EXPECT().DeployStatus(mock.Anything, types.ModelRepo, "u", "r", int64(1)).
+			Return(types.ModelStatusEventData{Status: "Running"}, nil).Once()
+		tester.mocks.repo.EXPECT().DeployStatus(mock.Anything, types.ModelRepo, "u", "r", int64(1)).
+			Return(types.ModelStatusEventData{}, fmt.Errorf("wrap internal: %w", errorx.ErrDatabaseNoRows)).Once()
+
+		tester.Execute()
+		require.Equal(t, http.StatusOK, tester.Response().Code)
+		body := tester.Response().Body.String()
+		require.NotContains(t, body, "pq: connection reset")
+		require.NotContains(t, body, "wrap internal:")
+		require.Contains(t, body, `"status":"Running"`)
+		require.Contains(t, body, "event:error\ndata:"+errorx.ErrDatabaseNoRows.Error())
+	})
+
+	t.Run("FinetuneInstanceLogs returns 404 on ErrDatabaseNoRows", func(t *testing.T) {
+		tester := NewRepoTester(t).WithHandleFunc(func(rp *RepoHandler) gin.HandlerFunc {
+			return rp.FinetuneInstanceLogs
+		})
+		tester.WithUser()
+		tester.WithKV("repo_type", types.ModelRepo)
+		tester.WithParam("id", "1")
+
+		expectedReq := types.DeployActReq{
+			RepoType:    types.ModelRepo,
+			Namespace:   "u",
+			Name:        "r",
+			CurrentUser: "u",
+			DeployID:    1,
+			DeployType:  types.FinetuneType,
+		}
+		tester.mocks.repo.EXPECT().DeployInstanceLogs(mock.Anything, expectedReq).Return(nil, errorx.ErrDatabaseNoRows).Once()
+
+		tester.Execute()
+		require.Equal(t, http.StatusNotFound, tester.Response().Code)
+	})
+
+	t.Run("FinetuneInstanceLogs exits when log channel closes without spinning or querying DB", func(t *testing.T) {
+		tester := NewRepoTester(t).WithHandleFunc(func(rp *RepoHandler) gin.HandlerFunc {
+			return rp.FinetuneInstanceLogs
+		})
+		tester.handler.deployStatusCheckInterval = 50 * time.Millisecond
+		tester.WithUser()
+		tester.WithKV("repo_type", types.ModelRepo)
+		tester.WithParam("id", "1")
+
+		ctx, cancel := context.WithTimeout(tester.Gctx().Request.Context(), 2*time.Second)
+		defer cancel()
+		tester.Gctx().Request = tester.Gctx().Request.WithContext(ctx)
+
+		expectedReq := types.DeployActReq{
+			RepoType:    types.ModelRepo,
+			Namespace:   "u",
+			Name:        "r",
+			CurrentUser: "u",
+			DeployID:    1,
+			DeployType:  types.FinetuneType,
+		}
+		runlogChan := make(chan string, 1)
+		runlogChan <- "train step 1"
+		close(runlogChan)
+		tester.mocks.repo.EXPECT().DeployInstanceLogs(mock.Anything, expectedReq).
+			Return(deploy.NewMultiLogReader(nil, runlogChan), nil).Once()
+
+		tester.Execute()
+		require.NoError(t, ctx.Err())
+		require.Equal(t, http.StatusOK, tester.Response().Code)
+		body := tester.Response().Body.String()
+		require.Contains(t, body, "train step 1")
+		require.NotContains(t, body, "event:error")
+	})
+
+	t.Run("DeployStatus pauses during consecutive transient auth errors, resumes on recovery, and closes on revocation", func(t *testing.T) {
+		tester := NewRepoTester(t).WithHandleFunc(func(rp *RepoHandler) gin.HandlerFunc {
+			return rp.DeployStatus
+		})
+		tester.handler.deployStatusCheckInterval = 0
+		tester.WithUser()
+		tester.WithKV("repo_type", types.ModelRepo)
+		tester.WithParam("id", "1")
+
+		expectedReq := types.DeployActReq{
+			RepoType:    types.ModelRepo,
+			Namespace:   "u",
+			Name:        "r",
+			CurrentUser: "u",
+			DeployID:    1,
+			DeployType:  types.InferenceType,
+		}
+		// Initial connect allowed.
+		tester.mocks.repo.EXPECT().AllowAccessDeploy(mock.Anything, expectedReq).Return(true, nil).Once()
+		// Two consecutive transient auth failures -> must NOT query DeployStatus.
+		tester.mocks.repo.EXPECT().AllowAccessDeploy(mock.Anything, expectedReq).Return(false, fmt.Errorf("pq: auth db timeout 1")).Once()
+		tester.mocks.repo.EXPECT().AllowAccessDeploy(mock.Anything, expectedReq).Return(false, fmt.Errorf("pq: auth db timeout 2")).Once()
+		// Recovery -> resumes DeployStatus query once.
+		tester.mocks.repo.EXPECT().AllowAccessDeploy(mock.Anything, expectedReq).Return(true, nil).Once()
+		// Terminal revocation -> closes stream.
+		tester.mocks.repo.EXPECT().AllowAccessDeploy(mock.Anything, expectedReq).Return(false, errorx.ErrInstanceShareExpiredOrRevoked).Once()
+
+		tester.mocks.repo.EXPECT().DeployStatus(mock.Anything, types.ModelRepo, "u", "r", int64(1)).
+			Return(types.ModelStatusEventData{Status: "Running"}, nil).Once()
+
+		tester.Execute()
+		require.Equal(t, http.StatusOK, tester.Response().Code)
+		body := tester.Response().Body.String()
+		require.NotContains(t, body, "pq: auth db timeout")
+		require.Contains(t, body, `"status":"Running"`)
+		require.Contains(t, body, "event:error\ndata:"+errorx.ErrInstanceShareExpiredOrRevoked.Error())
+	})
+
+	t.Run("FinetuneInstanceLogs pauses across consecutive transient auth errors, resumes on recovery, and closes on revocation", func(t *testing.T) {
+		tester := NewRepoTester(t).WithHandleFunc(func(rp *RepoHandler) gin.HandlerFunc {
+			return rp.FinetuneInstanceLogs
+		})
+		tester.handler.deployStatusCheckInterval = 15 * time.Millisecond
+		tester.WithUser()
+		tester.WithKV("repo_type", types.ModelRepo)
+		tester.WithParam("id", "1")
+
+		ctx, cancel := context.WithTimeout(tester.Gctx().Request.Context(), 2*time.Second)
+		defer cancel()
+		tester.Gctx().Request = tester.Gctx().Request.WithContext(ctx)
+
+		expectedReq := types.DeployActReq{
+			RepoType:    types.ModelRepo,
+			Namespace:   "u",
+			Name:        "r",
+			CurrentUser: "u",
+			DeployID:    1,
+			DeployType:  types.FinetuneType,
+		}
+		runlogChan := make(chan string, 4)
+		tester.mocks.repo.EXPECT().DeployInstanceLogs(mock.Anything, expectedReq).
+			Return(deploy.NewMultiLogReader(nil, runlogChan), nil).Once()
+
+		checkCount := 0
+		tester.mocks.repo.EXPECT().AllowAccessDeploy(mock.Anything, expectedReq).RunAndReturn(
+			func(_ context.Context, _ types.DeployActReq) (bool, error) {
+				checkCount++
+				switch checkCount {
+				case 1:
+					// Enqueue a log line while entering paused state; it must be dropped and never emitted.
+					runlogChan <- "paused-log-1"
+					return false, fmt.Errorf("pq: transient auth failure 1")
+				case 2:
+					require.NotContains(t, tester.Response().Body.String(), "paused-log-1")
+					runlogChan <- "paused-log-2"
+					return false, fmt.Errorf("pq: transient auth failure 2")
+				case 3:
+					require.NotContains(t, tester.Response().Body.String(), "paused-log-1")
+					require.NotContains(t, tester.Response().Body.String(), "paused-log-2")
+					// Enqueue a fresh log line as access recovers.
+					runlogChan <- "resumed-log-3"
+					return true, nil
+				default:
+					require.Contains(t, tester.Response().Body.String(), "resumed-log-3")
+					return false, errorx.ErrInstanceShareExpiredOrRevoked
+				}
+			},
+		).Times(4)
+
+		tester.Execute()
+		require.NoError(t, ctx.Err())
+		require.Equal(t, http.StatusOK, tester.Response().Code)
+		body := tester.Response().Body.String()
+		require.NotContains(t, body, "paused-log-1")
+		require.NotContains(t, body, "paused-log-2")
+		require.Contains(t, body, "resumed-log-3")
+		require.NotContains(t, body, "transient auth failure")
+		require.Contains(t, body, "event:error\ndata:"+errorx.ErrInstanceShareExpiredOrRevoked.Error())
+	})
+
+	t.Run("FinetuneInstanceLogs closes paused stream on revocation without emitting queued logs", func(t *testing.T) {
+		tester := NewRepoTester(t).WithHandleFunc(func(rp *RepoHandler) gin.HandlerFunc {
+			return rp.FinetuneInstanceLogs
+		})
+		tester.handler.deployStatusCheckInterval = 15 * time.Millisecond
+		tester.WithUser()
+		tester.WithKV("repo_type", types.ModelRepo)
+		tester.WithParam("id", "1")
+
+		ctx, cancel := context.WithTimeout(tester.Gctx().Request.Context(), 2*time.Second)
+		defer cancel()
+		tester.Gctx().Request = tester.Gctx().Request.WithContext(ctx)
+
+		expectedReq := types.DeployActReq{
+			RepoType:    types.ModelRepo,
+			Namespace:   "u",
+			Name:        "r",
+			CurrentUser: "u",
+			DeployID:    1,
+			DeployType:  types.FinetuneType,
+		}
+		runlogChan := make(chan string, 2)
+		tester.mocks.repo.EXPECT().DeployInstanceLogs(mock.Anything, expectedReq).
+			Return(deploy.NewMultiLogReader(nil, runlogChan), nil).Once()
+
+		checkCount := 0
+		tester.mocks.repo.EXPECT().AllowAccessDeploy(mock.Anything, expectedReq).RunAndReturn(
+			func(_ context.Context, _ types.DeployActReq) (bool, error) {
+				checkCount++
+				if checkCount == 1 {
+					runlogChan <- "secret-log-while-paused"
+					return false, fmt.Errorf("pq: transient auth failure")
+				}
+				return false, errorx.ErrInstanceShareExpiredOrRevoked
+			},
+		).Times(2)
+
+		tester.Execute()
+		require.NoError(t, ctx.Err())
+		require.Equal(t, http.StatusOK, tester.Response().Code)
+		body := tester.Response().Body.String()
+		require.NotContains(t, body, "secret-log-while-paused")
+		require.NotContains(t, body, "transient auth failure")
+		require.Contains(t, body, "event:error\ndata:"+errorx.ErrInstanceShareExpiredOrRevoked.Error())
+	})
+
+	t.Run("FinetuneInstanceLogs exits immediately when log channel closes while auth is paused without waiting for recovery", func(t *testing.T) {
+		tester := NewRepoTester(t).WithHandleFunc(func(rp *RepoHandler) gin.HandlerFunc {
+			return rp.FinetuneInstanceLogs
+		})
+		tester.handler.deployStatusCheckInterval = 15 * time.Millisecond
+		tester.WithUser()
+		tester.WithKV("repo_type", types.ModelRepo)
+		tester.WithParam("id", "1")
+
+		ctx, cancel := context.WithTimeout(tester.Gctx().Request.Context(), 2*time.Second)
+		defer cancel()
+		tester.Gctx().Request = tester.Gctx().Request.WithContext(ctx)
+
+		expectedReq := types.DeployActReq{
+			RepoType:    types.ModelRepo,
+			Namespace:   "u",
+			Name:        "r",
+			CurrentUser: "u",
+			DeployID:    1,
+			DeployType:  types.FinetuneType,
+		}
+		runlogChan := make(chan string, 2)
+		tester.mocks.repo.EXPECT().DeployInstanceLogs(mock.Anything, expectedReq).
+			Return(deploy.NewMultiLogReader(nil, runlogChan), nil).Once()
+
+		// Auth fails transiently, then upstream enqueues a line and closes the log channel.
+		// Handler must drop the paused line and exit immediately without another AllowAccessDeploy query.
+		tester.mocks.repo.EXPECT().AllowAccessDeploy(mock.Anything, expectedReq).RunAndReturn(
+			func(_ context.Context, _ types.DeployActReq) (bool, error) {
+				runlogChan <- "dropped-before-close"
+				close(runlogChan)
+				return false, fmt.Errorf("pq: persistent auth outage")
+			},
+		).Once()
+
+		tester.Execute()
+		require.NoError(t, ctx.Err())
+		require.Equal(t, http.StatusOK, tester.Response().Code)
+		body := tester.Response().Body.String()
+		require.NotContains(t, body, "dropped-before-close")
+		require.NotContains(t, body, "persistent auth outage")
+		require.NotContains(t, body, "event:error")
+	})
 }
 
 func TestRepoHandler_SyncMirror(t *testing.T) {
@@ -2398,6 +2910,38 @@ func TestRepoHandler_ServerlessStatus(t *testing.T) {
 
 }
 
+func TestRepoHandler_ServerlessStatus_Returns404OnNotFound(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{name: "deleted deploy returns ErrDatabaseNoRows", err: errorx.ErrDatabaseNoRows},
+		{name: "missing deploy returns sql.ErrNoRows", err: fmt.Errorf("missing: %w", sql.ErrNoRows)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tester := NewRepoTester(t).WithHandleFunc(func(rp *RepoHandler) gin.HandlerFunc {
+				return rp.ServerlessStatus
+			})
+			tester.WithUser()
+			tester.WithKV("repo_type", types.ModelRepo)
+			tester.WithParam("id", "1")
+			tester.mocks.repo.EXPECT().AllowAccessDeploy(
+				tester.Gctx().Request.Context(), types.DeployActReq{
+					RepoType:    types.ModelRepo,
+					Namespace:   "u",
+					Name:        "r",
+					CurrentUser: "u",
+					DeployID:    1,
+					DeployType:  types.ServerlessType,
+				},
+			).Return(false, tc.err).Once()
+
+			tester.Execute()
+			require.Equal(t, http.StatusNotFound, tester.Response().Code)
+		})
+	}
+}
+
 func TestRepoHandler_ServelessUpdate(t *testing.T) {
 
 	tester := NewRepoTester(t).WithHandleFunc(func(rp *RepoHandler) gin.HandlerFunc {
@@ -2770,6 +3314,15 @@ func TestRepoHandler_Preupload(t *testing.T) {
 	)
 }
 
+func TestRepoHandler_CommitFilesPolicyRejection(t *testing.T) {
+	for _, cause := range []error{errorx.ErrForbidden, gitserver.ErrPreReceiveRejected} {
+		w := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(w)
+		writeFileChangeError(ctx, cause)
+		require.Equal(t, http.StatusForbidden, w.Code)
+	}
+}
+
 func TestRepoHandler_CommitFiles(t *testing.T) {
 	tester := NewRepoTester(t).WithHandleFunc(func(rp *RepoHandler) gin.HandlerFunc {
 		return rp.CommitFiles
@@ -3068,6 +3621,89 @@ func TestRepoHandler_CreateDatasetInitializationErrors(t *testing.T) {
 			tester.mocks.dataset.EXPECT().Create(mock.Anything, mock.Anything).Return(nil, tc.err)
 			tester.WithUser().WithBody(t, &types.CreateRepoReq{Name: "data", RepoType: types.DatasetRepo, CommitFiles: []types.CommitFile{{Path: "data.txt", Content: "hello"}}}).Execute()
 			tester.ResponseEqCode(t, tc.code)
+		})
+	}
+}
+
+func TestRepoHandler_LogsRejectInvalidLogFilterValues(t *testing.T) {
+	invalidPayload := `pod"} or {app=~".*`
+	cases := []struct {
+		name  string
+		fn    func(rp *RepoHandler) gin.HandlerFunc
+		setup func(tester *RepoTester)
+	}{
+		{
+			name: "DeployInstanceLogs invalid instance",
+			fn:   func(rp *RepoHandler) gin.HandlerFunc { return rp.DeployInstanceLogs },
+			setup: func(tester *RepoTester) {
+				tester.WithParam("id", "1").WithQuery("instance", invalidPayload)
+			},
+		},
+		{
+			name: "DeployInstanceLogs invalid instance with test=true",
+			fn:   func(rp *RepoHandler) gin.HandlerFunc { return rp.DeployInstanceLogs },
+			setup: func(tester *RepoTester) {
+				tester.WithParam("id", "1").WithQuery("test", "true").WithQuery("instance", invalidPayload)
+			},
+		},
+		{
+			name: "FinetuneInstanceLogs invalid instance",
+			fn:   func(rp *RepoHandler) gin.HandlerFunc { return rp.FinetuneInstanceLogs },
+			setup: func(tester *RepoTester) {
+				tester.WithParam("id", "1").WithQuery("instance", invalidPayload)
+			},
+		},
+		{
+			name: "FinetuneInstanceLogs invalid instance with test=true",
+			fn:   func(rp *RepoHandler) gin.HandlerFunc { return rp.FinetuneInstanceLogs },
+			setup: func(tester *RepoTester) {
+				tester.WithParam("id", "1").WithQuery("test", "true").WithQuery("instance", invalidPayload)
+			},
+		},
+		{
+			name: "ServerlessLogs invalid instance",
+			fn:   func(rp *RepoHandler) gin.HandlerFunc { return rp.ServerlessLogs },
+			setup: func(tester *RepoTester) {
+				tester.WithParam("id", "1").WithQuery("instance", invalidPayload)
+			},
+		},
+		{
+			name: "ServerlessLogs invalid instance with test=true",
+			fn:   func(rp *RepoHandler) gin.HandlerFunc { return rp.ServerlessLogs },
+			setup: func(tester *RepoTester) {
+				tester.WithParam("id", "1").WithQuery("test", "true").WithQuery("instance", invalidPayload)
+			},
+		},
+		{
+			name: "ServerlessLastLogs invalid instance",
+			fn:   func(rp *RepoHandler) gin.HandlerFunc { return rp.ServerlessLastLogs },
+			setup: func(tester *RepoTester) {
+				tester.WithParam("id", "1").WithQuery("instance", invalidPayload)
+			},
+		},
+		{
+			name: "ServerlessVersionLogs invalid instance_name",
+			fn:   func(rp *RepoHandler) gin.HandlerFunc { return rp.ServerlessVersionLogs },
+			setup: func(tester *RepoTester) {
+				tester.WithParam("id", "1").WithParam("commit_id", "abc123").WithQuery("instance_name", invalidPayload)
+			},
+		},
+		{
+			name: "ServerlessVersionLogs invalid commit_id",
+			fn:   func(rp *RepoHandler) gin.HandlerFunc { return rp.ServerlessVersionLogs },
+			setup: func(tester *RepoTester) {
+				tester.WithParam("id", "1").WithParam("commit_id", invalidPayload)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tester := NewRepoTester(t).WithHandleFunc(tc.fn)
+			tester.WithUser().WithKV("repo_type", types.ModelRepo)
+			tc.setup(tester)
+			tester.Execute()
+			tester.ResponseEqCode(t, http.StatusBadRequest)
 		})
 	}
 }

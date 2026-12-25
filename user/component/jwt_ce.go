@@ -3,25 +3,28 @@
 package component
 
 import (
-	"time"
+	"context"
 
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/types"
 )
 
-// checkAccountStatus leaves JWT account restrictions disabled in CE.
-func (c *jwtComponentImpl) checkAccountStatus(_ *database.User) error {
+func (c *jwtComponentImpl) loginClaims(u *database.User) *types.JWTClaims {
+	return c.buildClaims(u, c.currentTime().Add(c.ValidTime))
+}
+
+func (c *jwtComponentImpl) refreshClaims(_ *types.JWTClaims, u *database.User) *types.JWTClaims {
+	return c.loginClaims(u)
+}
+
+func (c *jwtComponentImpl) recordAdminLoginActivity(_ context.Context, _ *database.User, _ string) error {
 	return nil
 }
 
-func (c *jwtComponentImpl) loginClaims(u *database.User) *types.JWTClaims {
-	return c.buildClaims(u, time.Now().Add(c.ValidTime))
+func (c *jwtComponentImpl) verifyAdminSessionActivity(_ context.Context, _ *database.User, _ string) error {
+	return nil
 }
 
-func (c *jwtComponentImpl) refreshClaims(req types.RefreshJWTReq, u *database.User) (*types.JWTClaims, error) {
-	return c.loginClaims(u), nil
-}
-
-func (c *jwtComponentImpl) createClaims(u *database.User) (*types.JWTClaims, error) {
-	return c.loginClaims(u), nil
+func (c *jwtComponentImpl) touchAdminSessionActivity(_ context.Context, _ *database.User, _ string) error {
+	return nil
 }

@@ -115,12 +115,15 @@ func IsNeedCheckMeteringInMinute(scene types.SceneType, valueType types.ChargeVa
 }
 
 func IsNeedCheckUserSubscription(scene types.SceneType) bool {
-	// to check user subscription for hardware compute resource
+	// Hardware compute resources and aigateway token usage both take the
+	// subscription price discount when the namespace has an active plan.
 	switch types.SceneType(scene) {
 	case types.SceneModelInference,
 		types.SceneSpace,
 		types.SceneModelFinetune,
-		types.SceneEvaluation:
+		types.SceneEvaluation,
+		types.SceneModelServerless,
+		types.SceneMultiModalServerless:
 		return true
 	default:
 		return false
@@ -150,10 +153,19 @@ func IsChargeScene(scene types.SceneType) bool {
 	}
 }
 
-// ChargeSceneValues returns the scene values that are recharges, for use in
-// SQL "scene NOT IN (...)" filters during rollup.
-func ChargeSceneValues() []int {
-	return []int{int(types.ScenePortalCharge), int(types.SceneCashCharge)}
+// NonConsumptionSceneValues returns the scene values that are not consumption
+// events and must stay out of the daily consumption summary rollup: recharges
+// (balance-increasing, see IsChargeScene) and balance adjustments that reduce
+// the balance without any resource usage (SceneAdminDeductBonus deducts bonus
+// balance administratively, SceneExpiredNewUserPresent auto-expires a
+// registration present) — neither may ever surface as consumption.
+func NonConsumptionSceneValues() []int {
+	return []int{
+		int(types.ScenePortalCharge),
+		int(types.SceneCashCharge),
+		int(types.SceneAdminDeductBonus),
+		int(types.SceneExpiredNewUserPresent),
+	}
 }
 
 // APIConsumptionSceneValues returns the scene values that represent API

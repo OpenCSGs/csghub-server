@@ -38,8 +38,8 @@ type CreateInvitationActivityReq struct {
 }
 
 // CreateInvitationActivityResult reports the outcome of
-// InvitationStore.CreateInvitationActivity. The zero value means the invitation
-// activity was recorded as requested.
+// InvitationStore.CreateInvitationActivity and
+// InvitationStore.ActivateInvitationActivity.
 type CreateInvitationActivityResult struct {
 	// InviterRewardLimitReached reports that the inviter already holds
 	// account_activities.max_rewards_count_per_user rewards, so no inviter
@@ -47,6 +47,13 @@ type CreateInvitationActivityResult struct {
 	// reward are still recorded; the caller must only skip the inviter award
 	// announcement, not the invitee reward.
 	InviterRewardLimitReached bool
+	// Activated reports that this call promoted a pre-recorded 'invited' row
+	// into the reward flow. It is always true for CreateInvitationActivity,
+	// which creates the row; for ActivateInvitationActivity a false value
+	// means a concurrent attempt already activated the row, or the row no
+	// longer exists. The caller must not treat such a miss as a newly created
+	// reward.
+	Activated bool
 }
 
 type InvitationActivityStatus string
@@ -65,6 +72,12 @@ const (
 	// InvitationActivityStatusNoActivity marks a reward skipped because its
 	// account activity was not grantable.
 	InvitationActivityStatusNoActivity InvitationActivityStatus = "no_activity"
+	// InvitationActivityStatusInvited marks an invitation recorded at invitee
+	// registration, before the invitee becomes reward-eligible. It is not a
+	// reward obligation: it is excluded from reward-slot counting and from the
+	// inviter reward sweep, and is activated into pending/failed/expired by
+	// the reward flow once eligibility is met.
+	InvitationActivityStatusInvited InvitationActivityStatus = "invited"
 )
 
 func (s InvitationActivityStatus) String() string {
@@ -78,7 +91,8 @@ func (s InvitationActivityStatus) Validate() error {
 		InvitationActivityStatusFailed,
 		InvitationActivityStatusExpired,
 		InvitationActivityStatusLimitReached,
-		InvitationActivityStatusNoActivity:
+		InvitationActivityStatusNoActivity,
+		InvitationActivityStatusInvited:
 		return nil
 	default:
 		return fmt.Errorf("invalid invitation activity status: %s", s)
@@ -87,8 +101,8 @@ func (s InvitationActivityStatus) Validate() error {
 
 type InvitationActivityFilter struct {
 	InviterUUID   string                   `json:"inviter_uuid"`
-	InviterStatus InvitationActivityStatus `json:"inviter_status" binding:"omitempty,oneof=pending awarded failed expired limit_reached no_activity"`
-	InviteeStatus InvitationActivityStatus `json:"invitee_status" binding:"omitempty,oneof=pending awarded failed expired limit_reached no_activity"`
+	InviterStatus InvitationActivityStatus `json:"inviter_status" binding:"omitempty,oneof=pending awarded failed expired limit_reached no_activity invited"`
+	InviteeStatus InvitationActivityStatus `json:"invitee_status" binding:"omitempty,oneof=pending awarded failed expired limit_reached no_activity invited"`
 	StartDate     string                   `json:"start_date"`
 	EndDate       string                   `json:"end_date"`
 	Per           int                      `json:"per"`
@@ -108,7 +122,11 @@ type InvitationActivity struct {
 	InviteeCreditAmount float64                  `json:"invitee_credit_amount"`
 	InviterStatus       InvitationActivityStatus `json:"inviter_status"`
 	InviteeStatus       InvitationActivityStatus `json:"invitee_status"`
-	AwardAt             time.Time                `json:"award_at"`
+	// InviteeVerifyStatus is the invitee's current real-name verification
+	// status, read from users.verify_status (none/pending/approved/rejected).
+	// It is display-only and enriched per page, not stored on the activity.
+	InviteeVerifyStatus VerifyStatus `json:"invitee_verify_status"`
+	AwardAt             time.Time    `json:"award_at"`
 }
 
 type AwardCreditToInviteeReq struct {

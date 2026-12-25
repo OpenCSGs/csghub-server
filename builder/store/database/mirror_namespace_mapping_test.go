@@ -12,6 +12,7 @@ import (
 )
 
 func TestMirrorNamespaceMappingStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMirrorNamespaceMapping)
 
 	ctx := context.TODO()
@@ -96,6 +97,7 @@ func TestMirrorNamespaceMappingStore_CRUD(t *testing.T) {
 
 // TestMirrorNamespaceMappingStore_CreateRejectsCaseVariant checks business outcomes and ordered SQL calls with mocks.
 func TestMirrorNamespaceMappingStore_CreateRejectsCaseVariant(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMirrorNamespaceMapping)
 	ctx := context.Background()
 	store := database.NewMirrorNamespaceMappingStoreWithDB(db)

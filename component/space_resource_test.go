@@ -462,3 +462,18 @@ func TestSpaceResourceComponent_ListAll(t *testing.T) {
 		require.Nil(t, resources)
 	})
 }
+
+func TestSpaceResourceKubernetesIsolation(t *testing.T) {
+	ctx := t.Context()
+	sc := initializeTestSpaceComponent(ctx, t)
+	for _, mask := range []types.ScenarioType{types.ScenarioSubstrateActor, types.ScenarioSubstrateActor | types.ScenarioSandbox} {
+		sc.mocks.stores.SpaceResourceMock().EXPECT().FindByID(ctx, int64(5)).Return(&database.SpaceResource{ID: 5, Scenarios: int64(mask)}, nil).Once()
+		_, err := sc.Create(ctx, types.CreateSpaceReq{ResourceID: 5})
+		require.ErrorIs(t, err, errorx.ErrBadRequest)
+	}
+	for _, mask := range []types.ScenarioType{types.ScenarioAll, types.ScenarioSandbox, 0} {
+		sc.mocks.stores.SpaceResourceMock().EXPECT().FindByID(ctx, int64(5)).Return(&database.SpaceResource{ID: 5, Scenarios: int64(mask)}, nil).Once()
+		_, err := lookupKubernetesResource(ctx, sc.mocks.stores.SpaceResourceMock(), 5)
+		require.NoError(t, err)
+	}
+}

@@ -12,6 +12,7 @@ import (
 )
 
 func TestMultiSyncStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMultiSync)
 	ctx := context.TODO()
 
@@ -61,6 +62,7 @@ func TestMultiSyncStore_CRUD(t *testing.T) {
 }
 
 func TestMultiSyncStore_GetNotCompletedDistinct(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMultiSync)
 	ctx := context.TODO()
 

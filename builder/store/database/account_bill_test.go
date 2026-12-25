@@ -12,6 +12,7 @@ import (
 )
 
 func TestAccountBillStore_List(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountBill)
 	ctx := context.TODO()
 
@@ -104,6 +105,7 @@ func TestAccountBillStore_List(t *testing.T) {
 }
 
 func TestAccountBillStore_ListWithDeployJoin(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountBill)
 	ctx := context.TODO()
 
@@ -196,6 +198,7 @@ func TestAccountBillStore_ListWithDeployJoin(t *testing.T) {
 
 // TestAccountBillStore_ListBillsDetailByUserID owns setup and SQL expectations for each selected scenario.
 func TestAccountBillStore_ListBillsDetailByUserID(t *testing.T) {
+	t.Parallel()
 	sqlFixturesAccountBill.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -350,6 +353,7 @@ func TestAccountBillStore_ListBillsDetailByUserID(t *testing.T) {
 
 // TestAccountBillStore_SumValueByAPIKey owns setup and SQL expectations for each selected scenario.
 func TestAccountBillStore_SumValueByAPIKey(t *testing.T) {
+	t.Parallel()
 	sqlFixturesAccountBill.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -418,6 +422,7 @@ func TestAccountBillStore_SumValueByAPIKey(t *testing.T) {
 
 // TestAccountBillStore_SumValueByAPIKeyBetween owns setup and SQL expectations for each selected scenario.
 func TestAccountBillStore_SumValueByAPIKeyBetween(t *testing.T) {
+	t.Parallel()
 	sqlFixturesAccountBill.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -503,6 +508,7 @@ func TestAccountBillStore_SumValueByAPIKeyBetween(t *testing.T) {
 
 // TestAccountBillStore_SumConsumptionByAPIKey owns setup and SQL expectations for each selected scenario.
 func TestAccountBillStore_SumConsumptionByAPIKey(t *testing.T) {
+	t.Parallel()
 	sqlFixturesAccountBill.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -571,6 +577,7 @@ func TestAccountBillStore_SumConsumptionByAPIKey(t *testing.T) {
 
 // TestAccountBillStore_SumConsumptionByAPIKeyBetween owns setup and SQL expectations for each selected scenario.
 func TestAccountBillStore_SumConsumptionByAPIKeyBetween(t *testing.T) {
+	t.Parallel()
 	sqlFixturesAccountBill.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 

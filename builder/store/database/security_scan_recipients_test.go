@@ -14,6 +14,7 @@ import (
 
 // TestSecurityScanRecipientsRequireActiveAssetGrant checks security Scan Recipients Require Active Asset Grant with isolated SQL expectations.
 func TestSecurityScanRecipientsRequireActiveAssetGrant(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	db := tests.InitSQLMockDB(t, sqlFixturesSecurityScanRecipients)
 	roles := []database.Role{
@@ -98,6 +99,7 @@ var sqlFixturesSecurityScanRecipients = testutil.NewSharedSQLFixtures(testutil.S
 {"columns":["exists"],"rows":[[false]],"sql_ref":"selectUserStatus_5034b43"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"banTargetIsManager76"},
 {"columns":["id"],"rows":[[9]],"sql_ref":"insertUserStatus_723117f"},
+` + testutil.CredentialRevocationSQL(76, "scan-banned-admin-uuid", "scan-admin-uuid", "ban") + `
 {"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 76))) AND \"access_token\".\"deleted_at\" IS NULL"},
 {"affected":1,"sql":"UPDATE \"users\" AS \"user\" SET account_status = 'banned', status_id = 9 WHERE (id = 76) AND \"user\".\"deleted_at\" IS NULL"},
 {"tx":"commit"},
@@ -133,6 +135,7 @@ var sqlFixturesSecurityScanRecipients = testutil.NewSharedSQLFixtures(testutil.S
 {"columns":["exists"],"rows":[[false]],"sql_ref":"selectUserStatus_5034b43"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"banTargetIsManager111"},
 {"columns":["id"],"rows":[[9]],"sql_ref":"insertUserStatus_723117f"},
+` + testutil.CredentialRevocationSQL(111, "scan-banned-admin-uuid", "scan-admin-uuid", "ban") + `
 {"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 111))) AND \"access_token\".\"deleted_at\" IS NULL"},
 {"affected":1,"sql":"UPDATE \"users\" AS \"user\" SET account_status = 'banned', status_id = 9 WHERE (id = 111) AND \"user\".\"deleted_at\" IS NULL"},
 {"tx":"commit"},
@@ -168,6 +171,7 @@ var sqlFixturesSecurityScanRecipients = testutil.NewSharedSQLFixtures(testutil.S
 {"columns":["exists"],"rows":[[false]],"sql_ref":"selectUserStatus_5034b43"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"banTargetIsManager9"},
 {"columns":["id"],"rows":[[1]],"sql_ref":"insertUserStatus_723117f"},
+` + testutil.CredentialRevocationSQL(9, "scan-banned-admin-uuid", "scan-admin-uuid", "ban") + `
 {"affected":0,"sql":"UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, deleted_at = CURRENT_TIMESTAMP WHERE (bound_user_uuid IS NOT NULL AND app = 'aigateway') AND (bound_user_uuid IN (SELECT \"user\".\"uuid\" FROM \"users\" AS \"user\" WHERE (id = 9))) AND \"access_token\".\"deleted_at\" IS NULL"},
 {"affected":1,"sql":"UPDATE \"users\" AS \"user\" SET account_status = 'banned', status_id = 1 WHERE (id = 9) AND \"user\".\"deleted_at\" IS NULL"},
 {"tx":"commit"},

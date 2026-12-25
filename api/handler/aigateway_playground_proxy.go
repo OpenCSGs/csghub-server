@@ -51,6 +51,8 @@ var playgroundPresetEndpoints = []string{
 	"POST /v1/audio/speech/batch",
 	"POST /v1/audio/transcriptions",
 	"POST /v1/ocr",
+	"POST /v1/detections",
+	"POST /v1/segmentations",
 	"POST /v1/systemone",
 	"GET /v1/audio/voices",
 }

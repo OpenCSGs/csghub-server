@@ -13,6 +13,7 @@ import (
 )
 
 func TestAgentInstanceSessionStore_CRUD(t *testing.T) {
+	t.Parallel()
 	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstanceSession)
 
@@ -113,6 +114,7 @@ func TestAgentInstanceSessionStore_CRUD(t *testing.T) {
 }
 
 func TestAgentInstanceSessionStoreListIncludesAnotherInstance(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstanceSession)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.Background()
@@ -147,6 +149,7 @@ func TestAgentInstanceSessionStoreListIncludesAnotherInstance(t *testing.T) {
 }
 
 func TestAgentInstanceSessionStore_ListByInstanceID_MultipleSessions(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstanceSession)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -209,6 +212,7 @@ func TestAgentInstanceSessionStore_ListByInstanceID_MultipleSessions(t *testing.
 }
 
 func TestAgentInstanceSessionStore_ErrorCases(t *testing.T) {
+	t.Parallel()
 	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstanceSession)
 
@@ -242,6 +246,7 @@ func TestAgentInstanceSessionStore_ErrorCases(t *testing.T) {
 }
 
 func TestAgentInstanceSessionHistoryStore_CRUD(t *testing.T) {
+	t.Parallel()
 	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstanceSession)
 
@@ -309,6 +314,7 @@ func TestAgentInstanceSessionHistoryStore_CRUD(t *testing.T) {
 }
 
 func TestAgentInstanceSessionHistoryStore_MultipleHistories(t *testing.T) {
+	t.Parallel()
 	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstanceSession)
 
@@ -392,6 +398,7 @@ func TestAgentInstanceSessionHistoryStore_MultipleHistories(t *testing.T) {
 }
 
 func TestAgentInstanceSessionHistoryStore_IsFirstAssistantReplyByInstanceID(t *testing.T) {
+	t.Parallel()
 	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstanceSession)
 
@@ -459,6 +466,7 @@ func TestAgentInstanceSessionHistoryStore_IsFirstAssistantReplyByInstanceID(t *t
 }
 
 func TestAgentInstanceSessionHistoryStore_ListBySessionID_WithMaxTurn(t *testing.T) {
+	t.Parallel()
 	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstanceSession)
 
@@ -519,6 +527,7 @@ func TestAgentInstanceSessionHistoryStore_ListBySessionID_WithMaxTurn(t *testing
 }
 
 func TestAgentInstanceSessionHistoryStore_ErrorCases(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstanceSession)
 	ctx := context.TODO()
 
@@ -549,6 +558,7 @@ func TestAgentInstanceSessionHistoryStore_ErrorCases(t *testing.T) {
 }
 
 func TestAgentInstanceSessionStore_DeleteWithHistory(t *testing.T) {
+	t.Parallel()
 	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstanceSession)
 
@@ -618,6 +628,7 @@ func TestAgentInstanceSessionStore_DeleteWithHistory(t *testing.T) {
 
 // TestAgentInstanceSessionStore_ConcurrentOperations checks independent insert and list contracts.
 func TestAgentInstanceSessionStore_ConcurrentOperations(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstanceSession)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -653,6 +664,7 @@ func TestAgentInstanceSessionStore_ConcurrentOperations(t *testing.T) {
 }
 
 func TestAgentInstanceSessionStore_EmptyFields(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstanceSession)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -687,6 +699,7 @@ func TestAgentInstanceSessionStore_EmptyFields(t *testing.T) {
 }
 
 func TestAgentInstanceSessionStore_List_WithPagination(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstanceSession)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -780,6 +793,7 @@ func TestAgentInstanceSessionStore_List_WithPagination(t *testing.T) {
 }
 
 func TestAgentInstanceSessionStore_List_WithSearch(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstanceSession)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -872,6 +886,7 @@ func TestAgentInstanceSessionStore_List_WithSearch(t *testing.T) {
 }
 
 func TestAgentInstanceSessionStore_List_WithDifferentInstances(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstanceSession)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -935,6 +950,7 @@ func TestAgentInstanceSessionStore_List_WithDifferentInstances(t *testing.T) {
 }
 
 func TestAgentInstanceSessionStore_List_Ordering(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstanceSession)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -1001,6 +1017,7 @@ func TestAgentInstanceSessionStore_List_Ordering(t *testing.T) {
 }
 
 func TestAgentInstanceSessionHistoryStore_Rewrite(t *testing.T) {
+	t.Parallel()
 	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstanceSession)
 
@@ -1098,6 +1115,7 @@ func TestAgentInstanceSessionHistoryStore_Rewrite(t *testing.T) {
 }
 
 func TestAgentInstanceSessionHistoryStore_Rewrite_ErrorCases(t *testing.T) {
+	t.Parallel()
 	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstanceSession)
 
@@ -1196,6 +1214,7 @@ func TestAgentInstanceSessionHistoryStore_Rewrite_ErrorCases(t *testing.T) {
 }
 
 func TestAgentInstanceSessionHistoryStore_Create_ResponseBeforeRequest_EmptySession(t *testing.T) {
+	t.Parallel()
 	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstanceSession)
 
@@ -1230,6 +1249,7 @@ func TestAgentInstanceSessionHistoryStore_Create_ResponseBeforeRequest_EmptySess
 }
 
 func TestAgentInstanceSessionHistoryStore_Create_ResponseBeforeRequest_NonEmptySession(t *testing.T) {
+	t.Parallel()
 	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstanceSession)
 
@@ -1288,6 +1308,7 @@ func TestAgentInstanceSessionHistoryStore_Create_ResponseBeforeRequest_NonEmptyS
 }
 
 func TestAgentInstanceSessionHistoryStore_Create_ResponseBeforeRequest_NextTurn(t *testing.T) {
+	t.Parallel()
 	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstanceSession)
 
@@ -1364,6 +1385,7 @@ func TestAgentInstanceSessionHistoryStore_Create_ResponseBeforeRequest_NextTurn(
 }
 
 func TestAgentInstanceSessionHistoryStore_Create_RequestResponseFlow(t *testing.T) {
+	t.Parallel()
 	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstanceSession)
 

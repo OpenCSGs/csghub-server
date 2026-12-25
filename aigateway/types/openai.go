@@ -332,6 +332,10 @@ type GetModelByIDReq struct {
 	Caller *commontypes.GatewayWhitelistCaller
 	// ModelID is the public model id to resolve.
 	ModelID string
+	// IncludeTimePrices attaches display-only time-window prices (TimePrices /
+	// ActiveTimeRule) to model metadata. Model detail endpoints set this to
+	// true; inference lookups leave it false to skip the extra SQL query.
+	IncludeTimePrices bool
 }
 
 // UserPreferenceRequest defines the request parameters for UserPreference method
@@ -400,6 +404,17 @@ type ModelTimePrice struct {
 	InputTokenPrice  *ModelTokenPrice   `json:"input_token_price,omitempty"`
 	OutputTokenPrice *ModelTokenPrice   `json:"output_token_price,omitempty"`
 	ModalPrices      []*ModelModalPrice `json:"modal_prices,omitempty"`
+	// Windows lists every window of the rule. Start and End mirror the first.
+	Windows []ModelTimeWindow `json:"windows,omitempty"`
+	// ExcludeHolidays and HolidayRegion report the holiday veto of the rule.
+	ExcludeHolidays bool   `json:"exclude_holidays,omitempty"`
+	HolidayRegion   string `json:"holiday_region,omitempty"`
+}
+
+// ModelTimeWindow is one local "HH:MM" window of a time-rule price.
+type ModelTimeWindow struct {
+	Start string `json:"start"`
+	End   string `json:"end"`
 }
 
 // ModelAvailability represents the availability information for a model

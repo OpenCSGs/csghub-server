@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"opencsg.com/csghub-server/api/httpbase"
 	"opencsg.com/csghub-server/common/types"
 )
@@ -219,6 +220,7 @@ func TestModerationSvcHttpClient_SubmitRepoCheck(t *testing.T) {
 		assert.Equal(t, http.MethodPost, r.Method)
 
 		var req struct {
+			Automatic bool                 `json:"automatic"`
 			RepoType  types.RepositoryType `json:"repo_type"`
 			Namespace string               `json:"namespace"`
 			Name      string               `json:"name"`
@@ -226,6 +228,7 @@ func TestModerationSvcHttpClient_SubmitRepoCheck(t *testing.T) {
 		err := json.NewDecoder(r.Body).Decode(&req)
 		assert.NoError(t, err)
 		assert.Equal(t, types.ModelRepo, req.RepoType)
+		assert.True(t, req.Automatic)
 		assert.Equal(t, "test_namespace", req.Namespace)
 		assert.Equal(t, "test_name", req.Name)
 		resp := httpbase.R{}
@@ -348,4 +351,74 @@ func TestModerationSvcHttpClient_QueryMediaModerationResult(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NotNil(t, res)
 	assert.Equal(t, "pass", res.Status)
+}
+
+func TestModerationSvcHttpClient_SubmitRepoRevision(t *testing.T) {
+	req := types.RepoModerationRequest{RepoType: types.ModelRepo, Namespace: "ns", Name: "demo", Branch: "main", Mode: "incremental", CommitSHA: "head"}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v1/repo", r.URL.Path)
+		var body map[string]string
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		assert.Equal(t, map[string]string{"repo_type": "model", "namespace": "ns", "name": "demo", "branch": "main", "mode": "incremental", "commit_sha": "head"}, body)
+		assert.NoError(t, json.NewEncoder(w).Encode(httpbase.R{}))
+	}))
+	defer server.Close()
+	client := &ModerationSvcHttpClient{hc: &HttpClient{endpoint: server.URL, hc: server.Client(), logger: slog.Default()}}
+	assert.NoError(t, client.SubmitRepoRevision(t.Context(), req))
+}
+
+// TestModerationSvcHttpClient_SendsPlatformToken verifies internal callers
+// authenticate with the shared platform token now that the moderation business
+// endpoints require it.
+func TestModerationSvcHttpClient_SendsPlatformToken(t *testing.T) {
+	var authorization string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authorization = r.Header.Get("Authorization")
+		resp := httpbase.R{Data: CheckResult{IsSensitive: false}}
+		assert.NoError(t, json.NewEncoder(w).Encode(resp))
+	}))
+	defer server.Close()
+
+	hc := &HttpClient{
+		endpoint: server.URL,
+		hc:       server.Client(),
+		authOpts: []RequestOption{AuthWithApiKey("platform-token")},
+		logger:   slog.New(slog.NewJSONHandler(os.Stdout, nil)),
+	}
+	client := &ModerationSvcHttpClient{hc: hc}
+	_, err := client.PassTextCheck(context.Background(), "test_scenario", "test_text")
+	assert.NoError(t, err)
+	assert.Equal(t, "Bearer platform-token", authorization)
+}
+
+// TestNewModerationSvcHttpClient_WiresPlatformToken verifies the production
+// constructor attaches the required token, so call sites cannot drop it.
+func TestNewModerationSvcHttpClient_WiresPlatformToken(t *testing.T) {
+	client, ok := NewModerationSvcHttpClient("127.0.0.1:1", "platform-token").(*ModerationSvcHttpClient)
+	require.True(t, ok)
+	require.NotEmpty(t, client.hc.authOpts)
+
+	req, err := http.NewRequest(http.MethodGet, "/", nil)
+	require.NoError(t, err)
+	for _, opt := range client.hc.authOpts {
+		opt.Set(req)
+	}
+	assert.Equal(t, "Bearer platform-token", req.Header.Get("Authorization"))
+}
+
+// TestNewModerationSvcHttpClient_PanicsOnEmptyToken verifies a missing platform
+// token fails fast at construction instead of sending "Authorization: Bearer "
+// and surfacing the misconfiguration as a runtime 401.
+func TestNewModerationSvcHttpClient_PanicsOnEmptyToken(t *testing.T) {
+	for _, token := range []string{"", "   "} {
+		require.Panics(t, func() {
+			NewModerationSvcHttpClient("127.0.0.1:1", token)
+		})
+	}
+}
+
+func TestRequireAPIToken(t *testing.T) {
+	require.Error(t, RequireAPIToken(""))
+	require.Error(t, RequireAPIToken(" \t\n"))
+	require.NoError(t, RequireAPIToken("platform-token"))
 }

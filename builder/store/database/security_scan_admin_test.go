@@ -15,6 +15,7 @@ import (
 
 // TestSecurityScanAuditKeepsExpiredWaiverAndOriginalFinding checks security Scan Audit Keeps Expired Waiver And Original Finding with isolated SQL expectations.
 func TestSecurityScanAuditKeepsExpiredWaiverAndOriginalFinding(t *testing.T) {
+	t.Parallel()
 	db := tests.InitSQLMockDB(t, sqlFixturesSecurityScanAdmin)
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
@@ -65,6 +66,7 @@ func TestSecurityScanAuditKeepsExpiredWaiverAndOriginalFinding(t *testing.T) {
 
 // TestSecurityScanActionsUseCurrentWaiverExpiry checks business outcomes and ordered SQL calls with mocks.
 func TestSecurityScanActionsUseCurrentWaiverExpiry(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesSecurityScanAdmin)
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()

@@ -90,11 +90,13 @@ func TestModelComponent_ListLocalModelFilter_SkipsCandidatesWhenDataIsFull(t *te
 	req := localModelFilterTestRequest()
 	req.Per = 2
 
-	mc.mocks.components.repo.EXPECT().PublicToUser(mock.Anything, types.ModelRepo, "tester", mock.Anything, 2, 1).
+	mc.mocks.components.repo.EXPECT().PublicToUserPage(mock.Anything, types.ModelRepo, "tester",
+		mock.MatchedBy(func(f *types.RepoFilter) bool { return f != nil && f.SkipCount }), 2, 1).
 		Return([]*database.Repository{
 			{ID: 1, Name: "r1", DefaultBranch: "main"},
 			{ID: 2, Name: "r2", DefaultBranch: "main"},
-		}, 10, nil)
+			{ID: 3, Name: "r3", DefaultBranch: "main"},
+		}, &types.RepoPageMeta{Total: 2, HasMore: true}, nil)
 	mc.mocks.stores.ModelMock().EXPECT().ByRepoIDs(mock.Anything, []int64{1, 2}).Return([]database.Model{
 		{ID: 11, RepositoryID: 1, Repository: &database.Repository{}},
 		{ID: 12, RepositoryID: 2, Repository: &database.Repository{}},
@@ -108,8 +110,8 @@ func TestModelComponent_ListLocalModelFilter_SkipsCandidatesWhenDataIsFull(t *te
 	require.NoError(t, err)
 	require.Len(t, resp.Data, 2)
 	require.Equal(t, int64(1024), resp.Data[0].RepoSize)
-	require.Equal(t, 10, resp.TotalConfirmed)
-	require.True(t, resp.TotalExact)
+	require.Equal(t, 2, resp.TotalConfirmed)
+	require.False(t, resp.TotalExact)
 	require.False(t, resp.CandidatesQueried)
 	require.Empty(t, resp.LocalCheck)
 	require.True(t, resp.HasMore)
@@ -121,8 +123,8 @@ func TestModelComponent_ListLocalModelFilter_CandidatesTimeout(t *testing.T) {
 	req := localModelFilterTestRequest()
 	req.Per = 5
 
-	mc.mocks.components.repo.EXPECT().PublicToUser(mock.Anything, types.ModelRepo, "tester", mock.Anything, 5, 1).
-		Return([]*database.Repository{{ID: 1, Name: "r1", DefaultBranch: "main"}}, 1, nil)
+	mc.mocks.components.repo.EXPECT().PublicToUserPage(mock.Anything, types.ModelRepo, "tester", mock.Anything, 5, 1).
+		Return([]*database.Repository{{ID: 1, Name: "r1", DefaultBranch: "main"}}, &types.RepoPageMeta{Total: 1}, nil)
 	mc.mocks.stores.ModelMock().EXPECT().ByRepoIDs(mock.Anything, []int64{1}).Return([]database.Model{
 		{ID: 11, RepositoryID: 1, Repository: &database.Repository{}},
 	}, nil)
@@ -144,8 +146,8 @@ func TestModelComponent_ListLocalModelFilter_PartialCandidatesKeepHasMore(t *tes
 	req := localModelFilterTestRequest()
 	req.Per = 5
 
-	mc.mocks.components.repo.EXPECT().PublicToUser(mock.Anything, types.ModelRepo, "tester", mock.Anything, 5, 1).
-		Return([]*database.Repository{{ID: 1, Name: "r1", DefaultBranch: "main"}}, 1, nil)
+	mc.mocks.components.repo.EXPECT().PublicToUserPage(mock.Anything, types.ModelRepo, "tester", mock.Anything, 5, 1).
+		Return([]*database.Repository{{ID: 1, Name: "r1", DefaultBranch: "main"}}, &types.RepoPageMeta{Total: 1}, nil)
 	mc.mocks.stores.ModelMock().EXPECT().ByRepoIDs(mock.Anything, []int64{1}).Return([]database.Model{
 		{ID: 11, RepositoryID: 1, Repository: &database.Repository{}},
 	}, nil)
@@ -195,8 +197,8 @@ func TestModelComponent_ListLocalModelFilter_EnrichmentTimeoutKeepsPage(t *testi
 	req := localModelFilterTestRequest()
 	req.Per = 5
 
-	mc.mocks.components.repo.EXPECT().PublicToUser(mock.Anything, types.ModelRepo, "tester", mock.Anything, 5, 1).
-		Return([]*database.Repository{{ID: 1, Name: "r1", DefaultBranch: "main"}}, 1, nil)
+	mc.mocks.components.repo.EXPECT().PublicToUserPage(mock.Anything, types.ModelRepo, "tester", mock.Anything, 5, 1).
+		Return([]*database.Repository{{ID: 1, Name: "r1", DefaultBranch: "main"}}, &types.RepoPageMeta{Total: 1}, nil)
 	mc.mocks.stores.ModelMock().EXPECT().ByRepoIDs(mock.Anything, []int64{1}).Return([]database.Model{
 		{ID: 11, RepositoryID: 1, Repository: &database.Repository{}},
 	}, nil)
@@ -229,8 +231,8 @@ func TestModelComponent_ListLocalModelFilter_QueryTimeout(t *testing.T) {
 	mc := initializeTestModelComponent(ctx, t)
 	req := localModelFilterTestRequest()
 
-	mc.mocks.components.repo.EXPECT().PublicToUser(mock.Anything, types.ModelRepo, "tester", mock.Anything, 2, 1).
-		Return(nil, 0, context.DeadlineExceeded)
+	mc.mocks.components.repo.EXPECT().PublicToUserPage(mock.Anything, types.ModelRepo, "tester", mock.Anything, 2, 1).
+		Return(nil, nil, context.DeadlineExceeded)
 
 	resp, err := mc.ListLocalModelFilter(ctx, req, "tester")
 	require.NoError(t, err)
@@ -247,7 +249,8 @@ func TestModelComponent_ListLocalModelFilter_PageLimitExceeded(t *testing.T) {
 	req.Page = 50
 	req.Per = 50
 
-	mc.mocks.components.repo.EXPECT().PublicToUser(mock.Anything, types.ModelRepo, "tester", mock.Anything, 1, 1).
+	mc.mocks.components.repo.EXPECT().PublicToUser(mock.Anything, types.ModelRepo, "tester",
+		mock.MatchedBy(func(f *types.RepoFilter) bool { return f != nil && !f.SkipCount }), 1, 1).
 		Return([]*database.Repository{{ID: 1, Name: "r1", DefaultBranch: "main"}}, 5000, nil)
 	mc.mocks.components.repo.EXPECT().LocalModelFilterCandidates(mock.Anything, "tester", mock.Anything, []string(nil)).
 		Return(&types.LocalModelFilterCandidateResult{}, nil)
@@ -257,9 +260,173 @@ func TestModelComponent_ListLocalModelFilter_PageLimitExceeded(t *testing.T) {
 	require.True(t, resp.PageLimitExceeded)
 	require.Empty(t, resp.Data)
 	require.Equal(t, 5000, resp.TotalConfirmed)
+	require.True(t, resp.TotalExact)
 	require.True(t, resp.CandidatesQueried)
 	require.True(t, resp.LocalCheckExhausted)
 	require.False(t, resp.HasMore)
+}
+
+func TestModelComponent_ListLocalModelFilter_SearchKeepsExactCount(t *testing.T) {
+	ctx := context.TODO()
+	mc := initializeTestModelComponent(ctx, t)
+	req := localModelFilterTestRequest()
+	req.Per = 2
+	req.Filters.Search = "llama"
+
+	mc.mocks.components.repo.EXPECT().PublicToUser(mock.Anything, types.ModelRepo, "tester",
+		mock.MatchedBy(func(f *types.RepoFilter) bool { return f != nil && !f.SkipCount }), 2, 1).
+		Return([]*database.Repository{{ID: 1, Name: "r1", DefaultBranch: "main"}}, 3, nil)
+	mc.mocks.stores.ModelMock().EXPECT().ByRepoIDs(mock.Anything, []int64{1}).Return([]database.Model{
+		{ID: 11, RepositoryID: 1, Repository: &database.Repository{}},
+	}, nil)
+	mc.mocks.stores.RepositoryStatisticsMock().EXPECT().FindByRepositoryIDs(mock.Anything, []int64{1}).Return(nil, nil)
+	mc.mocks.components.repo.EXPECT().LocalModelFilterCandidates(mock.Anything, "tester", mock.Anything, []string(nil)).
+		Return(&types.LocalModelFilterCandidateResult{}, nil)
+
+	resp, err := mc.ListLocalModelFilter(ctx, req, "tester")
+	require.NoError(t, err)
+	require.Len(t, resp.Data, 1)
+	require.Equal(t, 3, resp.TotalConfirmed)
+	require.False(t, resp.TotalExact)
+	require.True(t, resp.HasMore)
+}
+
+func TestModelComponent_ListLocalModelFilter_SecondPageKeepsOffset(t *testing.T) {
+	ctx := context.TODO()
+	mc := initializeTestModelComponent(ctx, t)
+	req := localModelFilterTestRequest()
+	req.Per = 2
+	req.Page = 2
+
+	mc.mocks.components.repo.EXPECT().PublicToUserPage(mock.Anything, types.ModelRepo, "tester",
+		mock.MatchedBy(func(f *types.RepoFilter) bool { return f != nil && f.SkipCount }), 2, 2).
+		Return([]*database.Repository{
+			{ID: 3, Name: "r3", DefaultBranch: "main"},
+			{ID: 4, Name: "r4", DefaultBranch: "main"},
+			{ID: 5, Name: "r5", DefaultBranch: "main"},
+		}, &types.RepoPageMeta{Total: 4, HasMore: true}, nil)
+	mc.mocks.stores.ModelMock().EXPECT().ByRepoIDs(mock.Anything, []int64{3, 4}).Return([]database.Model{
+		{ID: 13, RepositoryID: 3, Repository: &database.Repository{}},
+		{ID: 14, RepositoryID: 4, Repository: &database.Repository{}},
+	}, nil)
+	mc.mocks.stores.RepositoryStatisticsMock().EXPECT().FindByRepositoryIDs(mock.Anything, []int64{3, 4}).Return(nil, nil)
+
+	resp, err := mc.ListLocalModelFilter(ctx, req, "tester")
+	require.NoError(t, err)
+	require.Len(t, resp.Data, 2)
+	// The lower bound is the page offset plus the trimmed page size.
+	require.Equal(t, 4, resp.TotalConfirmed)
+	require.False(t, resp.TotalExact)
+	require.True(t, resp.HasMore)
+	require.False(t, resp.CandidatesQueried)
+}
+
+func TestModelComponent_ListLocalModelFilter_TrimsExtraRepoBeforeLoadingModels(t *testing.T) {
+	ctx := context.TODO()
+	mc := initializeTestModelComponent(ctx, t)
+	req := localModelFilterTestRequest()
+	req.Per = 2
+
+	mc.mocks.components.repo.EXPECT().PublicToUserPage(mock.Anything, types.ModelRepo, "tester",
+		mock.MatchedBy(func(f *types.RepoFilter) bool { return f != nil && f.SkipCount }), 2, 1).
+		Return([]*database.Repository{
+			{ID: 1, Name: "r1", DefaultBranch: "main"},
+			{ID: 2, Name: "r2", DefaultBranch: "main"},
+			{ID: 3, Name: "r3", DefaultBranch: "main"},
+		}, &types.RepoPageMeta{Total: 2, HasMore: true}, nil)
+	// Repo 2 has no model row, so the extra repo 3 must not be loaded to fill
+	// the page; the page keeps only the repos it asked for.
+	mc.mocks.stores.ModelMock().EXPECT().ByRepoIDs(mock.Anything, []int64{1, 2}).Return([]database.Model{
+		{ID: 11, RepositoryID: 1, Repository: &database.Repository{}},
+	}, nil)
+	mc.mocks.stores.RepositoryStatisticsMock().EXPECT().FindByRepositoryIDs(mock.Anything, []int64{1, 2}).Return(nil, nil)
+	mc.mocks.components.repo.EXPECT().LocalModelFilterCandidates(mock.Anything, "tester", mock.Anything, []string(nil)).
+		Return(&types.LocalModelFilterCandidateResult{}, nil)
+
+	resp, err := mc.ListLocalModelFilter(ctx, req, "tester")
+	require.NoError(t, err)
+	require.Len(t, resp.Data, 1)
+	require.Equal(t, int64(1), resp.Data[0].RepositoryID)
+	require.Equal(t, 2, resp.TotalConfirmed)
+	require.False(t, resp.TotalExact)
+	require.True(t, resp.HasMore)
+	require.True(t, resp.CandidatesQueried)
+}
+
+func TestModelComponent_ListLocalModelFilter_OutOfRangePageCountsExactly(t *testing.T) {
+	ctx := context.TODO()
+	mc := initializeTestModelComponent(ctx, t)
+	req := localModelFilterTestRequest()
+	req.Per = 2
+	req.Page = 4
+
+	mc.mocks.components.repo.EXPECT().PublicToUserPage(mock.Anything, types.ModelRepo, "tester",
+		mock.MatchedBy(func(f *types.RepoFilter) bool { return f != nil && f.SkipCount }), 2, 4).
+		Return([]*database.Repository{}, &types.RepoPageMeta{Total: 5, TotalExact: true}, nil)
+	mc.mocks.stores.ModelMock().EXPECT().ByRepoIDs(mock.Anything, []int64(nil)).Return(nil, nil)
+	mc.mocks.components.repo.EXPECT().LocalModelFilterCandidates(mock.Anything, "tester", mock.Anything, []string(nil)).
+		Return(&types.LocalModelFilterCandidateResult{}, nil)
+
+	resp, err := mc.ListLocalModelFilter(ctx, req, "tester")
+	require.NoError(t, err)
+	require.Empty(t, resp.Data)
+	// The store counts the empty page within the same query, so the total is
+	// exact instead of the page offset.
+	require.Equal(t, 5, resp.TotalConfirmed)
+	require.True(t, resp.TotalExact)
+	require.False(t, resp.HasMore)
+	require.True(t, resp.CandidatesQueried)
+}
+
+func TestModelComponent_ListLocalModelFilter_OutOfRangePageCountTimeout(t *testing.T) {
+	ctx := context.TODO()
+	mc := initializeTestModelComponent(ctx, t)
+	req := localModelFilterTestRequest()
+	req.Per = 2
+	req.Page = 4
+
+	// The store's empty-page COUNT shares the data deadline, so its timeout
+	// surfaces as a deadline error from the page query.
+	mc.mocks.components.repo.EXPECT().PublicToUserPage(mock.Anything, types.ModelRepo, "tester",
+		mock.MatchedBy(func(f *types.RepoFilter) bool { return f != nil && f.SkipCount }), 2, 4).
+		Return(nil, nil, context.DeadlineExceeded)
+
+	resp, err := mc.ListLocalModelFilter(ctx, req, "tester")
+	require.NoError(t, err)
+	require.True(t, resp.QueryTimeout)
+	require.False(t, resp.PageLimitExceeded)
+	require.False(t, resp.TotalExact)
+	require.False(t, resp.HasMore)
+	require.Empty(t, resp.Data)
+}
+
+func TestModelComponent_ListLocalModelFilter_FullPageWithoutMoreStops(t *testing.T) {
+	ctx := context.TODO()
+	mc := initializeTestModelComponent(ctx, t)
+	req := localModelFilterTestRequest()
+	req.Per = 2
+
+	mc.mocks.components.repo.EXPECT().PublicToUserPage(mock.Anything, types.ModelRepo, "tester",
+		mock.MatchedBy(func(f *types.RepoFilter) bool { return f != nil && f.SkipCount }), 2, 1).
+		Return([]*database.Repository{
+			{ID: 1, Name: "r1", DefaultBranch: "main"},
+			{ID: 2, Name: "r2", DefaultBranch: "main"},
+		}, &types.RepoPageMeta{Total: 2}, nil)
+	mc.mocks.stores.ModelMock().EXPECT().ByRepoIDs(mock.Anything, []int64{1, 2}).Return([]database.Model{
+		{ID: 11, RepositoryID: 1, Repository: &database.Repository{}},
+		{ID: 12, RepositoryID: 2, Repository: &database.Repository{}},
+	}, nil)
+	mc.mocks.stores.RepositoryStatisticsMock().EXPECT().FindByRepositoryIDs(mock.Anything, []int64{1, 2}).Return(nil, nil)
+	mc.mocks.components.repo.EXPECT().LocalModelFilterCandidates(mock.Anything, "tester", mock.Anything, []string(nil)).
+		Return(&types.LocalModelFilterCandidateResult{}, nil)
+
+	resp, err := mc.ListLocalModelFilter(ctx, req, "tester")
+	require.NoError(t, err)
+	require.Len(t, resp.Data, 2)
+	require.Equal(t, 2, resp.TotalConfirmed)
+	require.False(t, resp.TotalExact)
+	require.False(t, resp.HasMore)
+	require.True(t, resp.CandidatesQueried)
 }
 
 func TestLocalModelFilterResponseCacheStoresCopy(t *testing.T) {
@@ -281,8 +448,8 @@ func TestModelComponent_ListLocalModelFilter_EmptyDataIsSlice(t *testing.T) {
 	mc := initializeTestModelComponent(ctx, t)
 	req := localModelFilterTestRequest()
 
-	mc.mocks.components.repo.EXPECT().PublicToUser(mock.Anything, types.ModelRepo, "tester", mock.Anything, 2, 1).
-		Return(nil, 0, nil)
+	mc.mocks.components.repo.EXPECT().PublicToUserPage(mock.Anything, types.ModelRepo, "tester", mock.Anything, 2, 1).
+		Return(nil, &types.RepoPageMeta{}, nil)
 	mc.mocks.stores.ModelMock().EXPECT().ByRepoIDs(mock.Anything, mock.Anything).Return(nil, nil)
 	mc.mocks.components.repo.EXPECT().LocalModelFilterCandidates(mock.Anything, "tester", mock.Anything, []string(nil)).
 		Return(&types.LocalModelFilterCandidateResult{}, nil)
@@ -290,5 +457,50 @@ func TestModelComponent_ListLocalModelFilter_EmptyDataIsSlice(t *testing.T) {
 	resp, err := mc.ListLocalModelFilter(ctx, req, "tester")
 	require.NoError(t, err)
 	require.NotNil(t, resp.Data)
+	require.Empty(t, resp.Data)
+}
+
+func TestLocalModelFilterPageParams_MaxOffsetBoundary(t *testing.T) {
+	cases := []struct {
+		name         string
+		per          int
+		page         int
+		wantPer      int
+		wantPage     int
+		wantOffset   int
+		wantExceeded bool
+	}{
+		{"defaults", 0, 0, types.LocalModelFilterDefaultPer, 1, 0, false},
+		{"at max offset", 10, 201, 10, 201, 2000, false},
+		{"past max offset", 10, 202, 10, 202, 2010, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			per, page, offset, exceeded := localModelFilterPageParams(&types.LocalModelFilterRequest{Per: tc.per, Page: tc.page})
+			require.Equal(t, tc.wantPer, per)
+			require.Equal(t, tc.wantPage, page)
+			require.Equal(t, tc.wantOffset, offset)
+			require.Equal(t, tc.wantExceeded, exceeded)
+		})
+	}
+}
+
+func TestModelComponent_ListLocalModelFilter_PageLimitExceededCountTimeout(t *testing.T) {
+	ctx := context.TODO()
+	mc := initializeTestModelComponent(ctx, t)
+	req := localModelFilterTestRequest()
+	req.Page = 50
+	req.Per = 50
+
+	mc.mocks.components.repo.EXPECT().PublicToUser(mock.Anything, types.ModelRepo, "tester",
+		mock.MatchedBy(func(f *types.RepoFilter) bool { return f != nil && !f.SkipCount }), 1, 1).
+		Return(nil, 0, context.DeadlineExceeded)
+
+	resp, err := mc.ListLocalModelFilter(ctx, req, "tester")
+	require.NoError(t, err)
+	require.True(t, resp.PageLimitExceeded)
+	require.True(t, resp.QueryTimeout)
+	require.False(t, resp.TotalExact)
+	require.False(t, resp.HasMore)
 	require.Empty(t, resp.Data)
 }

@@ -4,8 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"opencsg.com/csghub-server/aigateway/types"
@@ -15,7 +15,8 @@ import (
 
 // SeedanceAdapter normalizes BytePlus ModelArk Seedance video generation APIs.
 // Docs:
-//   - https://docs.byteplus.com/en/docs/ModelArk/1520757
+//   - https://docs.volcengine.com/docs/ark/create-video-generation-task-api?lang=zh
+//   - https://docs.volcengine.com/docs/ark/get-video-generation-task-api?lang=zh
 type SeedanceAdapter struct{}
 
 const (
@@ -100,23 +101,9 @@ func buildSeedanceCreateRequest(input CreateRequestInput) (*ProviderRequest, err
 		return nil, &RequestValidationError{Message: "Seedance requires a prompt or seedance.content media"}
 	}
 	payload["content"] = content
-	if req.Seconds > 0 {
-		payload["duration"] = req.Seconds
-	}
-	if req.Size != "" {
-		resolution, ratio, err := normalizeSeedanceVideoSize(req.Size)
-		if err != nil {
-			return nil, err
-		}
-		if resolution != "" {
-			payload["resolution"] = resolution
-		}
-		if ratio != "" {
-			payload["ratio"] = ratio
-		}
-	}
-	if options.adaptiveRatio {
-		payload["ratio"] = "adaptive"
+	billedSize, err := applySeedanceSpec(payload, input, options.adaptiveRatio)
+	if err != nil {
+		return nil, err
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -129,6 +116,7 @@ func buildSeedanceCreateRequest(input CreateRequestInput) (*ProviderRequest, err
 		Method: http.MethodPost, Body: body, ContentType: "application/json",
 		ContainsInlineMedia: containsInlineMedia || options.containsInlineMedia,
 		InputMedia:          &counts,
+		BilledSize:          billedSize,
 	}, nil
 }
 
@@ -189,7 +177,9 @@ func (a *SeedanceAdapter) ParseContentResponse(ctx context.Context, body []byte)
 		// MiniMax there is no separate file-resolution step for this adapter.
 		return nil, fmt.Errorf("seedance response missing video download url")
 	}
-	return &ContentResponse{DownloadURL: downloadURL, ProviderMetadata: metadata}, nil
+	// A link refresh can omit the output fields. Never replace the terminal
+	// snapshot used by cached GETs and pending metering retries.
+	return &ContentResponse{DownloadURL: downloadURL, ProviderMetadata: map[string]any{"download_url": downloadURL}}, nil
 }
 
 func (a *SeedanceAdapter) ParseVideoResponse(ctx context.Context, body []byte) (*types.VideoObject, error) {
@@ -216,16 +206,22 @@ func (a *SeedanceAdapter) parseResponse(body []byte) (*types.VideoObject, map[st
 		downloadURL = stringAt(payload, "video_url")
 	}
 	video := &types.VideoObject{ID: id, Object: "video", Status: status}
-	if status == string(commontypes.AIGatewayAsyncGenerationStatusFailed) ||
-		status == string(commontypes.AIGatewayAsyncGenerationStatusCancelled) {
-		if message := seedanceFailureMessage(payload); message != "" {
-			video.Error = &types.VideoError{
-				Code:    "generation_failed",
-				Message: message,
-			}
-		}
-	}
 	metadata := WithProviderStatus(map[string]any{"download_url": downloadURL}, rawStatus)
+	details := seedanceDetails(payload)
+	if status == string(commontypes.AIGatewayAsyncGenerationStatusFailed) || status == string(commontypes.AIGatewayAsyncGenerationStatusCancelled) {
+		code := strings.TrimSpace(stringAt(payload, "error.code"))
+		if code == "" {
+			code = "generation_failed"
+		}
+		message := seedanceFailureMessage(payload)
+		if message == "" {
+			message = rawStatus
+		}
+		details["error_code"] = code
+		details["error_message"] = message
+	}
+	metadata[types.SeedanceMetadataKey] = details
+	video.ApplySeedanceMetadata(metadata)
 	return video, metadata, nil
 }
 
@@ -237,88 +233,90 @@ func mapSeedanceStatus(status string) string {
 		return string(commontypes.AIGatewayAsyncGenerationStatusInProgress)
 	case "succeeded", "success", "completed":
 		return string(commontypes.AIGatewayAsyncGenerationStatusCompleted)
-	case "failed", "expired", "cancelled", "canceled":
+	case "cancelled", "canceled":
+		return string(commontypes.AIGatewayAsyncGenerationStatusCancelled)
+	case "failed", "expired":
 		return string(commontypes.AIGatewayAsyncGenerationStatusFailed)
 	default:
 		return status
 	}
 }
 
-func normalizeSeedanceVideoSize(size string) (string, string, error) {
-	normalized := strings.ToLower(strings.TrimSpace(size))
-	switch normalized {
-	case "":
-		return "", "", nil
-	case "480p", "720p", "1080p":
-		return normalized, "16:9", nil
+// Keep one snapshot per response so that queued defaults cannot be mistaken
+// for actual output when a terminal response omits one of the fields.
+func seedanceDetails(payload map[string]any) map[string]any {
+	details := map[string]any{
+		"ratio":          stringAt(payload, "ratio"),
+		"last_frame_url": stringAt(payload, "content.last_frame_url"),
 	}
-
-	width, height, ok := parseVideoSize(normalized)
-	if !ok {
-		return "", "", &RequestValidationError{
-			Message: fmt.Sprintf("Seedance video backend does not support size %q; use an OpenAI-compatible size that maps to Seedance resolution and ratio or native Seedance resolution (480p, 720p, 1080p)", size),
+	if spec, ok := commonutils.ParseVideoResolution(stringAt(payload, "resolution")); ok {
+		details["resolution"] = spec.Resolution
+	}
+	if duration, ok := payload["duration"].(float64); ok && duration > 0 && duration <= 30 {
+		details["duration"] = duration
+	}
+	for _, k := range []string{"frames", "framespersecond"} {
+		if v, ok := payload[k].(float64); ok && v > 0 && v < math.MaxInt64 && math.Trunc(v) == v {
+			details[k] = v
 		}
 	}
-
-	resolution := seedanceResolutionFromDimensions(width, height)
-	ratio := seedanceAspectRatio(width, height)
-	if resolution == "" || ratio == "" {
-		return "", "", &RequestValidationError{
-			Message: fmt.Sprintf("Seedance video backend does not support size %q; use an OpenAI-compatible size that maps to Seedance resolution and ratio or native Seedance resolution (480p, 720p, 1080p)", size),
+	if usage, ok := payload["usage"].(map[string]any); ok {
+		for _, k := range []string{"completion_tokens", "total_tokens"} {
+			if v, ok := usage[k].(float64); ok && v >= 0 && v < math.MaxInt64 && math.Trunc(v) == v {
+				details[k] = v
+			}
 		}
 	}
-
-	return resolution, ratio, nil
+	return details
 }
 
-func parseVideoSize(size string) (int, int, bool) {
-	parts := strings.Split(size, "x")
-	if len(parts) != 2 {
-		return 0, 0, false
+func seedanceModelName(model string, metadata *commontypes.UpstreamMetadata) string {
+	name := strings.ToLower(model)
+	name = strings.TrimPrefix(strings.TrimPrefix(name, "doubao-"), "dreamina-")
+	if metadata != nil && strings.HasPrefix(name, "ep-") {
+		switch metadata.SeedanceReferenceProfile {
+		case "2.0", "2.5", "2.5-flash":
+			name = "seedance-" + metadata.SeedanceReferenceProfile
+		}
 	}
-	width, err := strconv.Atoi(strings.TrimSpace(parts[0]))
-	if err != nil || width <= 0 {
-		return 0, 0, false
-	}
-	height, err := strconv.Atoi(strings.TrimSpace(parts[1]))
-	if err != nil || height <= 0 {
-		return 0, 0, false
-	}
-	return width, height, true
+	return strings.ReplaceAll(name, ".", "-") + "-"
 }
 
-func seedanceResolutionFromDimensions(width, height int) string {
-	switch min(width, height) {
-	case 480:
-		return "480p"
-	case 720:
-		return "720p"
-	case 1080:
-		return "1080p"
-	default:
-		return ""
+func applySeedanceSpec(payload map[string]any, input CreateRequestInput, adaptive bool) (string, error) {
+	req := input.Request
+	name := seedanceModelName(req.Model, input.UpstreamMetadata)
+	v20 := strings.HasPrefix(name, "seedance-2-0-")
+	v25 := strings.HasPrefix(name, "seedance-2-5-")
+	if req.Seconds != 0 {
+		invalid := req.Seconds < 0
+		if v20 || v25 {
+			invalid = req.Seconds < 4 || req.Seconds > 30 || (v20 && req.Seconds > 15)
+		}
+		if req.Seconds != -1 && invalid {
+			return "", &RequestValidationError{Message: "invalid Seedance video duration"}
+		}
+		payload["duration"] = req.Seconds
 	}
-}
-
-func seedanceAspectRatio(width, height int) string {
-	divisor := gcd(width, height)
-	if divisor == 0 {
-		return ""
+	billedSize := ""
+	if req.Size != "" {
+		spec, ok := commonutils.ParseVideoResolution(req.Size)
+		limited := strings.HasPrefix(name, "seedance-2-0-fast-") ||
+			strings.HasPrefix(name, "seedance-2-0-mini-") ||
+			strings.HasPrefix(name, "seedance-2-5-flash-")
+		if !ok || (limited && spec.Tier > 720) {
+			return "", &RequestValidationError{Message: fmt.Sprintf("Seedance video backend does not support size %q; use a supported WxH or native resolution (480p, 720p, 1080p, 4k)", req.Size)}
+		}
+		payload["resolution"] = spec.Resolution
+		if spec.Ratio != "" {
+			payload["ratio"] = spec.Ratio
+		}
+	} else if v20 || v25 {
+		billedSize = "720p"
 	}
-	ratio := fmt.Sprintf("%d:%d", width/divisor, height/divisor)
-	switch ratio {
-	case "21:9", "16:9", "4:3", "1:1", "3:4", "9:16":
-		return ratio
-	default:
-		return ""
+	if adaptive || (v25 && req.InputReference != nil && req.InputReference.ImageURL != "") {
+		payload["ratio"] = "adaptive"
 	}
-}
-
-func gcd(a, b int) int {
-	for b != 0 {
-		a, b = b, a%b
-	}
-	return a
+	return billedSize, nil
 }
 
 func buildSeedanceCreatePath(model *types.Model) (string, error) {

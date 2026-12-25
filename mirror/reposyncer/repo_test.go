@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
-	"opencsg.com/csghub-server/common/utils/common"
 	"strings"
 	"testing"
 
@@ -25,7 +24,10 @@ import (
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/errorx"
+	"opencsg.com/csghub-server/common/modelmirror"
 	"opencsg.com/csghub-server/common/types"
+	"opencsg.com/csghub-server/common/utils/common"
+	"opencsg.com/csghub-server/mirror/admission"
 	"opencsg.com/csghub-server/mirror/hook"
 )
 
@@ -164,6 +166,9 @@ func TestRepoSyncWorker_SyncRepo(t *testing.T) {
 			promptPrefixStore: mockPromptPrefixStore,
 			llmConfigStore:    mockLLMConfigStore,
 			config:            cfg,
+			scanModel: func(context.Context, types.ModelSafetyRequest) (types.ModelSafetyResult, error) {
+				return types.ModelSafetyResult{Decision: types.ModelSafetyPass}, nil
+			},
 		}
 		mirror := database.Mirror{
 			SourceUrl: "https://example.com/source.git",
@@ -211,35 +216,30 @@ func TestRepoSyncWorker_SyncRepo(t *testing.T) {
 		})).Return(&types.Commit{ID: "old-commit"}, nil).Once()
 		mockGit.EXPECT().MirrorSync(mock.Anything, mock.MatchedBy(func(req gitserver.MirrorSyncReq) bool {
 			return req.RelativePath == expectedRelativePath
-		})).Return(nil)
+		})).Run(func(_ context.Context, req gitserver.MirrorSyncReq) {
+			if req.ModelSnapshot != nil {
+				*req.ModelSnapshot = modelmirror.Snapshot{Branch: "main", Refs: map[string]string{"refs/heads/main": "18d30ad46e7f8e79c860f1e1ccf88ba30bae106a"}}
+			}
+		}).Return(nil)
 
-		mockGit.EXPECT().GetRepo(mock.Anything, mock.MatchedBy(func(req gitserver.GetRepoReq) bool {
-			return req.RelativePath == expectedRelativePath
-		})).Return(&gitserver.CreateRepoResp{
-			DefaultBranch: "main",
-		}, nil)
+		if !admission.Enabled {
+			mockGit.EXPECT().GetRepo(mock.Anything, mock.MatchedBy(func(req gitserver.GetRepoReq) bool {
+				return req.RelativePath == expectedRelativePath
+			})).Return(&gitserver.CreateRepoResp{
+				DefaultBranch: "main",
+			}, nil)
+		}
 
 		// Second call to GetRepoLastCommit
 		mockGit.EXPECT().GetRepoLastCommit(mock.Anything, mock.MatchedBy(func(req gitserver.GetRepoLastCommitReq) bool {
 			return req.RelativePath == expectedRelativePath
-		})).Return(&types.Commit{ID: "new-commit"}, nil).Once()
+		})).Return(&types.Commit{ID: "18d30ad46e7f8e79c860f1e1ccf88ba30bae106a"}, nil).Once()
 
-		expectDescriptionGeneration(
-			t,
-			mockGit,
-			mockRepoStore,
-			mockPromptPrefixStore,
-			mockLLMConfigStore,
-			types.ModelRepo,
-			"namespace",
-			"name",
-			"new-commit",
-			nil,
-		)
-
-		mockGit.EXPECT().UpdateRef(mock.Anything, mock.MatchedBy(func(req gitserver.UpdateRefReq) bool {
-			return req.RelativePath == expectedRelativePath
-		})).Return(nil)
+		if !admission.Enabled {
+			mockGit.EXPECT().UpdateRef(mock.Anything, mock.MatchedBy(func(req gitserver.UpdateRefReq) bool {
+				return req.RelativePath == expectedRelativePath
+			})).Return(nil)
+		}
 
 		// Repository has LFS objects, so the sync takes the normal LFS path.
 		mockGit.EXPECT().GetRepoAllLfsPointers(mock.Anything, mock.MatchedBy(func(req gitserver.GetRepoAllFilesReq) bool {
@@ -259,6 +259,9 @@ func TestRepoSyncWorker_SyncRepo(t *testing.T) {
 			promptPrefixStore: mockPromptPrefixStore,
 			llmConfigStore:    mockLLMConfigStore,
 			config:            cfg,
+			scanModel: func(context.Context, types.ModelSafetyRequest) (types.ModelSafetyResult, error) {
+				return types.ModelSafetyResult{Decision: types.ModelSafetyPass}, nil
+			},
 		}
 
 		mirror := database.Mirror{
@@ -275,7 +278,7 @@ func TestRepoSyncWorker_SyncRepo(t *testing.T) {
 		require.NotNil(t, result.Task)
 		assert.Equal(t, "main", result.Task.Mirror.Repository.DefaultBranch)
 		assert.Equal(t, "old-commit", result.Task.BeforeLastCommitID)
-		assert.Equal(t, "new-commit", result.Task.AfterLastCommitID)
+		assert.Equal(t, "18d30ad46e7f8e79c860f1e1ccf88ba30bae106a", result.Task.AfterLastCommitID)
 		assert.False(t, result.NoLFS)
 	})
 
@@ -294,10 +297,10 @@ func TestRepoSyncWorker_SyncRepo(t *testing.T) {
 
 		mockSender.On("Send", mock.Anything, mock.Anything).Return(hook.Response{}, nil)
 		mockGit.EXPECT().RepositoryExists(mock.Anything, mock.Anything).Return(true, nil)
-		mockGit.EXPECT().GetRepoLastCommit(mock.Anything, mock.Anything).Return(&types.Commit{ID: "same-commit"}, nil).Once()
+		mockGit.EXPECT().GetRepoLastCommit(mock.Anything, mock.Anything).Return(&types.Commit{ID: "d7d24711be6799f687634ccfbc718d93c0f19b49"}, nil).Once()
 		mockGit.EXPECT().MirrorSync(mock.Anything, mock.Anything).Return(nil)
 		mockGit.EXPECT().GetRepo(mock.Anything, mock.Anything).Return(&gitserver.CreateRepoResp{DefaultBranch: "main"}, nil)
-		mockGit.EXPECT().GetRepoLastCommit(mock.Anything, mock.Anything).Return(&types.Commit{ID: "same-commit"}, nil).Once()
+		mockGit.EXPECT().GetRepoLastCommit(mock.Anything, mock.Anything).Return(&types.Commit{ID: "d7d24711be6799f687634ccfbc718d93c0f19b49"}, nil).Once()
 
 		expectDescriptionGeneration(
 			t,
@@ -305,10 +308,10 @@ func TestRepoSyncWorker_SyncRepo(t *testing.T) {
 			mockRepoStore,
 			mockPromptPrefixStore,
 			mockLLMConfigStore,
-			types.ModelRepo,
+			types.CodeRepo,
 			"namespace",
 			"name",
-			"same-commit",
+			"d7d24711be6799f687634ccfbc718d93c0f19b49",
 			assert.AnError,
 		)
 
@@ -328,13 +331,16 @@ func TestRepoSyncWorker_SyncRepo(t *testing.T) {
 			promptPrefixStore: mockPromptPrefixStore,
 			llmConfigStore:    mockLLMConfigStore,
 			config:            cfg,
+			scanModel: func(context.Context, types.ModelSafetyRequest) (types.ModelSafetyResult, error) {
+				return types.ModelSafetyResult{Decision: types.ModelSafetyPass}, nil
+			},
 		}
 
 		mirror := database.Mirror{
 			SourceUrl: "https://example.com/ns/repo.git",
 			Repository: &database.Repository{
 				Path:           "namespace/name",
-				RepositoryType: types.ModelRepo,
+				RepositoryType: types.CodeRepo,
 			},
 		}
 		mt := &database.MirrorTask{}
@@ -342,8 +348,8 @@ func TestRepoSyncWorker_SyncRepo(t *testing.T) {
 		result, err := worker.SyncRepo(context.Background(), &mirror, mt)
 		assert.NoError(t, err)
 		require.NotNil(t, result.Task)
-		assert.Equal(t, "same-commit", result.Task.BeforeLastCommitID)
-		assert.Equal(t, "same-commit", result.Task.AfterLastCommitID)
+		assert.Equal(t, "d7d24711be6799f687634ccfbc718d93c0f19b49", result.Task.BeforeLastCommitID)
+		assert.Equal(t, "d7d24711be6799f687634ccfbc718d93c0f19b49", result.Task.AfterLastCommitID)
 		assert.False(t, result.NoLFS)
 		assert.Equal(t, 0, mt.Progress)
 	})
@@ -363,22 +369,15 @@ func TestRepoSyncWorker_SyncRepo(t *testing.T) {
 
 		mockSender.On("Send", mock.Anything, mock.Anything).Return(hook.Response{}, nil)
 		mockGit.EXPECT().RepositoryExists(mock.Anything, mock.Anything).Return(true, nil)
-		mockGit.EXPECT().MirrorSync(mock.Anything, mock.Anything).Return(nil)
-		mockGit.EXPECT().GetRepo(mock.Anything, mock.Anything).Return(&gitserver.CreateRepoResp{DefaultBranch: "main"}, nil)
-		mockGit.EXPECT().GetRepoLastCommit(mock.Anything, mock.Anything).Return(&types.Commit{ID: "after"}, nil).Once()
-
-		expectDescriptionGeneration(
-			t,
-			mockGit,
-			mockRepoStore,
-			mockPromptPrefixStore,
-			mockLLMConfigStore,
-			types.ModelRepo,
-			"namespace",
-			"name",
-			"after",
-			nil,
-		)
+		mockGit.EXPECT().MirrorSync(mock.Anything, mock.Anything).Run(func(_ context.Context, req gitserver.MirrorSyncReq) {
+			if req.ModelSnapshot != nil {
+				*req.ModelSnapshot = modelmirror.Snapshot{Branch: "main", Refs: map[string]string{"refs/heads/main": "405906c9d5be6ae5393ca65fb0e7c38e0d585ecb"}}
+			}
+		}).Return(nil)
+		if !admission.Enabled {
+			mockGit.EXPECT().GetRepo(mock.Anything, mock.Anything).Return(&gitserver.CreateRepoResp{DefaultBranch: "main"}, nil)
+		}
+		mockGit.EXPECT().GetRepoLastCommit(mock.Anything, mock.Anything).Return(&types.Commit{ID: "405906c9d5be6ae5393ca65fb0e7c38e0d585ecb"}, nil).Once()
 
 		// Repository has LFS objects, so the sync takes the normal LFS path.
 		mockGit.EXPECT().GetRepoAllLfsPointers(mock.Anything, mock.Anything).Return([]*types.LFSPointer{{Oid: "lfs-oid", Size: 100}}, nil)
@@ -396,6 +395,9 @@ func TestRepoSyncWorker_SyncRepo(t *testing.T) {
 			promptPrefixStore: mockPromptPrefixStore,
 			llmConfigStore:    mockLLMConfigStore,
 			config:            cfg,
+			scanModel: func(context.Context, types.ModelSafetyRequest) (types.ModelSafetyResult, error) {
+				return types.ModelSafetyResult{Decision: types.ModelSafetyPass}, nil
+			},
 		}
 
 		mirror := database.Mirror{
@@ -406,14 +408,14 @@ func TestRepoSyncWorker_SyncRepo(t *testing.T) {
 			},
 		}
 		mt := &database.MirrorTask{
-			AfterLastCommitID: "after",
+			AfterLastCommitID: "405906c9d5be6ae5393ca65fb0e7c38e0d585ecb",
 		}
 
 		result, err := worker.SyncRepo(context.Background(), &mirror, mt)
 		assert.NoError(t, err)
 		require.NotNil(t, result.Task)
 		assert.Empty(t, result.Task.BeforeLastCommitID)
-		assert.Equal(t, "after", result.Task.AfterLastCommitID)
+		assert.Equal(t, "405906c9d5be6ae5393ca65fb0e7c38e0d585ecb", result.Task.AfterLastCommitID)
 		assert.False(t, result.NoLFS)
 	})
 
@@ -447,7 +449,7 @@ func TestRepoSyncWorker_SyncRepo(t *testing.T) {
 		})).Return(&gitserver.CreateRepoResp{DefaultBranch: "main"}, nil)
 		mockGit.EXPECT().GetRepoLastCommit(mock.Anything, mock.MatchedBy(func(req gitserver.GetRepoLastCommitReq) bool {
 			return req.RelativePath == expectedRelativePath
-		})).Return(&types.Commit{ID: "new-commit"}, nil).Once()
+		})).Return(&types.Commit{ID: "18d30ad46e7f8e79c860f1e1ccf88ba30bae106a"}, nil).Once()
 
 		expectDescriptionGeneration(
 			t,
@@ -458,7 +460,7 @@ func TestRepoSyncWorker_SyncRepo(t *testing.T) {
 			types.CodeRepo,
 			"namespace",
 			"name",
-			"new-commit",
+			"18d30ad46e7f8e79c860f1e1ccf88ba30bae106a",
 			nil,
 		)
 
@@ -473,10 +475,10 @@ func TestRepoSyncWorker_SyncRepo(t *testing.T) {
 		})).Return([]*types.LFSPointer{}, nil)
 
 		mockGit.EXPECT().UpdateRef(mock.Anything, mock.MatchedBy(func(req gitserver.UpdateRefReq) bool {
-			return req.RelativePath == expectedRelativePath && req.NewObjectId == "new-commit"
+			return req.RelativePath == expectedRelativePath && req.NewObjectId == "18d30ad46e7f8e79c860f1e1ccf88ba30bae106a"
 		})).Return(nil)
 		mockGit.EXPECT().GetDiffBetweenTwoCommits(mock.Anything, mock.MatchedBy(func(req gitserver.GetDiffBetweenTwoCommitsReq) bool {
-			return req.RelativePath == expectedRelativePath && req.RightCommitId == "new-commit"
+			return req.RelativePath == expectedRelativePath && req.RightCommitId == "18d30ad46e7f8e79c860f1e1ccf88ba30bae106a"
 		})).Return(&types.GiteaCallbackPushReq{}, nil)
 		mockWorkflowClient.EXPECT().ExecuteWorkflow(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil, nil)
 
@@ -494,6 +496,9 @@ func TestRepoSyncWorker_SyncRepo(t *testing.T) {
 			llmConfigStore:    mockLLMConfigStore,
 			workflowClient:    mockWorkflowClient,
 			config:            cfg,
+			scanModel: func(context.Context, types.ModelSafetyRequest) (types.ModelSafetyResult, error) {
+				return types.ModelSafetyResult{Decision: types.ModelSafetyPass}, nil
+			},
 		}
 
 		mirror := database.Mirror{
@@ -508,7 +513,7 @@ func TestRepoSyncWorker_SyncRepo(t *testing.T) {
 		recorded := false
 		worker.recordLatestLFS = func(_ context.Context, repoID, taskID int64, commit string, oids []string) error {
 			require.Equal(t, mt.AfterLastCommitID, commit)
-			require.Equal(t, "new-commit", commit)
+			require.Equal(t, "18d30ad46e7f8e79c860f1e1ccf88ba30bae106a", commit)
 			require.Empty(t, oids)
 			recorded = true
 			return nil
@@ -517,7 +522,7 @@ func TestRepoSyncWorker_SyncRepo(t *testing.T) {
 		result, err := worker.SyncRepo(context.Background(), &mirror, mt)
 		assert.NoError(t, err)
 		require.NotNil(t, result.Task)
-		assert.Equal(t, "new-commit", result.Task.AfterLastCommitID)
+		assert.Equal(t, "18d30ad46e7f8e79c860f1e1ccf88ba30bae106a", result.Task.AfterLastCommitID)
 		require.True(t, recorded)
 		assert.True(t, result.NoLFS)
 	})

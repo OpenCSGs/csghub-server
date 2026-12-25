@@ -39,7 +39,7 @@ func (c *modelComponentImpl) OptimizeEngineArgs(ctx context.Context, namespace, 
 		return nil, fmt.Errorf("failed to find runtime framework: %w", err)
 	}
 
-	resource, err := c.spaceResourceStore.FindByID(ctx, req.ResourceID)
+	resource, err := lookupKubernetesResource(ctx, c.spaceResourceStore, req.ResourceID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find resource: %w", err)
 	}

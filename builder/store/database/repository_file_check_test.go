@@ -11,6 +11,7 @@ import (
 )
 
 func TestRepositoryFileCheckStore_CreateUpsert(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesRepositoryFileCheck)
 	ctx := context.TODO()
 

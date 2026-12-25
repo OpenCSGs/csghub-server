@@ -13,6 +13,7 @@ import (
 )
 
 func TestAIGatewayMetricEventStore_List(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAigatewayMetricEvent)
 
 	ctx := context.TODO()
@@ -127,6 +128,7 @@ func TestAIGatewayMetricEventStore_List(t *testing.T) {
 }
 
 func TestAIGatewayMetricEventStore_List_MinuteAlignedBounds(t *testing.T) {
+	t.Parallel()
 	// bucket_time is minute-truncated on write; second-precision query
 	// bounds must be truncated down too, or the first minute's bucket is
 	// excluded (start 15:04:30 would miss bucket 15:04:00).
@@ -163,6 +165,7 @@ func TestAIGatewayMetricEventStore_List_MinuteAlignedBounds(t *testing.T) {
 // TestAIGatewayMetricEventStore_List_ProviderFilter verifies the provider
 // filter is pushed down to SQL on both the count and the page query.
 func TestAIGatewayMetricEventStore_List_ProviderFilter(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewAIGatewayMetricEventStoreWithDB(db)
 

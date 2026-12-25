@@ -2,6 +2,7 @@ package imagerunner
 
 import (
 	"context"
+	"errors"
 
 	"opencsg.com/csghub-server/api/httpbase"
 	"opencsg.com/csghub-server/builder/deploy/common"
@@ -140,6 +141,24 @@ func (h *LocalRunner) DeleteDataflowWorkflow(ctx context.Context, req *types.Dat
 	return nil
 }
 
+func (h *LocalRunner) GetClusterSemaphore(ctx context.Context, clusterID string) (*types.ClusterSemaphoreRes, error) {
+	return nil, errJobPriorityUnsupported
+}
+
+func (h *LocalRunner) GetWorkflowPriorities(ctx context.Context, clusterID string) (*types.RunnerWorkflowPrioritiesRes, error) {
+	return nil, errJobPriorityUnsupported
+}
+
+func (h *LocalRunner) UpdateClusterSemaphore(ctx context.Context, clusterID string, limit int) error {
+	return errJobPriorityUnsupported
+}
+
+func (h *LocalRunner) UpdateWorkflowPriority(ctx context.Context, clusterID, namespace, taskID string, priority int32) error {
+	return errJobPriorityUnsupported
+}
+
 func (h *LocalRunner) BatchStatus(ctx context.Context, req *runnerTypes.BatchStatusRequest) (*runnerTypes.BatchStatusResponse, error) {
 	return &runnerTypes.BatchStatusResponse{}, nil
 }
+
+var errJobPriorityUnsupported = errors.New("job priority is not supported by the local runner")

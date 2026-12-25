@@ -96,6 +96,7 @@ func NewUserComponent(config *config.Config) (UserComponent, error) {
 	}
 	c.promptStore = database.NewPromptStore()
 	c.workflowStore = database.NewArgoWorkFlowStore()
+	c.clusterStore = database.NewClusterInfoStore()
 	c.mcpServerStore = database.NewMCPServerStore()
 	c.skillStore = database.NewSkillStore()
 	c.config = config
@@ -123,6 +124,7 @@ type userComponentImpl struct {
 	userResourcesStore  database.UserResourcesStore
 	promptStore         database.PromptStore
 	workflowStore       database.ArgoWorkFlowStore
+	clusterStore        database.ClusterInfoStore
 	mcpServerStore      database.MCPServerStore
 	skillStore          database.SkillStore
 	config              *config.Config
@@ -910,28 +912,56 @@ func (c *userComponentImpl) Evaluations(ctx context.Context, req *types.UserEval
 		slog.Error(newError.Error())
 		return nil, 0, newError
 	}
+	ids := make([]int64, len(evaluations))
+	for i := range evaluations {
+		ids[i] = evaluations[i].ID
+	}
+	priorities := make(map[int64]int32, len(ids))
+	if len(ids) > 0 {
+		priorities, err = c.workflowStore.PrioritiesByIDs(ctx, ids)
+		if err != nil {
+			newError := fmt.Errorf("failed to get user evaluation priorities,error:%w", err)
+			slog.Error(newError.Error())
+			return nil, 0, newError
+		}
+	}
+	clusterRegions := make(map[string]string, len(evaluations))
+	if len(evaluations) > 0 {
+		clusters, err := c.clusterStore.List(ctx)
+		if err != nil {
+			newError := fmt.Errorf("failed to get clusters for user evaluations,error:%w", err)
+			slog.Error(newError.Error())
+			return nil, 0, newError
+		}
+		for _, cluster := range clusters {
+			clusterRegions[cluster.ClusterID] = cluster.Region
+		}
+	}
 	var res []types.ArgoWorkFlowRes
 	for _, evaluation := range evaluations {
 		res = append(res, types.ArgoWorkFlowRes{
-			ID:           evaluation.ID,
-			RepoIds:      evaluation.RepoIds,
-			RepoType:     evaluation.RepoType,
-			TaskName:     evaluation.TaskName,
-			Username:     evaluation.Username,
-			TaskId:       evaluation.TaskId,
-			Status:       evaluation.Status,
-			TaskType:     evaluation.TaskType,
-			TaskDesc:     evaluation.TaskDesc,
-			Datasets:     evaluation.Datasets,
-			ResourceId:   evaluation.ResourceId,
-			ResourceName: evaluation.ResourceName,
-			Reason:       evaluation.Reason,
-			SubmitTime:   evaluation.SubmitTime,
-			StartTime:    evaluation.StartTime,
-			EndTime:      evaluation.EndTime,
-			DownloadURL:  c.rewriteURLViaGateway(ctx, evaluation.DownloadURL),
-			ResultURL:    c.rewriteURLViaGateway(ctx, evaluation.ResultURL),
-			Image:        evaluation.Image,
+			ID:            evaluation.ID,
+			RepoIds:       evaluation.RepoIds,
+			RepoType:      evaluation.RepoType,
+			TaskName:      evaluation.TaskName,
+			Username:      evaluation.Username,
+			TaskId:        evaluation.TaskId,
+			Status:        evaluation.Status,
+			TaskType:      evaluation.TaskType,
+			TaskDesc:      evaluation.TaskDesc,
+			Datasets:      evaluation.Datasets,
+			ResourceId:    evaluation.ResourceId,
+			ResourceName:  evaluation.ResourceName,
+			Reason:        evaluation.Reason,
+			SubmitTime:    evaluation.SubmitTime,
+			StartTime:     evaluation.StartTime,
+			EndTime:       evaluation.EndTime,
+			DownloadURL:   c.rewriteURLViaGateway(ctx, evaluation.DownloadURL),
+			ResultURL:     c.rewriteURLViaGateway(ctx, evaluation.ResultURL),
+			Image:         evaluation.Image,
+			ClusterID:     evaluation.ClusterID,
+			ClusterRegion: clusterRegions[evaluation.ClusterID],
+			Priority:      priorities[evaluation.ID],
 
 			RepoRevisions:    evaluation.RepoRevisions,
 			DatasetRevisions: evaluation.DatasetRevisions,

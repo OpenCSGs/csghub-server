@@ -364,65 +364,6 @@ func (_c *MockAccessTokenComponent_GetOrCreateBuiltinAPIKey_Call) RunAndReturn(r
 	return _c
 }
 
-// GetPlaygroundBuiltinKey provides a mock function with given fields: ctx, req
-func (_m *MockAccessTokenComponent) GetPlaygroundBuiltinKey(ctx context.Context, req *types.GetAccessTokenRequest) (*types.CheckAccessTokenResp, error) {
-	ret := _m.Called(ctx, req)
-
-	if len(ret) == 0 {
-		panic("no return value specified for GetPlaygroundBuiltinKey")
-	}
-
-	var r0 *types.CheckAccessTokenResp
-	var r1 error
-	if rf, ok := ret.Get(0).(func(context.Context, *types.GetAccessTokenRequest) (*types.CheckAccessTokenResp, error)); ok {
-		return rf(ctx, req)
-	}
-	if rf, ok := ret.Get(0).(func(context.Context, *types.GetAccessTokenRequest) *types.CheckAccessTokenResp); ok {
-		r0 = rf(ctx, req)
-	} else {
-		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(*types.CheckAccessTokenResp)
-		}
-	}
-
-	if rf, ok := ret.Get(1).(func(context.Context, *types.GetAccessTokenRequest) error); ok {
-		r1 = rf(ctx, req)
-	} else {
-		r1 = ret.Error(1)
-	}
-
-	return r0, r1
-}
-
-// MockAccessTokenComponent_GetPlaygroundBuiltinKey_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetPlaygroundBuiltinKey'
-type MockAccessTokenComponent_GetPlaygroundBuiltinKey_Call struct {
-	*mock.Call
-}
-
-// GetPlaygroundBuiltinKey is a helper method to define mock.On call
-//   - ctx context.Context
-//   - req *types.GetAccessTokenRequest
-func (_e *MockAccessTokenComponent_Expecter) GetPlaygroundBuiltinKey(ctx interface{}, req interface{}) *MockAccessTokenComponent_GetPlaygroundBuiltinKey_Call {
-	return &MockAccessTokenComponent_GetPlaygroundBuiltinKey_Call{Call: _e.mock.On("GetPlaygroundBuiltinKey", ctx, req)}
-}
-
-func (_c *MockAccessTokenComponent_GetPlaygroundBuiltinKey_Call) Run(run func(ctx context.Context, req *types.GetAccessTokenRequest)) *MockAccessTokenComponent_GetPlaygroundBuiltinKey_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		run(args[0].(context.Context), args[1].(*types.GetAccessTokenRequest))
-	})
-	return _c
-}
-
-func (_c *MockAccessTokenComponent_GetPlaygroundBuiltinKey_Call) Return(_a0 *types.CheckAccessTokenResp, _a1 error) *MockAccessTokenComponent_GetPlaygroundBuiltinKey_Call {
-	_c.Call.Return(_a0, _a1)
-	return _c
-}
-
-func (_c *MockAccessTokenComponent_GetPlaygroundBuiltinKey_Call) RunAndReturn(run func(context.Context, *types.GetAccessTokenRequest) (*types.CheckAccessTokenResp, error)) *MockAccessTokenComponent_GetPlaygroundBuiltinKey_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
 // GetOrCreateFirstAvaiToken provides a mock function with given fields: ctx, userName, app, tokenName
 func (_m *MockAccessTokenComponent) GetOrCreateFirstAvaiToken(ctx context.Context, userName string, app string, tokenName string) (string, error) {
 	ret := _m.Called(ctx, userName, app, tokenName)
@@ -536,6 +477,65 @@ func (_c *MockAccessTokenComponent_GetOrCreateFirstUsableTokenInNs_Call) Return(
 }
 
 func (_c *MockAccessTokenComponent_GetOrCreateFirstUsableTokenInNs_Call) RunAndReturn(run func(context.Context, *types.GetAccessTokenRequest, string) (string, error)) *MockAccessTokenComponent_GetOrCreateFirstUsableTokenInNs_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// GetPlaygroundBuiltinKey provides a mock function with given fields: ctx, req
+func (_m *MockAccessTokenComponent) GetPlaygroundBuiltinKey(ctx context.Context, req *types.GetAccessTokenRequest) (*types.CheckAccessTokenResp, error) {
+	ret := _m.Called(ctx, req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetPlaygroundBuiltinKey")
+	}
+
+	var r0 *types.CheckAccessTokenResp
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, *types.GetAccessTokenRequest) (*types.CheckAccessTokenResp, error)); ok {
+		return rf(ctx, req)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, *types.GetAccessTokenRequest) *types.CheckAccessTokenResp); ok {
+		r0 = rf(ctx, req)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*types.CheckAccessTokenResp)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, *types.GetAccessTokenRequest) error); ok {
+		r1 = rf(ctx, req)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockAccessTokenComponent_GetPlaygroundBuiltinKey_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetPlaygroundBuiltinKey'
+type MockAccessTokenComponent_GetPlaygroundBuiltinKey_Call struct {
+	*mock.Call
+}
+
+// GetPlaygroundBuiltinKey is a helper method to define mock.On call
+//   - ctx context.Context
+//   - req *types.GetAccessTokenRequest
+func (_e *MockAccessTokenComponent_Expecter) GetPlaygroundBuiltinKey(ctx interface{}, req interface{}) *MockAccessTokenComponent_GetPlaygroundBuiltinKey_Call {
+	return &MockAccessTokenComponent_GetPlaygroundBuiltinKey_Call{Call: _e.mock.On("GetPlaygroundBuiltinKey", ctx, req)}
+}
+
+func (_c *MockAccessTokenComponent_GetPlaygroundBuiltinKey_Call) Run(run func(ctx context.Context, req *types.GetAccessTokenRequest)) *MockAccessTokenComponent_GetPlaygroundBuiltinKey_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(*types.GetAccessTokenRequest))
+	})
+	return _c
+}
+
+func (_c *MockAccessTokenComponent_GetPlaygroundBuiltinKey_Call) Return(_a0 *types.CheckAccessTokenResp, _a1 error) *MockAccessTokenComponent_GetPlaygroundBuiltinKey_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockAccessTokenComponent_GetPlaygroundBuiltinKey_Call) RunAndReturn(run func(context.Context, *types.GetAccessTokenRequest) (*types.CheckAccessTokenResp, error)) *MockAccessTokenComponent_GetPlaygroundBuiltinKey_Call {
 	_c.Call.Return(run)
 	return _c
 }

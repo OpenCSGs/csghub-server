@@ -215,3 +215,66 @@ func TestHTTPArchiveRetentionIsIsolated(t *testing.T) {
 	require.Zero(t, archive.MaxAge)
 	require.Equal(t, original.MaxBytes, archive.MaxBytes)
 }
+
+func TestPublishContext_CanceledContextFailsFast(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	var n Nats
+	require.ErrorIs(t, n.PublishContext(ctx, MeterDurationSendSubject, []byte("payload")), context.Canceled)
+
+	var k Kafka
+	require.ErrorIs(t, k.PublishContext(ctx, MeterDurationSendSubject, []byte("payload")), context.Canceled)
+}
+
+type callbackFailureMsg struct {
+	jetstream.Msg
+	meta      *jetstream.MsgMetadata
+	metaErr   error
+	immediate bool
+	delay     time.Duration
+	nakErr    error
+}
+
+func (m *callbackFailureMsg) Metadata() (*jetstream.MsgMetadata, error) {
+	return m.meta, m.metaErr
+}
+
+func (m *callbackFailureMsg) Nak() error {
+	m.immediate = true
+	return m.nakErr
+}
+
+func (m *callbackFailureMsg) NakWithDelay(delay time.Duration) error {
+	m.delay = delay
+	return m.nakErr
+}
+
+func TestNakAfterCallbackFailure(t *testing.T) {
+	backoff := []time.Duration{5 * time.Second, 10 * time.Second, 30 * time.Second, time.Minute, 2 * time.Minute, 5 * time.Minute}
+	for delivered, want := range map[uint64]time.Duration{
+		0: 5 * time.Second, 1: 5 * time.Second, 2: 10 * time.Second, 3: 30 * time.Second,
+		4: time.Minute, 5: 2 * time.Minute, 6: 5 * time.Minute, 9: 5 * time.Minute, 10: 5 * time.Minute,
+	} {
+		msg := &callbackFailureMsg{meta: &jetstream.MsgMetadata{NumDelivered: delivered}}
+		require.NoError(t, nakAfterCallbackFailure(msg, backoff))
+		require.False(t, msg.immediate)
+		require.Equal(t, want, msg.delay, "delivery %d", delivered)
+	}
+	t.Run("unavailable metadata still delays redelivery", func(t *testing.T) {
+		msg := &callbackFailureMsg{metaErr: errors.New("metadata unavailable")}
+		require.NoError(t, nakAfterCallbackFailure(msg, backoff))
+		require.Equal(t, backoff[0], msg.delay)
+	})
+	t.Run("no backoff uses plain Nak", func(t *testing.T) {
+		msg := &callbackFailureMsg{}
+		require.NoError(t, nakAfterCallbackFailure(msg, nil))
+		require.True(t, msg.immediate)
+		require.Zero(t, msg.delay)
+	})
+	t.Run("failed delayed Nak does not retry immediately", func(t *testing.T) {
+		msg := &callbackFailureMsg{nakErr: errors.New("disconnected")}
+		require.ErrorIs(t, nakAfterCallbackFailure(msg, backoff), msg.nakErr)
+		require.False(t, msg.immediate)
+	})
+}

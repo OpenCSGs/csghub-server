@@ -11,7 +11,7 @@ import (
 	commonTypes "opencsg.com/csghub-server/common/types"
 )
 
-var openAIProviders = []string{"openai", "azure", "infini-ai"}
+var openAIProviders = []string{"openai", "azure", "infini-ai", commonTypes.EdgeServingProvider}
 
 type OpenAICompatibleAdapter struct{}
 

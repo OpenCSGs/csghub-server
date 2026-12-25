@@ -42,6 +42,10 @@ func NewNotebookComponent(config *config.Config) (NotebookComponent, error) {
 		return nil, err
 	}
 	c.repoComponent = repoComponent
+	c.instanceShare, err = NewInstanceShareComponent(config)
+	if err != nil {
+		return nil, err
+	}
 	return c, nil
 }
 
@@ -52,6 +56,7 @@ type notebookComponentImpl struct {
 	runtimeFrameworksStore database.RuntimeFrameworksStore
 	spaceResourceStore     database.SpaceResourceStore
 	repoComponent          RepoComponent
+	instanceShare          InstanceShareComponent
 }
 
 func (c *notebookComponentImpl) CreateNotebook(ctx context.Context, req *types.CreateNotebookReq) (*types.NotebookRes, error) {
@@ -85,7 +90,7 @@ func (c *notebookComponentImpl) CreateNotebook(ctx context.Context, req *types.C
 		return nil, errorx.InternalServerError(err, nil)
 	}
 
-	resource, err := c.spaceResourceStore.FindByID(ctx, req.ResourceID)
+	resource, err := lookupKubernetesResource(ctx, c.spaceResourceStore, req.ResourceID)
 	if err != nil {
 		return nil, fmt.Errorf("cannot find resource, %w", err)
 	}
@@ -114,6 +119,11 @@ func (c *notebookComponentImpl) CreateNotebook(ctx context.Context, req *types.C
 	// notebook only support single instance now
 	if hardware.Replicas > 1 {
 		return nil, errorx.ErrMultiHostNotebookNotSupported
+	}
+
+	// a device series specific npu image cannot use another Ascend series
+	if !notebookImageSupportsHardware(frame, hardware) {
+		return nil, errorx.ErrNotebookDeviceSeriesMismatch
 	}
 
 	billingUUID := user.UUID
@@ -160,11 +170,7 @@ func (c *notebookComponentImpl) CreateNotebook(ctx context.Context, req *types.C
 
 // GetNotebook
 func (c *notebookComponentImpl) GetNotebook(ctx context.Context, req *types.GetNotebookReq) (*types.NotebookRes, error) {
-	deployReq := &types.DeployActReq{
-		DeployID:    req.ID,
-		CurrentUser: req.CurrentUser,
-	}
-	_, deploy, err := c.repoComponent.CheckDeployPermissionForUser(ctx, *deployReq)
+	deploy, shareAccess, err := c.resolveNotebookReadDeploy(ctx, req.CurrentUser, req.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -188,7 +194,7 @@ func (c *notebookComponentImpl) GetNotebook(ctx context.Context, req *types.GetN
 	var hardware types.HardWare
 	_ = json.Unmarshal([]byte(deploy.Hardware), &hardware)
 	resource, _ = common.GetResourceAndType(hardware)
-	return &types.NotebookRes{
+	res := &types.NotebookRes{
 		ID:                      deploy.ID,
 		DeployName:              deploy.DeployName,
 		Status:                  deployStatusCodeToString(deploy.Status),
@@ -207,20 +213,60 @@ func (c *notebookComponentImpl) GetNotebook(ctx context.Context, req *types.GetN
 		RuntimeFrameworkVersion: imageVersion,
 		UserUUID:                deploy.UserUUID,
 		OwnerNamespace:          deploy.OwnerNamespace,
-	}, nil
+	}
+	if shareAccess != nil {
+		SanitizeNotebookForShare(res, shareAccess)
+	}
+	return res, nil
 }
 
 // StatusNotebook
 func (c *notebookComponentImpl) StatusNotebook(ctx context.Context, req *types.StatusNotebookReq) (string, error) {
-	deployReq := &types.DeployActReq{
-		DeployID:    req.ID,
-		CurrentUser: req.CurrentUser,
-	}
-	_, deploy, err := c.repoComponent.CheckDeployPermissionForUser(ctx, *deployReq)
+	deploy, _, err := c.resolveNotebookReadDeploy(ctx, req.CurrentUser, req.ID)
 	if err != nil {
 		return "", fmt.Errorf("cannot find notebook for status check, %w", err)
 	}
 	return deployStatusCodeToString(deploy.Status), nil
+}
+
+func (c *notebookComponentImpl) resolveNotebookReadDeploy(ctx context.Context, currentUser string, deployID int64) (*database.Deploy, *types.InstanceShareAccess, error) {
+	deployReq := types.DeployActReq{
+		DeployID:    deployID,
+		CurrentUser: currentUser,
+	}
+	_, deploy, err := c.repoComponent.CheckDeployPermissionForUser(ctx, deployReq)
+	if err == nil {
+		if deploy == nil || deploy.Status == common.Deleted || deploy.Type != types.NotebookType {
+			return nil, nil, errorx.ErrDatabaseNoRows
+		}
+		return deploy, nil, nil
+	}
+	if !errors.Is(err, errorx.ErrForbidden) || !isInstanceShareEnabled(c.instanceShare) || currentUser == "" {
+		return nil, nil, err
+	}
+	deploy, loadErr := c.deployTaskStore.GetDeployByID(ctx, deployID)
+	if loadErr != nil {
+		return nil, nil, loadErr
+	}
+	if deploy == nil || deploy.Status == common.Deleted {
+		return nil, nil, errorx.ErrDatabaseNoRows
+	}
+	if deploy.Type != types.NotebookType {
+		// Return the original ErrForbidden rather than ErrDatabaseNoRows so unauthorized callers
+		// cannot distinguish other users' Notebooks from other deploy types by 403 vs 404.
+		return nil, nil, err
+	}
+	shareRes, shareErr := c.instanceShare.ResolveAccess(ctx, types.InstanceShareTypeNotebook, deploy.ID, currentUser)
+	if shareErr != nil {
+		return nil, nil, fmt.Errorf("failed to check notebook share permission, %w", shareErr)
+	}
+	if shareRes.Allowed {
+		return deploy, shareRes.Access, nil
+	}
+	if shareRes.ExpiredOrRevoked {
+		return nil, nil, errorx.ErrInstanceShareExpiredOrRevoked
+	}
+	return nil, nil, err
 }
 
 func (c *notebookComponentImpl) LogsNotebook(ctx context.Context, req *types.StatusNotebookReq) (*deploy.MultiLogReader, error) {
@@ -248,6 +294,9 @@ func (c *notebookComponentImpl) DeleteNotebook(ctx context.Context, req *types.D
 	_, deploy, err := c.repoComponent.CheckDeployOperateAccess(ctx, *deployReq)
 	if err != nil {
 		return err
+	}
+	if deploy == nil || deploy.Status == common.Deleted || deploy.Type != types.NotebookType {
+		return errorx.ErrDatabaseNoRows
 	}
 	// delete service
 	deployRepo := types.DeployRequest{
@@ -280,6 +329,9 @@ func (c *notebookComponentImpl) UpdateNotebook(ctx context.Context, req *types.U
 	if err != nil {
 		return fmt.Errorf("cannot find deploy for notebook, %w", err)
 	}
+	if spaceAdmissionEnabled && deploy.SpaceID > 0 {
+		return errorx.ErrForbiddenMsg("use the Space deployment endpoint")
+	}
 
 	deployRepo := types.DeployRequest{
 		DeployID:  deploy.ID,
@@ -295,7 +347,7 @@ func (c *notebookComponentImpl) UpdateNotebook(ctx context.Context, req *types.U
 		return errorx.ErrDeployStopFirst
 	}
 
-	resource, err := c.spaceResourceStore.FindByID(ctx, req.ResourceID)
+	resource, err := lookupKubernetesResource(ctx, c.spaceResourceStore, req.ResourceID)
 	if err != nil {
 		return fmt.Errorf("cannot find resource, %w", err)
 	}
@@ -327,6 +379,11 @@ func (c *notebookComponentImpl) UpdateNotebook(ctx context.Context, req *types.U
 		return errorx.ErrMultiHostNotebookNotSupported
 	}
 
+	// a device series specific npu image cannot use another Ascend series
+	if !npuDeviceSeriesCompatible(deploy.ImageID, hardware) {
+		return errorx.ErrNotebookDeviceSeriesMismatch
+	}
+
 	dur := &types.DeployUpdateReq{
 		ResourceID: &req.ResourceID,
 		ClusterID:  &resource.ClusterID,
@@ -350,6 +407,10 @@ func (c *notebookComponentImpl) StartNotebook(ctx context.Context, req *types.St
 	_, deploy, err := c.repoComponent.CheckDeployOperateAccess(ctx, *deployReq)
 	if err != nil {
 		return fmt.Errorf("cannot find deploy for notebook, %w", err)
+	}
+
+	if spaceAdmissionEnabled && deploy.SpaceID > 0 {
+		return errorx.ErrForbiddenMsg("use the Space deployment endpoint")
 	}
 
 	deployRepo := types.DeployRequest{
@@ -431,10 +492,74 @@ func (c *notebookComponentImpl) Wakeup(ctx context.Context, currentUser string, 
 	if err != nil {
 		return fmt.Errorf("can't get notebook deployment,%w", err)
 	}
+	if spaceAdmissionEnabled && deploy.SpaceID > 0 {
+		return errorx.ErrForbiddenMsg("use the Space wakeup endpoint")
+	}
 	return c.deployer.Wakeup(ctx, types.DeployRequest{
 		DeployID:  deployId,
 		SvcName:   deploy.SvcName,
 		Endpoint:  deploy.Endpoint,
 		ClusterID: deploy.ClusterID,
 	})
+}
+
+const (
+	npuSeries310P = "310p"
+	npuSeries910  = "910"
+)
+
+// npuImageSeries reports the Ascend device series a notebook image is built
+// for, or "" when the image tag does not identify one.
+func npuImageSeries(image string) string {
+	tag := strings.ToLower(image)
+	switch {
+	case strings.Contains(tag, npuSeries310P):
+		return npuSeries310P
+	case strings.Contains(tag, npuSeries910):
+		return npuSeries910
+	}
+	return ""
+}
+
+// npuResourceSeries reports the Ascend device series of a resource, or "" when
+// the resource does not identify one. The resource name is included because the
+// runner requests the accelerator by it (see runner/common/resource_*.go).
+func npuResourceSeries(hardware types.HardWare) string {
+	candidates := []string{hardware.Npu.Type, hardware.Npu.ResourceName}
+	for _, value := range hardware.Npu.Labels {
+		candidates = append(candidates, value)
+	}
+	for _, candidate := range candidates {
+		value := strings.ToLower(candidate)
+		switch {
+		case strings.Contains(value, "310"):
+			return npuSeries310P
+		case strings.Contains(value, npuSeries910):
+			return npuSeries910
+		}
+	}
+	return ""
+}
+
+// notebookImageSupportsHardware keeps an image built for one Ascend series from
+// being deployed on another. It only rejects when both the image and the
+// resource identify a series and the series differ, so resources that do not
+// identify their device (for example a generic "ascend") are left unchanged.
+func notebookImageSupportsHardware(frame *database.RuntimeFramework, hardware types.HardWare) bool {
+	if frame.ComputeType != string(types.ResourceTypeNPU) {
+		return true
+	}
+	return npuDeviceSeriesCompatible(frame.FrameImage, hardware)
+}
+
+// npuDeviceSeriesCompatible reports whether an image can use the NPU of the
+// given resource. Images or resources that do not identify an Ascend series are
+// treated as compatible.
+func npuDeviceSeriesCompatible(image string, hardware types.HardWare) bool {
+	imageSeries := npuImageSeries(image)
+	resourceSeries := npuResourceSeries(hardware)
+	if imageSeries == "" || resourceSeries == "" {
+		return true
+	}
+	return imageSeries == resourceSeries
 }

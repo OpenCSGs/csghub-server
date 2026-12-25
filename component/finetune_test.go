@@ -107,8 +107,8 @@ func TestEvaluationComponent_CreateFinetune(t *testing.T) {
 		TaskType:        "finetune",
 		Token:           "foo",
 		Epochs:          3,
-		Revision:        "main",
-		DatasetRevision: "main",
+		Revision:        "model-commit",
+		DatasetRevision: "dataset-commit",
 		Nodes:           []types.Node{{Name: "node1", EnableVXPU: false, HasXPU: false}},
 	}
 
@@ -154,6 +154,13 @@ func TestEvaluationComponent_CreateFinetune(t *testing.T) {
 	clusterStore.EXPECT().FindNodeByClusterID(ctx, "cluster-1").Return([]database.ClusterNode{
 		{Name: "node1", Schedulable: true},
 	}, nil)
+
+	repoComp.EXPECT().LastCommit(ctx, mock.MatchedBy(func(got *types.GetCommitsReq) bool {
+		return got.RepoType == types.ModelRepo && got.Ref == "main"
+	})).Return(&types.Commit{ID: "model-commit"}, nil).Once()
+	repoComp.EXPECT().LastCommit(ctx, mock.MatchedBy(func(got *types.GetCommitsReq) bool {
+		return got.RepoType == types.DatasetRepo && got.Ref == "main"
+	})).Return(&types.Commit{ID: "dataset-commit"}, nil).Once()
 
 	req2.ResourceName = "1 GPU · 4 vCPU · 32Gi"
 	req2.ClusterID = "cluster-1"
@@ -223,6 +230,13 @@ func TestFinetuneComponent_CreateFinetuneJob_UsesRequestedDatasetRevision(t *tes
 		ComputeType: string(types.ResourceTypeCPU),
 	}, nil)
 
+	repoComp.EXPECT().LastCommit(ctx, mock.MatchedBy(func(got *types.GetCommitsReq) bool {
+		return got.RepoType == types.ModelRepo && got.Ref == "main"
+	})).Return(&types.Commit{ID: "model-commit"}, nil).Once()
+	repoComp.EXPECT().LastCommit(ctx, mock.MatchedBy(func(got *types.GetCommitsReq) bool {
+		return got.RepoType == types.DatasetRepo && got.Ref == "dev"
+	})).Return(&types.Commit{ID: "dataset-commit"}, nil).Once()
+
 	repoComp.EXPECT().GetNamespaceBillingUUID(ctx, "testuser").Return("testuser", nil)
 
 	repoComp.EXPECT().CheckCurrentUserPermission(ctx, "testuser", "testuser", rebac.NamespaceCanWrite).Return(true, nil).Once()
@@ -230,6 +244,209 @@ func TestFinetuneComponent_CreateFinetuneJob_UsesRequestedDatasetRevision(t *tes
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "share mode is deprecated")
 	require.Nil(t, e)
+}
+
+// TestFinetuneComponent_CreateFinetuneJob_ResolveRevision checks that the model
+// and dataset revisions passed to the training job are commit SHAs, so clients
+// such as ms-swift do not rewrite them to their own default branch convention.
+func TestFinetuneComponent_CreateFinetuneJob_ResolveRevision(t *testing.T) {
+	cases := []struct {
+		name                    string
+		defaultBranch           string
+		requested               string
+		datasetCommit           func(ref string) (*types.Commit, error)
+		expectedDatasetRevision string
+		wantDatasetRefs         []string
+	}{
+		{
+			name:          "omitted revision resolves the default branch commit",
+			defaultBranch: "master",
+			requested:     "",
+			datasetCommit: func(ref string) (*types.Commit, error) {
+				return &types.Commit{ID: ref + "-commit"}, nil
+			},
+			expectedDatasetRevision: "master-commit",
+			wantDatasetRefs:         []string{"master"},
+		},
+		{
+			name:          "existing revision resolves its own commit",
+			defaultBranch: "master",
+			requested:     "dev",
+			datasetCommit: func(ref string) (*types.Commit, error) {
+				return &types.Commit{ID: ref + "-commit"}, nil
+			},
+			expectedDatasetRevision: "dev-commit",
+			wantDatasetRefs:         []string{"dev"},
+		},
+		{
+			name:          "missing revision falls back to the default branch commit",
+			defaultBranch: "master",
+			requested:     "main",
+			datasetCommit: func(ref string) (*types.Commit, error) {
+				if ref == "main" {
+					return &types.Commit{}, nil
+				}
+				return &types.Commit{ID: ref + "-commit"}, nil
+			},
+			expectedDatasetRevision: "master-commit",
+			wantDatasetRefs:         []string{"main", "master"},
+		},
+		{
+			name:          "unresolvable revision keeps the requested value",
+			defaultBranch: "master",
+			requested:     "dev",
+			datasetCommit: func(ref string) (*types.Commit, error) {
+				return nil, errors.New("git error")
+			},
+			expectedDatasetRevision: "dev",
+			wantDatasetRefs:         []string{"dev"},
+		},
+		{
+			name:          "transient lookup error keeps the requested value when the default branch is readable",
+			defaultBranch: "master",
+			requested:     "dev",
+			datasetCommit: func(ref string) (*types.Commit, error) {
+				if ref == "dev" {
+					return nil, errors.New("git backend timeout")
+				}
+				return &types.Commit{ID: ref + "-commit"}, nil
+			},
+			expectedDatasetRevision: "dev",
+			wantDatasetRefs:         []string{"dev"},
+		},
+		{
+			name:          "default branch lookup failure keeps the requested value",
+			defaultBranch: "master",
+			requested:     "main",
+			datasetCommit: func(ref string) (*types.Commit, error) {
+				if ref == "main" {
+					return &types.Commit{}, nil
+				}
+				return nil, errors.New("git error")
+			},
+			expectedDatasetRevision: "main",
+			wantDatasetRefs:         []string{"main", "master"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.TODO()
+			cfg := &config.Config{}
+			cfg.Argo.QuotaGPUNumber = "1"
+
+			req := types.FinetuneReq{
+				UserUUID:           "testuser",
+				TaskName:           "testtask",
+				ModelId:            "opencsg/wukong",
+				Username:           "testuser",
+				Namespace:          "testuser",
+				ResourceId:         4,
+				DatasetId:          "opencsg/hellaswag",
+				RuntimeFrameworkId: 1,
+				Hardware: types.HardWare{
+					Gpu: types.Processor{
+						Num:          "1",
+						ResourceName: "nvidia.com/gpu",
+					},
+					Cpu: types.CPU{
+						Num: "4",
+					},
+					Memory: "32Gi",
+				},
+				Image:           "lm-finetune:0.4.6",
+				RepoType:        "model",
+				TaskType:        "finetune",
+				Token:           "foo",
+				Epochs:          3,
+				Revision:        "main",
+				DatasetRevision: tc.requested,
+				Nodes:           []types.Node{{Name: "node1", EnableVXPU: false, HasXPU: false}},
+			}
+			resource, err := json.Marshal(req.Hardware)
+			require.Nil(t, err)
+
+			mockDeployer := mockdeploy.NewMockDeployer(t)
+			mockUser := mockdb.NewMockUserStore(t)
+			modelStore := mockdb.NewMockModelStore(t)
+			spaceResStore := mockdb.NewMockSpaceResourceStore(t)
+			datasetStore := mockdb.NewMockDatasetStore(t)
+			mirrorStore := mockdb.NewMockMirrorStore(t)
+			tokenStore := mockdb.NewMockAccessTokenStore(t)
+			repoStore := mockdb.NewMockRepoStore(t)
+			frameStore := mockdb.NewMockRuntimeFrameworksStore(t)
+			argoStore := mockdb.NewMockArgoWorkFlowStore(t)
+			acctComp := mockComps.NewMockAccountingComponent(t)
+			repoComp := mockComps.NewMockRepoComponent(t)
+			clusterStore := mockdb.NewMockClusterInfoStore(t)
+
+			c := NewTestFinetuneComponent(cfg, mockDeployer, mockUser, modelStore, spaceResStore, datasetStore, mirrorStore,
+				tokenStore, repoStore, frameStore, argoStore, acctComp, repoComp, nil, nil, clusterStore)
+
+			mockUser.EXPECT().FindByUsername(ctx, req.Username, types.UserWithAdminPermissions).Return(database.User{
+				Username:        req.Username,
+				UUID:            req.Username,
+				ID:              1,
+				RoleAssignments: superAdminRoleAssignments(),
+			}, nil).Once()
+
+			modelStore.EXPECT().FindByPath(ctx, "opencsg", "wukong").Return(&database.Model{
+				Repository: &database.Repository{DefaultBranch: "main"},
+			}, nil)
+
+			repoStore.EXPECT().FindByPath(ctx, types.DatasetRepo, "opencsg", "hellaswag").Return(&database.Repository{
+				DefaultBranch: tc.defaultBranch,
+			}, nil)
+
+			tokenStore.EXPECT().FindByUID(ctx, int64(1)).Return(&database.AccessToken{Token: "foo"}, nil)
+
+			frameStore.EXPECT().FindEnabledByID(ctx, int64(1)).Return(&database.RuntimeFramework{
+				ID:          1,
+				FrameImage:  "lm-finetune:0.4.6",
+				ComputeType: string(types.ResourceTypeGPU),
+			}, nil)
+
+			spaceResStore.EXPECT().FindByID(ctx, int64(4)).Return(&database.SpaceResource{
+				ID:        4,
+				Name:      "1 GPU · 4 vCPU · 32Gi",
+				ClusterID: "cluster-1",
+				Resources: string(resource),
+			}, nil)
+
+			repoComp.EXPECT().GetNamespaceBillingUUID(ctx, "testuser").Return("testuser", nil)
+			repoComp.EXPECT().CheckAccountAndResource(ctx, types.CheckResourceAndAccountReq{UserName: "testuser", ClusterID: "cluster-1", OrderDetailID: 0, CurrentUser: "testuser"}, mock.Anything).Return(&types.CheckExclusiveResp{}, nil)
+
+			clusterStore.EXPECT().FindNodeByClusterID(ctx, "cluster-1").Return([]database.ClusterNode{
+				{Name: "node1", Schedulable: true},
+			}, nil)
+
+			var datasetRefs []string
+			repoComp.EXPECT().LastCommit(ctx, mock.MatchedBy(func(got *types.GetCommitsReq) bool {
+				return got.RepoType == types.ModelRepo
+			})).Return(&types.Commit{ID: "model-commit"}, nil)
+			repoComp.EXPECT().LastCommit(ctx, mock.MatchedBy(func(got *types.GetCommitsReq) bool {
+				return got.RepoType == types.DatasetRepo
+			})).RunAndReturn(func(_ context.Context, got *types.GetCommitsReq) (*types.Commit, error) {
+				datasetRefs = append(datasetRefs, got.Ref)
+				return tc.datasetCommit(got.Ref)
+			})
+
+			mockDeployer.EXPECT().SubmitFinetuneJob(ctx, mock.MatchedBy(func(got types.FinetuneReq) bool {
+				return got.Revision == "model-commit" && got.DatasetRevision == tc.expectedDatasetRevision
+			})).Return(&types.ArgoWorkFlowRes{
+				ID:       1,
+				TaskName: "test",
+			}, nil)
+
+			repoComp.EXPECT().CheckCurrentUserPermission(ctx, "testuser", "testuser", rebac.NamespaceCanWrite).Return(true, nil).Once()
+
+			res, err := c.CreateFinetuneJob(ctx, req)
+			require.Nil(t, err)
+			require.NotNil(t, res)
+			require.Equal(t, "test", res.TaskName)
+			require.Equal(t, tc.wantDatasetRefs, datasetRefs)
+		})
+	}
 }
 
 // TestFinetuneComponent_CreateFinetuneJob_NonAdminNamespace checks the expected user query options.

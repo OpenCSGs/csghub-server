@@ -169,3 +169,22 @@ func TestRepoFileComponent_DetectRepoSensitiveCheckStatus(t *testing.T) {
 
 	})
 }
+
+func TestUploadTreeBindsEveryPage(t *testing.T) {
+	ctx := context.Background()
+	git := mockgit.NewMockGitServer(t)
+	c := repoFileComponentImpl{gs: git}
+	repo := database.Repository{ID: 42, Path: "org/model", RepositoryType: types.ModelRepo, DefaultBranch: "main"}
+	repo.UploadCheck = &types.UploadReview{RepositoryID: 42, Commit: "sha"}
+	for _, cursor := range []string{"", "next"} {
+		match := mock.MatchedBy(func(req types.GetTreeRequest) bool {
+			return req.ExpectedRepoID == 42 && req.Ref == "sha" && req.Cursor == cursor
+		})
+		if cursor == "" {
+			git.EXPECT().GetTree(ctx, match).Return(&types.GetRepoFileTreeResp{Cursor: "next"}, nil).Once()
+		} else {
+			git.EXPECT().GetTree(ctx, match).Return(nil, context.Canceled).Once()
+		}
+	}
+	require.Error(t, c.createRepoFileRecords(ctx, repo))
+}

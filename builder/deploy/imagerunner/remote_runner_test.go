@@ -19,6 +19,7 @@ import (
 	mockdb "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/builder/deploy/common"
 	"opencsg.com/csghub-server/builder/store/database"
+	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 	runnerTypes "opencsg.com/csghub-server/runner/types"
 )
@@ -814,6 +815,42 @@ func TestRemoteRunner_CreateDataflowWorkflow_HTTPError(t *testing.T) {
 	}
 }
 
+// A 4xx from the runner dataflow endpoint proves the object was not created;
+// a 5xx leaves the outcome unknown and must not carry the definite marker.
+func TestRemoteRunnerCreateDataflowWorkflowMarksOnlyDefiniteFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		status   int
+		definite bool
+	}{
+		{name: "4xx is definite", status: http.StatusBadRequest, definite: true},
+		{name: "5xx is unknown", status: http.StatusInternalServerError, definite: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(`{"error":"failed"}`))
+			}))
+			defer server.Close()
+			clusterStore := mockdb.NewMockClusterInfoStore(t)
+			clusterStore.EXPECT().ByClusterID(mock.Anything, "c1").Return(database.ClusterInfo{
+				Mode:           types.ConnectModeInCluster,
+				RunnerEndpoint: server.URL,
+			}, nil)
+			remoteURL, _ := url.Parse(server.URL)
+			runner := &RemoteRunner{remote: remoteURL, client: server.Client(), clusterStore: clusterStore}
+
+			_, err := runner.CreateDataflowWorkflow(context.Background(), &types.DataflowArgoJobReq{ClusterID: "c1"})
+			require.Error(t, err)
+			if tc.definite {
+				require.ErrorIs(t, err, ErrDataflowWorkflowNotCreated)
+			} else {
+				require.NotErrorIs(t, err, ErrDataflowWorkflowNotCreated)
+			}
+		})
+	}
+}
+
 func TestRemoteRunner_DeleteDataflowWorkflow_Success(t *testing.T) {
 	req := &types.DataflowArgoReq{
 		ClusterID:  "test-cluster",
@@ -945,4 +982,150 @@ func TestRemoteRunner_BatchStatus(t *testing.T) {
 	require.Len(t, got.Items, 2)
 	require.Equal(t, "svc-1", got.Items[0].Name)
 	require.Equal(t, 23, got.Items[0].Code)
+}
+
+// A tier deleted between resolution and assignment is a client error, so the
+// runner's 400 must stay recognizable through the transport.
+func TestRemoteRunnerSubmitWorkFlowTierRemoved(t *testing.T) {
+	newRunner := func(status int, body string) *RemoteRunner {
+		return &RemoteRunner{
+			remote: &url.URL{Scheme: "http", Host: "runner.example.com"},
+			config: common.DeployConfig{APIKey: "runner-token"},
+			client: &mockHTTPClient{doFunc: func(req *http.Request) (*http.Response, error) {
+				require.Equal(t, "/api/v1/workflows", req.URL.Path)
+				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+			}},
+		}
+	}
+
+	t.Run("maps a removed tier to a rejected job", func(t *testing.T) {
+		runner := newRunner(http.StatusBadRequest, `{"error":"priority tier no longer exists"}`)
+
+		_, err := runner.SubmitWorkFlow(context.Background(), &types.ArgoWorkFlowReq{})
+		require.ErrorIs(t, err, errorx.ErrInvalidJobPriority)
+	})
+
+	t.Run("keeps other failures as server errors", func(t *testing.T) {
+		runner := newRunner(http.StatusInternalServerError, `{"error":"argo down"}`)
+
+		_, err := runner.SubmitWorkFlow(context.Background(), &types.ArgoWorkFlowReq{})
+		require.Error(t, err)
+		require.NotErrorIs(t, err, errorx.ErrInvalidJobPriority)
+	})
+}
+
+// A workflow that left Pending is refused by the runner with 409 before it
+// patches Argo. The caller must see a client error, not a server failure, or it
+// keeps a reservation for a change that never applied.
+func TestRemoteRunnerUpdateWorkflowPriorityMapsConflict(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/api/v1/cluster/c1/workflows/df-1/priority", r.URL.Path)
+		require.Equal(t, http.MethodPut, r.Method)
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"error":"workflow is no longer pending"}`))
+	}))
+	defer server.Close()
+
+	clusterStore := mockdb.NewMockClusterInfoStore(t)
+	clusterStore.EXPECT().ByClusterID(mock.Anything, "c1").Return(database.ClusterInfo{
+		Mode:           types.ConnectModeInCluster,
+		RunnerEndpoint: server.URL,
+	}, nil)
+	remoteURL, _ := url.Parse(server.URL)
+	runner := &RemoteRunner{remote: remoteURL, client: server.Client(), clusterStore: clusterStore}
+
+	err := runner.UpdateWorkflowPriority(context.Background(), "c1", "user-ns", "df-1", 50)
+
+	require.ErrorIs(t, err, errorx.ErrInvalidJobPriority)
+	require.ErrorContains(t, err, "no longer pending")
+}
+
+// Any other runner failure may still have applied the patch, so it stays a
+// server failure and the caller keeps its reservation.
+func TestRemoteRunnerUpdateWorkflowPriorityKeepsUnknownOutcome(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(`{"error":"runner is restarting"}`))
+	}))
+	defer server.Close()
+
+	clusterStore := mockdb.NewMockClusterInfoStore(t)
+	clusterStore.EXPECT().ByClusterID(mock.Anything, "c1").Return(database.ClusterInfo{
+		Mode:           types.ConnectModeInCluster,
+		RunnerEndpoint: server.URL,
+	}, nil)
+	remoteURL, _ := url.Parse(server.URL)
+	runner := &RemoteRunner{remote: remoteURL, client: server.Client(), clusterStore: clusterStore}
+
+	err := runner.UpdateWorkflowPriority(context.Background(), "c1", "user-ns", "df-1", 50)
+
+	require.Error(t, err)
+	require.NotErrorIs(t, err, errorx.ErrInvalidJobPriority)
+	require.ErrorContains(t, err, "unexpected http status: 502")
+}
+
+// Finetune posts to the same runner endpoint as the other job types, so a tier
+// deleted between resolution and assignment is a client error there too.
+func TestRemoteRunnerSubmitFinetuneJobMapsDeletedTier(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/api/v1/workflows", r.URL.Path)
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"priority tier no longer exists"}`))
+	}))
+	defer server.Close()
+
+	clusterStore := mockdb.NewMockClusterInfoStore(t)
+	clusterStore.EXPECT().ByClusterID(mock.Anything, "c1").Return(database.ClusterInfo{
+		Mode:           types.ConnectModeInCluster,
+		RunnerEndpoint: server.URL,
+	}, nil)
+	remoteURL, _ := url.Parse(server.URL)
+	runner := &RemoteRunner{remote: remoteURL, client: server.Client(), clusterStore: clusterStore}
+
+	_, err := runner.SubmitFinetuneJob(context.Background(), &types.ArgoWorkFlowReq{ClusterID: "c1", TaskName: "ft-1"})
+
+	require.ErrorIs(t, err, errorx.ErrInvalidJobPriority)
+	require.ErrorContains(t, err, "priority tier no longer exists")
+}
+
+// The tier delete guard trusts this list as the source of truth. A reply that
+// carries no workflows field, or a null one, must be an error rather than an
+// empty list, or a delete would be allowed while a job still uses the tier. An
+// explicitly empty array is a valid answer.
+func TestRemoteRunnerGetWorkflowPrioritiesRejectsMissingList(t *testing.T) {
+	body := ""
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/api/v1/cluster/c1/workflow-priorities", r.URL.Path)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer server.Close()
+
+	clusterStore := mockdb.NewMockClusterInfoStore(t)
+	clusterStore.EXPECT().ByClusterID(mock.Anything, "c1").Return(database.ClusterInfo{
+		Mode:           types.ConnectModeInCluster,
+		RunnerEndpoint: server.URL,
+	}, nil)
+	remoteURL, _ := url.Parse(server.URL)
+	runner := &RemoteRunner{remote: remoteURL, client: server.Client(), clusterStore: clusterStore}
+
+	for name, payload := range map[string]string{
+		"missing field": `{}`,
+		"null":          `{"workflows":null}`,
+		"null body":     `null`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			body = payload
+			_, err := runner.GetWorkflowPriorities(context.Background(), "c1")
+			require.Error(t, err)
+		})
+	}
+
+	t.Run("explicit empty array is valid", func(t *testing.T) {
+		body = `{"workflows":[]}`
+		res, err := runner.GetWorkflowPriorities(context.Background(), "c1")
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.Empty(t, res.Workflows)
+	})
 }

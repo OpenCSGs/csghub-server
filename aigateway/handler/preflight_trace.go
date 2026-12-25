@@ -5,14 +5,19 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/gin-gonic/gin"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	otelcodes "go.opentelemetry.io/otel/codes"
 	oteltrace "go.opentelemetry.io/otel/trace"
 	llmtrace "opencsg.com/csghub-server/aigateway/component/trace"
+	"opencsg.com/csghub-server/aigateway/handler/plan"
 )
 
-const requestPreflightTracerName = "opencsg.com/csghub-server/aigateway/preflight"
+const (
+	requestPreflightTracerName = plan.PreflightTracerName
+	executePrepareCtxKey       = "handler.execute_prepare_span"
+)
 
 type preflightTraceStart struct {
 	API       string
@@ -107,5 +112,69 @@ func (t *preflightTrace) End() {
 	}
 	t.endOnce.Do(func() {
 		t.span.End()
+	})
+}
+
+type executePrepareSpan struct {
+	span       oteltrace.Span
+	parentSpan oteltrace.Span
+	endOnce    sync.Once
+}
+
+// startExecutePrepare starts the "aigateway.execute.prepare" span on c.Request
+// to measure pre-proxy work (capture, token counter, body marshal, ObserveRouteCall)
+// and stores it on c so the native/adapter execution path can end it right before
+// issuing the upstream HTTP call.
+func startExecutePrepare(c *gin.Context, api, mode string) {
+	if c == nil || c.Request == nil {
+		return
+	}
+	parentSpan := oteltrace.SpanFromContext(c.Request.Context())
+	attrs := make([]attribute.KeyValue, 0, 2)
+	if api = strings.TrimSpace(api); api != "" {
+		attrs = append(attrs, attribute.String(llmtrace.TraceMetadataKeyAIGatewayAPI, api))
+	}
+	if mode = strings.TrimSpace(mode); mode != "" {
+		attrs = append(attrs, attribute.String("aigateway.execute.mode", mode))
+	}
+	prepareCtx, span := otel.Tracer(requestPreflightTracerName).Start(
+		c.Request.Context(),
+		"aigateway.execute.prepare",
+		oteltrace.WithAttributes(attrs...),
+	)
+	c.Request = c.Request.WithContext(prepareCtx)
+	c.Set(executePrepareCtxKey, &executePrepareSpan{
+		span:       span,
+		parentSpan: parentSpan,
+	})
+}
+
+// endExecutePrepare closes any active "aigateway.execute.prepare" span on c
+// (idempotently) and restores the parent span on c.Request so the upstream HTTP
+// proxy call is recorded as a sibling rather than a child of prepare.
+// Only a low-cardinality errorCode is recorded on failure so raw request/adapter
+// error text never leaks into traces.
+func endExecutePrepare(c *gin.Context, errorCode string) {
+	if c == nil {
+		return
+	}
+	v, exists := c.Get(executePrepareCtxKey)
+	if !exists {
+		return
+	}
+	prepare, ok := v.(*executePrepareSpan)
+	if !ok || prepare == nil {
+		return
+	}
+	prepare.endOnce.Do(func() {
+		if code := strings.TrimSpace(errorCode); code != "" {
+			prepare.span.SetAttributes(attribute.String("error.type", code))
+			prepare.span.SetStatus(otelcodes.Error, code)
+		}
+		prepare.span.End()
+		if c.Request != nil {
+			c.Request = c.Request.WithContext(oteltrace.ContextWithSpan(c.Request.Context(), prepare.parentSpan))
+		}
+		c.Set(executePrepareCtxKey, nil)
 	})
 }

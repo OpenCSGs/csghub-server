@@ -14,6 +14,7 @@ import (
 )
 
 func TestPlatformLicenseSelectionExcludesCustomerProducts(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLicense)
 	ctx := context.Background()
 	store := database.NewLicenseStoreWithDB(db)
@@ -56,6 +57,7 @@ func TestPlatformLicenseSelectionExcludesCustomerProducts(t *testing.T) {
 }
 
 func TestLicenseStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLicense)
 	ctx := context.TODO()
 
@@ -135,6 +137,7 @@ func TestLicenseStore_CRUD(t *testing.T) {
 
 // TestLicenseStore_List owns setup and SQL expectations for each selected scenario.
 func TestLicenseStore_List(t *testing.T) {
+	t.Parallel()
 	sqlFixturesLicense.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 

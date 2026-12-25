@@ -12,6 +12,7 @@ import (
 )
 
 func TestAccountUsersStore_AllMethods(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountUsers)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -68,6 +69,7 @@ func TestAccountUsersStore_AllMethods(t *testing.T) {
 }
 
 func TestAccountUsersStore_UpdateNegativeBalanceWarnAt(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountUsers)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -99,6 +101,7 @@ func TestAccountUsersStore_UpdateNegativeBalanceWarnAt(t *testing.T) {
 
 // TestAccountUsersStore_CheckUserAccount owns setup and SQL expectations for each selected scenario.
 func TestAccountUsersStore_CheckUserAccount(t *testing.T) {
+	t.Parallel()
 	sqlFixturesAccountUsers.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 

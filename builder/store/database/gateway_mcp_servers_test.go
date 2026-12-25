@@ -11,6 +11,7 @@ import (
 )
 
 func TestGatewayMCPServersStore_Create_FindByID_Update_Delete(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesGatewayMcpServers)
 
 	ctx := context.TODO()
@@ -61,6 +62,7 @@ func TestGatewayMCPServersStore_Create_FindByID_Update_Delete(t *testing.T) {
 }
 
 func TestGatewayMCPServersStore_List_ListAll_IsNameExists(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesGatewayMcpServers)
 
 	ctx := context.TODO()
@@ -103,6 +105,7 @@ func TestGatewayMCPServersStore_List_ListAll_IsNameExists(t *testing.T) {
 }
 
 func TestGatewayMCPServersStore_GetMCPServer(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesGatewayMcpServers)
 
 	ctx := context.TODO()
@@ -134,6 +137,7 @@ func TestGatewayMCPServersStore_GetMCPServer(t *testing.T) {
 }
 
 func TestGatewayMCPServersStore_GetMCPServers(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesGatewayMcpServers)
 	ctx := context.TODO()
 
@@ -146,6 +150,7 @@ func TestGatewayMCPServersStore_GetMCPServers(t *testing.T) {
 }
 
 func TestGatewayMCPServersStore_List_WithFilters(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesGatewayMcpServers)
 	ctx := context.TODO()
 

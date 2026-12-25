@@ -7,18 +7,26 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
+	"opencsg.com/csghub-server/builder/store/cache"
 	"opencsg.com/csghub-server/builder/store/database"
+	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
+	"opencsg.com/csghub-server/common/types/enum"
 )
 
 // gitReadJWTValidity is the fixed lifetime of repository read credentials.
 const gitReadJWTValidity = 72 * time.Hour
 
 type jwtComponentImpl struct {
-	SigningKey []byte
-	ValidTime  time.Duration
-	us         database.UserStore
+	SigningKey         []byte
+	ValidTime          time.Duration
+	AdminTimeoutPolicy config.AdminJWTTimeoutPolicy
+	us                 database.UserStore
+	audit              database.AuditLogStore
+	rc                 cache.RedisClient
+	now                func() time.Time
 }
 
 type JwtComponent interface {
@@ -35,25 +43,58 @@ type JwtComponent interface {
 }
 
 // NewJwtComponent constructs the signer with the configured login-session duration.
+// Deprecated: Use NewJwtComponentWithConfig; NewJwtComponent leaves the Redis idle
+// store unset, so EE/SaaS administrator JWT operations will fail with
+// ErrAdminIdleStoreUnavailable.
 func NewJwtComponent(signKey string, validHour int) JwtComponent {
+	validTime := config.JWTValidDuration(validHour)
+	return &jwtComponentImpl{
+		SigningKey:         []byte(signKey),
+		ValidTime:          validTime,
+		AdminTimeoutPolicy: (config.AdminJWTTimeoutPolicy{}).Normalize(validTime),
+		us:                 database.NewUserStore(),
+		audit:              database.NewAuditLogStore(),
+	}
+}
+
+// NewJwtComponentWithConfig constructs the signer with configured administrator timeout policies and Redis store.
+func NewJwtComponentWithConfig(cfg *config.Config, rc cache.RedisClient) JwtComponent {
+	var signKey string
 	var validTime time.Duration
-	if validHour > 0 && validHour <= int((1<<63-1)/time.Hour) {
-		validTime = time.Duration(validHour) * time.Hour
+	if cfg != nil {
+		signKey = cfg.JWT.SigningKey
+		validTime = config.JWTValidDuration(cfg.JWT.ValidHour)
 	}
 	return &jwtComponentImpl{
-		SigningKey: []byte(signKey),
-		ValidTime:  validTime,
-		us:         database.NewUserStore(),
+		SigningKey:         []byte(signKey),
+		ValidTime:          validTime,
+		AdminTimeoutPolicy: cfg.EffectiveAdminJWTTimeoutPolicy(),
+		us:                 database.NewUserStore(),
+		audit:              database.NewAuditLogStore(),
+		rc:                 rc,
 	}
+}
+
+func (c *jwtComponentImpl) currentTime() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
 }
 
 // loginUser rejects frozen accounts before issuing or refreshing login credentials.
 func (c *jwtComponentImpl) loginUser(ctx context.Context, uuid string) (*database.User, error) {
 	u, err := c.us.FindByUUID(ctx, uuid, types.UserWithAdminPermissions)
-	if err == nil && u.LoginFrozen {
+	if err != nil {
+		return nil, err
+	}
+	if u == nil || u.UUID == "" || u.UUID != uuid {
+		return nil, errorx.ErrInvalidJWT
+	}
+	if u.LoginFrozen {
 		return nil, errorx.ErrForbidden
 	}
-	return u, err
+	return u, u.CheckAccountStatus()
 }
 
 // GenerateLoginToken checks the persisted account before issuing a new login JWT.
@@ -63,63 +104,104 @@ func (c *jwtComponentImpl) GenerateLoginToken(ctx context.Context, req types.Cre
 		return nil, "", fmt.Errorf("failed to find user by uuid '%s',error: %w", req.UUID, err)
 	}
 
-	if err := c.checkAccountStatus(u); err != nil {
+	claims = c.loginClaims(u)
+	if err := c.us.CheckTokenIdentity(ctx, u.UUID, claims.IssuedAt.Unix()); err != nil {
 		return nil, "", err
 	}
-
-	claims = c.loginClaims(u)
 	signed, err = c.signClaims(claims)
 	if err != nil {
 		return nil, "", fmt.Errorf("generate jwt token failed: %w", err)
+	}
+	if err := c.recordAdminLoginActivity(ctx, u, claims.ID); err != nil {
+		return nil, "", fmt.Errorf("record admin login activity failed: %w", err)
 	}
 
 	return claims, signed, nil
 }
 
-// RefreshToken checks the account before applying the edition-specific renewal policy.
-func (c *jwtComponentImpl) RefreshToken(ctx context.Context, req types.RefreshJWTReq) (claims *types.JWTClaims, signed string, err error) {
-	u, err := c.loginUser(ctx, req.UUID)
-	if err != nil {
-		return nil, "", fmt.Errorf("failed to find user by uuid '%s',error: %w", req.UUID, err)
+// RefreshToken verifies the old credential and consumes it before publishing a replacement.
+func (c *jwtComponentImpl) RefreshToken(ctx context.Context, req types.RefreshJWTReq) (*types.JWTClaims, string, error) {
+	if req.OldToken == "" {
+		return nil, "", errorx.ErrNeedOldToken
 	}
-
-	if err := c.checkAccountStatus(u); err != nil {
-		return nil, "", err
+	old, err := c.parseClaims(req.OldToken)
+	if err != nil || old.UUID != req.UUID {
+		return nil, "", errorx.ErrInvalidJWT
 	}
-
-	claims, err = c.refreshClaims(req, u)
+	user, err := c.verifyLoginCredential(ctx, old, req.OldToken)
 	if err != nil {
 		return nil, "", err
 	}
-	signed, err = c.signClaims(claims)
+	claims := c.refreshClaims(old, user)
+	// Both identity checks may miss an uncommitted cutoff. Refresh extends
+	// the same login, so retain its original boundary, even for legacy tokens.
+	claims.IssuedAt = old.IssuedAt
+	signed, err := c.signClaims(claims)
 	if err != nil {
 		return nil, "", fmt.Errorf("refresh jwt token failed: %w", err)
 	}
+	remaining := old.ExpiresAt.Time.Sub(c.currentTime())
+	if err := cache.ConsumeJWT(ctx, c.rc, req.OldToken, remaining); err != nil {
+		return nil, "", err
+	}
+	// Reject a cutoff that became visible while consuming the old token.
+	if err := c.us.CheckTokenIdentity(ctx, old.UUID, old.IssuedAtUnix()); err != nil {
+		return nil, "", err
+	}
+	if err := c.touchAdminSessionActivity(ctx, user, claims.ID); err != nil {
+		return nil, "", err
+	}
 	return claims, signed, nil
 }
 
-// GenerateToken generate a jwt token, and return the token and signed string.
-func (c *jwtComponentImpl) GenerateToken(ctx context.Context, req types.CreateJWTReq) (claims *types.JWTClaims, signed string, err error) {
-	if req.OldToken != "" {
-		return c.RefreshToken(ctx, types.RefreshJWTReq{UUID: req.UUID, OldToken: req.OldToken})
+// GenerateToken is the audited, platform-authenticated refresh endpoint.
+func (c *jwtComponentImpl) GenerateToken(ctx context.Context, req types.CreateJWTReq) (*types.JWTClaims, string, error) {
+	claims, signed, err := c.RefreshToken(ctx, types.RefreshJWTReq{UUID: req.UUID, OldToken: req.OldToken})
+	if auditErr := c.auditJWTIssuance(ctx, req, err == nil); auditErr != nil && err == nil {
+		return nil, "", auditErr
 	}
-	u, err := c.loginUser(ctx, req.UUID)
-	if err != nil {
-		return nil, "", fmt.Errorf("failed to find user by uuid '%s',error: %w", req.UUID, err)
-	}
-	if err := c.checkAccountStatus(u); err != nil {
-		return nil, "", err
-	}
+	return claims, signed, err
+}
 
-	claims, err = c.createClaims(u)
-	if err != nil {
-		return nil, "", err
+func (c *jwtComponentImpl) auditJWTIssuance(ctx context.Context, req types.CreateJWTReq, success bool) error {
+	if c.audit == nil {
+		return errors.New("JWT audit unavailable")
 	}
-	signed, err = c.signClaims(claims)
-	if err != nil {
-		return nil, "", fmt.Errorf("generate jwt token failed: %w", err)
+	// The authenticated principal is a platform service, never the supplied subject.
+	log := &database.AuditLog{TableName: "jwt_issuance", Action: enum.AuditActionCreation,
+		AuthType: req.AuthType, IPAddress: req.IPAddress, After: []byte(`{"outcome":"denied"}`)}
+	if _, err := uuid.Parse(req.UUID); err == nil {
+		log.ResourceID = req.UUID
 	}
-	return claims, signed, nil
+	if success {
+		log.ResourceID = req.UUID
+		log.After = []byte(`{"outcome":"issued"}`)
+	}
+	if err := c.audit.Create(ctx, log); err != nil {
+		return errors.New("JWT issuance audit failed")
+	}
+	return nil
+}
+
+func (c *jwtComponentImpl) verifyLoginCredential(ctx context.Context, claims *types.JWTClaims, token string) (*database.User, error) {
+	if err := cache.CheckJWTRevocation(ctx, c.rc, token); err != nil {
+		return nil, err
+	}
+	user, err := c.loginUser(ctx, claims.UUID)
+	if err != nil {
+		if errors.Is(err, errorx.ErrDatabaseNoRows) || errors.Is(err, errorx.ErrUserNotFound) ||
+			errors.Is(err, errorx.ErrAccountBanned) || errors.Is(err, errorx.ErrForbidden) {
+			return nil, errorx.ErrInvalidJWT
+		}
+		return nil, err
+	}
+	if err := c.us.CheckTokenIdentity(ctx, claims.UUID, claims.IssuedAtUnix()); err != nil {
+		return nil, err
+	}
+	if err := c.verifyAdminSessionActivity(ctx, user, claims.ID); err != nil {
+		return nil, err
+	}
+	return user, nil
 }
 
 // ParseToken resolves a verified token by immutable UUID and returns current names and permissions.
@@ -130,23 +212,8 @@ func (c *jwtComponentImpl) ParseToken(ctx context.Context, token string) (user *
 		return nil, errorx.InvalidJWT(err, nil)
 	}
 
-	if claims.UUID == "" {
-		return nil, fmt.Errorf("jwt token has no user UUID: %w", errorx.ErrInvalidJWT)
-	}
-	dbu, err := c.us.FindByUUID(ctx, claims.UUID, types.UserWithAdminPermissions)
+	dbu, err := c.verifyLoginCredential(ctx, claims, token)
 	if err != nil {
-		return nil, fmt.Errorf("failed to find user by UUID %q: %w", claims.UUID, err)
-	}
-
-	if dbu == nil || dbu.UUID != claims.UUID {
-		return nil, fmt.Errorf("jwt user UUID mismatch: %w", errorx.ErrInvalidJWT)
-	}
-
-	if dbu.LoginFrozen {
-		return nil, errorx.ErrInvalidJWT
-	}
-
-	if err := c.checkAccountStatus(dbu); err != nil {
 		return nil, err
 	}
 
@@ -167,9 +234,10 @@ func (c *jwtComponentImpl) buildClaims(u *database.User, expireAt time.Time) *ty
 	return &types.JWTClaims{
 		UUID:        u.UUID,
 		CurrentUser: u.Username,
+		Nonce:       uuid.NewString(),
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(expireAt),
-			IssuedAt:  jwt.NewNumericDate(time.Now()),
+			IssuedAt:  jwt.NewNumericDate(c.currentTime()),
 			Issuer:    "OpenCSG",
 		},
 	}
@@ -181,13 +249,17 @@ func (c *jwtComponentImpl) parseClaims(token string) (*types.JWTClaims, error) {
 		func(token *jwt.Token) (interface{}, error) {
 			return c.SigningKey, nil
 		},
-		jwt.WithIssuer("OpenCSG"),
+		jwt.WithIssuer("OpenCSG"), jwt.WithValidMethods([]string{"HS256"}), jwt.WithExpirationRequired(), jwt.WithIssuedAt(), jwt.WithStrictDecoding(),
+		jwt.WithTimeFunc(c.currentTime),
 	)
 	if err != nil {
 		if errors.Is(err, jwt.ErrTokenExpired) {
 			return nil, fmt.Errorf("%w: %w", errorx.ErrInvalidJWT, err)
 		}
 		return nil, err
+	}
+	if claims.UUID == "" || len(claims.Audience) != 0 || len(c.SigningKey) == 0 {
+		return nil, errorx.ErrInvalidJWT
 	}
 	return claims, nil
 }
@@ -212,10 +284,10 @@ func (c *jwtComponentImpl) GenerateGitReadToken(ctx context.Context, uuid, repos
 	if err != nil {
 		return nil, err
 	}
-	if err := c.checkAccountStatus(u); err != nil {
+	now := c.currentTime()
+	if err := c.us.CheckTokenIdentity(ctx, u.UUID, now.Unix()); err != nil {
 		return nil, err
 	}
-	now := time.Now()
 	expires := now.Add(gitReadJWTValidity).Truncate(time.Second)
 	claims.RegisteredClaims = jwt.RegisteredClaims{
 		Subject: u.UUID, Issuer: "OpenCSG", Audience: jwt.ClaimStrings{types.GitReadJWTAudience},

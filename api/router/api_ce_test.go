@@ -68,7 +68,7 @@ func TestSystemConfigSelectorRoutesAbsent_CE(t *testing.T) {
 func TestAccountStatusRoutesAbsentCE(t *testing.T) {
 	engine := gin.New()
 	createAdminAccountUserRoutes(engine.Group("/api/v1"), adminRouteTestMiddleware(), &handler.InternalServiceProxyHandler{}, true)
-	for _, action := range []string{"ban", "unban"} {
+	for _, action := range []string{"ban", "unban", "revoke-tokens", "sync-casdoor-freeze"} {
 		res := httptest.NewRecorder()
 		engine.ServeHTTP(res, httptest.NewRequest(http.MethodPost, "/api/v1/admin/account/user/user-uuid/"+action, nil))
 		require.Equal(t, http.StatusNotFound, res.Code)
@@ -81,4 +81,13 @@ func TestResourceStopWorkerDisabledCE(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, stop)
 	require.NotPanics(t, stop)
+}
+
+func TestInstanceShareRoutesUnavailableInCE(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	require.NoError(t, addInstanceShareRoutes(engine.Group("/api/v1"), middleware.MiddlewareCollection{}, &config.Config{}))
+	res := httptest.NewRecorder()
+	engine.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/v1/instances/space/10/shares", nil))
+	require.Equal(t, http.StatusNotFound, res.Code)
 }

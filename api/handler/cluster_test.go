@@ -47,6 +47,84 @@ func (ct *clusterTester) withHandlerFunc(fn func(clusterHandler *ClusterHandler)
 	return ct
 }
 
+func Test_ListClusters(t *testing.T) {
+	expected := []types.ClusterRes{
+		{ClusterID: "c1", Region: "region-a", Status: "Running"},
+		{ClusterID: "c2", Region: "region-b", Status: "Unavailable"},
+	}
+	enabled := true
+	disabled := false
+
+	t.Run("success without filter", func(t *testing.T) {
+		tester := newClusterTester(t).withHandlerFunc(func(clusterHandler *ClusterHandler) gin.HandlerFunc {
+			return clusterHandler.ListClusters
+		})
+
+		tester.mocks.clusterComponent.EXPECT().
+			ListClusters(context.Background(), (*bool)(nil)).
+			Once().
+			Return(expected, nil)
+
+		tester.Execute()
+		tester.ResponseEqSimple(t, http.StatusOK, httpbase.R{
+			Msg:  "OK",
+			Data: expected,
+		})
+	})
+
+	t.Run("filters by enable", func(t *testing.T) {
+		for _, tc := range []struct {
+			query string
+			value *bool
+		}{
+			{query: "true", value: &enabled},
+			{query: "false", value: &disabled},
+		} {
+			tester := newClusterTester(t).withHandlerFunc(func(clusterHandler *ClusterHandler) gin.HandlerFunc {
+				return clusterHandler.ListClusters
+			})
+			tester.mocks.clusterComponent.EXPECT().
+				ListClusters(context.Background(), tc.value).
+				Once().
+				Return(expected, nil)
+
+			tester.WithQuery("enable", tc.query).Execute()
+			tester.ResponseEqSimple(t, http.StatusOK, httpbase.R{
+				Msg:  "OK",
+				Data: expected,
+			})
+		}
+	})
+
+	t.Run("invalid enable", func(t *testing.T) {
+		tester := newClusterTester(t).withHandlerFunc(func(clusterHandler *ClusterHandler) gin.HandlerFunc {
+			return clusterHandler.ListClusters
+		})
+
+		tester.WithQuery("enable", "maybe").Execute()
+		tester.ResponseEqSimple(t, http.StatusBadRequest, httpbase.R{
+			Msg: "enable must be a boolean",
+		})
+	})
+
+	t.Run("error", func(t *testing.T) {
+		tester := newClusterTester(t).withHandlerFunc(func(clusterHandler *ClusterHandler) gin.HandlerFunc {
+			return clusterHandler.ListClusters
+		})
+
+		tester.mocks.clusterComponent.EXPECT().
+			ListClusters(context.Background(), (*bool)(nil)).
+			Once().
+			Return(nil, errorx.ErrInternalServerError)
+
+		tester.Execute()
+		tester.ResponseEqSimple(t, http.StatusInternalServerError, httpbase.R{
+			Msg:  errorx.ErrInternalServerError.Error(),
+			Code: errorx.ErrInternalServerError.(errorx.CustomError).Code(),
+		})
+	})
+}
+
 func Test_GetClusterByID(t *testing.T) {
 	t.Run("success", func(t *testing.T) {
 		tester := newClusterTester(t).withHandlerFunc(func(clusterHandler *ClusterHandler) gin.HandlerFunc {

@@ -267,6 +267,8 @@ services:
 
   starhub_server:
     image: opencsg-registry.cn-beijing.cr.aliyuncs.com/opencsghq/csghub-server:latest
+    environment:
+      - STARHUB_SERVER_GITALY_JWT_SECRET
     depends_on:
       - postgres
       - memmachine

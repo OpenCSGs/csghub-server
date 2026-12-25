@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"opencsg.com/csghub-server/builder/deploy"
+	deploycommon "opencsg.com/csghub-server/builder/deploy/common"
 	"opencsg.com/csghub-server/builder/prometheus"
 	"opencsg.com/csghub-server/builder/rebac"
 	rebacfactory "opencsg.com/csghub-server/builder/rebac/factory"
@@ -38,6 +39,7 @@ type monitorComponentImpl struct {
 	k8sNameSpace    string
 	deployer        deploy.Deployer
 	rebac           rebac.Authorizer
+	instanceShare   InstanceShareComponent
 	metrics         metricNames
 }
 
@@ -58,6 +60,10 @@ func NewMonitorComponent(cfg *config.Config) (MonitorComponent, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to create ReBAC authorizer: %w", err)
 	}
+	instanceShare, err := NewInstanceShareComponent(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create instance share component: %w", err)
+	}
 	return &monitorComponentImpl{
 		k8sNameSpace:    cfg.Cluster.SpaceNamespace,
 		client:          client,
@@ -67,6 +73,7 @@ func NewMonitorComponent(cfg *config.Config) (MonitorComponent, error) {
 		workflowStore:   database.NewArgoWorkFlowStore(),
 		deployer:        deploy.NewDeployer(),
 		rebac:           authorizer,
+		instanceShare:   instanceShare,
 		metrics: metricNames{
 			cpuUsage:       cfg.Prometheus.CPUUsageMetric,
 			cpuLimit:       cfg.Prometheus.CPULimitMetric,
@@ -84,7 +91,7 @@ func (m *monitorComponentImpl) CPUUsage(ctx context.Context, req *types.MonitorR
 		return nil, fmt.Errorf("failed to check user %s permission, error: %w", req.CurrentUser, err)
 	}
 	if !access {
-		return nil, fmt.Errorf("user %s has no permission to access cpu usage", req.CurrentUser)
+		return nil, fmt.Errorf("user %s has no permission to access cpu usage: %w", req.CurrentUser, errorx.ErrForbidden)
 	}
 	query := fmt.Sprintf("avg_over_time(rate(%s{pod='%s',namespace='%s',container='%s'}[1m])[%s:])[%s:%s]",
 		m.metrics.cpuUsage, req.Instance, namespace, container, req.LastDuration, req.LastDuration, req.TimeRange)
@@ -172,7 +179,7 @@ func (m *monitorComponentImpl) MemoryUsage(ctx context.Context, req *types.Monit
 		return nil, fmt.Errorf("failed to check user %s permission, error: %w", req.CurrentUser, err)
 	}
 	if !access {
-		return nil, fmt.Errorf("user %s has no permission to access memory usage", req.CurrentUser)
+		return nil, fmt.Errorf("user %s has no permission to access memory usage: %w", req.CurrentUser, errorx.ErrForbidden)
 	}
 
 	query := fmt.Sprintf("avg_over_time(%s{pod='%s',namespace='%s',container='%s'}[%s:])[%s:%s]",
@@ -217,7 +224,7 @@ func (m *monitorComponentImpl) RequestCount(ctx context.Context, req *types.Moni
 		return nil, fmt.Errorf("failed to check user %s permission, error: %w", req.CurrentUser, err)
 	}
 	if !access {
-		return nil, fmt.Errorf("user %s has no permission to access request count", req.CurrentUser)
+		return nil, fmt.Errorf("user %s has no permission to access request count: %w", req.CurrentUser, errorx.ErrForbidden)
 	}
 
 	query := ""
@@ -289,7 +296,7 @@ func (m *monitorComponentImpl) RequestLatency(ctx context.Context, req *types.Mo
 		return nil, fmt.Errorf("failed to check user %s permission, error: %w", req.CurrentUser, err)
 	}
 	if !access {
-		return nil, fmt.Errorf("user %s has no permission to access request latency", req.CurrentUser)
+		return nil, fmt.Errorf("user %s has no permission to access request latency: %w", req.CurrentUser, errorx.ErrForbidden)
 	}
 
 	query := fmt.Sprintf("sum by (le) (increase(%s{pod_name='%s',namespace='%s'}[%s]))",
@@ -428,10 +435,22 @@ func (m *monitorComponentImpl) hasPermissionForDeploy(ctx context.Context, req *
 		return false, fmt.Errorf("invalid instance %s", req.Instance), "", ""
 	}
 
-	if deploy.UserID != user.ID {
-		return false, nil, "", ""
+	if deploy.UserID == user.ID {
+		return true, nil, namespace, container
 	}
-	return true, nil, namespace, container
+	if deploy.Type == types.FinetuneType && deploy.Status != deploycommon.Deleted && m.instanceShare != nil && req.CurrentUser != "" {
+		shareRes, shareErr := m.instanceShare.ResolveAccess(ctx, types.InstanceShareTypeFinetune, deploy.ID, req.CurrentUser)
+		if shareErr != nil {
+			return false, shareErr, "", ""
+		}
+		if shareRes.Allowed {
+			return true, nil, namespace, container
+		}
+		if shareRes.ExpiredOrRevoked {
+			return false, errorx.ErrInstanceShareExpiredOrRevoked, "", ""
+		}
+	}
+	return false, nil, "", ""
 }
 
 func (m *monitorComponentImpl) hasPermissionForEval(ctx context.Context, req *types.MonitorReq) (bool, error, string, string) {

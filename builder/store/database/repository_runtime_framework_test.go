@@ -10,6 +10,7 @@ import (
 )
 
 func TestRepoRuntimeFrameworkStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesRepositoryRuntimeFramework)
 
 	ctx := context.TODO()

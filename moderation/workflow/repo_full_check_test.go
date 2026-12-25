@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/workflow"
 	"opencsg.com/csghub-server/builder/store/database"
@@ -60,7 +61,7 @@ func TestRepoFullCheckWorkflowSuccess(t *testing.T) {
 	env.RegisterActivity(activity.DetectRepoSensitiveCheckStatus)
 
 	// Set up activity expectations
-	env.OnActivity(activity.RepoSensitiveCheckPending, mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	env.OnActivity(activity.RepoSensitiveCheckPending, mock.Anything, mock.MatchedBy(func(r *database.Repository) bool { return r.ID == dbRepo.ID }), mock.Anything).Return(nil)
 	env.OnActivity(activity.GenRepoFileList, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 	env.OnActivity(activity.CheckRepoFiles, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 	env.OnActivity(activity.DetectRepoSensitiveCheckStatus, mock.Anything, mock.Anything, mock.Anything).Return(nil)
@@ -319,4 +320,18 @@ func TestRepoFullCheckWorkflowDetectRepoSensitiveCheckStatusFailed(t *testing.T)
 	// Verify workflow returns error
 	require.Error(t, env.GetWorkflowError())
 	require.Contains(t, env.GetWorkflowError().Error(), "failed to detect repo sensitive check status")
+}
+
+func TestRepoFullCheckStaleAttemptStopsBeforeFiles(t *testing.T) {
+	store := mockdb.NewMockRepoStore(t)
+	repo := common.Repo{RepoType: types.ModelRepo, Namespace: "org", Name: "model", UploadCheck: &types.UploadReview{RepositoryID: 42, Version: "v", Commit: "sha", AutomaticAttempt: new(int)}}
+	store.EXPECT().FindByPath(mock.Anything, repo.RepoType, repo.Namespace, repo.Name).Return(&database.Repository{ID: 42}, nil).Once()
+	suite := &testsuite.WorkflowTestSuite{}
+	env := suite.NewTestWorkflowEnvironment()
+	env.OnActivity(activity.RepoSensitiveCheckPending, mock.Anything, mock.MatchedBy(func(r *database.Repository) bool {
+		return r.UploadCheck != nil && r.UploadCheck.AutomaticAttempt != nil && *r.UploadCheck.AutomaticAttempt == 0
+	}), mock.Anything).Return(temporal.NewNonRetryableApplicationError("obsolete", activity.StaleUploadAttempt, nil)).Once()
+	env.ExecuteWorkflow(newRepoFullCheckWithDB(store).Execute, repo, &config.Config{})
+	require.NoError(t, env.GetWorkflowError())
+	env.AssertExpectations(t)
 }

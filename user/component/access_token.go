@@ -18,6 +18,7 @@ import (
 	"opencsg.com/csghub-server/builder/git/gitserver"
 	"opencsg.com/csghub-server/builder/rebac"
 	rebacfactory "opencsg.com/csghub-server/builder/rebac/factory"
+	"opencsg.com/csghub-server/builder/store/cache"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/errorx"
@@ -80,6 +81,7 @@ func NewAccessTokenComponent(config *config.Config) (*accessTokenComponentImpl, 
 	c.mc, err = NewMemberComponent(config)
 	c.tokenQuotaStore = database.NewAccountAccessTokenQuotaStore()
 	c.accountBillStore = database.NewAccountBillStore()
+	c.cache = sharedAuthCacheInvalidationClient(config)
 	if err != nil {
 		return nil, fmt.Errorf("fail to create member component,error:%w", err)
 	}
@@ -98,114 +100,42 @@ type accessTokenComponentImpl struct {
 	mc               MemberComponent
 	tokenQuotaStore  database.AccountAccessTokenQuotaStore
 	accountBillStore database.AccountBillStore
+	cache            cache.RedisClient
 	// rebac checks namespace permissions for namespace-scoped API keys.
 	rebac rebac.Authorizer
 }
 
-// Create preserves the legacy convention of ignoring non-future expirations.
+// Create accepts a permanent credential or a future deadline.
 func (c *accessTokenComponentImpl) Create(ctx context.Context, req *types.CreateUserTokenRequest) (*database.AccessToken, error) {
-	settings := *req
-	if !settings.ExpiredAt.After(time.Now()) {
-		settings.ExpiredAt = time.Time{}
-	}
-	return c.createAccessToken(ctx, &settings)
-}
-
-// createAccessToken persists the expiration chosen by the calling API.
-func (c *accessTokenComponentImpl) createAccessToken(ctx context.Context, req *types.CreateUserTokenRequest) (*database.AccessToken, error) {
-	// Reject unsupported bindings before authorization or any credential writes.
-	if err := c.validateMemberBinding(req.BoundUserUUID); err != nil {
+	if err := validateTokenExpiration(req.ExpiredAt); err != nil {
 		return nil, err
 	}
-	var (
-		exist bool
-		err   error
-		user  database.User
-	)
-
-	if len(req.NSUUID) > 0 {
-		// api keys as namespace scoped
-		var namespaceType database.NamespaceType
-		user, namespaceType, err = c.validateNamespacePermission(ctx, req)
-		if err != nil {
-			return nil, fmt.Errorf("failed to check namespace %s permission, error:%w", req.NSUUID, err)
-		}
-		// Organization custom key names are checked under the store transaction lock.
-		if req.Application != types.AccessTokenAppAIGateway || namespaceType != database.OrgNamespace {
-			exist, err = c.ts.IsExistByUUID(ctx, req.NSUUID, req.TokenName, string(req.Application))
-		}
-	} else {
-		// support origin token create
-		user, err = c.us.FindByUsername(ctx, req.Username)
-		if err != nil {
-			return nil, fmt.Errorf("failed to find user, error:%w", err)
-		}
-		// Git names and the cap are checked together under the owner lock on insert.
-		if req.Application != types.AccessTokenAppGit {
-			exist, err = c.ts.IsExist(ctx, req.Username, req.TokenName, string(req.Application))
-		}
-	}
-
+	user, err := c.authorizeTokenCreation(ctx, req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to check if token exists,error:%w", err)
+		return nil, err
 	}
-
-	if exist {
-		return nil, fmt.Errorf("token name duplicated, token_name:%s, app:%s", req.TokenName, req.Application)
+	token := &database.AccessToken{
+		Name: req.TokenName, UserID: user.ID, Application: req.Application,
+		Permission: req.Permission, IsActive: true, ExpiredAt: req.ExpiredAt,
 	}
-
-	var token *database.AccessToken
+	if req.Application != types.AccessTokenAppGit {
+		token.NsUUID = req.NSUUID
+	}
 	var quotas []*database.AccountAccessTokenQuota
-	// csghub token is shared with git server
-	switch req.Application {
-	case types.AccessTokenAppGit:
-		tokenContent := c.genUnique()
-		token = &database.AccessToken{
-			Name:        req.TokenName,
-			Token:       tokenContent,
-			UserID:      user.ID,
-			Application: req.Application,
-			Permission:  req.Permission,
-			IsActive:    true,
-		}
-		token.UserID = user.ID
-		token.Application = req.Application
-	case types.AccessTokenAppAIGateway:
-		// Generate token value
-		keyValue, err := generateOrgAPIKey("gk", 32)
+	if req.Application == types.AccessTokenAppAIGateway {
+		token.Token, err = generateOrgAPIKey("gk", 32)
 		if err != nil {
 			return nil, fmt.Errorf("failed to generate api key, error:%w", err)
 		}
-		// Create the API key
-		token = &database.AccessToken{
-			Name:          req.TokenName,
-			Token:         keyValue,
-			Application:   req.Application,
-			Permission:    req.Permission,
-			NsUUID:        req.NSUUID,
-			IsActive:      true,
-			UserID:        user.ID,
-			TokenType:     types.AccessTokenTypeOwner,
-			BoundUserUUID: req.BoundUserUUID,
-		}
+		token.TokenType = types.AccessTokenTypeOwner
+		token.BoundUserUUID = req.BoundUserUUID
 		quotas, err = c.buildNewAccessTokenQuotas(token, req)
 		if err != nil {
 			return nil, fmt.Errorf("failed to build API key quotas, error: %w", err)
 		}
-	default:
-		tokenValue := c.genUnique()
-		token = &database.AccessToken{
-			Name:        req.TokenName,
-			Token:       tokenValue,
-			UserID:      user.ID,
-			Application: req.Application,
-			Permission:  req.Permission,
-			IsActive:    true,
-			NsUUID:      req.NSUUID,
-		}
+	} else {
+		token.Token = c.genUnique()
 	}
-
-	token.ExpiredAt = req.ExpiredAt
 
 	err = c.createUserToken(ctx, token, user, quotas)
 	if err != nil {
@@ -232,6 +162,58 @@ func (c *accessTokenComponentImpl) createAccessToken(ctx context.Context, req *t
 	return token, nil
 }
 
+// authorizeTokenCreation checks the issuer and any name constraints that
+// are not enforced under a store transaction.
+func (c *accessTokenComponentImpl) authorizeTokenCreation(ctx context.Context, req *types.CreateUserTokenRequest) (database.User, error) {
+	// Reject unsupported bindings before authorization or any credential writes.
+	if err := c.validateMemberBinding(req.BoundUserUUID); err != nil {
+		return database.User{}, err
+	}
+	if c.config.IsMultiSyncReadOnlyAccount(req.Username) && req.Application != types.AccessTokenAppMirror {
+		return database.User{}, errorx.ErrForbiddenMsg("multi-sync read-only account only allows mirror access tokens")
+	}
+	var (
+		exist bool
+		err   error
+		user  database.User
+	)
+
+	if len(req.NSUUID) > 0 {
+		// api keys as namespace scoped
+		var namespaceType database.NamespaceType
+		user, namespaceType, err = c.validateNamespacePermission(ctx, req)
+		if err != nil {
+			return database.User{}, fmt.Errorf("failed to check namespace %s permission, error:%w", req.NSUUID, err)
+		}
+		// Organization custom key names are checked under the store transaction lock.
+		if req.Application != types.AccessTokenAppAIGateway || namespaceType != database.OrgNamespace {
+			exist, err = c.ts.IsExistByUUID(ctx, req.NSUUID, req.TokenName, string(req.Application))
+		}
+	} else {
+		// support origin token create
+		user, err = c.us.FindByUsername(ctx, req.Username)
+		if err != nil {
+			return database.User{}, fmt.Errorf("failed to find user, error:%w", err)
+		}
+		// Git names and the cap are checked together under the owner lock on insert.
+		if req.Application != types.AccessTokenAppGit {
+			exist, err = c.ts.IsExist(ctx, req.Username, req.TokenName, string(req.Application))
+		}
+	}
+
+	if err != nil {
+		return database.User{}, fmt.Errorf("failed to check if token exists,error:%w", err)
+	}
+	if c.config.IsMultiSyncReadOnlyAccount(user.Username) && req.Application != types.AccessTokenAppMirror {
+		return database.User{}, errorx.ErrForbiddenMsg("multi-sync read-only account only allows mirror access tokens")
+	}
+
+	if exist {
+		return database.User{}, fmt.Errorf("token name duplicated, token_name:%s, app:%s", req.TokenName, req.Application)
+	}
+	return user, nil
+}
+
 func (c *accessTokenComponentImpl) genUnique() string {
 	// TODO:change
 	return strings.ReplaceAll(uuid.NewString(), "-", "")
@@ -250,7 +232,14 @@ func (c *accessTokenComponentImpl) Delete(ctx context.Context, req *types.Delete
 		if _, _, err := c.validateNamespacePermission(ctx, req); err != nil {
 			return err
 		}
-		return c.ts.DeleteByID(ctx, req.ID)
+		if err := c.ts.DeleteByID(ctx, req.ID); err != nil {
+			return err
+		}
+		publishAuthCacheInvalidation(ctx, c.cache, types.AuthCacheInvalidationEvent{
+			Kind:    types.AuthCacheInvalidateTokenID,
+			TokenID: req.ID,
+		})
+		return nil
 	}
 
 	// Preserve the legacy username and token-name lookup.
@@ -265,8 +254,20 @@ func (c *accessTokenComponentImpl) Delete(ctx context.Context, req *types.Delete
 	if !exist {
 		return errorx.ErrNotFound
 	}
+	var deletedTokenID int64
+	if req.Application == types.AccessTokenAppAIGateway && c.cache != nil {
+		if existing, lookupErr := c.ts.FindByTokenName(ctx, req.Username, req.TokenName, string(req.Application)); lookupErr == nil && existing != nil {
+			deletedTokenID = existing.ID
+		}
+	}
 	if err := c.ts.Delete(ctx, req.Username, req.TokenName, string(req.Application)); err != nil {
 		return fmt.Errorf("failed to delete database user access token,error,error:%w", err)
+	}
+	if deletedTokenID > 0 {
+		publishAuthCacheInvalidation(ctx, c.cache, types.AuthCacheInvalidationEvent{
+			Kind:    types.AuthCacheInvalidateTokenID,
+			TokenID: deletedTokenID,
+		})
 	}
 	return nil
 }
@@ -298,11 +299,6 @@ func (c *accessTokenComponentImpl) Check(ctx context.Context, req *types.CheckAc
 		return resp, err
 	}
 
-	// Git expiry applies in CE as well as in the enterprise editions.
-	if t.Application == types.AccessTokenAppGit && !t.ExpiredAt.IsZero() && !t.ExpiredAt.After(time.Now()) {
-		return resp, errorx.ErrNotFound
-	}
-
 	user, organizationKey, err := c.checkTokenAccount(ctx, t)
 	if err != nil {
 		return resp, err
@@ -314,60 +310,81 @@ func (c *accessTokenComponentImpl) Check(ctx context.Context, req *types.CheckAc
 	resp.TokenName = t.Name
 	resp.Application = t.Application
 	resp.Permission = t.Permission
-	// Preserve namespace authority without authenticating a frozen account as a user.
-	if user != nil && !user.LoginFrozen {
-		resp.Username = user.Username
-		resp.UserUUID = user.UUID
-	}
+	resp.Username = user.Username
+	resp.UserUUID = user.UUID
 	resp.ExpireAt = t.ExpiredAt
 	resp.NSUUID = t.NsUUID
 	resp.CreatedAt = t.CreatedAt
 	resp.UpdatedAt = t.UpdatedAt
 	resp.TokenType = string(t.TokenType)
 	resp.IsActive = t.IsActive
+	resp.BoundUserUUID = t.BoundUserUUID
+	if req.IncludeQuotas && t.Application == types.AccessTokenAppAIGateway {
+		quotas, loaded, err := c.loadAccessTokenQuotas(ctx, t.ID)
+		if err != nil {
+			return types.CheckAccessTokenResp{}, err
+		}
+		resp.Quotas = quotas
+		resp.QuotasLoaded = loaded
+	}
 	return resp, nil
 }
 
 func (c *accessTokenComponentImpl) GetTokens(ctx context.Context, req *types.GetAccessTokenRequest) ([]types.CheckAccessTokenResp, error) {
-	var resps []types.CheckAccessTokenResp
-	var tokens []database.AccessToken
-	var err error
-	var user database.User
-
-	if len(req.NSUUID) > 0 {
-		// support api key tokens
-		checkReq := &types.CreateUserTokenRequest{
-			Username:    req.Username,
-			OpUUID:      req.OpUUID,
-			NSUUID:      req.NSUUID,
-			Application: req.Application,
-		}
-
-		// api keys as namespace scoped
-		user, _, err = c.validateNamespacePermission(ctx, checkReq)
-		if err != nil {
-			return nil, fmt.Errorf("failed to check namespace %s permission, error:%w", req.NSUUID, err)
-		}
-		_, err = c.checkOrCreateBuiltinAPIKey(ctx, req, user)
-		if err != nil {
-			return nil, err
-		}
-		tokens, err = c.ts.FindByNsUUID(ctx, req.NSUUID, string(req.Application))
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		// origin user tokens
-		tokens, err = c.ts.FindByUser(ctx, req.Username, string(req.Application))
-		if err != nil {
-			return nil, err
-		}
+	if req.NSUUID != "" {
+		tokens, _, err := c.listNamespaceTokens(ctx, req)
+		return tokens, err
 	}
+	tokens, err := c.ts.FindByUser(ctx, req.Username, string(req.Application))
+	if err != nil {
+		return nil, err
+	}
+	return c.describeAccessTokens(ctx, tokens, false), nil
+}
 
+// ListNamespaceAPIKeys returns masked keys and the creation policy for their authorized namespace.
+func (c *accessTokenComponentImpl) ListNamespaceAPIKeys(ctx context.Context, req *types.GetAccessTokenRequest) (*types.NamespaceAPIKeyList, error) {
+	if req == nil || req.NSUUID == "" || req.Application != types.AccessTokenAppAIGateway {
+		return nil, fmt.Errorf("namespace API key list requires a namespace and the AI gateway application")
+	}
+	keys, namespaceType, err := c.listNamespaceTokens(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	limit, err := c.namespaceAPIKeyLimit(namespaceType)
+	if err != nil {
+		return nil, err
+	}
+	return &types.NamespaceAPIKeyList{Tokens: keys, Limit: limit}, nil
+}
+
+func (c *accessTokenComponentImpl) listNamespaceTokens(ctx context.Context, req *types.GetAccessTokenRequest) ([]types.CheckAccessTokenResp, database.NamespaceType, error) {
+	user, namespaceType, err := c.validateNamespacePermission(ctx, &types.CreateUserTokenRequest{
+		Username:    req.Username,
+		OpUUID:      req.OpUUID,
+		NSUUID:      req.NSUUID,
+		Application: req.Application,
+	})
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to check namespace %s permission, error:%w", req.NSUUID, err)
+	}
+	if _, err := c.checkOrCreateBuiltinAPIKey(ctx, req, user); err != nil {
+		return nil, "", err
+	}
+	tokens, err := c.ts.FindByNsUUID(ctx, req.NSUUID, string(req.Application))
+	if err != nil {
+		return nil, "", err
+	}
+	return c.describeAccessTokens(ctx, tokens, true), namespaceType, nil
+}
+
+// describeAccessTokens projects listed credentials with their display metadata and quotas.
+func (c *accessTokenComponentImpl) describeAccessTokens(ctx context.Context, tokens []database.AccessToken, namespaceScoped bool) []types.CheckAccessTokenResp {
+	var descriptions []types.CheckAccessTokenResp
 	for _, t := range tokens {
 		var resp types.CheckAccessTokenResp
 		resp.ID = t.ID
-		if len(req.NSUUID) > 0 {
+		if namespaceScoped {
 			resp.Token = maskToken(t.Token)
 			resp.BoundUserUUID = t.BoundUserUUID
 			if t.BoundUserUUID != "" && t.BoundUser != nil {
@@ -410,91 +427,88 @@ func (c *accessTokenComponentImpl) GetTokens(ctx context.Context, req *types.Get
 				})
 			}
 		}
-		resps = append(resps, resp)
+		descriptions = append(descriptions, resp)
 	}
-	return resps, nil
+	return descriptions
 }
 
 // RefreshToken rotates the selected legacy credential using its application's policy.
 func (c *accessTokenComponentImpl) RefreshToken(ctx context.Context, refreshReq *types.RefreshTokenReq) (types.CheckAccessTokenResp, error) {
+	if err := validateTokenExpiration(refreshReq.NewExpiredAt); err != nil {
+		return types.CheckAccessTokenResp{}, err
+	}
 	if refreshReq.NSUUID == "" && refreshReq.App == string(types.AccessTokenAppGit) {
 		return c.refreshActivePersonalToken(ctx, refreshReq)
 	}
-	var resp types.CheckAccessTokenResp
-	var newToken *database.AccessToken
-	var t *database.AccessToken
-	var err error
-
-	if len(refreshReq.NSUUID) > 0 {
-		// support api key refresh
-		checkReq := &types.CreateUserTokenRequest{
-			Username: refreshReq.Username,
-			OpUUID:   refreshReq.OpUUID,
-			NSUUID:   refreshReq.NSUUID,
+	source, err := c.rotationSource(ctx, refreshReq)
+	if err != nil {
+		if errors.Is(err, errorx.ErrDatabaseNoRows) {
+			return types.CheckAccessTokenResp{}, errorx.ErrNotFound
 		}
-		// Validate org namespace and admin permission
-		_, _, err := c.validateNamespacePermission(ctx, checkReq)
+		return types.CheckAccessTokenResp{}, err
+	}
+	expiry := refreshReq.NewExpiredAt
+	if expiry.IsZero() && !refreshReq.ClearExpiration && source.ExpiredAt.After(time.Now()) {
+		expiry = source.ExpiredAt
+	}
+	var secret string
+	if source.Application == types.AccessTokenAppAIGateway {
+		secret, err = generateOrgAPIKey("gk", 32)
 		if err != nil {
-			return resp, err
-		}
-		t, err = c.ts.FindBuiltinByNsUUID(ctx, refreshReq.NSUUID, refreshReq.App)
-		if err != nil {
-			if errors.Is(err, errorx.ErrDatabaseNoRows) {
-				return types.CheckAccessTokenResp{}, errorx.ErrNotFound
-			}
-			return types.CheckAccessTokenResp{}, err
+			return types.CheckAccessTokenResp{}, fmt.Errorf("generate replacement API key: %w", err)
 		}
 	} else {
-		t, err = c.ts.FindByTokenName(ctx, refreshReq.Username, refreshReq.TokenName, refreshReq.App)
-		if err != nil {
-			if errors.Is(err, errorx.ErrDatabaseNoRows) {
-				return types.CheckAccessTokenResp{}, errorx.ErrNotFound
-			}
-			return types.CheckAccessTokenResp{}, err
-		}
+		secret = c.genUnique()
 	}
 
-	var newTokenValue string
-	req := &types.CreateUserTokenRequest{
-		Username:    refreshReq.Username,
-		TokenName:   t.Name,
-		Application: t.Application,
-		Permission:  t.Permission,
-	}
-	// csghub token is shared with git server
-	switch req.Application {
-	case "", types.AccessTokenAppCSGHub:
-		newToken := &database.AccessToken{
-			Name:        req.TokenName,
-			Permission:  req.Permission,
-			Application: req.Application,
-			ExpiredAt:   req.ExpiredAt,
-			Token:       strings.ReplaceAll(uuid.NewString(), "-", ""),
-		}
-
-		newTokenValue = newToken.Token
-	case types.AccessTokenAppAIGateway:
-		keyValue, err := generateOrgAPIKey("gk", 32)
-		if err != nil {
-			return types.CheckAccessTokenResp{}, fmt.Errorf("failed to generate builtin api key, error: %w", err)
-		}
-		newTokenValue = keyValue
-	default:
-		newTokenValue = c.genUnique()
-	}
-
-	if len(refreshReq.NSUUID) > 0 {
-		newToken = t
-		newToken.Token = newTokenValue
-		err = c.ts.UpdateToken(ctx, newToken)
+	replacement := source
+	if refreshReq.NSUUID != "" {
+		replacement.Token = secret
+		replacement.ExpiredAt = expiry
+		err = c.ts.UpdateToken(ctx, replacement)
 	} else {
-		newToken, err = c.ts.Refresh(ctx, t, newTokenValue, refreshReq.NewExpiredAt)
+		replacement, err = c.ts.Refresh(ctx, source, secret, expiry)
 	}
 	if err != nil {
-		return resp, fmt.Errorf("failed to update access token with new token value,error:%w", err)
+		return types.CheckAccessTokenResp{}, fmt.Errorf("replace access token: %w", err)
 	}
+	if source.Application == types.AccessTokenAppAIGateway {
+		// A legacy refresh creates a new row. Invalidate the original ID.
+		publishAuthCacheInvalidation(ctx, c.cache, types.AuthCacheInvalidationEvent{
+			Kind: types.AuthCacheInvalidateTokenID, TokenID: source.ID,
+		})
+	}
+	return refreshedAccessToken(replacement), nil
+}
 
-	return refreshedAccessToken(newToken), nil
+// rotationSource keeps legacy application rotation separate from authorized
+// namespace rotation, even when the caller originally created the key.
+func (c *accessTokenComponentImpl) rotationSource(ctx context.Context, req *types.RefreshTokenReq) (*database.AccessToken, error) {
+	if req.NSUUID == "" {
+		token, err := c.ts.FindByTokenName(ctx, req.Username, req.TokenName, req.App)
+		if err != nil {
+			return nil, err
+		}
+		if token.NsUUID != "" {
+			return nil, errorx.ErrNotFound
+		}
+		return token, nil
+	}
+	user, scope, err := c.validateNamespacePermission(ctx, &types.CreateUserTokenRequest{
+		Username: req.Username, OpUUID: req.OpUUID, NSUUID: req.NSUUID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	token, err := c.ts.FindBuiltinByNsUUID(ctx, req.NSUUID, req.App)
+	if err != nil {
+		return nil, err
+	}
+	if scope == database.OrgNamespace && token.TokenType == types.AccessTokenTypeBuiltIn {
+		token.UserID = user.ID
+		token.User = &user
+	}
+	return token, nil
 }
 
 // refreshedAccessToken preserves the response fields used by legacy refresh callers.
@@ -521,6 +535,12 @@ func refreshedAccessToken(newToken *database.AccessToken) types.CheckAccessToken
 
 // GetOrCreateFirstAvaiToken reuses a usable token or creates one for the caller.
 func (c *accessTokenComponentImpl) GetOrCreateFirstAvaiToken(ctx context.Context, userName, app, tokenName string) (string, error) {
+	if c.config.IsMultiSyncReadOnlyAccount(userName) && types.AccessTokenApp(app) != types.AccessTokenAppMirror {
+		return "", errorx.ErrForbiddenMsg("multi-sync read-only account only allows mirror access tokens")
+	}
+	if types.AccessTokenApp(app) == types.AccessTokenAppStarship && (tokenName == "codesouler-vscode" || tokenName == "codesouler-jetbrains") {
+		return c.resolveIDEToken(ctx, userName, tokenName)
+	}
 	tokenReq := &types.GetAccessTokenRequest{
 		Username:    userName,
 		Application: types.AccessTokenApp(app),
@@ -531,7 +551,7 @@ func (c *accessTokenComponentImpl) GetOrCreateFirstAvaiToken(ctx context.Context
 		return "", fmt.Errorf("failed to select user %s access %s tokens, error:%w", userName, app, err)
 	}
 	for _, token := range tokens {
-		if app != string(types.AccessTokenAppGit) || token.ExpireAt.IsZero() || token.ExpireAt.After(time.Now()) {
+		if token.ExpireAt.IsZero() || token.ExpireAt.After(time.Now()) {
 			return token.Token, nil
 		}
 	}
@@ -564,13 +584,16 @@ func (c *accessTokenComponentImpl) GetOrCreateFirstUsableTokenInNs(ctx context.C
 	if req == nil || req.NSUUID == "" {
 		return "", fmt.Errorf("namespace UUID is required for scoped credential resolution")
 	}
+	if c.config.IsMultiSyncReadOnlyAccount(req.Username) && req.Application != types.AccessTokenAppMirror {
+		return "", errorx.ErrForbiddenMsg("multi-sync read-only account only allows mirror access tokens")
+	}
 	tokens, err := c.ts.FindByNsUUID(ctx, req.NSUUID, string(req.Application))
 	if err != nil {
 		return "", fmt.Errorf("failed to select tokens in namespace %s, error: %w", req.NSUUID, err)
 	}
 	// A stale record carrying the fallback name blocks Create's duplicate
 	// check (IsExistByUUID matches expired and disabled records too), so
-	// the refresh happens in place instead: new secret, no expiry, active.
+	// the refresh happens in place instead: fresh secret and active status.
 	var staleReserved *database.AccessToken
 	for i := range tokens {
 		t := &tokens[i]
@@ -599,7 +622,7 @@ func (c *accessTokenComponentImpl) GetOrCreateFirstUsableTokenInNs(ctx context.C
 }
 
 // refreshReservedToken revives a stale record carrying the resolver's
-// fallback name: a fresh secret, a cleared expiry and the active flag back
+// fallback name: a fresh secret and the active flag back
 // on, persisted in place so later resolutions find it usable under the
 // same scoped query (name and namespace never change).
 func (c *accessTokenComponentImpl) refreshReservedToken(ctx context.Context, req *types.GetAccessTokenRequest, stale *database.AccessToken) (string, error) {
@@ -608,11 +631,17 @@ func (c *accessTokenComponentImpl) refreshReservedToken(ctx context.Context, req
 		return "", fmt.Errorf("failed to generate replacement credential, error: %w", err)
 	}
 	stale.Token = keyValue
-	stale.ExpiredAt = time.Time{}
+	if !stale.ExpiredAt.After(time.Now()) {
+		stale.ExpiredAt = time.Time{}
+	}
 	stale.IsActive = true
 	if err := c.ts.UpdateToken(ctx, stale); err != nil {
 		return "", fmt.Errorf("failed to refresh token %s in namespace %s, error: %w", stale.Name, req.NSUUID, err)
 	}
+	publishAuthCacheInvalidation(ctx, c.cache, types.AuthCacheInvalidationEvent{
+		Kind:    types.AuthCacheInvalidateTokenID,
+		TokenID: stale.ID,
+	})
 	return stale.Token, nil
 }
 
@@ -722,6 +751,11 @@ func generateOrgAPIKey(prefix string, length int) (string, error) {
 
 // Update edits a live namespace API key and its quotas.
 func (c *accessTokenComponentImpl) Update(ctx context.Context, req *types.UpdateAPIKeyRequest) (*types.CheckAccessTokenResp, error) {
+	if req.ExpiredAt != nil {
+		if err := validateTokenExpiration(*req.ExpiredAt); err != nil {
+			return nil, err
+		}
+	}
 	token, err := c.findNamespaceAPIKey(ctx, req.ID, req.NSUUID)
 	if err != nil {
 		return nil, err
@@ -751,7 +785,10 @@ func (c *accessTokenComponentImpl) Update(ctx context.Context, req *types.Update
 		if req.KeyName != nil {
 			token.Name = *req.KeyName
 		}
-		if req.ExpiredAt != nil {
+		if req.ClearExpiration {
+			token.ExpiredAt = time.Time{}
+			token.ClearExpiration = true
+		} else if req.ExpiredAt != nil {
 			token.ExpiredAt = *req.ExpiredAt
 		}
 	}
@@ -765,6 +802,10 @@ func (c *accessTokenComponentImpl) Update(ctx context.Context, req *types.Update
 	if err != nil {
 		return nil, fmt.Errorf("failed to update token, error: %w", err)
 	}
+	publishAuthCacheInvalidation(ctx, c.cache, types.AuthCacheInvalidationEvent{
+		Kind:    types.AuthCacheInvalidateTokenID,
+		TokenID: result.ID,
+	})
 
 	quotas, err := c.tokenQuotaStore.FindByTokenID(ctx, result.ID)
 	if err != nil {
@@ -824,6 +865,10 @@ func (c *accessTokenComponentImpl) SetActive(ctx context.Context, req *types.Upd
 	if err != nil {
 		return nil, fmt.Errorf("failed to change api key active state, error: %w", err)
 	}
+	publishAuthCacheInvalidation(ctx, c.cache, types.AuthCacheInvalidationEvent{
+		Kind:    types.AuthCacheInvalidateTokenID,
+		TokenID: token.ID,
+	})
 
 	updatedAt := token.UpdatedAt
 	if !state.UpdatedAt.IsZero() {
@@ -987,6 +1032,7 @@ func builtinAPIKeyResponse(token *database.AccessToken) *types.CheckAccessTokenR
 		TokenName:   token.Name,
 		Application: token.Application,
 		NSUUID:      token.NsUUID,
+		ExpireAt:    token.ExpiredAt,
 		CreatedAt:   token.CreatedAt,
 		UpdatedAt:   token.UpdatedAt,
 		TokenType:   string(token.TokenType),
@@ -995,9 +1041,20 @@ func builtinAPIKeyResponse(token *database.AccessToken) *types.CheckAccessTokenR
 }
 
 func (c *accessTokenComponentImpl) checkOrCreateBuiltinAPIKey(ctx context.Context, req *types.GetAccessTokenRequest, user database.User) (*database.AccessToken, error) {
+	if c.config.IsMultiSyncReadOnlyAccount(user.Username) || (req != nil && c.config.IsMultiSyncReadOnlyAccount(req.Username)) {
+		return nil, errorx.ErrForbiddenMsg("multi-sync read-only account cannot create API keys")
+	}
 	// Try to find existing builtin API key
 	token, err := c.ts.FindBuiltinByNsUUID(ctx, req.NSUUID, string(types.AccessTokenAppAIGateway))
-	if err == nil && token != nil {
+	if err != nil && !isBuiltinKeyLookupMiss(err) {
+		return nil, err
+	}
+	if token != nil {
+		if !token.ExpiredAt.IsZero() && !token.ExpiredAt.After(time.Now()) {
+			if _, err := c.refreshReservedToken(ctx, req, token); err != nil {
+				return nil, err
+			}
+		}
 		return token, nil
 	}
 
@@ -1028,9 +1085,27 @@ func (c *accessTokenComponentImpl) checkOrCreateBuiltinAPIKey(ctx context.Contex
 		}
 	}
 	err = c.ts.Create(ctx, newToken, quotaValues)
+	if errors.Is(err, errorx.ErrAPIKeyEditConflict) {
+		return c.concurrentBuiltin(ctx, req.NSUUID)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to create builtin api key, error: %w", err)
 	}
 
 	return newToken, nil
+}
+
+// A concurrent creator owns the only persisted secret and quota set. Never
+// return the discarded candidate or silently provision again on a read error.
+func (c *accessTokenComponentImpl) concurrentBuiltin(ctx context.Context, namespace string) (*database.AccessToken, error) {
+	key, err := c.ts.FindBuiltinByNsUUID(ctx, namespace, string(types.AccessTokenAppAIGateway))
+	if err != nil {
+		return nil, err
+	}
+	if key == nil || !key.IsActive || !key.DeletedAt.IsZero() || key.Token == "" || key.NsUUID != namespace ||
+		key.Application != types.AccessTokenAppAIGateway || key.TokenType != types.AccessTokenTypeBuiltIn ||
+		(!key.ExpiredAt.IsZero() && !key.ExpiredAt.After(time.Now())) {
+		return nil, errorx.ErrAPIKeyEditConflict
+	}
+	return key, nil
 }

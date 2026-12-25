@@ -9,12 +9,14 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/casdoor/casdoor-go-sdk/casdoorsdk"
 	"github.com/gin-gonic/gin"
 	jwtlib "github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"
@@ -23,13 +25,94 @@ import (
 	mockapicomp "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/component"
 	"opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/user/component"
 	"opencsg.com/csghub-server/api/httpbase"
+	"opencsg.com/csghub-server/builder/rpc"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/builder/testutil"
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/errorx"
+	commonlog "opencsg.com/csghub-server/common/log"
 	"opencsg.com/csghub-server/common/types"
 	usercomponent "opencsg.com/csghub-server/user/component"
 )
+
+// TestUserHandler_IndexAll_ResponseContract verifies the retained-user handler returns the
+// documented nested envelope (data.data and data.total) with soft-delete timestamps, and
+// rejects invalid sorting before calling the component.
+func TestUserHandler_IndexAll_ResponseContract(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	deletedAt := time.Date(2026, 12, 1, 8, 30, 0, 0, time.UTC)
+	target := &types.User{ID: 9, Username: "gone-user", DeletedAt: &deletedAt}
+
+	t.Run("returns nested data and total", func(t *testing.T) {
+		mockUserComponent := component.NewMockUserComponent(t)
+		mockUserComponent.EXPECT().IndexAll(mock.Anything, mock.Anything).Return([]*types.User{target}, 1, nil).Once()
+		h := UserHandler{c: mockUserComponent}
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/account/user/users/all?page=1&per=50", nil)
+		w := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(w)
+		ctx.Request = req
+		h.IndexAll(ctx)
+
+		require.Equal(t, http.StatusOK, w.Code)
+		var envelope struct {
+			Msg  string              `json:"msg"`
+			Data types.AdminUserList `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &envelope))
+		require.Equal(t, "OK", envelope.Msg)
+		require.Equal(t, 1, envelope.Data.Total)
+		require.Len(t, envelope.Data.Data, 1)
+		require.Equal(t, "gone-user", envelope.Data.Data[0].Username)
+		require.NotNil(t, envelope.Data.Data[0].DeletedAt)
+	})
+
+	t.Run("forwards a valid verify status", func(t *testing.T) {
+		mockUserComponent := component.NewMockUserComponent(t)
+		mockUserComponent.EXPECT().IndexAll(mock.Anything, mock.MatchedBy(func(req types.UserListReq) bool {
+			return req.VerifyStatus == string(types.VerifyStatusApproved)
+		})).Return(nil, 0, nil).Once()
+		h := UserHandler{c: mockUserComponent}
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/account/user/users/all?verify_status=approved", nil)
+		w := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(w)
+		ctx.Request = req
+		h.IndexAll(ctx)
+
+		require.Equal(t, http.StatusOK, w.Code)
+	})
+
+	t.Run("forwards repeated labels as separate filters", func(t *testing.T) {
+		mockUserComponent := component.NewMockUserComponent(t)
+		mockUserComponent.EXPECT().IndexAll(mock.Anything, mock.MatchedBy(func(req types.UserListReq) bool {
+			return len(req.Labels) == 2 && req.Labels[0] == "vip" && req.Labels[1] == "basic"
+		})).Return(nil, 0, nil).Once()
+		h := UserHandler{c: mockUserComponent}
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/account/user/users/all?labels=vip&labels=basic", nil)
+		w := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(w)
+		ctx.Request = req
+		h.IndexAll(ctx)
+
+		require.Equal(t, http.StatusOK, w.Code)
+	})
+
+	t.Run("invalid sort is a bad request without component call", func(t *testing.T) {
+		mockUserComponent := component.NewMockUserComponent(t)
+		h := UserHandler{c: mockUserComponent}
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/account/user/users/all?sort_by=deleted_at", nil)
+		w := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(w)
+		ctx.Request = req
+		h.IndexAll(ctx)
+
+		require.Equal(t, http.StatusBadRequest, w.Code)
+		mockUserComponent.AssertNotCalled(t, "IndexAll", mock.Anything, mock.Anything)
+	})
+}
 
 // TestUserHandler_RejectsLastOrganizationAdmin verifies deletion and account closure return lastOrgAdmin.
 func TestUserHandler_RejectsLastOrganizationAdmin(t *testing.T) {
@@ -720,7 +803,6 @@ func TestUserHandler_Casdoor(t *testing.T) {
 				c.Request, _ = http.NewRequest(http.MethodGet, "/casdoor?"+url.Values{"code": {"123"}, "state": {tc.state}}.Encode(), nil)
 
 				mockUserComp := component.NewMockUserComponent(t)
-				mockUserComp.EXPECT().Signin(mock.Anything, "123", tc.state).Return(&types.JWTClaims{CurrentUser: "testuser"}, "signed_token", nil)
 
 				h := &UserHandler{
 					c:                        mockUserComp,
@@ -745,10 +827,10 @@ func TestUserHandler_Casdoor(t *testing.T) {
 	t.Run("signin failure", func(t *testing.T) {
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
-		c.Request, _ = http.NewRequest(http.MethodGet, "/casdoor?code=123&state=", nil)
+		c.Request, _ = http.NewRequest(http.MethodGet, "/casdoor?code=123&state=casdoor", nil)
 
 		mockUserComp := component.NewMockUserComponent(t)
-		mockUserComp.On("Signin", mock.Anything, "123", "").Return(nil, "", errors.New("signin error"))
+		mockUserComp.On("Signin", mock.Anything, "123", "casdoor").Return(nil, "", errors.New("signin error"))
 
 		h := &UserHandler{
 			c:                        mockUserComp,
@@ -774,7 +856,6 @@ func TestUserHandler_Casdoor(t *testing.T) {
 		c.Request, _ = http.NewRequest(http.MethodGet, "/casdoor?code=123&state=flows%2Finvalid", nil)
 
 		mockUserComp := component.NewMockUserComponent(t)
-		mockUserComp.EXPECT().Signin(mock.Anything, "123", "flows/invalid").Return(&types.JWTClaims{CurrentUser: "testuser"}, "signed_token", nil)
 
 		h := &UserHandler{
 			c:                        mockUserComp,
@@ -846,15 +927,577 @@ func TestUserHandler_CasdoorFailureDoesNotLogOAuthCredentials(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(originalLogger) })
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest(http.MethodGet, "/casdoor?code=code-secret&state=state-secret", nil)
+	state := rpc.FormatCasdoorSigninState(strings.Repeat("ab", 16), CASDOOR)
+	c.Request = httptest.NewRequest(http.MethodGet, "/casdoor?code=code-secret&state="+url.QueryEscape(state), nil)
+	c.Request.Header.Set("Cookie", casdoorSigninCookieName+"="+casdoorSigninStateDigest(state))
 	comp := component.NewMockUserComponent(t)
-	comp.EXPECT().Signin(mock.Anything, "code-secret", "state-secret").Return(nil, "", errors.New("signin failed"))
+	comp.EXPECT().Signin(mock.Anything, "code-secret", state).Return(nil, "", errors.New("signin failed"))
 	h := &UserHandler{c: comp, signinFailureRedirectURL: "https://example.com/failure", config: &config.Config{}}
 	h.Casdoor(c)
 	assert.Equal(t, http.StatusFound, w.Code)
 	assert.NotContains(t, logs.String(), "code-secret")
-	assert.NotContains(t, logs.String(), "state-secret")
+	assert.NotContains(t, logs.String(), state)
 	assert.Contains(t, logs.String(), "code_fingerprint")
+}
+
+func TestUserHandler_CasdoorSigninAndStateBinding(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const successURL = "https://hub.example.com/signin/success"
+	const failureURL = "https://hub.example.com/signin/failure"
+
+	newCfg := func(strict bool) *config.Config {
+		cfg := &config.Config{
+			SSOType:                  rpc.SSOTypeCasdoor,
+			ServerFailureRedirectURL: failureURL,
+		}
+		cfg.APIServer.PublicDomain = "https://hub.example.com"
+		cfg.Casdoor.Endpoint = "https://casdoor.example.com"
+		cfg.Casdoor.ClientID = "casdoor-client-id"
+		cfg.User.SigninSuccessRedirectURL = successURL
+		cfg.User.CasdoorStrictStateBinding = strict
+		return cfg
+	}
+
+	casdoorSSO := rpc.NewCasdoorClientWithRedirectURI(&casdoorsdk.AuthConfig{
+		Endpoint: "https://casdoor.example.com",
+		ClientId: "casdoor-client-id",
+	}, 0, "https://hub.example.com/api/v1/callback/casdoor")
+
+	const (
+		hex32FlowName       = "0123456789abcdef0123456789abcdef"
+		hex32PrefixFlowName = "0123456789abcdef0123456789abcdef-legacy"
+	)
+	flowRedirects, err := parseFlowRedirects(config.FlowRedirects{
+		{Name: "langflow", CallbackURL: "https://langflow.example.com/api/v1/callback/casdoor"},
+		{Name: hex32FlowName, CallbackURL: "https://hexflow.example.com/api/v1/callback/casdoor"},
+		{Name: hex32PrefixFlowName, CallbackURL: "https://hexprefix.example.com/api/v1/callback/casdoor"},
+	})
+	require.NoError(t, err)
+
+	t.Run("CasdoorSignin delegates to BuildSigninRedirect and sets versioned state with __Host- cookie", func(t *testing.T) {
+		for _, tc := range []struct {
+			name          string
+			queryState    string
+			expectedRoute string
+		}{
+			{name: "default casdoor", queryState: "", expectedRoute: CASDOOR},
+			{name: "vscode", queryState: VSCODE, expectedRoute: VSCODE},
+			{name: "jetbrains", queryState: JETBRAINS, expectedRoute: JETBRAINS},
+			{name: "lite", queryState: LITE, expectedRoute: LITE},
+			{name: "registered flow", queryState: "langflow", expectedRoute: "langflow"},
+			{name: "32-hex registered flow", queryState: hex32FlowName, expectedRoute: hex32FlowName},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				target := "/api/v1/signin/casdoor"
+				if tc.queryState != "" {
+					target += "?state=" + url.QueryEscape(tc.queryState)
+				}
+				c.Request = httptest.NewRequest(http.MethodGet, target, nil)
+
+				comp := component.NewMockUserComponent(t)
+				comp.EXPECT().BuildSigninRedirect(mock.Anything, tc.expectedRoute).RunAndReturn(
+					func(ctx context.Context, routingState string) (string, string, error) {
+						return casdoorSSO.BuildAuthorizationURL(ctx, routingState)
+					},
+				).Once()
+
+				h := &UserHandler{
+					c:                        comp,
+					signinSuccessRedirectURL: successURL,
+					signinFailureRedirectURL: failureURL,
+					flowRedirects:            flowRedirects,
+					config:                   newCfg(true),
+				}
+				h.CasdoorSignin(c)
+
+				require.Equal(t, http.StatusFound, w.Code)
+				assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+				assert.Equal(t, "no-referrer", w.Header().Get("Referrer-Policy"))
+				assert.Empty(t, w.Body.String())
+
+				loc, err := url.Parse(w.Header().Get("Location"))
+				require.NoError(t, err)
+				assert.Equal(t, "https", loc.Scheme)
+				assert.Equal(t, "casdoor.example.com", loc.Host)
+				assert.Equal(t, "/login/oauth/authorize", loc.Path)
+				q := loc.Query()
+				assert.Equal(t, "casdoor-client-id", q.Get("client_id"))
+				assert.Equal(t, "code", q.Get("response_type"))
+				assert.Equal(t, "https://hub.example.com/api/v1/callback/casdoor", q.Get("redirect_uri"))
+
+				oauthState := q.Get("state")
+				assert.True(t, strings.HasPrefix(oauthState, "csg_v1."))
+				nonce, route, ok := rpc.SplitCasdoorSigninState(oauthState)
+				require.True(t, ok)
+				assert.Len(t, nonce, 32)
+				assert.Equal(t, tc.expectedRoute, route)
+
+				cookies := w.Result().Cookies()
+				require.Len(t, cookies, 1)
+				assert.Equal(t, casdoorSigninCookieName, cookies[0].Name)
+				assert.Equal(t, casdoorSigninStateDigest(oauthState), cookies[0].Value)
+				assert.Len(t, cookies[0].Value, 64)
+				assert.Equal(t, casdoorSigninCookieMaxAge, cookies[0].MaxAge)
+				assert.True(t, cookies[0].HttpOnly)
+				assert.True(t, cookies[0].Secure)
+				assert.Equal(t, "/", cookies[0].Path)
+				assert.Empty(t, cookies[0].Domain)
+				assert.Equal(t, http.SameSiteLaxMode, cookies[0].SameSite)
+				comp.AssertExpectations(t)
+			})
+		}
+	})
+
+	t.Run("CasdoorSignin fails closed on non-Casdoor SSO configuration", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			cfg  *config.Config
+		}{
+			{
+				name: "portico sso",
+				cfg: func() *config.Config {
+					cfg := newCfg(true)
+					cfg.SSOType = rpc.SSOTypePortico
+					return cfg
+				}(),
+			},
+			{
+				name: "paraview sso",
+				cfg: func() *config.Config {
+					cfg := newCfg(true)
+					cfg.SSOType = rpc.SSOTypeParaview
+					return cfg
+				}(),
+			},
+			{
+				name: "empty sso type",
+				cfg: func() *config.Config {
+					cfg := newCfg(true)
+					cfg.SSOType = ""
+					return cfg
+				}(),
+			},
+			{
+				name: "nil config",
+				cfg:  nil,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/signin/casdoor?state=casdoor", nil)
+
+				comp := component.NewMockUserComponent(t)
+				h := &UserHandler{
+					c:                        comp,
+					signinFailureRedirectURL: failureURL,
+					flowRedirects:            flowRedirects,
+					config:                   tc.cfg,
+				}
+				h.CasdoorSignin(c)
+
+				require.Equal(t, http.StatusFound, w.Code)
+				assert.True(t, strings.HasPrefix(w.Header().Get("Location"), failureURL+"?error_code=500&"))
+				assert.NotContains(t, w.Header().Get("Location"), "casdoor.example.com")
+				assert.Empty(t, w.Result().Cookies())
+				comp.AssertExpectations(t)
+			})
+		}
+	})
+
+	t.Run("CasdoorSignin fails closed when BuildSigninRedirect fails or returns non-Casdoor state", func(t *testing.T) {
+		t.Run("component error", func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/signin/casdoor?state=casdoor", nil)
+
+			comp := component.NewMockUserComponent(t)
+			comp.EXPECT().BuildSigninRedirect(mock.Anything, CASDOOR).Return("", "", errors.New("sso unavailable")).Once()
+			h := &UserHandler{
+				c:                        comp,
+				signinFailureRedirectURL: failureURL,
+				flowRedirects:            flowRedirects,
+				config:                   newCfg(true),
+			}
+			h.CasdoorSignin(c)
+
+			require.Equal(t, http.StatusFound, w.Code)
+			assert.True(t, strings.HasPrefix(w.Header().Get("Location"), failureURL+"?error_code=500&"))
+			assert.Empty(t, w.Result().Cookies())
+			comp.AssertExpectations(t)
+		})
+
+		t.Run("unexpected state format from mismatched sso client", func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/signin/casdoor?state=casdoor", nil)
+
+			comp := component.NewMockUserComponent(t)
+			// Simulate a Portico-style unprefixed state returned from a mismatched client.
+			comp.EXPECT().BuildSigninRedirect(mock.Anything, CASDOOR).Return("https://portico.example.com/authorize", strings.Repeat("ab", 16)+"casdoor", nil).Once()
+			h := &UserHandler{
+				c:                        comp,
+				signinFailureRedirectURL: failureURL,
+				flowRedirects:            flowRedirects,
+				config:                   newCfg(true),
+			}
+			h.CasdoorSignin(c)
+
+			require.Equal(t, http.StatusFound, w.Code)
+			assert.True(t, strings.HasPrefix(w.Header().Get("Location"), failureURL+"?error_code=500&"))
+			assert.Empty(t, w.Result().Cookies())
+			comp.AssertExpectations(t)
+		})
+	})
+
+	t.Run("CasdoorSignin rejects untrusted dynamic URL", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/signin/casdoor?state="+url.QueryEscape("https://evil.example.com/cb"), nil)
+
+		comp := component.NewMockUserComponent(t)
+		h := &UserHandler{
+			c:                        comp,
+			signinFailureRedirectURL: failureURL,
+			flowRedirects:            flowRedirects,
+			config:                   newCfg(true),
+		}
+		h.CasdoorSignin(c)
+
+		require.Equal(t, http.StatusFound, w.Code)
+		assert.True(t, strings.HasPrefix(w.Header().Get("Location"), failureURL+"?error_code=500&"))
+		assert.Empty(t, w.Result().Cookies())
+		comp.AssertExpectations(t)
+	})
+
+	nonce := strings.Repeat("cd", 16)
+
+	t.Run("Casdoor callback succeeds with matching __Host- cookie even in strict mode and clears cookie", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		state := rpc.FormatCasdoorSigninState(nonce, CASDOOR)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/callback/casdoor?code=auth-code&state="+url.QueryEscape(state), nil)
+		c.Request.Header.Set("Cookie", casdoorSigninCookieName+"="+casdoorSigninStateDigest(state))
+
+		comp := component.NewMockUserComponent(t)
+		comp.EXPECT().Signin(mock.Anything, "auth-code", state).Return(&types.JWTClaims{CurrentUser: "alice"}, "signed-jwt", nil).Once()
+		h := &UserHandler{
+			c:                        comp,
+			signinSuccessRedirectURL: successURL,
+			signinFailureRedirectURL: failureURL,
+			config:                   newCfg(true),
+		}
+		h.Casdoor(c)
+
+		require.Equal(t, http.StatusFound, w.Code)
+		assert.Equal(t, successURL+"?jwt=signed-jwt", w.Header().Get("Location"))
+		cookies := w.Result().Cookies()
+		require.Len(t, cookies, 1)
+		assert.Equal(t, casdoorSigninCookieName, cookies[0].Name)
+		assert.Empty(t, cookies[0].Value)
+		assert.Equal(t, -1, cookies[0].MaxAge)
+		assert.True(t, cookies[0].HttpOnly)
+		assert.True(t, cookies[0].Secure)
+		assert.Equal(t, "/", cookies[0].Path)
+		assert.Empty(t, cookies[0].Domain)
+		assert.Equal(t, http.SameSiteLaxMode, cookies[0].SameSite)
+		comp.AssertExpectations(t)
+	})
+
+	t.Run("Casdoor compatibility mode preserves registered 32-lowercase-hex FlowRedirects flow names", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			state       string
+			expectedURL string
+		}{
+			{
+				name:        "exact 32 lowercase hex flow name",
+				state:       hex32FlowName,
+				expectedURL: "https://hexflow.example.com/api/v1/callback/casdoor?jwt_token=signed-jwt",
+			},
+			{
+				name:        "32 lowercase hex prefix flow name",
+				state:       hex32PrefixFlowName,
+				expectedURL: "https://hexprefix.example.com/api/v1/callback/casdoor?jwt_token=signed-jwt",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/callback/casdoor?code=auth-code&state="+url.QueryEscape(tc.state), nil)
+
+				comp := component.NewMockUserComponent(t)
+				comp.EXPECT().Signin(mock.Anything, "auth-code", tc.state).Return(&types.JWTClaims{CurrentUser: "alice"}, "signed-jwt", nil).Once()
+				h := &UserHandler{
+					c:                        comp,
+					signinSuccessRedirectURL: successURL,
+					signinFailureRedirectURL: failureURL,
+					flowRedirects:            flowRedirects,
+					config:                   newCfg(false),
+				}
+				h.Casdoor(c)
+
+				require.Equal(t, http.StatusFound, w.Code)
+				assert.Equal(t, tc.expectedURL, w.Header().Get("Location"))
+				comp.AssertExpectations(t)
+			})
+		}
+
+		t.Run("bound versioned state for 32-hex flow name still requires cookie in compatibility mode", func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			boundState := rpc.FormatCasdoorSigninState(nonce, hex32FlowName)
+			c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/callback/casdoor?code=auth-code&state="+url.QueryEscape(boundState), nil)
+
+			comp := component.NewMockUserComponent(t)
+			h := &UserHandler{
+				c:                        comp,
+				signinSuccessRedirectURL: successURL,
+				signinFailureRedirectURL: failureURL,
+				flowRedirects:            flowRedirects,
+				config:                   newCfg(false),
+			}
+			h.Casdoor(c)
+
+			require.Equal(t, http.StatusFound, w.Code)
+			assert.True(t, strings.HasPrefix(w.Header().Get("Location"), failureURL+"?error_code=500&"))
+			comp.AssertExpectations(t)
+		})
+	})
+
+	t.Run("CasdoorSignin and callback roundtrip preserves percent-encoded FlowRedirects params", func(t *testing.T) {
+		flowState := "https://langflow.example.com/api/v1/callback/casdoor?next=%2Fprojects%2Fdemo%3Ftab%3D1&tag=a+b&semi=x%3By"
+
+		signinRecorder := httptest.NewRecorder()
+		signinCtx, _ := gin.CreateTestContext(signinRecorder)
+		signinCtx.Request = httptest.NewRequest(http.MethodGet, "/api/v1/signin/casdoor?state="+url.QueryEscape(flowState), nil)
+
+		comp := component.NewMockUserComponent(t)
+		comp.EXPECT().BuildSigninRedirect(mock.Anything, flowState).RunAndReturn(
+			func(ctx context.Context, routingState string) (string, string, error) {
+				return casdoorSSO.BuildAuthorizationURL(ctx, routingState)
+			},
+		).Once()
+		h := &UserHandler{
+			c:                        comp,
+			signinSuccessRedirectURL: successURL,
+			signinFailureRedirectURL: failureURL,
+			flowRedirects:            flowRedirects,
+			config:                   newCfg(true),
+		}
+		h.CasdoorSignin(signinCtx)
+
+		require.Equal(t, http.StatusFound, signinRecorder.Code)
+		authorizeLoc, err := url.Parse(signinRecorder.Header().Get("Location"))
+		require.NoError(t, err)
+		oauthState := authorizeLoc.Query().Get("state")
+		_, route, ok := rpc.SplitCasdoorSigninState(oauthState)
+		require.True(t, ok)
+		assert.Equal(t, flowState, route)
+
+		signinCookies := signinRecorder.Result().Cookies()
+		require.Len(t, signinCookies, 1)
+		assert.Equal(t, casdoorSigninStateDigest(oauthState), signinCookies[0].Value)
+		assert.NotContains(t, signinCookies[0].Value, "%")
+		assert.NotContains(t, signinCookies[0].Value, "+")
+		assert.Equal(t, casdoorSigninCookieMaxAge, signinCookies[0].MaxAge)
+
+		callbackRecorder := httptest.NewRecorder()
+		callbackCtx, _ := gin.CreateTestContext(callbackRecorder)
+		callbackCtx.Request = httptest.NewRequest(
+			http.MethodGet,
+			"/api/v1/callback/casdoor?code=auth-code&state="+url.QueryEscape(oauthState),
+			nil,
+		)
+		callbackCtx.Request.AddCookie(signinCookies[0])
+
+		comp.EXPECT().Signin(mock.Anything, "auth-code", oauthState).Return(&types.JWTClaims{CurrentUser: "alice"}, "signed-jwt", nil).Once()
+		h.Casdoor(callbackCtx)
+
+		require.Equal(t, http.StatusFound, callbackRecorder.Code)
+		finalLoc, err := url.Parse(callbackRecorder.Header().Get("Location"))
+		require.NoError(t, err)
+		assert.Equal(t, "https", finalLoc.Scheme)
+		assert.Equal(t, "langflow.example.com", finalLoc.Host)
+		assert.Equal(t, "/api/v1/callback/casdoor", finalLoc.Path)
+		assert.Equal(t, "/projects/demo?tab=1", finalLoc.Query().Get("next"))
+		assert.Equal(t, "a b", finalLoc.Query().Get("tag"))
+		assert.Equal(t, "x;y", finalLoc.Query().Get("semi"))
+		assert.Equal(t, "signed-jwt", finalLoc.Query().Get("jwt_token"))
+
+		clearedCookies := callbackRecorder.Result().Cookies()
+		require.Len(t, clearedCookies, 1)
+		assert.Equal(t, casdoorSigninCookieName, clearedCookies[0].Name)
+		assert.Equal(t, -1, clearedCookies[0].MaxAge)
+		assert.Empty(t, clearedCookies[0].Value)
+		comp.AssertExpectations(t)
+	})
+
+	t.Run("same browser can run new bound flow followed by legacy static state flow when non-strict", func(t *testing.T) {
+		jar, err := cookiejar.New(nil)
+		require.NoError(t, err)
+		hubURL, err := url.Parse("https://hub.example.com/api/v1/callback/casdoor")
+		require.NoError(t, err)
+
+		comp := component.NewMockUserComponent(t)
+		comp.EXPECT().BuildSigninRedirect(mock.Anything, CASDOOR).RunAndReturn(
+			func(ctx context.Context, routingState string) (string, string, error) {
+				return casdoorSSO.BuildAuthorizationURL(ctx, routingState)
+			},
+		).Once()
+		h := &UserHandler{
+			c:                           comp,
+			signinSuccessRedirectURL:    successURL,
+			signinFailureRedirectURL:    failureURL,
+			codeSoulerVScodeRedirectURL: "vscode://opencsg.codesouler/callback",
+			flowRedirects:               flowRedirects,
+			config:                      newCfg(false),
+		}
+
+		// Step 1: start new backend-initiated flow.
+		signinRecorder := httptest.NewRecorder()
+		signinCtx, _ := gin.CreateTestContext(signinRecorder)
+		signinCtx.Request = httptest.NewRequest(http.MethodGet, "https://hub.example.com/api/v1/signin/casdoor?state=casdoor", nil)
+		h.CasdoorSignin(signinCtx)
+		require.Equal(t, http.StatusFound, signinRecorder.Code)
+		jar.SetCookies(hubURL, signinRecorder.Result().Cookies())
+		require.Len(t, jar.Cookies(hubURL), 1)
+
+		authorizeLoc, err := url.Parse(signinRecorder.Header().Get("Location"))
+		require.NoError(t, err)
+		oauthState := authorizeLoc.Query().Get("state")
+
+		// Step 2: complete bound callback and let browser apply Set-Cookie deletion.
+		boundCallbackRecorder := httptest.NewRecorder()
+		boundCallbackCtx, _ := gin.CreateTestContext(boundCallbackRecorder)
+		boundCallbackCtx.Request = httptest.NewRequest(http.MethodGet, "https://hub.example.com/api/v1/callback/casdoor?code=code-1&state="+url.QueryEscape(oauthState), nil)
+		for _, ck := range jar.Cookies(hubURL) {
+			boundCallbackCtx.Request.AddCookie(ck)
+		}
+		comp.EXPECT().Signin(mock.Anything, "code-1", oauthState).Return(&types.JWTClaims{CurrentUser: "alice"}, "jwt-1", nil).Once()
+		h.Casdoor(boundCallbackCtx)
+		require.Equal(t, http.StatusFound, boundCallbackRecorder.Code)
+		assert.Equal(t, successURL+"?jwt=jwt-1", boundCallbackRecorder.Header().Get("Location"))
+		jar.SetCookies(hubURL, boundCallbackRecorder.Result().Cookies())
+		assert.Empty(t, jar.Cookies(hubURL), "matching callback must clear __Host-casdoor_signin_state cookie")
+
+		// Step 3: same browser later runs a legacy static-state flow (non-strict mode).
+		legacyRecorder := httptest.NewRecorder()
+		legacyCtx, _ := gin.CreateTestContext(legacyRecorder)
+		legacyCtx.Request = httptest.NewRequest(http.MethodGet, "https://hub.example.com/api/v1/callback/casdoor?code=code-2&state=casdoor", nil)
+		for _, ck := range jar.Cookies(hubURL) {
+			legacyCtx.Request.AddCookie(ck)
+		}
+		comp.EXPECT().Signin(mock.Anything, "code-2", CASDOOR).Return(&types.JWTClaims{CurrentUser: "alice"}, "jwt-2", nil).Once()
+		h.Casdoor(legacyCtx)
+		require.Equal(t, http.StatusFound, legacyRecorder.Code)
+		assert.Equal(t, successURL+"?jwt=jwt-2", legacyRecorder.Header().Get("Location"))
+		comp.AssertExpectations(t)
+	})
+
+	t.Run("Casdoor callback rejects missing cookie in strict mode", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/callback/casdoor?code=auth-code&state=casdoor", nil)
+
+		comp := component.NewMockUserComponent(t)
+		h := &UserHandler{
+			c:                        comp,
+			signinSuccessRedirectURL: successURL,
+			signinFailureRedirectURL: failureURL,
+			config:                   newCfg(true),
+		}
+		h.Casdoor(c)
+
+		require.Equal(t, http.StatusFound, w.Code)
+		assert.True(t, strings.HasPrefix(w.Header().Get("Location"), failureURL+"?error_code=500&"))
+		comp.AssertExpectations(t)
+	})
+
+	t.Run("Casdoor callback rejects mismatched cookie and non-__Host- cookie", func(t *testing.T) {
+		boundCasdoorState := rpc.FormatCasdoorSigninState(nonce, CASDOOR)
+		boundVSCodeState := rpc.FormatCasdoorSigninState(nonce, VSCODE)
+		for _, tc := range []struct {
+			name   string
+			cookie string
+		}{
+			{name: "mismatched cookie", cookie: casdoorSigninCookieName + "=" + casdoorSigninStateDigest(boundVSCodeState)},
+			{name: "raw unhashed state cookie", cookie: casdoorSigninCookieName + "=" + boundCasdoorState},
+			{name: "forged non-host cookie", cookie: "casdoor_signin_state=" + casdoorSigninStateDigest(boundCasdoorState)},
+			{name: "bound versioned state without cookie in non-strict mode", cookie: ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/callback/casdoor?code=auth-code&state="+url.QueryEscape(boundCasdoorState), nil)
+				if tc.cookie != "" {
+					c.Request.Header.Set("Cookie", tc.cookie)
+				}
+
+				comp := component.NewMockUserComponent(t)
+				h := &UserHandler{
+					c:                        comp,
+					signinSuccessRedirectURL: successURL,
+					signinFailureRedirectURL: failureURL,
+					config:                   newCfg(false),
+				}
+				h.Casdoor(c)
+
+				require.Equal(t, http.StatusFound, w.Code)
+				assert.True(t, strings.HasPrefix(w.Header().Get("Location"), failureURL+"?error_code=500&"))
+				assert.Empty(t, w.Result().Cookies())
+				comp.AssertExpectations(t)
+			})
+		}
+	})
+
+	t.Run("CasdoorSignin authorize INFO log does not leak raw state or nonce", func(t *testing.T) {
+		var logs bytes.Buffer
+		originalLogger := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
+		t.Cleanup(func() { slog.SetDefault(originalLogger) })
+
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/signin/casdoor?state=langflow", nil)
+
+		comp := component.NewMockUserComponent(t)
+		comp.EXPECT().BuildSigninRedirect(mock.Anything, "langflow").RunAndReturn(
+			func(ctx context.Context, routingState string) (string, string, error) {
+				return casdoorSSO.BuildAuthorizationURL(ctx, routingState)
+			},
+		).Once()
+
+		h := &UserHandler{
+			c:                        comp,
+			signinSuccessRedirectURL: successURL,
+			signinFailureRedirectURL: failureURL,
+			flowRedirects:            flowRedirects,
+			config:                   newCfg(true),
+		}
+		h.CasdoorSignin(c)
+
+		require.Equal(t, http.StatusFound, w.Code)
+		loc, err := url.Parse(w.Header().Get("Location"))
+		require.NoError(t, err)
+		oauthState := loc.Query().Get("state")
+		nonce, route, ok := rpc.SplitCasdoorSigninState(oauthState)
+		require.True(t, ok)
+		require.Equal(t, "langflow", route)
+
+		logged := logs.String()
+		assert.Contains(t, logged, "redirecting to casdoor authorization page")
+		assert.Contains(t, logged, "https://casdoor.example.com/login/oauth/authorize")
+		assert.Contains(t, logged, commonlog.CredentialFingerprint("oauth_state", oauthState))
+		assert.NotContains(t, logged, oauthState)
+		assert.NotContains(t, logged, url.QueryEscape(oauthState))
+		assert.NotContains(t, logged, nonce)
+		assert.NotContains(t, logged, "langflow")
+		assert.NotContains(t, logged, "state=")
+		comp.AssertExpectations(t)
+	})
 }
 
 func TestHandleConflictCustomError(t *testing.T) {
@@ -1433,26 +2076,31 @@ func TestAdminCandidateUsers(t *testing.T) {
 func TestUserHandler_UserListValidation(t *testing.T) {
 	for _, query := range []struct{ key, value string }{
 		{"exact_match", "invalid"}, {"page", "invalid"}, {"per", "invalid"},
+		{"verify_status", "unknown"}, {"verify_status", "APPROVED"}, {"verify_status", "none; DELETE"},
 		{"sort_by", "created_at"}, {"sort_by", "username"}, {"sort_by", "ID"},
 		{"sort_by", "id; SELECT 1"}, {"sort_by", "(SELECT 1)"},
 		{"sort_order", "invalid"}, {"sort_order", "asc nulls first"},
 		{"sort_order", "desc nulls last"}, {"sort_order", "asc; SELECT 1"},
 		{"sort_order", "desc--"}, {"sort_order", " asc"},
 	} {
-		for _, choices := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/choices=%t", query.key, choices), func(t *testing.T) {
+		for _, projection := range []string{"Index", "UserChoices", "IndexAll"} {
+			t.Run(fmt.Sprintf("%s/%s", query.key, projection), func(t *testing.T) {
 				userComponent := component.NewMockUserComponent(t)
 				h := &UserHandler{c: userComponent}
 				tester := testutil.NewGinTester()
-				if choices {
+				switch projection {
+				case "UserChoices":
 					tester.Handler(h.UserChoices)
-				} else {
+				case "IndexAll":
+					tester.Handler(h.IndexAll)
+				default:
 					tester.Handler(h.Index)
 				}
 				tester.WithQuery(query.key, query.value).Execute()
 				tester.ResponseEqCode(t, http.StatusBadRequest)
 				userComponent.AssertNotCalled(t, "Index", mock.Anything, mock.Anything)
 				userComponent.AssertNotCalled(t, "UserChoices", mock.Anything, mock.Anything)
+				userComponent.AssertNotCalled(t, "IndexAll", mock.Anything, mock.Anything)
 			})
 		}
 	}
@@ -1668,6 +2316,34 @@ func TestUserListReqNormalizeSort(t *testing.T) {
 			original := req
 			require.Error(t, req.NormalizeSort())
 			require.Equal(t, original, req)
+		})
+	}
+}
+
+// TestUserListReqValidateVerifyStatus covers the empty filter and the persisted
+// verification-state allowlist; unknown or non-lowercase values are rejected.
+func TestUserListReqValidateVerifyStatus(t *testing.T) {
+	for _, tc := range []struct {
+		status  string
+		wantErr bool
+	}{
+		{status: ""},
+		{status: string(types.VerifyStatusNone)},
+		{status: string(types.VerifyStatusPending)},
+		{status: string(types.VerifyStatusApproved)},
+		{status: string(types.VerifyStatusRejected)},
+		{status: "unknown", wantErr: true},
+		{status: "APPROVED", wantErr: true},
+		{status: " approved", wantErr: true},
+		{status: "approved; DELETE", wantErr: true},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			req := types.UserListReq{VerifyStatus: tc.status}
+			if tc.wantErr {
+				require.Error(t, req.ValidateVerifyStatus())
+				return
+			}
+			require.NoError(t, req.ValidateVerifyStatus())
 		})
 	}
 }

@@ -58,7 +58,8 @@ func Log() gin.HandlerFunc {
 				logCtx = context.WithoutCancel(logCtx)
 			}
 
-			slog.InfoContext(logCtx, "http request", slog.String("ip", ctx.ClientIP()),
+			attrs := []slog.Attr{
+				slog.String("ip", ctx.ClientIP()),
 				slog.String("method", ctx.Request.Method),
 				slog.String("start_time", startTime.Format(time.RFC3339)),
 				slog.Int("latency(ms)", int(latency)),
@@ -67,7 +68,15 @@ func Log() gin.HandlerFunc {
 				slog.Any("auth_type", httpbase.GetAuthType(ctx)),
 				slog.String("url", commonlog.SafeURLString(ctx.Request.URL.RequestURI())),
 				slog.String("full_path", ctx.FullPath()),
-			)
+			}
+			if origin, rejected := RejectedCORSOrigin(ctx); rejected {
+				attrs = append(attrs,
+					slog.String("origin", origin),
+					slog.String("error_type", CORSOriginDenied),
+					slog.String("request_id", trace.GetTraceIDInGinContext(ctx)),
+				)
+			}
+			slog.LogAttrs(logCtx, slog.LevelInfo, "http request", attrs...)
 		}()
 
 		ctx.Next()

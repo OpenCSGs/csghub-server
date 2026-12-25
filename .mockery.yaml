@@ -53,6 +53,7 @@ packages:
       MemberComponent:
       OrganizationComponent:
       JwtComponent:
+      OAuthComponent:
       UserComponent:
       AccessTokenComponent:
       InvitationComponent:

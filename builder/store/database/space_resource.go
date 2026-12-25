@@ -2,8 +2,16 @@ package database
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
+	"strconv"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/uptrace/bun"
 
 	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
@@ -14,6 +22,7 @@ type spaceResourceStoreImpl struct {
 }
 
 type SpaceResourceStore interface {
+	ReserveActorResource(ctx context.Context, profile types.ActorResourceSnapshot) (context.Context, func(bool), error)
 	Index(ctx context.Context, filter types.SpaceResourceFilter, per, page int) ([]SpaceResource, int, error)
 	Create(ctx context.Context, input SpaceResource) (*SpaceResource, error)
 	Update(ctx context.Context, input SpaceResource) (*SpaceResource, error)
@@ -79,15 +88,113 @@ func (s *spaceResourceStoreImpl) Create(ctx context.Context, input SpaceResource
 	return &input, nil
 }
 
-func (s *spaceResourceStoreImpl) Update(ctx context.Context, input SpaceResource) (*SpaceResource, error) {
-	_, err := s.db.Core.NewUpdate().Model(&input).WherePK().Exec(ctx)
+// Preserve the resource identity for historical usage as well as live actors.
+const unusedActorResource = `NOT EXISTS (SELECT 1 FROM agent_substrate_actors WHERE resource_id = ?)
+ AND NOT EXISTS (SELECT 1 FROM account_prices WHERE sku_type = ? AND resource_id = ?)
+ AND NOT EXISTS (SELECT 1 FROM actor_resource_reservations WHERE resource_id = ? AND expires_at > CURRENT_TIMESTAMP)
+ AND NOT EXISTS (SELECT 1 FROM agent_allocation_operations
+ WHERE operation_type = ? AND status IN (?) AND payload->>'resource_id' = ?)`
 
+var ErrActorResourceReferenced = errors.New("actor resource is referenced by an actor or price")
+
+// Lock first, then evaluate references in a separate READ COMMITTED statement.
+// A writer waiting behind a reservation must observe its committed row.
+func withLockedResource(ctx context.Context, db *DB, id int64, fn func(bun.Tx, SpaceResource) error) error {
+	return db.Core.RunInTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, func(ctx context.Context, tx bun.Tx) error {
+		var current SpaceResource
+		if err := tx.NewSelect().Model(&current).Where("id = ?", id).For("UPDATE").Scan(ctx); err != nil {
+			return err
+		}
+		return fn(tx, current)
+	})
+}
+
+// ReserveActorResource pins the checked profile for a bounded Runner operation.
+// Release only after the actor binding has committed or creation has failed.
+func (s *spaceResourceStoreImpl) ReserveActorResource(ctx context.Context, profile types.ActorResourceSnapshot) (context.Context, func(bool), error) {
+	binding, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	release, err := s.reserveActorResource(binding, profile)
+	if err != nil {
+		cancel()
+		return ctx, nil, err
+	}
+	return binding, func(recorded bool) {
+		cancel()
+		if recorded {
+			release()
+		}
+	}, nil
+}
+
+func (s *spaceResourceStoreImpl) reserveActorResource(ctx context.Context, profile types.ActorResourceSnapshot) (func(), error) {
+	db := s.db
+	token := uuid.NewString()
+	err := withLockedResource(ctx, db, profile.ID, func(tx bun.Tx, current SpaceResource) error {
+		if current.ClusterID != profile.ClusterID || current.Resources != profile.Resources || current.Scenarios != profile.Scenarios || !types.IsExclusiveActorScenario(current.Scenarios) {
+			return errorx.BadRequest(errors.New("actor resource changed during placement"), errorx.Ctx().Set("resource_id", profile.ID))
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM actor_resource_reservations WHERE resource_id = ? AND expires_at <= CURRENT_TIMESTAMP", profile.ID); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "INSERT INTO actor_resource_reservations (token, resource_id, expires_at) VALUES (?, ?, clock_timestamp() + interval '15 minutes')", token, profile.ID)
+		return err
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, errorx.ErrResourceNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return func() {
+		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if _, err := db.Core.ExecContext(releaseCtx, "DELETE FROM actor_resource_reservations WHERE token = ?", token); err != nil {
+			slog.ErrorContext(releaseCtx, "failed to release actor resource reservation", "resource_id", profile.ID, "error", err)
+		}
+	}, nil
+}
+
+func (s *spaceResourceStoreImpl) writeActorResource(ctx context.Context, input SpaceResource, remove bool) error {
+	return withLockedResource(ctx, s.db, input.ID, func(tx bun.Tx, current SpaceResource) error {
+		args := []any{input.ID, types.SKUCSGHub, strconv.FormatInt(input.ID, 10), input.ID, types.AgentAllocationOperationTypeRestart, bun.In(types.AgentAllocationOperationActiveStatuses()), strconv.FormatInt(input.ID, 10)}
+		var result sql.Result
+		var err error
+		if remove {
+			result, err = tx.NewDelete().Model(&input).WherePK().Where(unusedActorResource, args...).Exec(ctx)
+		} else {
+			if current.ClusterID != input.ClusterID || current.Scenarios != input.Scenarios {
+				return ErrActorResourceReferenced
+			}
+			q := tx.NewUpdate().Model(&input).WherePK()
+			if current.Resources != input.Resources {
+				q.Where(unusedActorResource, args...)
+			}
+			result, err = q.Exec(ctx)
+		}
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err == nil && n == 0 {
+			return ErrActorResourceReferenced
+		}
+		return err
+	})
+}
+
+func (s *spaceResourceStoreImpl) Update(ctx context.Context, input SpaceResource) (*SpaceResource, error) {
+	if types.ContainsActorScenario(input.Scenarios) {
+		return &input, s.writeActorResource(ctx, input, false)
+	}
+	_, err := s.db.Core.NewUpdate().Model(&input).WherePK().Exec(ctx)
 	return &input, err
 }
 
 func (s *spaceResourceStoreImpl) Delete(ctx context.Context, input SpaceResource) error {
+	if types.ContainsActorScenario(input.Scenarios) {
+		return s.writeActorResource(ctx, input, true)
+	}
 	_, err := s.db.Core.NewDelete().Model(&input).WherePK().Exec(ctx)
-
 	return err
 }
 
@@ -183,6 +290,7 @@ func (s *spaceResourceStoreImpl) FindByHardwareType(ctx context.Context, hardwar
 	return result, nil
 }
 
+// FindByScenarios returns intersecting masks. Kubernetes placement must exclude actor scenarios.
 func (s *spaceResourceStoreImpl) FindByScenarios(ctx context.Context, scenarioMask int64) ([]SpaceResource, error) {
 	var result []SpaceResource
 	err := s.db.Operator.Core.NewSelect().Model(&result).

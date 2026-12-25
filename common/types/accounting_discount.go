@@ -389,20 +389,24 @@ func (s DiscountEffectScope) RateForModel(model string, fallback float64) float6
 // normalizes them into the server time zone and the component stores them as
 // Unix seconds, matching the token plan period window convention. The window
 // must not overlap the window of another pending or active discount of the
-// same namespace. The unified discount is mutually exclusive with the
-// subscription price discount: when an effective unified discount covers a fee
-// entry, the subscription discount does not apply to that entry.
+// same namespace. By default the unified discount is mutually exclusive with
+// the subscription price discount: when an effective unified discount covers a
+// fee entry, the subscription discount does not apply to that entry. Set
+// StackWithSubscription to keep both: the namespace rate is applied to the
+// regular price first, then the subscription rate to the resulting amount, and
+// the cap accumulates only the namespace-level savings.
 type CreateDiscountReq struct {
-	TargetUUID  string              `json:"target_uuid" binding:"required"`
-	Name        string              `json:"name" binding:"required"`
-	Discount    float64             `json:"discount" binding:"required,gt=0,lt=1"`
-	CapAmount   float64             `json:"cap_amount" binding:"required,gt=0"`
-	StartAt     time.Time           `json:"start_at" binding:"required"`
-	EndAt       time.Time           `json:"end_at" binding:"required"`
-	EffectScope DiscountEffectScope `json:"effect_scope" binding:"required"`
-	Notes       string              `json:"notes"`
-	IssueUUID   string              `json:"-"`
-	IssueName   string              `json:"-"`
+	TargetUUID            string              `json:"target_uuid" binding:"required"`
+	Name                  string              `json:"name" binding:"required"`
+	Discount              float64             `json:"discount" binding:"required,gt=0,lt=1"`
+	StackWithSubscription bool                `json:"stack_with_subscription"`
+	CapAmount             float64             `json:"cap_amount" binding:"required,gt=0"`
+	StartAt               time.Time           `json:"start_at" binding:"required"`
+	EndAt                 time.Time           `json:"end_at" binding:"required"`
+	EffectScope           DiscountEffectScope `json:"effect_scope" binding:"required"`
+	Notes                 string              `json:"notes"`
+	IssueUUID             string              `json:"-"`
+	IssueName             string              `json:"-"`
 }
 
 // UpdateDiscountReq updates mutable fields of an existing discount. Nil
@@ -416,14 +420,15 @@ type CreateDiscountReq struct {
 // and the cap positive. The handler validates them; a caller that reaches the
 // component without the transport must apply the same bounds itself.
 type UpdateDiscountReq struct {
-	Name        *string              `json:"name" binding:"omitempty,min=1"`
-	Discount    *float64             `json:"discount" binding:"omitempty,gt=0,lt=1"`
-	CapAmount   *float64             `json:"cap_amount" binding:"omitempty,gt=0"`
-	StartAt     *time.Time           `json:"start_at"`
-	EndAt       *time.Time           `json:"end_at"`
-	EffectScope *DiscountEffectScope `json:"effect_scope"`
-	Notes       *string              `json:"notes"`
-	CurrentUser string               `json:"-"` // operator passed to the internal accounting service
+	Name                  *string              `json:"name" binding:"omitempty,min=1"`
+	Discount              *float64             `json:"discount" binding:"omitempty,gt=0,lt=1"`
+	StackWithSubscription *bool                `json:"stack_with_subscription"`
+	CapAmount             *float64             `json:"cap_amount" binding:"omitempty,gt=0"`
+	StartAt               *time.Time           `json:"start_at"`
+	EndAt                 *time.Time           `json:"end_at"`
+	EffectScope           *DiscountEffectScope `json:"effect_scope"`
+	Notes                 *string              `json:"notes"`
+	CurrentUser           string               `json:"-"` // operator passed to the internal accounting service
 }
 
 // DiscountFilter filters the administrator discount list. Search matches the
@@ -451,23 +456,24 @@ type DiscountNamespaceFilter struct {
 // never becomes the API contract: a column rename stays a store change, and the
 // derived Exhausted flag is computed once here instead of by every caller.
 type DiscountResp struct {
-	ID          int64               `json:"id"`
-	No          string              `json:"no"`
-	Name        string              `json:"name"`
-	TargetType  string              `json:"target_type"`
-	TargetUUID  string              `json:"target_uuid"`
-	TargetName  string              `json:"target_name"`
-	Discount    float64             `json:"discount"`
-	CapAmount   float64             `json:"cap_amount"`
-	UsedAmount  float64             `json:"used_amount"`
-	Exhausted   bool                `json:"exhausted"`
-	StartAt     int64               `json:"start_at"`
-	EndAt       int64               `json:"end_at"`
-	Status      DiscountStatus      `json:"status"`
-	EffectScope DiscountEffectScope `json:"effect_scope"`
-	Notes       string              `json:"notes"`
-	IssueUUID   string              `json:"issue_uuid"`
-	IssueName   string              `json:"issue_name"`
-	CreatedAt   time.Time           `json:"created_at"`
-	UpdatedAt   time.Time           `json:"updated_at"`
+	ID                    int64               `json:"id"`
+	No                    string              `json:"no"`
+	Name                  string              `json:"name"`
+	TargetType            string              `json:"target_type"`
+	TargetUUID            string              `json:"target_uuid"`
+	TargetName            string              `json:"target_name"`
+	Discount              float64             `json:"discount"`
+	StackWithSubscription bool                `json:"stack_with_subscription"`
+	CapAmount             float64             `json:"cap_amount"`
+	UsedAmount            float64             `json:"used_amount"`
+	Exhausted             bool                `json:"exhausted"`
+	StartAt               int64               `json:"start_at"`
+	EndAt                 int64               `json:"end_at"`
+	Status                DiscountStatus      `json:"status"`
+	EffectScope           DiscountEffectScope `json:"effect_scope"`
+	Notes                 string              `json:"notes"`
+	IssueUUID             string              `json:"issue_uuid"`
+	IssueName             string              `json:"issue_name"`
+	CreatedAt             time.Time           `json:"created_at"`
+	UpdatedAt             time.Time           `json:"updated_at"`
 }

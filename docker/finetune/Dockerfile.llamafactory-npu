@@ -39,7 +39,7 @@ RUN pip install --no-cache-dir jupyterlab jupyter-server-proxy==4.2.0
 
 # Set the working directory
 WORKDIR /etc/csghub
-RUN git clone https://gitee.com/xzgan/LLaMA-Factory.git --branch v0.9.5 --single-branch
+RUN git clone --depth 1 https://github.com/hiyouga/LlamaFactory.git --branch v0.9.5 --single-branch LLaMA-Factory
 
 # Install the build and Ascend dependencies provided by LLaMA-Factory v0.9.5.
 RUN cd LLaMA-Factory && \
@@ -49,8 +49,11 @@ RUN cd LLaMA-Factory && \
         -r requirements/npu.txt \
         -r requirements/metrics.txt
 
+# pyarrow>=26 wheels require NumPy 2 at runtime but do not declare a numpy
+# dependency, so pip keeps the CANN base image's NumPy 1.26.4 and the webui
+# crashes on import ("pyarrow requires NumPy 2.0 or newer").
 RUN cd LLaMA-Factory && \
-    python -m pip install --no-cache-dir --no-build-isolation -e . && \
+    python -m pip install --no-cache-dir --no-build-isolation -e . "pyarrow<26" && \
     if [ "$INSTALL_DEEPSPEED" == "true" ]; then \
         python -m pip install --no-cache-dir --no-build-isolation -r requirements/deepspeed.txt; \
     fi

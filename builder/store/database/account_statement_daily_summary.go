@@ -60,10 +60,13 @@ type AccountStatementDailySummary struct {
 // idempotent and reversals (IsCancel) self-heal on the next run. Returns the
 // number of summary rows written.
 //
-// Recharge scenes (ScenePortalCharge=1, SceneCashCharge=3) are excluded —
-// this is a consumption report, and recharge rows have positive value (money
-// added) which would distort the consumption totals. See
-// accounting/utils.IsChargeScene for the source of truth.
+// Recharge scenes (ScenePortalCharge=1, SceneCashCharge=3) and balance
+// adjustment scenes (SceneAdminDeductBonus=97, SceneExpiredNewUserPresent=98)
+// are excluded — this is a consumption report: recharge rows have positive
+// value (money added) which would distort the consumption totals, and a
+// balance adjustment (an administrative deduction or an expired registration
+// present) reduces the balance without any resource usage. See
+// accounting/utils.NonConsumptionSceneValues for the source of truth.
 func (s *accountStatementDailySummaryStoreImpl) UpsertSummary(ctx context.Context, date time.Time) (int64, error) {
 	day := time.Date(date.Year(), date.Month(), date.Day(), 0, 0, 0, 0, date.Location())
 	nextDay := day.AddDate(0, 0, 1)
@@ -81,7 +84,7 @@ SELECT
   COUNT(*) AS total_count, MIN(id) AS min_id, MIN(created_at) AS min_created_at
 FROM account_statements
 WHERE created_at >= ? AND created_at < ?
-  AND scene NOT IN (?, ?)
+  AND scene NOT IN (?, ?, ?, ?)
 GROUP BY user_uuid, COALESCE(sku_id, 0), scene, COALESCE(customer_id, '')
 ON CONFLICT (bill_date, user_uuid, sku_id, scene, customer_id)
 DO UPDATE SET
@@ -91,7 +94,7 @@ DO UPDATE SET
   min_id = EXCLUDED.min_id,
   min_created_at = EXCLUDED.min_created_at,
   updated_at = current_timestamp;
-`, day, day, nextDay, utils.ChargeSceneValues()[0], utils.ChargeSceneValues()[1])
+`, day, day, nextDay, utils.NonConsumptionSceneValues()[0], utils.NonConsumptionSceneValues()[1], utils.NonConsumptionSceneValues()[2], utils.NonConsumptionSceneValues()[3])
 	if err != nil {
 		return 0, fmt.Errorf("upsert daily summary for %s, error: %w", day.Format("2006-01-02"), err)
 	}
@@ -118,7 +121,7 @@ SELECT
   COUNT(*) AS total_count, MIN(id) AS min_id, MIN(created_at) AS min_created_at
 FROM account_statements
 WHERE created_at >= ? AND created_at < ?
-  AND scene NOT IN (?, ?)
+  AND scene NOT IN (?, ?, ?, ?)
 GROUP BY user_uuid, COALESCE(sku_id, 0), scene, COALESCE(customer_id, '')
 ON CONFLICT (bill_date, user_uuid, sku_id, scene, customer_id)
 DO UPDATE SET
@@ -128,7 +131,7 @@ DO UPDATE SET
   min_id = EXCLUDED.min_id,
   min_created_at = EXCLUDED.min_created_at,
   updated_at = current_timestamp;
-`, day, day, nextDay, utils.ChargeSceneValues()[0], utils.ChargeSceneValues()[1])
+`, day, day, nextDay, utils.NonConsumptionSceneValues()[0], utils.NonConsumptionSceneValues()[1], utils.NonConsumptionSceneValues()[2], utils.NonConsumptionSceneValues()[3])
 		if err != nil {
 			return fmt.Errorf("upsert daily summary for %s, error: %w", day.Format("2006-01-02"), err)
 		}

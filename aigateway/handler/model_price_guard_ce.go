@@ -11,3 +11,5 @@ func modelSKUPriceStatus(model *types.Model) (requiresSKUPrice bool, hasConfigur
 func checkModalRequestAllowed(model *types.Model, size string) *modelTargetError {
 	return nil
 }
+
+func checkVideoRequestAllowed(model *types.Model, size string) *modelTargetError { return nil }

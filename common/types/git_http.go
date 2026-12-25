@@ -135,6 +135,12 @@ type ObjectError struct {
 	Message string `json:"message"`
 }
 
+// AuthorizedSSHKey carries an opaque, numeric GitLab Shell handle for the key.
+type AuthorizedSSHKey struct {
+	ID  int64  `json:"id"`
+	Key string `json:"key"`
+}
+
 type SSHAllowedReq struct {
 	Namespace     string         `json:"namespace"`
 	Name          string         `json:"name"`
@@ -156,7 +162,7 @@ type SSHAllowedResp struct {
 	Repo             string        `json:"gl_repository"`
 	UserID           string        `json:"gl_id"`
 	KeyType          string        `json:"gl_key_type"`
-	KeyID            int           `json:"gl_key_id"`
+	KeyID            int64         `json:"gl_key_id"`
 	ProjectID        int           `json:"gl_project_id"`
 	RootNamespaceID  int           `json:"gl_root_namespace_id"`
 	Username         string        `json:"gl_username"`
@@ -221,6 +227,7 @@ type GitalyAllowedReq struct {
 	Protocol     string `json:"protocol"`
 	Env          string `json:"env"`
 	UserID       string `json:"user_id"`
+	Username     string `json:"username"`
 	KeyID        string `json:"key_id"`
 	CheckIP      string `json:"check_ip"`
 	PushOptions  string `json:"push_options"`

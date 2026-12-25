@@ -14,6 +14,7 @@ import (
 
 // TestModelStore_PathCaseInsensitive owns setup and SQL expectations for each selected scenario.
 func TestModelStore_PathCaseInsensitive(t *testing.T) {
+	t.Parallel()
 	sqlFixturesResourcePathCase.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -68,6 +69,7 @@ func TestModelStore_PathCaseInsensitive(t *testing.T) {
 
 // TestDatasetStore_PathCaseInsensitive owns setup and SQL expectations for each selected scenario.
 func TestDatasetStore_PathCaseInsensitive(t *testing.T) {
+	t.Parallel()
 	sqlFixturesResourcePathCase.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -122,6 +124,7 @@ func TestDatasetStore_PathCaseInsensitive(t *testing.T) {
 
 // TestSpaceStore_PathCaseInsensitive owns setup and SQL expectations for each selected scenario.
 func TestSpaceStore_PathCaseInsensitive(t *testing.T) {
+	t.Parallel()
 	sqlFixturesResourcePathCase.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -175,6 +178,7 @@ func TestSpaceStore_PathCaseInsensitive(t *testing.T) {
 
 // TestCodeStore_PathCaseInsensitive owns setup and SQL expectations for each selected scenario.
 func TestCodeStore_PathCaseInsensitive(t *testing.T) {
+	t.Parallel()
 	sqlFixturesResourcePathCase.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -229,6 +233,7 @@ func TestCodeStore_PathCaseInsensitive(t *testing.T) {
 
 // TestSkillStore_PathCaseInsensitive owns setup and SQL expectations for each selected scenario.
 func TestSkillStore_PathCaseInsensitive(t *testing.T) {
+	t.Parallel()
 	sqlFixturesResourcePathCase.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -283,6 +288,7 @@ func TestSkillStore_PathCaseInsensitive(t *testing.T) {
 
 // TestPromptStore_PathCaseInsensitive owns setup and SQL expectations for each selected scenario.
 func TestPromptStore_PathCaseInsensitive(t *testing.T) {
+	t.Parallel()
 	sqlFixturesResourcePathCase.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -336,6 +342,7 @@ func TestPromptStore_PathCaseInsensitive(t *testing.T) {
 
 // TestMCPServerStore_PathCaseInsensitive owns setup and SQL expectations for each selected scenario.
 func TestMCPServerStore_PathCaseInsensitive(t *testing.T) {
+	t.Parallel()
 	sqlFixturesResourcePathCase.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 

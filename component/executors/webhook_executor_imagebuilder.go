@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"opencsg.com/csghub-server/builder/deploy/common"
+	"opencsg.com/csghub-server/builder/securityscan"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/types"
@@ -45,7 +46,7 @@ func NewImageBuilderExecutor(config *config.Config) (ImageBuilderExecutor, error
 }
 
 func (h *imagebuilderExecutorImpl) ProcessEvent(ctx context.Context, event *types.WebHookRecvEvent) error {
-	slog.Info("image_builder_event_received", slog.Any("event", event))
+	slog.InfoContext(ctx, "image_builder_event_received", "event_type", event.EventType)
 	var data types.ImageBuilderEvent
 	err := json.Unmarshal(event.Data, &data)
 	if err != nil {
@@ -64,6 +65,9 @@ func (h *imagebuilderExecutorImpl) ProcessEvent(ctx context.Context, event *type
 			return nil
 		}
 
+		if securityscan.Enforced && task.Deploy.SpaceID > 0 {
+			return h.spaceBuildEvent(ctx, task, data)
+		}
 		lastTask, err := h.store.GetLastTaskByType(ctx, task.Deploy.ID, task.TaskType)
 		if err != nil {
 			return fmt.Errorf("failed to get last build task by deploy id %d to update builder deploy status, error: %w", task.Deploy.ID, err)

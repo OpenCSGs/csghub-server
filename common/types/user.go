@@ -42,9 +42,10 @@ type ChangeUserAccountStatusReq struct {
 // UserAccountStatusResult reports the committed state and affected audit record.
 // StatusID identifies the revoked record on unban, and is nil for an already active account.
 type UserAccountStatusResult struct {
-	UUID          string        `json:"uuid"`
-	AccountStatus AccountStatus `json:"account_status"`
-	StatusID      *int64        `json:"status_id"`
+	UUID                   string        `json:"uuid"`
+	AccountStatus          AccountStatus `json:"account_status"`
+	StatusID               *int64        `json:"status_id"`
+	RevokedOAuthSessionIDs []string      `json:"-"`
 }
 
 const (
@@ -238,7 +239,7 @@ type CreateUserTokenRequest struct {
 	Application AccessTokenApp `json:"application,omitempty"`
 	// default to empty, means full permission
 	Permission string    `json:"permission,omitempty"`
-	ExpiredAt  time.Time `json:"expired_at"`
+	ExpiredAt  time.Time `json:"expired_at,omitzero"`
 	// BoundUserUUID optionally ties an EE/SaaS organization API key to a direct member.
 	BoundUserUUID string `json:"-"`
 	// Quotas supports submitting multiple quota records in one create request.
@@ -264,6 +265,13 @@ type CheckAccessTokenReq struct {
 	Token string `json:"token" binding:"required"`
 	// Optional, if given only check the token belongs to this application
 	Application string `json:"application"`
+	// IncludeQuotas requests that the user service attach the token's quota
+	// definitions in the same response, avoiding a second RPC on the gateway hot path.
+	IncludeQuotas bool `json:"include_quotas,omitempty"`
+}
+
+type GetTokenQuotasReq struct {
+	Token string `json:"token" binding:"required"`
 }
 
 type CheckAccessTokenResp struct {
@@ -275,19 +283,46 @@ type CheckAccessTokenResp struct {
 	Application     AccessTokenApp `json:"application"`
 	Permission      string         `json:"permission,omitempty"`
 	// the login name
-	Username  string                        `json:"user_name"`
-	UserUUID  string                        `json:"user_uuid"`
-	ExpireAt  time.Time                     `json:"expire_at"`
-	NSUUID    string                        `json:"ns_uuid"`
-	Quotas    []AccountAccessTokenQuotaResp `json:"quotas"`
-	CreatedAt time.Time                     `json:"created_at"`
-	UpdatedAt time.Time                     `json:"updated_at"`
-	TokenType string                        `json:"token_type"`
-	IsActive  bool                          `json:"is_active"`
+	Username string                        `json:"user_name"`
+	UserUUID string                        `json:"user_uuid"`
+	ExpireAt time.Time                     `json:"expire_at"`
+	NSUUID   string                        `json:"ns_uuid"`
+	Quotas   []AccountAccessTokenQuotaResp `json:"quotas"`
+	// QuotasLoaded reports whether Quotas was populated by the user service
+	// (including an intentionally empty list). When false, callers fall back
+	// to fetching quotas separately for rolling-upgrade compatibility.
+	QuotasLoaded bool      `json:"quotas_loaded,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
+	TokenType    string    `json:"token_type"`
+	IsActive     bool      `json:"is_active"`
 	// Bound member display fields are independent of the creator identity above.
 	BoundUserUUID     string `json:"bound_user_uuid,omitempty"`
 	BoundUserName     string `json:"bound_user_name,omitempty"`
 	BoundUserUsername string `json:"bound_user_username,omitempty"`
+}
+
+// AuthCacheInvalidationChannel is the Redis Pub/Sub channel used by the user
+// service to notify AIGateway replicas when API key credentials, quotas,
+// scopes, account status, or user routing tags change.
+const AuthCacheInvalidationChannel = "csghub:aigateway:auth_cache:invalidate"
+
+// AuthCacheInvalidationKind identifies the scope of an auth-cache invalidation event.
+type AuthCacheInvalidationKind string
+
+const (
+	AuthCacheInvalidateTokenID  AuthCacheInvalidationKind = "token_id"
+	AuthCacheInvalidateUserUUID AuthCacheInvalidationKind = "user_uuid"
+	AuthCacheInvalidateUserTags AuthCacheInvalidationKind = "user_tags"
+)
+
+// AuthCacheInvalidationEvent is published on AuthCacheInvalidationChannel.
+// It carries only identifiers (never raw credentials) so Pub/Sub payloads and
+// traces cannot leak secrets.
+type AuthCacheInvalidationEvent struct {
+	Kind     AuthCacheInvalidationKind `json:"kind"`
+	TokenID  int64                     `json:"token_id,omitempty"`
+	UserUUID string                    `json:"user_uuid,omitempty"`
 }
 
 // AccountAccessTokenQuotaResp is the response representation of a single quota
@@ -304,6 +339,12 @@ type AccountAccessTokenQuotaResp struct {
 	LastUsedAt     *time.Time               `json:"last_used_at"`
 }
 
+// NamespaceAPIKeyList holds the visible namespace keys and their optional creation cap.
+type NamespaceAPIKeyList struct {
+	Tokens []CheckAccessTokenResp
+	Limit  *uint
+}
+
 type GetAccessTokenRequest struct {
 	Username string `json:"username"`
 	OpUUID   string `json:"op_uuid"`
@@ -317,7 +358,7 @@ type GetAccessTokenRequest struct {
 
 type CreateAPIKeyRequest struct {
 	KeyName   string     `json:"name" binding:"required"`
-	ExpiredAt *time.Time `json:"expired_at"`
+	ExpiredAt *time.Time `json:"expired_at,omitempty"`
 	// BoundUserUUID identifies the direct member whose departure or ban revokes the key (EE/SaaS only).
 	BoundUserUUID string `json:"bound_user_uuid,omitempty"`
 	// Quotas supports submitting multiple quota records in one request.
@@ -325,12 +366,13 @@ type CreateAPIKeyRequest struct {
 }
 
 type UpdateAPIKeyRequest struct {
-	CurrentUser string     `json:"-"`
-	OpUUID      string     `json:"-"`
-	NSUUID      string     `json:"-"`
-	ID          int64      `json:"-"`
-	KeyName     *string    `json:"name"`
-	ExpiredAt   *time.Time `json:"expired_at"`
+	ClearExpiration bool       `json:"-"` // expired_at was explicitly null
+	CurrentUser     string     `json:"-"`
+	OpUUID          string     `json:"-"`
+	NSUUID          string     `json:"-"`
+	ID              int64      `json:"-"`
+	KeyName         *string    `json:"name"`
+	ExpiredAt       *time.Time `json:"expired_at,omitempty"`
 	// Quotas supports submitting multiple quota records in one request.
 	Quotas []UpdateAPIKeyQuotaItem `json:"quotas"`
 }
@@ -431,7 +473,10 @@ const (
 // User contains visible profile data and authorization facts computed by the user service.
 type User struct {
 	// AccountStatus is included in trusted internal user responses and administrator account lists.
-	AccountStatus     AccountStatus     `json:"account_status,omitempty"`
+	AccountStatus AccountStatus `json:"account_status,omitempty"`
+	// LoginFrozen is set on trusted internal lookups so credential issuers can
+	// withhold secrets from frozen accounts. It is never exposed in profiles.
+	LoginFrozen       bool              `json:"-"`
 	ID                int64             `json:"id,omitempty"`
 	Username          string            `json:"username"`
 	Nickname          string            `json:"nickname"`
@@ -451,6 +496,7 @@ type User struct {
 	VerifyStatus      string            `json:"verify_status,omitempty"`
 	Labels            []string          `json:"labels,omitempty"`
 	CreatedAt         time.Time         `json:"created_at"`
+	DeletedAt         *time.Time        `json:"deleted_at,omitempty"`
 	Tags              []RepoTag         `json:"tags,omitempty"`
 	Namespaces        []Namespace       `json:"namespaces,omitempty"`
 	// Admin identifies membership in an existing administrator role, regardless of its grants.
@@ -516,10 +562,23 @@ type UserRepoPermission struct {
 type VerifyStatus string
 
 const (
+	// VerifyStatusNone covers a user with no verification record; the DB
+	// column defaults to 'none' even though older code never wrote it.
+	VerifyStatusNone     VerifyStatus = "none"
 	VerifyStatusPending  VerifyStatus = "pending"
 	VerifyStatusApproved VerifyStatus = "approved"
 	VerifyStatusRejected VerifyStatus = "rejected"
 )
+
+// IsValid reports whether the value is one of the persisted verification states.
+func (s VerifyStatus) IsValid() bool {
+	switch s {
+	case VerifyStatusNone, VerifyStatusPending, VerifyStatusApproved, VerifyStatusRejected:
+		return true
+	default:
+		return false
+	}
+}
 
 // UserVerifyReq submits image material without retaining separate identity text.
 type UserVerifyReq struct {
@@ -748,6 +807,25 @@ type UserListReq struct {
 	ExactMatch   bool     `json:"exact_match"`
 }
 
+// AdminUserList is the nested pagination envelope of administrator user-list
+// responses. httpbase.OK wraps it once more, so clients read data.data and data.total.
+type AdminUserList struct {
+	Data  []*User `json:"data"`
+	Total int     `json:"total"`
+}
+
+// ValidateVerifyStatus validates the optional verification-status filter. An empty
+// filter means no restriction; any non-empty value must be a persisted state.
+func (r *UserListReq) ValidateVerifyStatus() error {
+	if r.VerifyStatus == "" {
+		return nil
+	}
+	if !VerifyStatus(r.VerifyStatus).IsValid() {
+		return fmt.Errorf("verify_status must be one of none, pending, approved, rejected")
+	}
+	return nil
+}
+
 // NormalizeSort validates user-list sorting and applies the default id ASC order.
 // Both HTTP parsing and persistence call this before any query; invalid input is
 // rejected rather than interpreted as a column expression or silently defaulted.
@@ -773,12 +851,13 @@ func (r *UserListReq) NormalizeSort() error {
 }
 
 type RefreshTokenReq struct {
-	NSUUID       string    `json:"ns_uuid"`
-	OpUUID       string    `json:"op_uuid"`
-	Username     string    `json:"username"`
-	TokenName    string    `json:"token_name"`
-	App          string    `json:"app"`
-	NewExpiredAt time.Time `json:"new_expired_at"`
+	ClearExpiration bool      `json:"-"` // request a permanent replacement
+	NSUUID          string    `json:"ns_uuid"`
+	OpUUID          string    `json:"op_uuid"`
+	Username        string    `json:"username"`
+	TokenName       string    `json:"token_name"`
+	App             string    `json:"app"`
+	NewExpiredAt    time.Time `json:"new_expired_at"`
 }
 
 // IdentityStartRequest contains provider-neutral identity verification input.
@@ -887,7 +966,15 @@ type ResourceStopTarget struct {
 	OrderDetailID    int64    `json:"order_detail_id,omitempty"`
 	WorkflowIDs      []string `json:"workflow_ids,omitempty"`
 	ScheduleIDs      []string `json:"schedule_ids,omitempty"`
+	// PendingActorName names an allocation whose runtime was not accepted
+	// yet. On Agent Substrate a live actor row may already hold the name;
+	// the worker deletes that actor after the provision workflow stops.
+	PendingActorName string `json:"pending_actor_name,omitempty"`
 }
+
+// ResourceStopKindAgentSubstrateActor stops one Agent Substrate actor of an
+// allocation; Name is the actor uid the allocation accepted.
+const ResourceStopKindAgentSubstrateActor = "agent_substrate_actor"
 
 // UsesAdminStop reports deployments handled by the existing administrator stop path.
 func (t ResourceStopTarget) UsesAdminStop() bool {

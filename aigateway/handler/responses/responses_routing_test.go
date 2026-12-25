@@ -403,3 +403,55 @@ func TestResolveResponsesRoutingDeclaredFormats(t *testing.T) {
 		require.Equal(t, "http://model-svc:8080/v1/chat/completions", decision.BackendURL)
 	})
 }
+func TestRejectsReasoningInput(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		target RoutingTarget
+		want   bool
+	}{
+		{
+			name:   "hosted vllm serves responses natively",
+			target: RoutingTarget{ModelID: "agentic", Target: "http://101.71.72.246:31080", CSGHubHosted: true, RuntimeFramework: "vllm", ImageID: "opencsghq/vllm:v0.31.0"},
+			want:   true,
+		},
+		{
+			name:   "hosted vllm behind an explicit responses URL still rejects",
+			target: RoutingTarget{ModelID: "agentic", Target: "http://101.71.72.246:31080/v1/responses", CSGHubHosted: true, RuntimeFramework: "vllm", ImageID: "opencsghq/vllm:v0.31.0"},
+			want:   true,
+		},
+		{
+			name:   "vllm identity on an external upstream keeps the provider contract",
+			target: RoutingTarget{ModelID: "mirrored", Target: "https://example.com/compatible-mode/v1", RuntimeFramework: "vllm", ImageID: "opencsghq/vllm:v0.31.0", SupportedEndpoints: map[commontypes.ApiFormat]string{commontypes.ApiFormatResponses: ""}},
+			want:   false,
+		},
+		{
+			name:   "hosted sglang is not dropped until its refusal is verified",
+			target: RoutingTarget{ModelID: "hosted-sglang", Target: "http://model-svc:8080", CSGHubHosted: true, RuntimeFramework: "sglang", ImageID: "opencsghq/sglang:v0.5.14-cu130"},
+			want:   false,
+		},
+		{
+			name:   "hosted vllm below the native version uses the chat adapter",
+			target: RoutingTarget{ModelID: "hosted-model", Target: "http://model-svc:8080", CSGHubHosted: true, RuntimeFramework: "vllm", ImageID: "opencsghq/vllm:v0.23.0"},
+			want:   false,
+		},
+		{
+			name:   "external declared responses upstream owns the envelope",
+			target: RoutingTarget{ModelID: "qwen", Target: "https://example.com/compatible-mode/v1", SupportedEndpoints: map[commontypes.ApiFormat]string{commontypes.ApiFormatResponses: ""}},
+			want:   false,
+		},
+		{
+			name:   "external responses URL keeps the provider contract",
+			target: RoutingTarget{ModelID: "gpt", Target: "https://api.openai.com/v1/responses"},
+			want:   false,
+		},
+		{
+			name:   "external chat upstream is adapted, not native",
+			target: RoutingTarget{ModelID: "chat-model", Target: "https://cloud.infini-ai.com/maas/v1/chat/completions"},
+			want:   false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, RejectsReasoningInput(tc.target))
+		})
+	}
+}

@@ -75,6 +75,25 @@ func TestOpenAIHandler_ListVoices(t *testing.T) {
 		require.Equal(t, voicesJSON, w.Body.String())
 	})
 
+	t.Run("dashscope model returns static preset voices", func(t *testing.T) {
+		tester, c, w := setupTest(t)
+
+		c.Request = httptest.NewRequest(http.MethodGet, "/v1/audio/voices?model=qwen3-tts-flash", nil)
+		model := newVoicesTestModel("https://dashscope.aliyuncs.com")
+		model.Endpoint = "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation"
+		model.Provider = "ali"
+		model.Upstreams = []commontypes.UpstreamConfig{{
+			URL: model.Endpoint, Enabled: true, ModelName: "qwen3-tts-flash", Provider: "ali",
+		}}
+		tester.mocks.openAIComp.EXPECT().GetModelByID(mock.Anything, &types.GetModelByIDReq{Caller: &commontypes.GatewayWhitelistCaller{NsUUID: "testuuid"}, ModelID: "qwen3-tts-flash"}).Return(model, nil).Once()
+
+		tester.handler.ListVoices(c)
+
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		require.Contains(t, w.Body.String(), `"name":"Cherry"`)
+		require.Contains(t, w.Body.String(), `"name":"Serena"`)
+	})
+
 	t.Run("missing model", func(t *testing.T) {
 		tester, c, w := setupTest(t)
 		c.Request = httptest.NewRequest(http.MethodGet, "/v1/audio/voices", nil)

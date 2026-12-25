@@ -1,18 +1,28 @@
 package database
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect/pgdialect"
+	"github.com/uptrace/bun/extra/bundebug"
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
+	"opencsg.com/csghub-server/common/utils/cryptox"
 )
 
 // TestPersonalAccessTokenLifecycle checks persistence and auth lookups for two retained
@@ -59,7 +69,7 @@ func TestPersonalAccessTokenLifecycle(t *testing.T) {
 	_, err = store.FindByToken(ctx, first.Token, "git")
 	require.NoError(t, err)
 
-	require.NoError(t, store.RotatePersonal(ctx, 1, first.ID, "replacement-secret"))
+	require.NoError(t, store.RotatePersonal(ctx, 1, first.ID, types.PersonalTokenRotation{Value: "replacement-secret"}))
 	_, err = store.FindByToken(ctx, first.Token, "git")
 	require.ErrorIs(t, err, errorx.ErrDatabaseNoRows)
 	current, err := store.FindByToken(ctx, "replacement-secret", "git")
@@ -126,7 +136,7 @@ func TestPersonalAccessTokenCreationLimit(t *testing.T) {
 // TestPersonalAccessTokenEditSQL verifies that edits leave omitted fields untouched.
 func TestPersonalAccessTokenEditSQL(t *testing.T) {
 	name := "renamed"
-	expiry := time.Date(2028, 1, 1, 0, 0, 0, 0, time.UTC)
+	expiry := time.Now().UTC().Add(24 * time.Hour)
 	for _, tc := range []struct {
 		name string
 		edit types.PersonalAccessTokenEdit
@@ -134,7 +144,7 @@ func TestPersonalAccessTokenEditSQL(t *testing.T) {
 	}{
 		{"rename only", types.PersonalAccessTokenEdit{Name: &name}, "name = 'renamed'"},
 		{"clear expiry only", types.PersonalAccessTokenEdit{ExpirationProvided: true}, "expired_at = NULL"},
-		{"set expiry only", types.PersonalAccessTokenEdit{ExpirationProvided: true, ExpiredAt: &expiry}, "expired_at = '2028-01-01[^']*'"},
+		{"set expiry only", types.PersonalAccessTokenEdit{ExpirationProvided: true, ExpiredAt: &expiry}, "expired_at = '" + expiry.Format(time.DateOnly) + "[^']*'"},
 		{"rename and clear expiry", types.PersonalAccessTokenEdit{Name: &name, ExpirationProvided: true}, "name = 'renamed', expired_at = NULL"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -145,6 +155,10 @@ func TestPersonalAccessTokenEditSQL(t *testing.T) {
 					WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(42))
 				mock.ExpectQuery("SELECT EXISTS .*id != 17 AND name = 'renamed'").
 					WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+			}
+			if tc.edit.ExpirationProvided {
+				mock.ExpectQuery("SELECT .*expired_at.* FROM .*access_tokens.*user_id = 42.*id = 17.*FOR UPDATE$").
+					WillReturnRows(sqlmock.NewRows([]string{"expired_at"}).AddRow(nil))
 			}
 			mock.ExpectExec("UPDATE \"access_tokens\" AS \"access_token\" SET updated_at = CURRENT_TIMESTAMP, " + tc.set + " WHERE .*user_id = 42.*id = 17").
 				WillReturnResult(sqlmock.NewResult(0, 1))
@@ -177,7 +191,7 @@ func TestLegacyPersonalAccessTokenRefresh(t *testing.T) {
 			mock.ExpectQuery("SELECT .* FROM \"access_tokens\".*user_id = 42.*is_active = TRUE AND name = 'original'.*ORDER BY \"id\" DESC LIMIT 1 FOR UPDATE$").
 				WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "name", "app", "is_active"}).
 					AddRow(17, 42, "original", "git", true))
-			mock.ExpectExec("UPDATE \"access_tokens\" AS \"access_token\" SET updated_at = CURRENT_TIMESTAMP, token = .*WHERE .*user_id = 42.*id = 17").
+			mock.ExpectExec("UPDATE \"access_tokens\" AS \"access_token\" SET updated_at = CURRENT_TIMESTAMP, expired_at = .*token = .*WHERE .*user_id = 42.*id = 17").
 				WillReturnResult(sqlmock.NewResult(0, 1))
 			revoke := mock.ExpectExec("UPDATE \"access_tokens\" AS \"access_token\" SET is_active = FALSE, token_type = '', updated_at = CURRENT_TIMESTAMP WHERE .*user_id = 42.*is_active = TRUE AND name = 'original' AND id <> 17")
 			if name == "revoke duplicate" {
@@ -187,7 +201,7 @@ func TestLegacyPersonalAccessTokenRefresh(t *testing.T) {
 				revoke.WillReturnError(fmt.Errorf("update failed"))
 				mock.ExpectRollback()
 			}
-			token, err := store.RefreshActivePersonalByName(context.Background(), 42, "original", "new-secret", time.Time{})
+			token, err := store.RefreshActivePersonalByName(context.Background(), 42, "original", types.PersonalTokenRotation{Value: "new-secret"})
 			if name == "revoke duplicate" {
 				require.NoError(t, err)
 				require.EqualValues(t, 17, token.ID)
@@ -199,4 +213,154 @@ func TestLegacyPersonalAccessTokenRefresh(t *testing.T) {
 			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
+}
+
+func TestCredentialKeySetRotationAndLookupHashes(t *testing.T) {
+	v1Key := []byte("opencsg-credential-dev-key-00001")
+	v2Key := []byte("22222222222222222222222222222222")
+
+	// Simulate an existing production row encrypted with the legacy v1 single-key cipher.
+	legacyCipher, err := cryptox.NewCipher(cryptox.Config{
+		MasterKey:  v1Key,
+		Salt:       []byte(CredentialStorageSalt),
+		InfoPrefix: CredentialStorageInfoPrefix,
+	})
+	require.NoError(t, err)
+	legacyCiphertext, err := legacyCipher.EncryptString("pat-legacy-secret", "access-token/git", "42", "")
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(legacyCiphertext, "v1:"))
+	legacyLookupHash := ComputeCredentialLookupDigest(DeriveCredentialLookupKey(v1Key), "pat-legacy-secret")
+
+	rotatedRing, err := (config.CredentialConfig{
+		MasterKeyID:     "v2",
+		MasterKeyBase64: base64.StdEncoding.EncodeToString(v2Key),
+		PreviousMasterKeys: map[string]string{
+			"v1": base64.StdEncoding.EncodeToString(v1Key),
+		},
+	}).MasterKeyRing()
+	require.NoError(t, err)
+	defer rotatedRing.Zero()
+
+	keySet, err := buildCredentialKeySet(rotatedRing)
+	require.NoError(t, err)
+
+	// Decrypt legacy v1 ciphertext under the rotated keyring.
+	plain, err := keySet.decrypt(legacyCiphertext, "access-token/git", "42", "")
+	require.NoError(t, err)
+	require.Equal(t, "pat-legacy-secret", plain)
+
+	// New writes use v2:<activeID>: envelope.
+	newCiphertext, err := keySet.encrypt("pat-new-secret", "access-token/git", "42", "")
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(newCiphertext, "v2:v2:"))
+	plain, err = keySet.decrypt(newCiphertext, "access-token/git", "42", "")
+	require.NoError(t, err)
+	require.Equal(t, "pat-new-secret", plain)
+
+	// Lookup hashes return active v2 digest first, then previous v1 digest matching legacy rows.
+	digests := keySet.lookupHashes("pat-legacy-secret")
+	require.Len(t, digests, 2)
+	require.Equal(t, ComputeCredentialLookupDigest(DeriveCredentialLookupKey(v2Key), "pat-legacy-secret"), digests[0])
+	require.Equal(t, legacyLookupHash, digests[1])
+}
+
+func TestCredentialLookupPredicate(t *testing.T) {
+	sqlSingle, argsSingle := credentialLookupPredicate("", []string{"h1"})
+	require.Equal(t, "token_lookup_hash = ?", sqlSingle)
+	require.Equal(t, []any{"h1"}, argsSingle)
+
+	sqlMulti, argsMulti := credentialLookupPredicate("t.", []string{"h2", "h1"})
+	require.Equal(t, "t.token_lookup_hash IN (?)", sqlMulti)
+	require.Len(t, argsMulti, 1)
+}
+
+func TestCredentialAuthQueriesNeverLogOrTracePlaintextToken(t *testing.T) {
+	ctx := context.Background()
+
+	exporter := tracetest.NewInMemoryExporter()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	prevTP := otel.GetTracerProvider()
+	otel.SetTracerProvider(tp)
+	t.Cleanup(func() {
+		otel.SetTracerProvider(prevTP)
+		_ = tp.Shutdown(context.Background())
+	})
+
+	db, err := NewDB(ctx, DBConfig{
+		Dialect:          DialectSQLite,
+		DSN:              "file:" + uuid.NewString() + "?mode=memory&cache=shared",
+		DisableAuditHook: true,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	var debugBuf bytes.Buffer
+	db.BunDB.AddQueryHook(bundebug.NewQueryHook(
+		bundebug.WithEnabled(true),
+		bundebug.WithVerbose(true),
+		bundebug.WithWriter(&debugBuf),
+	))
+
+	for _, model := range []any{(*AccessToken)(nil), (*User)(nil), (*UserRole)(nil), (*Namespace)(nil)} {
+		_, err = db.Core.NewCreateTable().Model(model).Exec(ctx)
+		require.NoError(t, err)
+	}
+
+	user := &User{Username: "trace-owner", UUID: "trace-owner-uuid", Email: "trace@example.com"}
+	_, err = db.Core.NewInsert().Model(user).Exec(ctx)
+	require.NoError(t, err)
+
+	const secretToken = "sk-plaintext-bearer-never-log-987654321"
+	tokenStore := NewAccessTokenStoreWithDB(db)
+	userStore := NewUserStoreWithDB(db)
+
+	created := &AccessToken{
+		Name:        "trace-git-token",
+		Token:       secretToken,
+		UserID:      user.ID,
+		Application: types.AccessTokenAppGit,
+		IsActive:    true,
+		ExpiredAt:   time.Now().Add(time.Hour),
+	}
+	require.NoError(t, tokenStore.Create(ctx, created, nil))
+
+	// Verify Create did not leak plaintext into debug logs or OTel spans, then reset to focus on auth lookups.
+	require.NotContains(t, debugBuf.String(), secretToken)
+	for _, sp := range exporter.GetSpans() {
+		require.NotContains(t, sp.Name, secretToken)
+		for _, attr := range sp.Attributes {
+			require.NotContains(t, attr.Value.String(), secretToken)
+		}
+	}
+	debugBuf.Reset()
+	exporter.Reset()
+
+	gotToken, err := tokenStore.FindByToken(ctx, secretToken, string(types.AccessTokenAppGit))
+	require.NoError(t, err)
+	require.Equal(t, secretToken, gotToken.Token)
+
+	gotUser, err := userStore.FindByGitAccessToken(ctx, secretToken)
+	require.NoError(t, err)
+	require.Equal(t, user.ID, gotUser.ID)
+
+	debugOutput := debugBuf.String()
+	require.Contains(t, debugOutput, "token_lookup_hash")
+	require.NotContains(t, debugOutput, secretToken)
+	require.NotContains(t, debugOutput, "credential_version = 0")
+
+	spans := exporter.GetSpans()
+	require.NotEmpty(t, spans)
+	foundLookupSpan := false
+	for _, sp := range spans {
+		require.NotContains(t, sp.Name, secretToken)
+		for _, attr := range sp.Attributes {
+			val := attr.Value.String()
+			require.NotContains(t, val, secretToken, "OTel span attribute %s must not contain plaintext token", attr.Key)
+			if strings.Contains(val, "token_lookup_hash") {
+				foundLookupSpan = true
+				require.NotContains(t, val, created.TokenLookupHash, "OTel db.statement must remain unformatted without literal values")
+			}
+		}
+	}
+	require.True(t, foundLookupSpan, "expected OTel query span for token_lookup_hash lookup")
 }

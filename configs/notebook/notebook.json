@@ -53,6 +53,17 @@
       "engine_version": "4.2.5"
     },
     {
+      "compute_type": "npu",
+      "image": "opencsghq/notebook:ubuntu-22.04-cann9.0.1-py311-torch2.7.1-npu-310p",
+      "driver_version": "9.0.1",
+      "engine_version": "4.2.4"
+    },
+    {
+      "compute_type": "gpgpu",
+      "image": "opencsghq/notebook:ubuntu-24.04-maca3.9.0.12-py312-torch2.10.0-metax",
+      "engine_version": "4.2.4"
+    },
+    {
       "compute_type": "cpu",
       "image": "opencsghq/notebook:ubuntu-22.04-py311-torch2.3.1",
       "engine_version": "4.2.4"

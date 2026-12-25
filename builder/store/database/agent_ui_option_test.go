@@ -14,6 +14,7 @@ import (
 
 // TestAgentUIOptionStore_ListFiltersAndPaginates owns setup and SQL expectations for each selected scenario.
 func TestAgentUIOptionStore_ListFiltersAndPaginates(t *testing.T) {
+	t.Parallel()
 	sqlFixturesAgentUiOption.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -168,6 +169,7 @@ func TestAgentUIOptionStore_ListFiltersAndPaginates(t *testing.T) {
 }
 
 func TestAgentUIOptionStore_HasAgentUITag(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentUiOption)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.Background()

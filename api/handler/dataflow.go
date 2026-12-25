@@ -17,6 +17,7 @@ import (
 	"opencsg.com/csghub-server/common/errorx"
 	commonlog "opencsg.com/csghub-server/common/log"
 	"opencsg.com/csghub-server/common/types"
+	"opencsg.com/csghub-server/common/utils/common"
 	"opencsg.com/csghub-server/component"
 )
 
@@ -66,7 +67,7 @@ func newThirdPartProxyHandler(config *config.Config, forwardType ForwardType) (*
 		return nil, fmt.Errorf("invalid forward type: %s", forwardType)
 	}
 
-	rp, err := proxy.NewReverseProxy(remoteEndpoint)
+	rp, err := proxy.NewReverseProxy(remoteEndpoint, proxy.WithoutAuthCredentials())
 	if err != nil {
 		return nil, fmt.Errorf("failed to create %s reverse proxy: %w", forwardType, err)
 	}
@@ -98,12 +99,7 @@ func (h *DataflowProxyHandler) Proxy(ctx *gin.Context) {
 
 // forward applies the same identity contract to ordinary and mapped service paths.
 func (h *DataflowProxyHandler) forward(ctx *gin.Context, api string) {
-	if h.forwardType == ForwardTypeAcademy {
-		// The academy must never receive identity headers asserted by a browser.
-		for _, header := range []string{"User-Id", "User-Name", "User-Token", "User-Email", "X-Academy-User-Uuid"} {
-			ctx.Request.Header.Del(header)
-		}
-	}
+	common.SanitizeUntrustedProxyRequest(ctx.Request)
 	// Client assertions are never used as an administrator identity.
 	ctx.Request.Header.Set("isadmin", "false")
 	currentUser := httpbase.GetCurrentUser(ctx)
@@ -206,6 +202,7 @@ func (h *DataflowProxyHandler) ProxyToApi(api string, originParams ...string) gi
 			}
 			finalApi = fmt.Sprintf(finalApi, params...)
 		}
+		common.SanitizeUntrustedProxyRequest(ctx.Request)
 		h.rp.ServeHTTP(ctx.Writer, ctx.Request, finalApi, "")
 	}
 }

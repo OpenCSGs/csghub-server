@@ -1,9 +1,11 @@
 package component
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -11,7 +13,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 	knativefake "knative.dev/serving/pkg/client/clientset/versioned/fake"
 	mockReporter "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/component/reporter"
 
@@ -75,6 +79,84 @@ func TestArgoComponent_CreateWorkflow(t *testing.T) {
 	})
 	require.Nil(t, err)
 	require.Equal(t, v1alpha1.WorkflowPhase(v1alpha1.NodePending), wf.Status)
+}
+
+func TestArgoComponent_CreateWorkflow_DoesNotLogRawWorkflowOrEnvCredentials(t *testing.T) {
+	argoStore := mockdb.NewMockArgoWorkFlowStore(t)
+	pool := mockCluster.NewMockPool(t)
+	kubeClient := fake.NewClientset()
+	expectCluster := &cluster.Cluster{
+		CID:           "config",
+		ID:            "test",
+		Client:        kubeClient,
+		KnativeClient: knativefake.NewSimpleClientset(),
+		ArgoClient:    argofake.NewSimpleClientset(),
+	}
+	reporter := mockReporter.NewMockLogCollector(t)
+	cfg := &config.Config{}
+	cfg.Cluster.SpaceNamespace = "spaces"
+	cfg.S3.AccessKeyID = "s3-access-id-secret"
+	cfg.S3.AccessKeySecret = "s3-access-secret-val"
+	wfc := workFlowComponentImpl{
+		wf:          argoStore,
+		clusterPool: pool,
+		config:      cfg,
+		logReporter: reporter,
+	}
+
+	var logBuf bytes.Buffer
+	origLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, nil)))
+	t.Cleanup(func() { slog.SetDefault(origLogger) })
+
+	pool.EXPECT().GetClusterByID(mock.Anything, "test").Return(expectCluster, nil)
+	ctx := context.TODO()
+	argoStore.EXPECT().CreateWorkFlow(ctx, mock.Anything).Return(&database.ArgoWorkflow{
+		ID:       1,
+		TaskId:   "wf-task-1",
+		TaskType: types.TaskTypeFinetune,
+		Status:   v1alpha1.WorkflowPhase(v1alpha1.NodePending),
+	}, nil)
+	reporter.EXPECT().Report(mock.Anything)
+
+	_, err := wfc.CreateWorkflow(ctx, types.ArgoWorkFlowReq{
+		ClusterID: "test",
+		RepoType:  string(types.ModelRepo),
+		TaskName:  "wf-name",
+		TaskId:    "wf-task-1",
+		TaskType:  types.TaskTypeFinetune,
+		Username:  "alice",
+		UserUUID:  "uuid-1",
+		RepoIds:   []string{"alice/model"},
+		Image:     "img:latest",
+		Templates: []types.ArgoFlowTemplate{
+			{
+				Name:  "main",
+				Image: "img:latest",
+				Env: map[string]string{
+					"ACCESS_TOKEN":   "raw-access-token-secret",
+					"HF_TOKEN":       "raw-hf-token-secret",
+					"OPENAI_API_KEY": "raw-openai-key-secret",
+				},
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	logOutput := logBuf.String()
+	require.Contains(t, logOutput, `"workflow_name":"wf-task-1"`)
+	require.Contains(t, logOutput, `"task_id":"wf-task-1"`)
+	require.Contains(t, logOutput, `"namespace":"spaces"`)
+	require.NotContains(t, logOutput, `"awf"`)
+	for _, secret := range []string{
+		"raw-access-token-secret",
+		"raw-hf-token-secret",
+		"raw-openai-key-secret",
+		"s3-access-id-secret",
+		"s3-access-secret-val",
+	} {
+		require.NotContains(t, logOutput, secret)
+	}
 }
 
 func TestGenerateWorkflow_FinetuneV2(t *testing.T) {
@@ -978,4 +1060,272 @@ func TestArgoComponent_UpdateWorkflow_KeepsCancelledStatus(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, v1alpha1.WorkflowPhase(types.DFCancelled), result.Status)
+}
+
+func TestGenerateWorkflow_JobPriority(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Cluster.SpaceNamespace = "spaces"
+	cfg.Runner.SemaphoreConfigMapName = "workflow-priority"
+	req := types.ArgoWorkFlowReq{
+		TaskId:     "eval-1",
+		TaskType:   types.TaskTypeEvaluation,
+		Entrypoint: "evaluation",
+		Templates:  []types.ArgoFlowTemplate{{Name: "evaluation", Image: "eval"}},
+	}
+
+	t.Run("a job without a tier keeps the legacy priority and no semaphore", func(t *testing.T) {
+		wf, err := generateWorkflow(req, cfg, "")
+		require.NoError(t, err)
+		require.Equal(t, int32(0), *wf.Spec.Priority)
+		require.Nil(t, wf.Spec.Synchronization)
+	})
+
+	t.Run("a job with a tier takes the tier priority behind the cluster semaphore", func(t *testing.T) {
+		req.Priority = 80
+		wf, err := generateWorkflow(req, cfg, "")
+		require.NoError(t, err)
+		require.Equal(t, int32(80), *wf.Spec.Priority)
+		require.Len(t, wf.Spec.Synchronization.Semaphores, 1)
+		ref := wf.Spec.Synchronization.Semaphores[0]
+		require.Equal(t, "spaces", ref.Namespace)
+		require.Equal(t, "workflow-priority", ref.ConfigMapKeyRef.Name)
+	})
+}
+
+// A workflow waiting on the cluster semaphore reports Argo's lock message as
+// its reason. The stored reason is what the admin queue listing reads, so a
+// pending update must keep the message, not replace it with pod logs.
+func TestArgoComponent_UpdateWorkflow_KeepsSemaphoreWaitReason(t *testing.T) {
+	argoStore := mockdb.NewMockArgoWorkFlowStore(t)
+	kubeClient := fake.NewClientset()
+	reporter := mockReporter.NewMockLogCollector(t)
+	wfc := workFlowComponentImpl{
+		wf:          argoStore,
+		config:      &config.Config{},
+		logReporter: reporter,
+	}
+	ctx := context.TODO()
+	cluster := &cluster.Cluster{
+		CID:           "test-cluster",
+		ID:            "test",
+		Client:        kubeClient,
+		KnativeClient: knativefake.NewSimpleClientset(),
+		ArgoClient:    argofake.NewSimpleClientset(),
+	}
+	lockMessage := "Waiting for default/workflow-priority lock. Lock status: 2/1"
+
+	existingWf := &database.ArgoWorkflow{
+		ID: 1, TaskId: "test-task", TaskType: types.TaskTypeEvaluation,
+		ClusterID: "test", Namespace: "default", Status: v1alpha1.WorkflowPending,
+	}
+	updateWf := &v1alpha1.Workflow{
+		ObjectMeta: v1.ObjectMeta{Name: "test-task", Namespace: "default"},
+		Status: v1alpha1.WorkflowStatus{
+			Phase:   v1alpha1.WorkflowPending,
+			Message: lockMessage,
+		},
+	}
+
+	argoStore.EXPECT().FindByTaskID(ctx, "test-task").Return(existingWf, nil)
+	argoStore.EXPECT().UpdateWorkFlow(ctx, mock.MatchedBy(func(wf database.ArgoWorkflow) bool {
+		return wf.TaskId == "test-task" && wf.Reason == lockMessage
+	})).RunAndReturn(func(_ context.Context, wf database.ArgoWorkflow) (*database.ArgoWorkflow, error) {
+		return &wf, nil
+	})
+
+	result, err := wfc.UpdateWorkflow(ctx, updateWf, cluster)
+	require.NoError(t, err)
+	require.Equal(t, lockMessage, result.Reason)
+	require.Equal(t, v1alpha1.WorkflowPending, result.Status)
+}
+
+// A failed creation keeps its record. The row is reconciled by task id: a
+// failed create may still apply, and another request of the same task id shares
+// the row, so deleting it could orphan a running job and make the id unusable.
+func TestArgoComponent_CreateWorkflowKeepsRecordOnFailure(t *testing.T) {
+	ctx := context.TODO()
+	baseReq := types.ArgoWorkFlowReq{
+		ClusterID: "test",
+		RepoType:  string(types.ModelRepo),
+		TaskName:  "test",
+		TaskId:    "test",
+		TaskType:  types.TaskTypeEvaluation,
+		Username:  "test",
+		UserUUID:  "test",
+		RepoIds:   []string{"test"},
+		Datasets:  []string{"test"},
+		Image:     "test",
+	}
+
+	newTester := func(t *testing.T, argoClient *argofake.Clientset) (*workFlowComponentImpl, *mockdb.MockArgoWorkFlowStore) {
+		t.Helper()
+		argoStore := mockdb.NewMockArgoWorkFlowStore(t)
+		pool := mockCluster.NewMockPool(t)
+		pool.EXPECT().GetClusterByID(mock.Anything, "test").Return(&cluster.Cluster{
+			ID:            "test",
+			Client:        fake.NewClientset(),
+			KnativeClient: knativefake.NewSimpleClientset(),
+			ArgoClient:    argoClient,
+		}, nil)
+		return &workFlowComponentImpl{
+			wf:          argoStore,
+			clusterPool: pool,
+			config:      &config.Config{},
+			logReporter: mockReporter.NewMockLogCollector(t),
+		}, argoStore
+	}
+	existingRow := &database.ArgoWorkflow{
+		ID: 1, TaskId: "test", Status: v1alpha1.WorkflowPhase(v1alpha1.NodePending),
+	}
+
+	t.Run("reports a store failure before creating in argo", func(t *testing.T) {
+		wfc, argoStore := newTester(t, argofake.NewSimpleClientset())
+		argoStore.EXPECT().CreateWorkFlow(ctx, mock.Anything).
+			Return(nil, errors.New("db down"))
+
+		req := baseReq
+		req.Priority = 80
+		req.PriorityTierID = 7
+		_, err := wfc.CreateWorkflow(ctx, req)
+		require.ErrorContains(t, err, "failed to record workflow test in db")
+	})
+
+	t.Run("keeps the record when the argo create fails", func(t *testing.T) {
+		argoClient := argofake.NewSimpleClientset()
+		argoClient.PrependReactor("create", "workflows", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+			return true, nil, errors.New("timeout")
+		})
+		wfc, argoStore := newTester(t, argoClient)
+		argoStore.EXPECT().CreateWorkFlow(ctx, mock.Anything).Return(existingRow, nil)
+
+		req := baseReq
+		req.Priority = 80
+		req.PriorityTierID = 7
+		_, err := wfc.CreateWorkflow(ctx, req)
+		require.ErrorContains(t, err, "failed to create workflow in argo")
+	})
+
+	t.Run("keeps the row that a conflicting insert returned", func(t *testing.T) {
+		argoClient := argofake.NewSimpleClientset(&v1alpha1.Workflow{ObjectMeta: v1.ObjectMeta{Name: "test"}})
+		argoClient.PrependReactor("create", "workflows", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+			return true, nil, k8serrors.NewAlreadyExists(schema.GroupResource{Group: "argoproj.io", Resource: "workflows"}, "test")
+		})
+		wfc, argoStore := newTester(t, argoClient)
+		argoStore.EXPECT().CreateWorkFlow(ctx, mock.Anything).Return(existingRow, nil)
+
+		_, err := wfc.CreateWorkflow(ctx, baseReq)
+		require.ErrorContains(t, err, "failed to create workflow in argo")
+	})
+
+	t.Run("keeps the row when the atomic store fails", func(t *testing.T) {
+		argoClient := argofake.NewSimpleClientset()
+		argoClient.PrependReactor("create", "workflows", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+			return true, nil, errors.New("timeout")
+		})
+		wfc, argoStore := newTester(t, argoClient)
+		argoStore.EXPECT().CreateWorkFlow(ctx, mock.Anything).
+			Return(nil, errors.New("conflict"))
+		// No DeleteWorkFlow expectation: the stored row is never deleted.
+
+		_, err := wfc.CreateWorkflow(ctx, baseReq)
+		require.ErrorContains(t, err, "failed to record workflow test in db")
+	})
+
+	t.Run("applies the server priority when a retry adopts an existing row", func(t *testing.T) {
+		// The runner has no priority tier table and only applies the Priority
+		// the server passed with the request. PriorityTierID is retained for
+		// future use and is not looked up here.
+		var created *v1alpha1.Workflow
+		argoClient := argofake.NewSimpleClientset()
+		argoClient.PrependReactor("create", "workflows", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
+			created = action.(k8stesting.CreateAction).GetObject().(*v1alpha1.Workflow)
+			return true, nil, k8serrors.NewAlreadyExists(schema.GroupResource{Group: "argoproj.io", Resource: "workflows"}, "test")
+		})
+		wfc, argoStore := newTester(t, argoClient)
+		existingWithRow := &database.ArgoWorkflow{
+			ID: 1, TaskId: "test", Status: v1alpha1.WorkflowPhase(v1alpha1.NodePending),
+		}
+		argoStore.EXPECT().CreateWorkFlow(ctx, mock.Anything).Return(existingWithRow, nil)
+
+		req := baseReq
+		req.Priority = 80
+		req.PriorityTierID = 7
+		_, err := wfc.CreateWorkflow(ctx, req)
+		require.ErrorContains(t, err, "failed to create workflow in argo")
+		require.NotNil(t, created)
+		require.NotNil(t, created.Spec.Priority)
+		require.Equal(t, int32(80), *created.Spec.Priority)
+		require.NotNil(t, created.Spec.Synchronization)
+	})
+
+	t.Run("rejects a retry of a terminal row", func(t *testing.T) {
+		wfc, argoStore := newTester(t, argofake.NewSimpleClientset())
+		argoStore.EXPECT().CreateWorkFlow(ctx, mock.Anything).Return(&database.ArgoWorkflow{
+			ID: 1, TaskId: "test", Status: v1alpha1.WorkflowFailed,
+		}, nil)
+		// No Argo create expectation: the terminal row is rejected before Argo
+		// is touched.
+
+		req := baseReq
+		req.Priority = 80
+		req.PriorityTierID = 7
+		_, err := wfc.CreateWorkflow(ctx, req)
+		require.ErrorIs(t, err, ErrWorkflowNotRetryable)
+	})
+}
+
+func TestGetWorkflowFromLabels_CopiesPriority(t *testing.T) {
+	priority := int32(60)
+	wf := &v1alpha1.Workflow{
+		ObjectMeta: v1.ObjectMeta{
+			Name: "priority-task",
+			Annotations: map[string]string{
+				"TaskId":   "priority-task",
+				"TaskType": string(types.TaskTypeEvaluation),
+			},
+		},
+		Spec: v1alpha1.WorkflowSpec{Priority: &priority},
+	}
+	got := (&workFlowComponentImpl{}).getWorkflowFromLabels(context.Background(), wf)
+	require.Equal(t, priority, got.Priority)
+}
+
+func TestArgoComponent_UpdateWorkflowCopiesPriority(t *testing.T) {
+	argoStore := mockdb.NewMockArgoWorkFlowStore(t)
+	reporter := mockReporter.NewMockLogCollector(t)
+	wfc := workFlowComponentImpl{
+		wf:          argoStore,
+		config:      &config.Config{},
+		logReporter: reporter,
+	}
+	ctx := context.Background()
+	cluster := &cluster.Cluster{
+		ID:            "test",
+		Client:        fake.NewClientset(),
+		KnativeClient: knativefake.NewSimpleClientset(),
+		ArgoClient:    argofake.NewSimpleClientset(),
+	}
+	existing := &database.ArgoWorkflow{
+		ID: 1, TaskId: "priority-task", TaskType: types.TaskTypeEvaluation,
+		ClusterID: "test", Namespace: "default", Status: v1alpha1.WorkflowPending,
+	}
+	priority := int32(60)
+	update := &v1alpha1.Workflow{
+		ObjectMeta: v1.ObjectMeta{Name: "priority-task", Namespace: "default"},
+		Spec:       v1alpha1.WorkflowSpec{Priority: &priority},
+		Status: v1alpha1.WorkflowStatus{Nodes: map[string]v1alpha1.NodeStatus{
+			"priority-task": {Phase: v1alpha1.NodeRunning},
+		}},
+	}
+	argoStore.EXPECT().FindByTaskID(ctx, "priority-task").Return(existing, nil)
+	argoStore.EXPECT().UpdateWorkFlow(ctx, mock.MatchedBy(func(wf database.ArgoWorkflow) bool {
+		return wf.TaskId == "priority-task" && wf.Priority == priority
+	})).RunAndReturn(func(_ context.Context, wf database.ArgoWorkflow) (*database.ArgoWorkflow, error) {
+		return &wf, nil
+	})
+	reporter.EXPECT().Report(mock.Anything)
+
+	result, err := wfc.UpdateWorkflow(ctx, update, cluster)
+	require.NoError(t, err)
+	require.Equal(t, priority, result.Priority)
 }

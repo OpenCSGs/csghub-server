@@ -29,6 +29,11 @@ func addOrgRoutes(_ *gin.RouterGroup, _ middleware.MiddlewareCollection, _ *conf
 	return nil
 }
 
+// addInstanceShareRoutes keeps private instance sharing unavailable in CE.
+func addInstanceShareRoutes(_ *gin.RouterGroup, _ middleware.MiddlewareCollection, _ *config.Config) error {
+	return nil
+}
+
 func createAdvancedRoutes(apiGroup *gin.RouterGroup, middlewareCollection middleware.MiddlewareCollection, config *config.Config, mqFactory bldmq.MessageQueueFactory) error {
 	repoHandler, err := handler.NewRepoHandler(config)
 	if err != nil {
@@ -40,6 +45,13 @@ func createAdvancedRoutes(apiGroup *gin.RouterGroup, middlewareCollection middle
 }
 
 func createExtendedUserRoutes(apiGroup *gin.RouterGroup, middlewareCollection middleware.MiddlewareCollection, userProxyHandler *handler.InternalServiceProxyHandler) {
+}
+
+func validateAgentIDPConfig(_ *config.Config) error {
+	return nil
+}
+
+func registerAgentIDPWellKnownProxyRoutes(_ *gin.Engine, _ middleware.MiddlewareCollection, _ *handler.InternalServiceProxyHandler) {
 }
 
 func createXnetRoutes(_ *gin.Engine, _ middleware.MiddlewareCollection, _ *config.Config) error {

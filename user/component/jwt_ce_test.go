@@ -8,28 +8,40 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	mockdb "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/store/database"
+	"opencsg.com/csghub-server/builder/store/cache"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/types"
 )
 
-// TestAccountStatusCEJWTLifecycle keeps CE JWT issuance and verification independent of stored restrictions.
-func TestAccountStatusCEJWTLifecycle(t *testing.T) {
+func newTestAdminIdleRedis(t *testing.T, _ *database.User, _ string) cache.RedisClient {
+	return jwtTestRedis(t)
+}
+
+// TestCEAdminJWTKeepsGlobalLifetimeAndSkipsIdleTracking preserves existing CE behavior for administrators.
+func TestCEAdminJWTKeepsGlobalLifetimeAndSkipsIdleTracking(t *testing.T) {
 	ctx := context.Background()
-	user := &database.User{UUID: "ce-owner", Username: "ce-owner", AccountStatus: types.AccountStatusBanned}
-	store := mockdb.NewMockUserStore(t)
-	store.EXPECT().FindByUUID(ctx, user.UUID, types.UserWithAdminPermissions).Return(user, nil).Times(4)
-	component := &jwtComponentImpl{us: store, SigningKey: []byte("signing-key"), ValidTime: time.Hour}
-	_, token, err := component.GenerateLoginToken(ctx, types.CreateJWTReq{UUID: user.UUID})
+	admin := &database.User{
+		UUID:            "ce-super-admin",
+		Username:        "ce-super-admin",
+		RoleAssignments: superAdminRoleAssignments(),
+	}
+	store := jwtTestUserStore(t)
+	store.EXPECT().FindByUUID(ctx, admin.UUID, types.UserWithAdminPermissions).Return(admin, nil).Times(3)
+	jwtc := &jwtComponentImpl{
+		SigningKey: []byte("signing-key"),
+		ValidTime:  24 * time.Hour,
+		us:         store, rc: jwtTestRedis(t),
+	}
+
+	claims, token, err := jwtc.GenerateLoginToken(ctx, types.CreateJWTReq{UUID: admin.UUID})
 	require.NoError(t, err)
-	require.NotEmpty(t, token)
-	_, generated, err := component.GenerateToken(ctx, types.CreateJWTReq{UUID: user.UUID})
+	require.WithinDuration(t, time.Now().Add(24*time.Hour), claims.ExpiresAt.Time, 3*time.Second)
+
+	refreshed, replacement, err := jwtc.RefreshToken(ctx, types.RefreshJWTReq{UUID: admin.UUID, OldToken: token})
 	require.NoError(t, err)
-	require.NotEmpty(t, generated)
-	_, refreshed, err := component.RefreshToken(ctx, types.RefreshJWTReq{UUID: user.UUID, OldToken: token})
+	require.WithinDuration(t, time.Now().Add(24*time.Hour), refreshed.ExpiresAt.Time, 3*time.Second)
+
+	parsed, err := jwtc.ParseToken(ctx, replacement)
 	require.NoError(t, err)
-	require.NotEmpty(t, refreshed)
-	parsed, err := component.ParseToken(ctx, token)
-	require.NoError(t, err)
-	require.Equal(t, user.UUID, parsed.UUID)
+	require.Equal(t, admin.UUID, parsed.UUID)
 }

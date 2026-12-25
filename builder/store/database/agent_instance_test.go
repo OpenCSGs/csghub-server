@@ -12,6 +12,7 @@ import (
 )
 
 func TestAgentInstanceStore_CRUD(t *testing.T) {
+	t.Parallel()
 	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstance)
 
@@ -97,6 +98,7 @@ func TestAgentInstanceStore_CRUD(t *testing.T) {
 }
 
 func TestAgentInstanceStore_ListByUserUUID_WithPublicInstances(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstance)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -153,6 +155,7 @@ func TestAgentInstanceStore_ListByUserUUID_WithPublicInstances(t *testing.T) {
 }
 
 func TestAgentInstanceStore_NotFound(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstance)
 	ctx := context.TODO()
 
@@ -171,6 +174,7 @@ func TestAgentInstanceStore_NotFound(t *testing.T) {
 }
 
 func TestAgentInstanceStore_Update_NonExistent(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstance)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -193,6 +197,7 @@ func TestAgentInstanceStore_Update_NonExistent(t *testing.T) {
 }
 
 func TestAgentInstanceStore_Delete_NonExistent(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstance)
 
 	ctx := context.TODO()
@@ -205,6 +210,7 @@ func TestAgentInstanceStore_Delete_NonExistent(t *testing.T) {
 }
 
 func TestAgentInstanceStore_MultipleInstancesFromSameTemplate(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstance)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -243,6 +249,7 @@ func TestAgentInstanceStore_MultipleInstancesFromSameTemplate(t *testing.T) {
 }
 
 func TestAgentInstanceStore_ListByUserUUID_WithFilters(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstance)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -320,6 +327,7 @@ func TestAgentInstanceStore_ListByUserUUID_WithFilters(t *testing.T) {
 }
 
 func TestAgentInstanceStore_ListByUserUUID_WithTemplateFilter(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstance)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -393,6 +401,7 @@ func TestAgentInstanceStore_ListByUserUUID_WithTemplateFilter(t *testing.T) {
 }
 
 func TestAgentInstanceStore_ListByUserUUID_WithPublicFilter(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstance)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -483,6 +492,7 @@ func TestAgentInstanceStore_ListByUserUUID_WithPublicFilter(t *testing.T) {
 }
 
 func TestAgentInstanceStore_IsInstanceExistsByContentID(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstance)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -533,6 +543,7 @@ func TestAgentInstanceStore_IsInstanceExistsByContentID(t *testing.T) {
 }
 
 func TestAgentInstanceStore_IsInstanceExistsByContentID_MultipleInstances(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstance)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -599,6 +610,7 @@ func TestAgentInstanceStore_IsInstanceExistsByContentID_MultipleInstances(t *tes
 }
 
 func TestAgentInstanceStore_IsInstanceExistsByContentID_EmptyParameters(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstance)
 
 	ctx := context.TODO()
@@ -622,6 +634,7 @@ func TestAgentInstanceStore_IsInstanceExistsByContentID_EmptyParameters(t *testi
 }
 
 func TestAgentInstanceStore_CountByUserAndType(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstance)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -745,6 +758,7 @@ func TestAgentInstanceStore_CountByUserAndType(t *testing.T) {
 }
 
 func TestAgentInstanceStore_Delete_WithCascadingSoftDelete(t *testing.T) {
+	t.Parallel()
 	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstance)
 
@@ -911,6 +925,7 @@ func TestAgentInstanceStore_Delete_WithCascadingSoftDelete(t *testing.T) {
 }
 
 func TestAgentInstanceStore_Delete_WithNoRelatedRecords(t *testing.T) {
+	t.Parallel()
 	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstance)
 
@@ -940,6 +955,7 @@ func TestAgentInstanceStore_Delete_WithNoRelatedRecords(t *testing.T) {
 }
 
 func TestAgentInstanceStore_IsInstanceNameExists(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstance)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -991,6 +1007,7 @@ func TestAgentInstanceStore_IsInstanceNameExists(t *testing.T) {
 }
 
 func TestAgentInstanceStore_IsInstanceNameExists_AcrossKinds(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstance)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -1033,6 +1050,7 @@ func TestAgentInstanceStore_IsInstanceNameExists_AcrossKinds(t *testing.T) {
 }
 
 func TestAgentInstanceStore_IsInstanceNameExists_MultipleInstances(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstance)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -1132,6 +1150,7 @@ func TestAgentInstanceStore_IsInstanceNameExists_MultipleInstances(t *testing.T)
 }
 
 func TestAgentInstanceStore_IsInstanceNameExists_EmptyParameters(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstance)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -1157,6 +1176,7 @@ func TestAgentInstanceStore_IsInstanceNameExists_EmptyParameters(t *testing.T) {
 }
 
 func TestAgentInstanceStore_IsInstanceNameExists_SameNameDifferentUsers(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstance)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -1205,6 +1225,7 @@ func TestAgentInstanceStore_IsInstanceNameExists_SameNameDifferentUsers(t *testi
 }
 
 func TestAgentInstanceStore_ListByUserUUID_WithEditableFilter(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstance)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -1377,6 +1398,7 @@ func TestAgentInstanceStore_ListByUserUUID_WithEditableFilter(t *testing.T) {
 }
 
 func TestAgentInstanceStore_ListByUserUUID_WithBuiltInFilter(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstance)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -1467,6 +1489,7 @@ func TestAgentInstanceStore_ListByUserUUID_WithBuiltInFilter(t *testing.T) {
 }
 
 func TestAgentInstanceStore_Curation(t *testing.T) {
+	t.Parallel()
 	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstance)
 
@@ -1604,7 +1627,7 @@ var sqlFixturesAgentInstance = testutil.NewSharedSQLFixtures(testutil.SQLFixture
 {"rows":[[8,123,"63f02bfb-b06b-5df5-a413-9ca6ea18b4d0","langflow","instance-123","deployed",false,false,{"time":"2026-11-04T17:38:12.515951Z"},{"time":"2026-11-04T17:38:12.515951Z"},null,null,false,{"text":"null"},null,"runtime",null,null,null,null,null,"platform",null,false]],"sql_ref":"selectStatement_697cc5c","columns_ref":"statementFields_1b77d8a"},
 {"columns":["count"],"rows":[[7]],"sql_ref":"selectStatement_7a5d0e2"},
 {"sql_ref":"selectStatement_f7a0d33","columns_ref":"statementFields_2e05919","rows":[[8,123,"63f02bfb-b06b-5df5-a413-9ca6ea18b4d0","langflow","instance-123","deployed",false,false,{"time":"2026-11-04T17:38:12.515951Z"},{"time":"2026-11-04T17:38:12.515951Z"},null,null,false,{"text":"null"},null,"runtime",null,null,null,null,null,"platform",null,false,null,null,false,false],[6,0,"system","code","system/genius-agent","deployed",false,true,{"time":"2026-11-04T17:38:06.78428Z"},{"time":"2026-11-04T17:38:06.812114Z"},"Genius Agent","General purpose assistant for complex reasoning and coding",true,{"text":"{\"model\": \"\", \"system_type\": \"genius\", \"capabilities\": [\"file-upload\", \"scheduler\"]}"},null,"runtime",null,null,null,null,null,"platform",null,false,null,null,false,false],[5,0,"system","code","system/csghub-docs-agent","deployed",false,true,{"time":"2026-11-04T17:38:06.778662Z"},{"time":"2026-11-04T17:38:06.778662Z"},"CSGHub Docs Agent","Expert documentation assistant for CSGHub platform",true,{"text":"{\"model\": \"\", \"system_type\": \"csghub-docs\", \"capabilities\": [\"file-upload\"]}"},null,"runtime",null,null,null,null,null,"platform",null,false,null,null,false,false],[4,0,"system","code","system/superv2-agent","deployed",false,true,{"time":"2026-11-04T17:38:06.758176Z"},{"time":"2026-11-04T17:38:06.758176Z"},"Superv2 Agent","Advanced AI assistant v2 with comprehensive capabilities",true,{"text":"{\"model\": \"\", \"system_type\": \"superv2\", \"capabilities\": [\"file-upload\"]}"},null,"runtime",null,null,null,null,null,"platform",null,false,null,null,false,false],[1,0,"system","code","system/super-agent","deployed",false,true,{"time":"2026-11-04T17:38:06.749403Z"},{"time":"2026-11-04T17:38:06.749403Z"},"Super Agent","Advanced AI assistant with comprehensive capabilities",true,{"text":"{\"model\": \"\", \"system_type\": \"super\", \"capabilities\": [\"file-upload\"]}"},null,"runtime",null,null,null,null,null,"platform",null,false,null,null,false,false],[3,0,"system","code","system/codesouler-agent","deployed",false,true,{"time":"2026-11-04T17:38:06.749403Z"},{"time":"2026-11-04T17:38:06.749403Z"},"CodeSouler Agent","Expert coding assistant for software development tasks",true,{"text":"{\"model\": \"\", \"system_type\": \"codesouler\", \"capabilities\": []}"},null,"runtime",null,null,null,null,null,"platform",null,false,null,null,false,false],[2,0,"system","code","system/deepsearch-agent","deployed",false,true,{"time":"2026-11-04T17:38:06.749403Z"},{"time":"2026-11-04T17:38:06.749403Z"},"Deep Search Agent","Specialized agent for deep web search and information retrieval",true,{"text":"{\"model\": \"\", \"system_type\": \"deepsearch\", \"capabilities\": []}"},null,"runtime",null,null,null,null,null,"platform",null,false,null,null,false,false]]},
-{"sql":"UPDATE \"agent_instances\" AS \"agent_instance\" SET \"template_id\" = 123, \"user_uuid\" = '63f02bfb-b06b-5df5-a413-9ca6ea18b4d0', \"type\" = 'langflow', \"content_id\" = 'updated-instance-123', \"publication_state\" = 'deployed', \"draft_public\" = FALSE, \"public\" = TRUE, \"name\" = NULL, \"description\" = NULL, \"built_in\" = FALSE, \"metadata\" = 'null', \"deleted_at\" = NULL, \"kind\" = 'runtime', \"source\" = 'platform', \"relay_agent_id\" = NULL, \"deletion_started_at\" = NULL, \"effective_mode\" = NULL, \"storage_policy\" = NULL, \"blueprint\" = NULL, \"blueprint_sha256\" = NULL, \"sandbox_provider\" = NULL, \"updated_at\" = '{{timestamp}}' WHERE (id = 8) AND \"agent_instance\".\"deleted_at\" IS NULL","affected":1},
+{"sql":"UPDATE \"agent_instances\" AS \"agent_instance\" SET \"template_id\" = 123, \"user_uuid\" = '63f02bfb-b06b-5df5-a413-9ca6ea18b4d0', \"type\" = 'langflow', \"content_id\" = 'updated-instance-123', \"draft_public\" = FALSE, \"public\" = TRUE, \"name\" = NULL, \"description\" = NULL, \"built_in\" = FALSE, \"metadata\" = 'null', \"deleted_at\" = NULL, \"kind\" = 'runtime', \"source\" = 'platform', \"relay_agent_id\" = NULL, \"effective_mode\" = NULL, \"storage_policy\" = NULL, \"blueprint\" = NULL, \"blueprint_sha256\" = NULL, \"sandbox_provider\" = NULL, \"updated_at\" = '{{timestamp}}' WHERE (id = 8 AND publication_state = 'deployed') AND \"agent_instance\".\"deleted_at\" IS NULL","affected":1},
 {"rows":[[8,123,"63f02bfb-b06b-5df5-a413-9ca6ea18b4d0","langflow","updated-instance-123","deployed",false,true,{"time":"2026-11-04T17:38:12.515951Z"},{"time":"2026-11-04T17:38:12.521335Z"},null,null,false,{"text":"null"},null,"runtime",null,null,null,null,null,"platform",null,false]],"sql_ref":"selectStatement_697cc5c","columns_ref":"statementFields_1b77d8a"},
 {"tx":"begin"},
 {"sql":"SELECT \"agent_instance_session\".\"id\" FROM \"agent_instance_sessions\" AS \"agent_instance_session\" WHERE (instance_id = 8) AND \"agent_instance_session\".\"deleted_at\" IS NULL","columns":["id"]},
@@ -1937,7 +1960,7 @@ var sqlFixturesAgentInstance = testutil.NewSharedSQLFixtures(testutil.SQLFixture
 		},
 		"TestAgentInstanceStore_Update_NonExistent": {
 			"default": `[
-{"sql":"UPDATE \"agent_instances\" AS \"agent_instance\" SET \"template_id\" = 123, \"user_uuid\" = '81bfd704-54d3-50e4-921c-d91ee832405d', \"type\" = 'langflow', \"content_id\" = 'test-content', \"publication_state\" = 'deployed', \"draft_public\" = FALSE, \"public\" = FALSE, \"name\" = NULL, \"description\" = NULL, \"built_in\" = FALSE, \"metadata\" = 'null', \"deleted_at\" = NULL, \"kind\" = '', \"source\" = '', \"relay_agent_id\" = NULL, \"deletion_started_at\" = NULL, \"effective_mode\" = NULL, \"storage_policy\" = NULL, \"blueprint\" = NULL, \"blueprint_sha256\" = NULL, \"sandbox_provider\" = NULL, \"updated_at\" = '{{timestamp}}' WHERE (id = 99999) AND \"agent_instance\".\"deleted_at\" IS NULL","affected":0}
+{"sql":"UPDATE \"agent_instances\" AS \"agent_instance\" SET \"template_id\" = 123, \"user_uuid\" = '81bfd704-54d3-50e4-921c-d91ee832405d', \"type\" = 'langflow', \"content_id\" = 'test-content', \"draft_public\" = FALSE, \"public\" = FALSE, \"name\" = NULL, \"description\" = NULL, \"built_in\" = FALSE, \"metadata\" = 'null', \"deleted_at\" = NULL, \"kind\" = '', \"source\" = '', \"relay_agent_id\" = NULL, \"effective_mode\" = NULL, \"storage_policy\" = NULL, \"blueprint\" = NULL, \"blueprint_sha256\" = NULL, \"sandbox_provider\" = NULL, \"updated_at\" = '{{timestamp}}' WHERE (id = 99999 AND publication_state = 'deployed') AND \"agent_instance\".\"deleted_at\" IS NULL","affected":0}
 ]`,
 		},
 	},

@@ -126,10 +126,26 @@ func ExpiredBranch(key string, kind types.RepositoryType, path, name string, now
 // Gitaly's authenticated web-protocol hook callback.
 const HookUserID = "0"
 
-// PublishHookUserID is used only by the server's atomic receive-pack request.
+// PublishHookUserID prefixes the publishing user ID in atomic receive-pack.
+// A bare prefix identifies legacy callbacks without a bound user.
 // Gitaly requires decimal digits and preserves leading zeroes; ordinary HTTP
 // pushes use strconv.FormatInt on the database ID, which cannot produce "00".
 const PublishHookUserID = "00"
+
+// InternalHookUserID identifies server-initiated web operations on regular refs.
+// Gitaly preserves leading zeroes, and user IDs are formatted without them.
+const InternalHookUserID = "000"
+
+// PublishActor decodes the authenticated database user from the reserved
+// receive-pack identity. Normal HTTP user IDs have no leading zeroes.
+func PublishActor(hookID string) (string, bool) {
+	digits, ok := strings.CutPrefix(hookID, PublishHookUserID)
+	if !ok || digits == "" || digits[0] < '1' || digits[0] > '9' {
+		return "", false
+	}
+	id, err := strconv.ParseInt(digits, 10, 64)
+	return digits, err == nil && id > 0
+}
 
 // RefChange is one line of Git's receive-hook input.
 type RefChange struct {
@@ -157,34 +173,44 @@ func HasRepositoryRefChanges(changes string) bool {
 	return false
 }
 
-func AllowsRefChanges(key string, repoID int64, req types.GitalyAllowedReq) bool {
+// ProtectedBranchRequest validates internal refs and returns only the actor
+// and refs that need to pass the current protected-branch policy.
+func ProtectedBranchRequest(key string, repoID int64, req types.GitalyAllowedReq) (types.GitalyAllowedReq, bool) {
 	sessionWrite := req.Protocol == "web" && req.UserID == HookUserID
 	kind, path, ok := strings.Cut(strings.TrimPrefix(req.GlRepository, "/"), "/")
-	publish := req.Protocol == "http" && req.UserID == PublishHookUserID
+	actor, publish := PublishActor(req.UserID)
+	legacy := req.UserID == PublishHookUserID
+	if (publish || legacy) && req.Protocol != "http" {
+		return req, false
+	}
 	if !ok {
-		return !publish && !sessionWrite
+		return req, !publish && !legacy && !sessionWrite
 	}
 	lines := strings.Split(strings.TrimRight(req.Changes, "\n"), "\n")
 	isSession := func(change RefChange) bool {
 		name, head := strings.CutPrefix(change.Ref, "refs/heads/")
 		return head && IsRepositoryStagingBranch(key, types.RepositoryType(strings.TrimSuffix(kind, "s")), repoID, path, name)
 	}
-	if publish {
-		_, ok := PublishedTarget(key, types.RepositoryType(strings.TrimSuffix(kind, "s")), repoID, path, lines)
-		return ok
+	if publish || legacy {
+		target, ok := PublishedTarget(key, types.RepositoryType(strings.TrimSuffix(kind, "s")), repoID, path, lines)
+		if publish {
+			req.UserID = actor
+		}
+		req.Changes = target.OldOID + " " + target.NewOID + " " + target.Ref
+		return req, ok
 	}
 	if sessionWrite {
 		// Session batch/abort and cleanup only operate on one staging branch.
 		// Recheck ownership here in case a repository path was reassigned.
 		change, ok := ParseRefChange(lines[0])
-		return len(lines) == 1 && ok && isSession(change)
+		return req, len(lines) == 1 && ok && isSession(change)
 	}
 	for _, line := range lines {
 		if change, ok := ParseRefChange(line); ok && isSession(change) {
-			return false
+			return req, false
 		}
 	}
-	return true
+	return req, true
 }
 
 // PublishedTarget verifies the staging deletion and receipt before returning the published branch.

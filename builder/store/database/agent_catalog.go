@@ -2,7 +2,9 @@ package database
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/uptrace/bun"
@@ -42,9 +44,21 @@ type AgentCatalogStore interface {
 	PublishLogical(ctx context.Context, instance *AgentInstance, expectedUpdatedAt time.Time) error
 	UpdateDraft(ctx context.Context, instance *AgentInstance, expectedUpdatedAt time.Time) error
 	BeginDraftDeletion(ctx context.Context, id int64, ownerUUID string) error
+	BeginSubstrateRuntimeDeletion(ctx context.Context, id int64, ownerUUID string) error
+	ListStaleSubstrateRuntimeDeletions(ctx context.Context, attemptedBefore time.Time, limit int) ([]AgentInstance, error)
+	ClaimSubstrateRuntimeDeletion(ctx context.Context, id int64, attemptedBefore, attemptedAt time.Time) (bool, error)
+	FinishSubstrateCreate(ctx context.Context, instance *AgentInstance) error
+	AbandonSubstrateCreate(ctx context.Context, id int64) error
+	ListStaleSubstrateCreates(ctx context.Context, afterID int64, startedBefore time.Time, limit int) ([]AgentInstance, error)
 	ClaimRuntimeDraft(ctx context.Context, id int64, ownerUUID string, expectedUpdatedAt time.Time) error
 	FinishRuntimeDraft(ctx context.Context, instance *AgentInstance) error
-	FailRuntimeDraft(ctx context.Context, id int64, ownerUUID string, uncertain bool) error
+	// FailRuntimeDraft ends a draft run that did not finish. A definite failure
+	// returns the draft to undeployed with draftProvider and without a
+	// Substrate reference; an uncertain one leaves it for reconciliation.
+	FailRuntimeDraft(ctx context.Context, id int64, ownerUUID string, uncertain bool, draftProvider *string) error
+	RecordSubstrateDraftCreate(ctx context.Context, id int64, ownerUUID, contentID string, ref map[string]any) error
+	ReturnSubstrateDraft(ctx context.Context, id int64, draftProvider *string) error
+	ListSubstrateDraftReconciliations(ctx context.Context, afterID int64, startedBefore time.Time, limit int) ([]AgentInstance, error)
 }
 
 func (s *agentCatalogStoreImpl) ClaimRuntimeDraft(ctx context.Context, id int64, ownerUUID string, expectedUpdatedAt time.Time) error {
@@ -63,7 +77,7 @@ func (s *agentCatalogStoreImpl) ClaimRuntimeDraft(ctx context.Context, id int64,
 
 func (s *agentCatalogStoreImpl) FinishRuntimeDraft(ctx context.Context, instance *AgentInstance) error {
 	result, err := s.db.Core.NewUpdate().Model((*AgentInstance)(nil)).Set("publication_state = ?", types.AgentPublicationStateDeployed).
-		Set("public = ?", instance.DraftPublic).Set("metadata = ?", instance.Metadata).Set("updated_at = CURRENT_TIMESTAMP").
+		Set("public = ?", instance.DraftPublic).Set("metadata = ?", instance.Metadata).Set("sandbox_provider = ?", instance.SandboxProvider).Set("updated_at = CURRENT_TIMESTAMP").
 		Where("id = ? AND user_uuid = ? AND kind = ? AND publication_state = ? AND deleted_at IS NULL", instance.ID, instance.UserUUID, AgentInstanceKindRuntime, types.AgentPublicationStateDeploying).Exec(ctx)
 	if err != nil {
 		return err
@@ -76,12 +90,15 @@ func (s *agentCatalogStoreImpl) FinishRuntimeDraft(ctx context.Context, instance
 	return nil
 }
 
-func (s *agentCatalogStoreImpl) FailRuntimeDraft(ctx context.Context, id int64, ownerUUID string, uncertain bool) error {
-	state := types.AgentPublicationStateUndeployed
+func (s *agentCatalogStoreImpl) FailRuntimeDraft(ctx context.Context, id int64, ownerUUID string, uncertain bool, draftProvider *string) error {
+	query := s.db.Core.NewUpdate().Model((*AgentInstance)(nil))
 	if uncertain {
-		state = types.AgentPublicationStateNeedsReconciliation
+		query = query.Set("publication_state = ?", types.AgentPublicationStateNeedsReconciliation)
+	} else {
+		query = query.Set("publication_state = ?", types.AgentPublicationStateUndeployed).
+			Set("metadata = metadata - ?", types.AgentSubstrateMetadataKey).Set("sandbox_provider = ?", draftProvider)
 	}
-	result, err := s.db.Core.NewUpdate().Model((*AgentInstance)(nil)).Set("publication_state = ?", state).
+	result, err := query.
 		Where("id = ? AND user_uuid = ? AND kind = ? AND publication_state = ? AND deleted_at IS NULL", id, ownerUUID, AgentInstanceKindRuntime, types.AgentPublicationStateDeploying).Exec(ctx)
 	if err != nil {
 		return err
@@ -106,6 +123,208 @@ func (s *agentCatalogStoreImpl) BeginDraftDeletion(ctx context.Context, id int64
 		return errorx.AgentAllocationLifecycleConflict(errors.New("agent changed or is already deployed"), nil)
 	}
 	return nil
+}
+
+// BeginSubstrateRuntimeDeletion marks a deployed runtime agent on Agent
+// Substrate as deleting, so its sandbox cleanup can be retried before the row
+// is soft-deleted. The row becomes private in the same update, because only a
+// deployed row may be public (agent_instances_unpublished_private_check). A
+// row that is already deleting matches again: a repeated
+// delete resumes the cleanup. updated_at records the latest attempt, which the
+// sweeper uses to skip rows a caller is still cleaning up.
+func (s *agentCatalogStoreImpl) BeginSubstrateRuntimeDeletion(ctx context.Context, id int64, ownerUUID string) error {
+	res, err := s.db.Core.NewUpdate().Model((*AgentInstance)(nil)).
+		Set("publication_state = ?", types.AgentPublicationStateDeleting).Set("public = ?", false).Set("updated_at = CURRENT_TIMESTAMP").
+		Where("id = ? AND user_uuid = ? AND kind = ? AND sandbox_provider = ? AND publication_state IN (?, ?) AND deleted_at IS NULL",
+			id, ownerUUID, AgentInstanceKindRuntime, string(types.AgentSandboxProviderAgentSubstrate),
+			types.AgentPublicationStateDeployed, types.AgentPublicationStateDeleting).Exec(ctx)
+	if err != nil {
+		return errorx.HandleDBError(err, map[string]any{"operation": "begin_runtime_deletion", "instance_id": id})
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return errorx.AgentAllocationLifecycleConflict(errors.New("agent changed or is not deployed"), nil)
+	}
+	return nil
+}
+
+// ListStaleSubstrateRuntimeDeletions lists runtime agents on Agent Substrate
+// whose cleanup was last attempted before attemptedBefore and still has a
+// recorded actor to clean up, least recently attempted first.
+func (s *agentCatalogStoreImpl) ListStaleSubstrateRuntimeDeletions(ctx context.Context, attemptedBefore time.Time, limit int) ([]AgentInstance, error) {
+	var rows []AgentInstance
+	err := s.db.Core.NewSelect().Model(&rows).
+		Where("kind = ? AND sandbox_provider = ? AND publication_state = ? AND updated_at < ?",
+			AgentInstanceKindRuntime, string(types.AgentSandboxProviderAgentSubstrate), types.AgentPublicationStateDeleting, attemptedBefore).
+		Where("metadata -> ? IS NOT NULL", types.AgentSubstrateMetadataKey).
+		Order("updated_at ASC", "id ASC").Limit(limit).Scan(ctx)
+	if err != nil {
+		return nil, errorx.HandleDBError(err, map[string]any{"operation": "list_runtime_deletions"})
+	}
+	return rows, nil
+}
+
+// ClaimSubstrateRuntimeDeletion records a cleanup attempt on a deleting row
+// before it starts, which moves the row behind the ones not attempted yet. It
+// reports false when the row was finished or attempted by someone else since
+// it was listed with attemptedBefore. The caller passes attemptedAt so that
+// both times come from one clock.
+func (s *agentCatalogStoreImpl) ClaimSubstrateRuntimeDeletion(ctx context.Context, id int64, attemptedBefore, attemptedAt time.Time) (bool, error) {
+	res, err := s.db.Core.NewUpdate().Model((*AgentInstance)(nil)).
+		Set("updated_at = ?", attemptedAt).
+		Where("id = ? AND kind = ? AND sandbox_provider = ? AND publication_state = ? AND updated_at < ? AND deleted_at IS NULL",
+			id, AgentInstanceKindRuntime, string(types.AgentSandboxProviderAgentSubstrate), types.AgentPublicationStateDeleting, attemptedBefore).Exec(ctx)
+	if err != nil {
+		return false, errorx.HandleDBError(err, map[string]any{"operation": "claim_runtime_deletion", "instance_id": id})
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// substratePendingCreateCondition matches a row whose Agent Substrate
+// reference has a create ID and no uid: the create was recorded but its
+// actor's uid never was.
+const substratePendingCreateCondition = "COALESCE(metadata -> ? ->> 'uid', '') = '' AND COALESCE(metadata -> ? ->> 'create_id', '') <> ''"
+
+// substrateDraftRunCondition matches a pending Agent Substrate create that a
+// draft run recorded on its draft row.
+const substrateDraftRunCondition = "COALESCE(metadata -> ? ->> 'draft_run', '') = 'true'"
+
+// RecordSubstrateDraftCreate records a draft run's Agent Substrate create on
+// the draft row before the runner is called: the reference without a uid,
+// and the provider. It matches only the claimed (deploying) draft with the
+// name.
+func (s *agentCatalogStoreImpl) RecordSubstrateDraftCreate(ctx context.Context, id int64, ownerUUID, contentID string, ref map[string]any) error {
+	encoded, err := json.Marshal(ref)
+	if err != nil {
+		return fmt.Errorf("encode agent substrate reference: %w", err)
+	}
+	res, err := s.db.Core.NewUpdate().Model((*AgentInstance)(nil)).
+		Set("metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), ?, ?::jsonb)", "{"+types.AgentSubstrateMetadataKey+"}", string(encoded)).
+		Set("sandbox_provider = ?", string(types.AgentSandboxProviderAgentSubstrate)).Set("updated_at = CURRENT_TIMESTAMP").
+		Where("id = ? AND user_uuid = ? AND kind = ? AND content_id = ? AND publication_state = ? AND deleted_at IS NULL",
+			id, ownerUUID, AgentInstanceKindRuntime, contentID, types.AgentPublicationStateDeploying).Exec(ctx)
+	if err != nil {
+		return errorx.HandleDBError(err, map[string]any{"operation": "record_substrate_draft_create", "instance_id": id})
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return errorx.AgentAllocationLifecycleConflict(errors.New("runtime deployment state changed"), nil)
+	}
+	return nil
+}
+
+// ReturnSubstrateDraft returns a draft whose recorded Agent Substrate create
+// was cleaned up to undeployed, with draftProvider and without the reference.
+// It matches only a draft run's pending create that is still deploying or
+// waiting for reconciliation.
+func (s *agentCatalogStoreImpl) ReturnSubstrateDraft(ctx context.Context, id int64, draftProvider *string) error {
+	res, err := s.db.Core.NewUpdate().Model((*AgentInstance)(nil)).
+		Set("publication_state = ?", types.AgentPublicationStateUndeployed).
+		Set("metadata = metadata - ?", types.AgentSubstrateMetadataKey).Set("sandbox_provider = ?", draftProvider).
+		Set("updated_at = CURRENT_TIMESTAMP").
+		Where("id = ? AND kind = ? AND sandbox_provider = ? AND publication_state IN (?, ?) AND deleted_at IS NULL",
+			id, AgentInstanceKindRuntime, string(types.AgentSandboxProviderAgentSubstrate),
+			types.AgentPublicationStateDeploying, types.AgentPublicationStateNeedsReconciliation).
+		Where(substratePendingCreateCondition, types.AgentSubstrateMetadataKey, types.AgentSubstrateMetadataKey).
+		Where(substrateDraftRunCondition, types.AgentSubstrateMetadataKey).Exec(ctx)
+	if err != nil {
+		return errorx.HandleDBError(err, map[string]any{"operation": "return_substrate_draft", "instance_id": id})
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return errorx.AgentAllocationLifecycleConflict(errors.New("draft run already finished"), nil)
+	}
+	return nil
+}
+
+// ListSubstrateDraftReconciliations lists drafts waiting for reconciliation
+// since before startedBefore because the cleanup of their run's Agent
+// Substrate create failed, in id order after afterID.
+func (s *agentCatalogStoreImpl) ListSubstrateDraftReconciliations(ctx context.Context, afterID int64, startedBefore time.Time, limit int) ([]AgentInstance, error) {
+	var rows []AgentInstance
+	err := s.db.Core.NewSelect().Model(&rows).
+		Where("id > ? AND kind = ? AND sandbox_provider = ? AND publication_state = ? AND updated_at < ?",
+			afterID, AgentInstanceKindRuntime, string(types.AgentSandboxProviderAgentSubstrate), types.AgentPublicationStateNeedsReconciliation, startedBefore).
+		Where(substratePendingCreateCondition, types.AgentSubstrateMetadataKey, types.AgentSubstrateMetadataKey).
+		Where(substrateDraftRunCondition, types.AgentSubstrateMetadataKey).
+		Order("id ASC").Limit(limit).Scan(ctx)
+	if err != nil {
+		return nil, errorx.HandleDBError(err, map[string]any{"operation": "list_substrate_draft_reconciliations"})
+	}
+	return rows, nil
+}
+
+// FinishSubstrateCreate saves a created agent onto the row its Agent
+// Substrate create recorded before it called the runner, and marks it
+// deployed. It matches only while that row is still deploying, so a create
+// the sweeper has abandoned meanwhile is a lifecycle conflict.
+func (s *agentCatalogStoreImpl) FinishSubstrateCreate(ctx context.Context, instance *AgentInstance) error {
+	res, err := s.db.Core.NewUpdate().Model((*AgentInstance)(nil)).
+		Set("name = ?", instance.Name).Set("description = ?", instance.Description).
+		Set("public = ?", instance.Public).Set("metadata = ?", instance.Metadata).
+		Set("template_id = ?", instance.TemplateID).Set("built_in = ?", instance.BuiltIn).
+		Set("effective_mode = ?", instance.EffectiveMode).Set("storage_policy = ?", instance.StoragePolicy).
+		Set("publication_state = ?", types.AgentPublicationStateDeployed).Set("updated_at = CURRENT_TIMESTAMP").
+		Where("id = ? AND user_uuid = ? AND kind = ? AND sandbox_provider = ? AND publication_state = ? AND deleted_at IS NULL",
+			instance.ID, instance.UserUUID, AgentInstanceKindRuntime, string(types.AgentSandboxProviderAgentSubstrate),
+			types.AgentPublicationStateDeploying).Exec(ctx)
+	if err != nil {
+		if agentInstanceNameConflict(err) {
+			return errorx.InstanceNameAlreadyExists(err, errorx.Ctx().Set("instance_name", instance.Name))
+		}
+		return errorx.HandleDBError(err, map[string]any{"operation": "finish_substrate_create", "instance_id": instance.ID})
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return errorx.AgentAllocationLifecycleConflict(errors.New("agent create was abandoned"), nil)
+	}
+	return nil
+}
+
+// AbandonSubstrateCreate marks a recorded Agent Substrate create that did not
+// finish as deleting, so its cleanup runs, and is retried, like a deleting
+// agent's. It matches only a deploying row without an actor uid, so a create
+// that finished meanwhile is a lifecycle conflict. The row gives up the
+// agent's name (set to NULL, which the live-name unique index skips), so the
+// owner can create the agent again while the row waits for its cleanup, and no
+// other agent's name can block the update. The content ID stays for cleanup.
+func (s *agentCatalogStoreImpl) AbandonSubstrateCreate(ctx context.Context, id int64) error {
+	res, err := s.db.Core.NewUpdate().Model((*AgentInstance)(nil)).
+		Set("publication_state = ?", types.AgentPublicationStateDeleting).Set("name = NULL").Set("updated_at = CURRENT_TIMESTAMP").
+		Where("id = ? AND kind = ? AND sandbox_provider = ? AND publication_state = ? AND deleted_at IS NULL",
+			id, AgentInstanceKindRuntime, string(types.AgentSandboxProviderAgentSubstrate), types.AgentPublicationStateDeploying).
+		Where(substratePendingCreateCondition, types.AgentSubstrateMetadataKey, types.AgentSubstrateMetadataKey).
+		Where("NOT ("+substrateDraftRunCondition+")", types.AgentSubstrateMetadataKey).Exec(ctx)
+	if err != nil {
+		return errorx.HandleDBError(err, map[string]any{"operation": "abandon_substrate_create", "instance_id": id})
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return errorx.AgentAllocationLifecycleConflict(errors.New("agent create already finished"), nil)
+	}
+	return nil
+}
+
+// ListStaleSubstrateCreates lists recorded Agent Substrate creates that have
+// been deploying since before startedBefore without an actor uid, in id
+// order after afterID.
+func (s *agentCatalogStoreImpl) ListStaleSubstrateCreates(ctx context.Context, afterID int64, startedBefore time.Time, limit int) ([]AgentInstance, error) {
+	var rows []AgentInstance
+	err := s.db.Core.NewSelect().Model(&rows).
+		Where("id > ? AND kind = ? AND sandbox_provider = ? AND publication_state = ? AND updated_at < ?",
+			afterID, AgentInstanceKindRuntime, string(types.AgentSandboxProviderAgentSubstrate), types.AgentPublicationStateDeploying, startedBefore).
+		Where(substratePendingCreateCondition, types.AgentSubstrateMetadataKey, types.AgentSubstrateMetadataKey).
+		Order("id ASC").Limit(limit).Scan(ctx)
+	if err != nil {
+		return nil, errorx.HandleDBError(err, map[string]any{"operation": "list_substrate_creates"})
+	}
+	return rows, nil
 }
 
 // UpdateDraft persists editable draft fields only when the owner and revision still match.
@@ -136,7 +355,7 @@ func (s *agentCatalogStoreImpl) PublishLogical(ctx context.Context, instance *Ag
 		Set("blueprint = ?", instance.Blueprint).
 		Set("blueprint_sha256 = ?", instance.BlueprintSHA256).
 		Set("effective_mode = ?", instance.EffectiveMode).Set("storage_policy = ?", instance.StoragePolicy).
-		Set("metadata = ?", instance.Metadata).Set("updated_at = CURRENT_TIMESTAMP").
+		Set("metadata = ?", instance.Metadata).Set("sandbox_provider = ?", instance.SandboxProvider).Set("updated_at = CURRENT_TIMESTAMP").
 		Where("id = ? AND user_uuid = ? AND kind = ? AND publication_state = ? AND updated_at = ? AND deleted_at IS NULL", instance.ID, instance.UserUUID, AgentInstanceKindLogical, types.AgentPublicationStateUndeployed, expectedUpdatedAt).Exec(ctx)
 	if err != nil {
 		return err

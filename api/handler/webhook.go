@@ -39,7 +39,7 @@ func (h *WebHookHandler) ReceiveRunnerWebHook(ctx *gin.Context) {
 		return
 	}
 
-	slog.Debug("Received webhook event", slog.Any("event", reqEvent))
+	slog.Debug("Received webhook event", slog.Any("event_type", reqEvent.EventType))
 
 	err := h.webhookComp.HandleWebHook(ctx.Request.Context(), &reqEvent)
 	if err != nil {

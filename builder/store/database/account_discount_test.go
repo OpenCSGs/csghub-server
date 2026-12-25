@@ -64,10 +64,10 @@ func discountRow(id int64, status types.DiscountStatus) database.AccountDiscount
 
 // discountRows exposes explicit database columns, including JSON scope, for Bun result mapping.
 func discountRows(discounts ...database.AccountDiscount) *sqlmock.Rows {
-	rows := sqlmock.NewRows([]string{"id", "no", "name", "target_type", "target_uuid", "target_name", "discount", "cap_amount", "used_amount", "start_at", "end_at", "status", "effect_scope", "notes", "issue_uuid", "issue_name", "created_at", "updated_at"})
+	rows := sqlmock.NewRows([]string{"id", "no", "name", "target_type", "target_uuid", "target_name", "discount", "stack_with_subscription", "cap_amount", "used_amount", "start_at", "end_at", "status", "effect_scope", "notes", "issue_uuid", "issue_name", "created_at", "updated_at"})
 	for _, d := range discounts {
 		scope, _ := json.Marshal(d.EffectScope)
-		rows.AddRow(d.ID, d.No, d.Name, string(d.TargetType), d.TargetUUID, d.TargetName, d.Discount, d.CapAmount, d.UsedAmount, d.StartAt, d.EndAt, string(d.Status), string(scope), d.Notes, d.IssueUUID, d.IssueName, d.CreatedAt, d.UpdatedAt)
+		rows.AddRow(d.ID, d.No, d.Name, string(d.TargetType), d.TargetUUID, d.TargetName, d.Discount, d.StackWithSubscription, d.CapAmount, d.UsedAmount, d.StartAt, d.EndAt, string(d.Status), string(scope), d.Notes, d.IssueUUID, d.IssueName, d.CreatedAt, d.UpdatedAt)
 	}
 	return rows
 }
@@ -180,7 +180,7 @@ func (h *discountStoreMock) expectUpdate(stored, want database.AccountDiscount, 
 		h.mock.ExpectRollback()
 		return
 	}
-	columns := []string{"name", "discount", "cap_amount", "start_at", "end_at", "effect_scope", "notes", "updated_at"}
+	columns := []string{"name", "discount", "stack_with_subscription", "cap_amount", "start_at", "end_at", "effect_scope", "notes", "updated_at"}
 	if want.Status != stored.Status {
 		columns = append(columns, "status")
 	}
@@ -210,6 +210,7 @@ func (h *discountStoreMock) expectList(input discountListExpectation) {
 
 // TestAccountDiscountStore_CreateAndGetByID verifies generated codes, returned fields and JSON scope mapping.
 func TestAccountDiscountStore_CreateAndGetByID(t *testing.T) {
+	t.Parallel()
 	runDiscountStoreTest(t, func(h *discountStoreMock) {
 
 		input := discountInput("new-target", types.DiscountStatusPending, 3600, 7200)
@@ -236,6 +237,7 @@ func TestAccountDiscountStore_CreateAndGetByID(t *testing.T) {
 
 // TestAccountDiscountStore_CreateNormalizesCallerOwnedFields rejects historical statuses and clears copied identity and savings before insertion.
 func TestAccountDiscountStore_CreateNormalizesCallerOwnedFields(t *testing.T) {
+	t.Parallel()
 	runDiscountStoreTest(t, func(h *discountStoreMock) {
 
 		input := discountRow(90, types.DiscountStatusPending)
@@ -257,6 +259,7 @@ func TestAccountDiscountStore_CreateNormalizesCallerOwnedFields(t *testing.T) {
 
 // TestAccountDiscountStore_OneActivePerTarget checks database-conflict translation and rollback, without proving a PostgreSQL unique index.
 func TestAccountDiscountStore_OneActivePerTarget(t *testing.T) {
+	t.Parallel()
 	runDiscountStoreTest(t, func(h *discountStoreMock) {
 
 		input := discountInput("conflict-target", types.DiscountStatusActive, -3600, 3600)
@@ -272,6 +275,7 @@ func TestAccountDiscountStore_OneActivePerTarget(t *testing.T) {
 
 // TestAccountDiscountStore_UniqueName checks database-conflict translation and rollback, without proving a PostgreSQL unique index.
 func TestAccountDiscountStore_UniqueName(t *testing.T) {
+	t.Parallel()
 	runDiscountStoreTest(t, func(h *discountStoreMock) {
 
 		input := discountInput("conflict-target", types.DiscountStatusActive, -3600, 3600)
@@ -287,6 +291,7 @@ func TestAccountDiscountStore_UniqueName(t *testing.T) {
 
 // TestAccountDiscountStore_CreateReleasesEndedActiveSlot requires global expiry and activation before the new discount overlap check and insert.
 func TestAccountDiscountStore_CreateReleasesEndedActiveSlot(t *testing.T) {
+	t.Parallel()
 	runDiscountStoreTest(t, func(h *discountStoreMock) {
 
 		input := discountInput("successor", types.DiscountStatusActive, -600, 600)
@@ -300,6 +305,7 @@ func TestAccountDiscountStore_CreateReleasesEndedActiveSlot(t *testing.T) {
 
 // TestAccountDiscountStore_CreateRefreshesAllDiscountStatuses requires global expiry and activation before the new discount overlap check and insert.
 func TestAccountDiscountStore_CreateRefreshesAllDiscountStatuses(t *testing.T) {
+	t.Parallel()
 	runDiscountStoreTest(t, func(h *discountStoreMock) {
 
 		input := discountInput("successor", types.DiscountStatusActive, -600, 600)
@@ -313,6 +319,7 @@ func TestAccountDiscountStore_CreateRefreshesAllDiscountStatuses(t *testing.T) {
 
 // TestAccountDiscountStore_CreateWindowOverlap checks inclusive SQL boundaries and maps conflicts before number generation or insertion.
 func TestAccountDiscountStore_CreateWindowOverlap(t *testing.T) {
+	t.Parallel()
 	runDiscountStoreTest(t, func(h *discountStoreMock) {
 
 		conflict := discountRow(1, types.DiscountStatusActive)
@@ -332,6 +339,7 @@ func TestAccountDiscountStore_CreateWindowOverlap(t *testing.T) {
 
 // TestAccountDiscountStore_UpdateWindowOverlap checks self-exclusion, conflict rollback, historical edits and missing rows.
 func TestAccountDiscountStore_UpdateWindowOverlap(t *testing.T) {
+	t.Parallel()
 	runDiscountStoreTest(t, func(h *discountStoreMock) {
 
 		stored := discountRow(2, types.DiscountStatusPending)
@@ -365,6 +373,7 @@ func TestAccountDiscountStore_UpdateWindowOverlap(t *testing.T) {
 
 // TestAccountDiscountStore_Update verifies patch merging and JSON fields while retaining omitted values.
 func TestAccountDiscountStore_Update(t *testing.T) {
+	t.Parallel()
 	runDiscountStoreTest(t, func(h *discountStoreMock) {
 
 		stored := discountRow(3, types.DiscountStatusActive)
@@ -385,6 +394,7 @@ func TestAccountDiscountStore_Update(t *testing.T) {
 
 // TestAccountDiscountStore_UpdateWritesOnlyMutableColumns pins the SQL write whitelist and preserves locked accounting and identity fields.
 func TestAccountDiscountStore_UpdateWritesOnlyMutableColumns(t *testing.T) {
+	t.Parallel()
 	runDiscountStoreTest(t, func(h *discountStoreMock) {
 
 		stored := discountRow(4, types.DiscountStatusActive)
@@ -406,6 +416,7 @@ func TestAccountDiscountStore_UpdateWritesOnlyMutableColumns(t *testing.T) {
 
 // TestAccountDiscountStore_CreateConcurrentCodes checks target-before-global lock order and sequential code observations; it does not prove PG concurrency.
 func TestAccountDiscountStore_CreateConcurrentCodes(t *testing.T) {
+	t.Parallel()
 	runDiscountStoreTest(t, func(h *discountStoreMock) {
 
 		var previous *database.AccountDiscount
@@ -430,6 +441,7 @@ func TestAccountDiscountStore_CreateConcurrentCodes(t *testing.T) {
 
 // TestAccountDiscountStore_List verifies status, target type and case-insensitive search SQL plus result mapping.
 func TestAccountDiscountStore_List(t *testing.T) {
+	t.Parallel()
 	runDiscountStoreTest(t, func(h *discountStoreMock) {
 
 		row := discountRow(5, types.DiscountStatusActive)
@@ -459,6 +471,7 @@ func TestAccountDiscountStore_List(t *testing.T) {
 
 // TestAccountDiscountStore_ListByTargetUUID verifies namespace scoping, optional status and newest-first ordering.
 func TestAccountDiscountStore_ListByTargetUUID(t *testing.T) {
+	t.Parallel()
 	runDiscountStoreTest(t, func(h *discountStoreMock) {
 
 		row := discountRow(6, types.DiscountStatusPending)
@@ -480,6 +493,7 @@ func TestAccountDiscountStore_ListByTargetUUID(t *testing.T) {
 
 // TestAccountDiscountStore_GetEffectiveByTargetUUID pins inclusive effective-window predicates and database no-row mapping.
 func TestAccountDiscountStore_GetEffectiveByTargetUUID(t *testing.T) {
+	t.Parallel()
 	runDiscountStoreTest(t, func(h *discountStoreMock) {
 
 		row := discountRow(7, types.DiscountStatusPending)
@@ -501,6 +515,7 @@ func TestAccountDiscountStore_GetEffectiveByTargetUUID(t *testing.T) {
 
 // TestAccountDiscountStore_RefreshStatus verifies ordered global expiry and per-target candidate selection, without asserting database execution results.
 func TestAccountDiscountStore_RefreshStatus(t *testing.T) {
+	t.Parallel()
 	runDiscountStoreTest(t, func(h *discountStoreMock) {
 
 		for range 2 {
@@ -515,6 +530,7 @@ func TestAccountDiscountStore_RefreshStatus(t *testing.T) {
 
 // TestAccountDiscountStore_RefreshStatusSurvivesDuplicateEffectiveWindows verifies ordered global expiry and per-target candidate selection, without asserting database execution results.
 func TestAccountDiscountStore_RefreshStatusSurvivesDuplicateEffectiveWindows(t *testing.T) {
+	t.Parallel()
 	runDiscountStoreTest(t, func(h *discountStoreMock) {
 
 		for range 2 {
@@ -529,6 +545,7 @@ func TestAccountDiscountStore_RefreshStatusSurvivesDuplicateEffectiveWindows(t *
 
 // TestAccountDiscountStore_ListHonorsPagination checks explicit page limits, offsets, unbounded pages and independent count totals.
 func TestAccountDiscountStore_ListHonorsPagination(t *testing.T) {
+	t.Parallel()
 	runDiscountStoreTest(t, func(h *discountStoreMock) {
 
 		for _, tc := range []struct{ per, page, size int }{{5, 1, 5}, {5, 3, 2}, {0, 1, 12}} {
@@ -554,6 +571,7 @@ func TestAccountDiscountStore_ListHonorsPagination(t *testing.T) {
 
 // TestAccountDiscountStore_RefreshStatusSurvivesConcurrentActivation injects an active-slot conflict and verifies savepoint cleanup, commit and retry.
 func TestAccountDiscountStore_RefreshStatusSurvivesConcurrentActivation(t *testing.T) {
+	t.Parallel()
 	runDiscountStoreTest(t, func(h *discountStoreMock) {
 
 		for i := range 3 {
@@ -577,6 +595,7 @@ func TestAccountDiscountStore_RefreshStatusSurvivesConcurrentActivation(t *testi
 
 // TestAccountDiscountStore_Revoke checks eligible states, exact status writes, missing rows and rejected historical changes.
 func TestAccountDiscountStore_Revoke(t *testing.T) {
+	t.Parallel()
 	runDiscountStoreTest(t, func(h *discountStoreMock) {
 
 		for _, status := range []types.DiscountStatus{types.DiscountStatusPending, types.DiscountStatusActive, types.DiscountStatusRevoked, types.DiscountStatusExpired} {
@@ -609,6 +628,7 @@ func TestAccountDiscountStore_Revoke(t *testing.T) {
 
 // TestAccountDiscountStore_GetActiveByTargetUUID requires active status and namespace scoping, maps results and no-row failures.
 func TestAccountDiscountStore_GetActiveByTargetUUID(t *testing.T) {
+	t.Parallel()
 	runDiscountStoreTest(t, func(h *discountStoreMock) {
 
 		row := discountRow(9, types.DiscountStatusActive)
@@ -625,6 +645,7 @@ func TestAccountDiscountStore_GetActiveByTargetUUID(t *testing.T) {
 
 // TestUpdateDiscountUsage verifies arithmetic SQL, no-op inputs and tolerated unknown codes without claiming persistence.
 func TestUpdateDiscountUsage(t *testing.T) {
+	t.Parallel()
 	runDiscountStoreTest(t, func(h *discountStoreMock) {
 
 		for _, tc := range []struct {
@@ -649,6 +670,7 @@ func TestUpdateDiscountUsage(t *testing.T) {
 
 // TestAccountDiscountStore_UpdateRecomputesStatus checks window-derived status changes and preserves revoked or expired history.
 func TestAccountDiscountStore_UpdateRecomputesStatus(t *testing.T) {
+	t.Parallel()
 	runDiscountStoreTest(t, func(h *discountStoreMock) {
 
 		for _, tc := range []struct {
@@ -680,6 +702,7 @@ func TestAccountDiscountStore_UpdateRecomputesStatus(t *testing.T) {
 
 // TestAccountDiscountStore_UpdateDoesNotLoseConcurrentEdits verifies the row is re-read after locking and the patch preserves a newer name and savings.
 func TestAccountDiscountStore_UpdateDoesNotLoseConcurrentEdits(t *testing.T) {
+	t.Parallel()
 	runDiscountStoreTest(t, func(h *discountStoreMock) {
 
 		// The first query returns only target_uuid; all mutable fields must come from the later FOR UPDATE read.
@@ -705,6 +728,7 @@ func TestAccountDiscountStore_UpdateDoesNotLoseConcurrentEdits(t *testing.T) {
 // explicit any mode / empty rate slice still clears them, and a merged
 // cross-dimension contradiction is rejected before any write.
 func TestAccountDiscountStore_UpdateMergesEffectScopePerDimension(t *testing.T) {
+	t.Parallel()
 	runDiscountStoreTest(t, func(h *discountStoreMock) {
 
 		stored := discountRow(5, types.DiscountStatusActive)

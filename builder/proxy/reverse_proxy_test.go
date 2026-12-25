@@ -141,6 +141,44 @@ func TestReverseProxy_ContextCanceledWritesClientClosed(t *testing.T) {
 	require.Equal(t, commonutils.StatusClientClosedRequest, resp.Code)
 }
 
+func TestReverseProxy_RemovesConfiguredQueryParamsAndAuthCredentials(t *testing.T) {
+	var gotAuth, gotProxyAuth, gotCookie, gotXAPIKey, gotAPIKey, gotPreserved, gotQuery string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotProxyAuth = r.Header.Get("Proxy-Authorization")
+		gotCookie = r.Header.Get("Cookie")
+		gotXAPIKey = r.Header.Get("X-Api-Key")
+		gotAPIKey = r.Header.Get("Api-Key")
+		gotPreserved = r.Header.Get("X-Preserved")
+		gotQuery = r.URL.RawQuery
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	rp, err := NewReverseProxy(server.URL+"?target=1&jwt=from-target", WithoutAuthCredentials())
+	require.NoError(t, err)
+
+	req := httptest.NewRequest(http.MethodGet, "/?jwt=secret&jwt_token=secret2&keep=1", nil)
+	req.Header.Set("Authorization", "Bearer user-jwt")
+	req.Header.Set("Proxy-Authorization", "Basic secret")
+	req.Header.Set("Cookie", "opencsg_jwt_session=secret")
+	req.Header.Set("X-Api-Key", "x-key")
+	req.Header.Set("Api-Key", "api-key")
+	req.Header.Set("X-Preserved", "ok")
+	resp := httptest.NewRecorder()
+	require.NoError(t, serveHTTPWithError(t, rp, resp, req))
+
+	require.Equal(t, http.StatusOK, resp.Code)
+	require.Empty(t, gotAuth)
+	require.Empty(t, gotProxyAuth)
+	require.Empty(t, gotCookie)
+	require.Empty(t, gotXAPIKey)
+	require.Empty(t, gotAPIKey)
+	require.Equal(t, "ok", gotPreserved)
+	require.Equal(t, "target=1&jwt=from-target&keep=1", gotQuery)
+	require.NotContains(t, gotQuery, "secret")
+}
+
 func serveHTTPWithError(t *testing.T, rp ReverseProxy, w http.ResponseWriter, r *http.Request) error {
 	t.Helper()
 	errorReportingProxy, ok := rp.(ErrorReportingReverseProxy)
@@ -312,3 +350,72 @@ func TestReverseProxyTransportSeesFinalRequestAndRawResponse(t *testing.T) {
 type archiveTestTransport func(*http.Request) (*http.Response, error)
 
 func (f archiveTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestReverseProxyStripsCallerQueryParamsBeforeMergingUpstreamTargetQuery(t *testing.T) {
+	var observedQuery string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		observedQuery = r.URL.RawQuery
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	// Target URL mimics a provider-generated signed download URL containing jwt / jwt_token.
+	rp, err := NewReverseProxy(
+		upstream.URL+"/files/video.mp4?jwt=provider-signed-jwt&jwt_token=provider-signed-token&sig=valid",
+		WithoutRequestQueryParams("jwt", "jwt_token"),
+	)
+	require.NoError(t, err)
+
+	req := httptest.NewRequest(http.MethodGet, "/download?jwt=caller-secret&jwt_token=caller-secret-2&keep=1", nil)
+	w := httptest.NewRecorder()
+	rp.ServeHTTP(w, req, "", "")
+	require.Equal(t, http.StatusOK, w.Code)
+	require.NotContains(t, observedQuery, "caller-secret")
+	require.Contains(t, observedQuery, "jwt=provider-signed-jwt")
+	require.Contains(t, observedQuery, "jwt_token=provider-signed-token")
+	require.Contains(t, observedQuery, "sig=valid")
+	require.Contains(t, observedQuery, "keep=1")
+}
+
+func TestReverseProxy_TrustedUpstreamHeadersSurviveConnectionHopByHop(t *testing.T) {
+	var gotHeaders http.Header
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHeaders = r.Header.Clone()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	rp, err := NewReverseProxy(upstream.URL, WithoutRequestHeaders("Authorization", "X-Api-Key", "Proxy-Authorization", "Cookie"))
+	require.NoError(t, err)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/test", nil)
+	req.Header.Set("Connection", "Authorization, X-Api-Key, Proxy-Authorization")
+	req.Header.Set("Authorization", "Bearer caller-secret")
+	req.Header.Set("Proxy-Authorization", "Basic caller-proxy")
+	req.Header.Set("Cookie", "session=caller")
+	req = req.WithContext(WithTrustedUpstreamHeaders(req.Context(), http.Header{
+		"Authorization":       {"Bearer server-trusted-token"},
+		"X-Api-Key":           {"server-api-key"},
+		"Proxy-Authorization": {"Basic server-proxy"},
+	}))
+
+	w := httptest.NewRecorder()
+	rp.ServeHTTP(w, req, "", "")
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, "Bearer server-trusted-token", gotHeaders.Get("Authorization"))
+	require.Equal(t, "server-api-key", gotHeaders.Get("X-Api-Key"))
+	require.Equal(t, "Basic server-proxy", gotHeaders.Get("Proxy-Authorization"))
+	require.Empty(t, gotHeaders.Get("Cookie"))
+	require.Empty(t, gotHeaders.Get("Connection"))
+
+	// Deriving a cleared request from the populated trusted-headers request must
+	// overwrite and clear prior trusted headers on the wire.
+	clearedReq := req.Clone(WithTrustedUpstreamHeaders(req.Context(), nil))
+	w2 := httptest.NewRecorder()
+	rp.ServeHTTP(w2, clearedReq, "", "")
+	require.Equal(t, http.StatusOK, w2.Code)
+	require.Empty(t, gotHeaders.Get("Authorization"))
+	require.Empty(t, gotHeaders.Get("X-Api-Key"))
+	require.Empty(t, gotHeaders.Get("Proxy-Authorization"))
+	require.Empty(t, gotHeaders.Get("Cookie"))
+}

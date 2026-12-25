@@ -269,8 +269,7 @@ func TestSeedanceAdapter_AcceptsNativeResolutionSize(t *testing.T) {
 	require.JSONEq(t, `{
 		"model":"seedance-v1",
 		"content":[{"type":"text","text":"a mountain lake"}],
-		"resolution":"1080p",
-		"ratio":"16:9"
+		"resolution":"1080p"
 	}`, string(providerReq.Body))
 }
 
@@ -325,7 +324,11 @@ func TestSeedanceAdapter_PropagatesFailureMessage(t *testing.T) {
 			"message":"unsafe prompt"
 		}`))
 		require.NoError(t, err)
-		require.Equal(t, string(commonTypes.AIGatewayAsyncGenerationStatusFailed), resp.Video.Status)
+		want := commonTypes.AIGatewayAsyncGenerationStatusCancelled
+		if status == "failed" {
+			want = commonTypes.AIGatewayAsyncGenerationStatusFailed
+		}
+		require.Equal(t, string(want), resp.Video.Status)
 		require.NotNil(t, resp.Video.Error)
 		require.Equal(t, "generation_failed", resp.Video.Error.Code)
 		require.Equal(t, "unsafe prompt", resp.Video.Error.Message)

@@ -14,6 +14,7 @@ func SecurityScanAdminAssets() []SecurityScanAdminAsset {
 		{CodeRepo, "/admin/asset/code/codes", AdminAssetCode},
 		{MCPServerRepo, "/admin/asset/mcp/mcps", AdminAssetMCP},
 		{SkillRepo, "/admin/asset/skill/skills", AdminAssetSkill},
+		{SpaceRepo, "/admin/asset/space/spaces", AdminAssetSpace},
 	}
 }
 

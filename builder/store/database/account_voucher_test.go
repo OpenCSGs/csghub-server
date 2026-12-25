@@ -31,6 +31,7 @@ func createTestVoucher(targetUUID string, total float64) *database.AccountVouche
 
 // TestAccountVoucherStore_ListVoucherCandidates checks account Voucher Store List Voucher Candidates with isolated SQL expectations.
 func TestAccountVoucherStore_ListVoucherCandidates(t *testing.T) {
+	t.Parallel()
 	db := tests.InitSQLMockDB(t, sqlFixturesAccountVoucher)
 	ctx := context.Background()
 	now := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
@@ -77,6 +78,7 @@ func TestAccountVoucherStore_ListVoucherCandidates(t *testing.T) {
 }
 
 func TestAccountVoucherStore_Create(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountVoucher)
 
 	ctx := context.TODO()
@@ -94,6 +96,7 @@ func TestAccountVoucherStore_Create(t *testing.T) {
 }
 
 func TestAccountVoucherStore_GenVoucherNo(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountVoucher)
 
 	ctx := context.TODO()
@@ -114,6 +117,7 @@ func TestAccountVoucherStore_GenVoucherNo(t *testing.T) {
 
 // TestAccountVoucherStore_GetByID checks lookup keys, decoded fields, and missing-row errors.
 func TestAccountVoucherStore_GetByID(t *testing.T) {
+	t.Parallel()
 	for _, found := range []bool{true, false} {
 		db, mock := newMockStoreDB(t)
 		rows := sqlmock.NewRows([]string{"id", "voucher_no", "target_uuid", "total", "used", "status"})
@@ -137,6 +141,7 @@ func TestAccountVoucherStore_GetByID(t *testing.T) {
 
 // TestAccountVoucherStore_GetByVoucherNo checks lookup keys, decoded fields, and missing-row errors.
 func TestAccountVoucherStore_GetByVoucherNo(t *testing.T) {
+	t.Parallel()
 	for _, found := range []bool{true, false} {
 		db, mock := newMockStoreDB(t)
 		rows := sqlmock.NewRows([]string{"id", "voucher_no", "target_uuid", "total", "used", "status"})
@@ -164,6 +169,7 @@ func TestAccountVoucherStore_GetByVoucherNo(t *testing.T) {
 
 // TestAccountVoucherStore_Update checks changed amounts and notes remain scoped by primary key.
 func TestAccountVoucherStore_Update(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	mock.ExpectExec(mockSQLPattern(
 		`UPDATE "account_vouchers" AS "account_voucher" SET`,
@@ -180,6 +186,7 @@ func TestAccountVoucherStore_Update(t *testing.T) {
 
 // TestAccountVoucherStore_UpdateStatus checks status updates return the database snapshot.
 func TestAccountVoucherStore_UpdateStatus(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	mock.ExpectQuery(mockSQLPattern(
 		`UPDATE "account_vouchers" AS "account_voucher" SET status = 'active', updated_at =`,
@@ -195,6 +202,7 @@ func TestAccountVoucherStore_UpdateStatus(t *testing.T) {
 
 // TestAccountVoucherStore_Delete checks ID-scoped deletion and database errors.
 func TestAccountVoucherStore_Delete(t *testing.T) {
+	t.Parallel()
 	for _, fail := range []bool{false, true} {
 		db, mock := newMockStoreDB(t)
 		query := mock.ExpectExec(mockSQLPattern(`DELETE FROM "account_vouchers" AS "account_voucher" WHERE (id = 7)`))
@@ -214,6 +222,7 @@ func TestAccountVoucherStore_Delete(t *testing.T) {
 
 // TestAccountVoucherStore_List checks combined filters, trimmed search, and pagination on count and data queries.
 func TestAccountVoucherStore_List(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	filter := types.VoucherFilter{Type: "general", Name: "gift", BatchNo: "batch-1", TargetType: "user", Search: " Alice ", Per: 2, Page: 2}
 	scope := `FROM "account_vouchers" AS "account_voucher" WHERE (voucher_type = 'general') AND (voucher_name LIKE '%gift%') AND (batch_no = 'batch-1') AND (target_type = 'user') AND (LOWER(voucher_no) LIKE LOWER('%Alice%') OR LOWER(target_name) LIKE LOWER('%Alice%'))`
@@ -232,6 +241,7 @@ func TestAccountVoucherStore_List(t *testing.T) {
 
 // TestAccountVoucherStore_ListWithStatusFilter checks optional status filters and pagination with the appropriate owner scope.
 func TestAccountVoucherStore_ListWithStatusFilter(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{"active", "expired", "pending", ""} {
 		t.Run(status, func(t *testing.T) {
 			db, mock := newMockStoreDB(t)
@@ -257,6 +267,7 @@ func TestAccountVoucherStore_ListWithStatusFilter(t *testing.T) {
 
 // TestAccountVoucherStore_ListByTargetUUID checks optional status filters and pagination with the appropriate owner scope.
 func TestAccountVoucherStore_ListByTargetUUID(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{""} {
 		t.Run(status, func(t *testing.T) {
 			db, mock := newMockStoreDB(t)
@@ -282,6 +293,7 @@ func TestAccountVoucherStore_ListByTargetUUID(t *testing.T) {
 
 // TestAccountVoucherStore_ListByTargetUUIDWithStatusFilter checks optional status filters and pagination with the appropriate owner scope.
 func TestAccountVoucherStore_ListByTargetUUIDWithStatusFilter(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{"active", "expired", "pending", ""} {
 		t.Run(status, func(t *testing.T) {
 			db, mock := newMockStoreDB(t)
@@ -307,6 +319,7 @@ func TestAccountVoucherStore_ListByTargetUUIDWithStatusFilter(t *testing.T) {
 
 // TestAccountVoucherStore_GetDashboard checks grouped aggregates remain scoped to the target owner.
 func TestAccountVoucherStore_GetDashboard(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	mock.ExpectQuery(mockSQLPattern(`SELECT status, SUM(total) AS total, SUM(used) AS used, COUNT(*) AS count FROM "account_vouchers" AS "account_voucher" WHERE (target_uuid = 'user-a') GROUP BY "status"`)).
 		WillReturnRows(sqlmock.NewRows([]string{"status", "total", "used", "count"}).AddRow("active", 300.5, 80.5, 2).AddRow("expired", 100.0, 100.0, 1))

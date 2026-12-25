@@ -13,6 +13,7 @@ import (
 )
 
 func TestTagStore_FindOrCreate(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesTag)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 
@@ -40,6 +41,7 @@ func TestTagStore_FindOrCreate(t *testing.T) {
 }
 
 func TestTagStore_AllTags(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesTag)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 
@@ -179,6 +181,7 @@ func TestTagStore_AllTags(t *testing.T) {
 }
 
 func TestTagStore_AllTagsWithPagination(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesTag)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 
@@ -254,6 +257,7 @@ func TestTagStore_AllTagsWithPagination(t *testing.T) {
 
 // TestAllModelCategories tests the AllModelCategories method
 func TestTagStore_AllModelCategories(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesTag)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -289,6 +293,7 @@ func TestTagStore_AllModelCategories(t *testing.T) {
 
 // TestAllPromptCategories tests the AllPromptCategories method
 func TestTagStore_AllPromptCategories(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesTag)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -324,6 +329,7 @@ func TestTagStore_AllPromptCategories(t *testing.T) {
 
 // TestAllDatasetCategories tests the AllDatasetCategories method
 func TestTagStore_AllDatasetCategories(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesTag)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -359,6 +365,7 @@ func TestTagStore_AllDatasetCategories(t *testing.T) {
 
 // TestAllCodeCategories tests the AllCodeCategories method
 func TestTagStore_AllCodeCategories(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesTag)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -394,6 +401,7 @@ func TestTagStore_AllCodeCategories(t *testing.T) {
 
 // TestAllSpaceCategories tests the AllSpaceCategories method
 func TestTagStore_AllSpaceCategories(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesTag)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -429,6 +437,7 @@ func TestTagStore_AllSpaceCategories(t *testing.T) {
 
 // TestCreateTag tests the CreateTag method
 func TestTagStore_CreateTag(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesTag)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 
@@ -450,6 +459,7 @@ func TestTagStore_CreateTag(t *testing.T) {
 
 // TestSetMetaTags tests the SetMetaTags method
 func TestTagStore_SetMetaTags(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesTag)
@@ -533,6 +543,7 @@ func TestTagStore_SetMetaTags(t *testing.T) {
 
 // TestSetLibraryTag tests the SetLibraryTag method
 func TestTagStore_SetLibraryTag(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesTag)
@@ -587,6 +598,7 @@ func TestTagStore_SetLibraryTag(t *testing.T) {
 
 // TestUpsertRepoTags tests the UpsertRepoTags method
 func TestTagStore_UpsertRepoTags(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesTag)
@@ -647,6 +659,7 @@ func TestTagStore_UpsertRepoTags(t *testing.T) {
 
 // TestRemoveRepoTags tests the RemoveRepoTags method
 func TestTagStore_RemoveRepoTags(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesTag)
@@ -708,6 +721,7 @@ func TestTagStore_RemoveRepoTags(t *testing.T) {
 
 // TestRemoveRepoTags tests the RemoveRepoTagsByCategory method
 func TestTagStore_RemoveRepoTagsByCategory(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesTag)
@@ -761,6 +775,7 @@ func TestTagStore_RemoveRepoTagsByCategory(t *testing.T) {
 }
 
 func TestTagStore_ReplaceRepoTagsByCategoryAndSource_AutoKeepsManual(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesTag)
@@ -819,6 +834,7 @@ func TestTagStore_ReplaceRepoTagsByCategoryAndSource_AutoKeepsManual(t *testing.
 }
 
 func TestTagStore_ReplaceRepoTagsByCategoryAndSource_ManualPromotesAuto(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesTag)
@@ -866,6 +882,7 @@ func TestTagStore_ReplaceRepoTagsByCategoryAndSource_ManualPromotesAuto(t *testi
 }
 
 func TestTagStore_FindTagByID(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesTag)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 
@@ -891,6 +908,7 @@ func TestTagStore_FindTagByID(t *testing.T) {
 }
 
 func TestTagStore_UpdateTagByID(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesTag)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 
@@ -920,6 +938,7 @@ func TestTagStore_UpdateTagByID(t *testing.T) {
 }
 
 func TestTagStore_DeleteTagByID(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesTag)
@@ -968,6 +987,7 @@ func TestTagStore_DeleteTagByID(t *testing.T) {
 }
 
 func TestTagStore_Category_CURD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesTag)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -1031,6 +1051,7 @@ func TestTagStore_Category_CURD(t *testing.T) {
 }
 
 func TestTagStore_CheckTagIDsExist(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesTag)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -1044,6 +1065,7 @@ func TestTagStore_CheckTagIDsExist(t *testing.T) {
 }
 
 func TestTagStore_CheckTagIDsExistInScope(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesTag)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

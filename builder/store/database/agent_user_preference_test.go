@@ -12,6 +12,7 @@ import (
 
 // TestAgentUserPreferenceStore_CRUD checks insert, scoped lookup, deletion, and missing-row translation.
 func TestAgentUserPreferenceStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewAgentUserPreferenceStoreWithDB(db)
 	ctx := context.Background()
@@ -46,6 +47,7 @@ func TestAgentUserPreferenceStore_CRUD(t *testing.T) {
 
 // TestAgentUserPreferenceStore_Create_Idempotent checks that repeated writes use the same conflict key and update the JSON value.
 func TestAgentUserPreferenceStore_Create_Idempotent(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewAgentUserPreferenceStoreWithDB(db)
 	for _, enabled := range []bool{true, false} {
@@ -68,6 +70,7 @@ func TestAgentUserPreferenceStore_Create_Idempotent(t *testing.T) {
 
 // TestAgentUserPreferenceStore_Delete_Idempotent accepts a deletion that affects no rows.
 func TestAgentUserPreferenceStore_Delete_Idempotent(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	mock.ExpectExec(mockSQLPattern(`DELETE FROM "agent_user_preferences" AS "agent_user_preference" WHERE (user_uuid = 'user-a') AND (action = 'pin') AND (entity_type = 'agent_instance') AND (entity_id = '42')`)).
 		WillReturnResult(sqlmock.NewResult(0, 0))
@@ -76,6 +79,7 @@ func TestAgentUserPreferenceStore_Delete_Idempotent(t *testing.T) {
 
 // TestAgentUserPreferenceStore_NormalizeEntityID checks entity-ID normalization on writes and reads.
 func TestAgentUserPreferenceStore_NormalizeEntityID(t *testing.T) {
+	t.Parallel()
 	for _, id := range []string{"042", " 42 ", "+42"} {
 		t.Run(id, func(t *testing.T) {
 			db, mock := newMockStoreDB(t)
@@ -104,6 +108,7 @@ func TestAgentUserPreferenceStore_NormalizeEntityID(t *testing.T) {
 
 // TestAgentUserPreferenceStore_StringEntityID checks entity-ID normalization on writes and reads.
 func TestAgentUserPreferenceStore_StringEntityID(t *testing.T) {
+	t.Parallel()
 	for _, id := range []string{"builtin:1", " builtin:1 "} {
 		t.Run(id, func(t *testing.T) {
 			db, mock := newMockStoreDB(t)
@@ -132,6 +137,7 @@ func TestAgentUserPreferenceStore_StringEntityID(t *testing.T) {
 
 // TestAgentUserPreferenceStore_CountByUserAndType checks owner, action, and entity filters independently.
 func TestAgentUserPreferenceStore_CountByUserAndType(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		user, entity, action string
 		count                int
@@ -149,6 +155,7 @@ func TestAgentUserPreferenceStore_CountByUserAndType(t *testing.T) {
 
 // TestAgentUserPreferenceStore_DeleteByEntity checks cleanup spans users but remains scoped to one normalized entity.
 func TestAgentUserPreferenceStore_DeleteByEntity(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	mock.ExpectExec(mockSQLPattern(`DELETE FROM "agent_user_preferences" AS "agent_user_preference" WHERE (entity_type = 'agent_instance') AND (entity_id = '42')`)).
 		WillReturnResult(sqlmock.NewResult(0, 2))

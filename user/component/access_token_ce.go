@@ -90,12 +90,17 @@ func (c *accessTokenComponentImpl) GetAPIKeyQuotas(ctx context.Context, apiKey s
 	return []database.AccountAccessTokenQuota{}, nil
 }
 
-// checkTokenAccount preserves CE creator identity without account restriction enforcement.
-func (c *accessTokenComponentImpl) checkTokenAccount(_ context.Context, token *database.AccessToken) (*database.User, bool, error) {
-	return token.User, false, nil
+// loadAccessTokenQuotas is a no-op in CE where API key quotas are not enforced.
+func (c *accessTokenComponentImpl) loadAccessTokenQuotas(_ context.Context, _ int64) ([]types.AccountAccessTokenQuotaResp, bool, error) {
+	return nil, true, nil
 }
 
 // setAccessTokenCreationLimit leaves CE API key creation unrestricted.
 func (c *accessTokenComponentImpl) setAccessTokenCreationLimit(_ context.Context, _ *database.AccessToken, _ database.User) error {
 	return nil
+}
+
+// namespaceAPIKeyLimit leaves the creation cap absent for unrestricted CE namespaces.
+func (*accessTokenComponentImpl) namespaceAPIKeyLimit(database.NamespaceType) (*uint, error) {
+	return nil, nil
 }

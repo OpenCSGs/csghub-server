@@ -22,6 +22,7 @@ import (
 type ClusterComponent interface {
 	Index(ctx context.Context, req types.ClusterIndexReq) ([]types.ClusterRes, error)
 	IndexPublic(ctx context.Context, req types.ClusterIndexReq) (types.PublicClusterRes, error)
+	ListClusters(ctx context.Context, enable *bool) ([]types.ClusterRes, error)
 	GetClusterWithResourceByID(ctx context.Context, clusterId string) (*types.ClusterRes, error)
 	Update(ctx context.Context, data types.ClusterRequest) (*types.ClusterRes, error)
 	GetClusterUsages(ctx context.Context) ([]types.ClusterRes, error)
@@ -40,6 +41,13 @@ type ClusterComponent interface {
 	StopDeploy(ctx context.Context, stopReq types.DeployActReq) error
 	StopWorkflow(ctx context.Context, stopReq types.ArgoWorkFlowDeleteReq) error
 	DeleteClusterNode(ctx context.Context, id int64) error
+	GetJobPriorities(ctx context.Context, clusterID string) (*types.ClusterJobPriorityRes, error)
+	ListJobPriorityTiers(ctx context.Context, clusterID string) ([]types.JobPriorityTierRes, error)
+	CreateJobPriorityTier(ctx context.Context, clusterID string, req types.JobPriorityTierReq) (*types.JobPriorityTierRes, error)
+	UpdateJobPriorityTier(ctx context.Context, clusterID string, tierID int64, req types.JobPriorityTierReq) (*types.JobPriorityTierRes, error)
+	DeleteJobPriorityTier(ctx context.Context, clusterID string, tierID int64) error
+	UpdateClusterSemaphore(ctx context.Context, req types.ClusterSemaphoreUpdate) error
+	ChangeWorkflowPriority(ctx context.Context, req types.WorkflowPriorityChangeReq) error
 }
 
 func NewClusterComponent(config *config.Config) (ClusterComponent, error) {
@@ -60,6 +68,7 @@ func NewClusterComponent(config *config.Config) (ClusterComponent, error) {
 	c.workflowStore = database.NewArgoWorkFlowStore()
 	c.namespaceStore = database.NewNamespaceStore()
 	c.auditLog = database.NewAuditLogStore()
+	c.priorityStore = database.NewClusterWorkflowPriorityStore()
 	return c, nil
 }
 
@@ -74,6 +83,7 @@ type clusterComponentImpl struct {
 	usrClient       rpc.UserSvcClient
 	namespaceStore  database.NamespaceStore
 	auditLog        database.AuditLogStore
+	priorityStore   database.ClusterWorkflowPriorityStore
 }
 
 func (c *clusterComponentImpl) Index(ctx context.Context, req types.ClusterIndexReq) ([]types.ClusterRes, error) {
@@ -92,19 +102,41 @@ func (c *clusterComponentImpl) Index(ctx context.Context, req types.ClusterIndex
 		if req.Scope != types.ClusterScopeALL && clusterInfo.SpaceResourceCount < 1 {
 			continue
 		}
-		cluster := &types.ClusterRes{
-			ClusterID:          clusterInfo.ClusterID,
-			Region:             clusterInfo.Region,
-			Zone:               clusterInfo.Zone,
-			Provider:           clusterInfo.Provider,
-			StorageClass:       clusterInfo.StorageClass,
-			Status:             clusterInfo.Status,
-			Endpoint:           clusterInfo.RunnerEndpoint,
-			SpaceResourceCount: clusterInfo.SpaceResourceCount,
-		}
-		clusters = append(clusters, *cluster)
+		clusters = append(clusters, c.clusterResFromInfo(clusterInfo))
 	}
 	return clusters, nil
+}
+
+// ListClusters returns every cluster from the database, optionally filtered
+// by enabled state, including unavailable clusters and clusters without space
+// resources, for admin filters.
+func (c *clusterComponentImpl) ListClusters(ctx context.Context, enable *bool) ([]types.ClusterRes, error) {
+	clusterInfos, err := c.clusterStore.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	clusters := make([]types.ClusterRes, 0, len(clusterInfos))
+	for _, clusterInfo := range clusterInfos {
+		if enable != nil && clusterInfo.Enable != *enable {
+			continue
+		}
+		clusters = append(clusters, c.clusterResFromInfo(clusterInfo))
+	}
+	return clusters, nil
+}
+
+func (c *clusterComponentImpl) clusterResFromInfo(clusterInfo database.ClusterInfo) types.ClusterRes {
+	return types.ClusterRes{
+		SubstrateEnabled:   c.config != nil && c.config.Substrate.Enabled && types.ClusterSubstrateEnabled(clusterInfo.VXPUConfig),
+		ClusterID:          clusterInfo.ClusterID,
+		Region:             clusterInfo.Region,
+		Zone:               clusterInfo.Zone,
+		Provider:           clusterInfo.Provider,
+		StorageClass:       clusterInfo.StorageClass,
+		Status:             clusterInfo.Status,
+		Endpoint:           clusterInfo.RunnerEndpoint,
+		SpaceResourceCount: clusterInfo.SpaceResourceCount,
+	}
 }
 
 func (c *clusterComponentImpl) IndexPublic(ctx context.Context, req types.ClusterIndexReq) (types.PublicClusterRes, error) {
@@ -244,6 +276,7 @@ func (c *clusterComponentImpl) GetClusterWithResourceByID(ctx context.Context, c
 	res.Zone = clusterInfo.Zone
 	res.Provider = clusterInfo.Provider
 	res.Status = clusterInfo.Status
+	res.Enable = clusterInfo.Enable
 	res.Endpoint = clusterInfo.RunnerEndpoint
 	return res, nil
 }

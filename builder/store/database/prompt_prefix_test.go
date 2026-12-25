@@ -26,6 +26,7 @@ func newPromptPrefixMock(t *testing.T) (database.PromptPrefixStore, sqlmock.Sqlm
 
 // TestPromptPrefixStore_Get verifies kind filtering, latest-row ordering, and query errors.
 func TestPromptPrefixStore_Get(t *testing.T) {
+	t.Parallel()
 	for _, queryErr := range []error{nil, sql.ErrNoRows, errors.New("query failed")} {
 		name := "found"
 		if queryErr != nil {
@@ -55,6 +56,7 @@ func TestPromptPrefixStore_Get(t *testing.T) {
 
 // TestPromptPrefixStore_GetByID verifies ID selection and propagation of missing rows and failures.
 func TestPromptPrefixStore_GetByID(t *testing.T) {
+	t.Parallel()
 	for _, queryErr := range []error{nil, sql.ErrNoRows, errors.New("query failed")} {
 		name := "found"
 		if queryErr != nil {
@@ -83,6 +85,7 @@ func TestPromptPrefixStore_GetByID(t *testing.T) {
 
 // TestPromptPrefixStore_CRUD verifies write SQL, returned IDs, and write error propagation.
 func TestPromptPrefixStore_CRUD(t *testing.T) {
+	t.Parallel()
 	for _, writeErr := range []error{nil, errors.New("write failed")} {
 		name := "success"
 		if writeErr != nil {
@@ -120,6 +123,7 @@ func TestPromptPrefixStore_CRUD(t *testing.T) {
 
 // TestPromptPrefixStore_Index verifies filtering, pagination, counts, and both query failure stages.
 func TestPromptPrefixStore_Index(t *testing.T) {
+	t.Parallel()
 	queryErr := errors.New("query failed")
 	for _, tc := range []struct {
 		name      string

@@ -77,6 +77,7 @@ func NewHttpServer(ctx context.Context, config *config.Config) (*gin.Engine, fun
 		cluster.GET("/:id", clusterHandler.GetClusterInfoByID)
 		addClusterNodeRoutes(cluster, clusterHandler)
 	}
+	addJobPriorityRoutes(apiGroup, config, clusterPool)
 
 	// argo for evaluation
 	argoHandler, err := handler.NewArgoHandler(config, clusterPool, logReporter)

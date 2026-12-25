@@ -38,7 +38,7 @@ func NewTagComponent(config *config.Config) (TagComponent, error) {
 	tc.tagStore = database.NewTagStore()
 	tc.repoStore = database.NewRepoStore()
 	if moderationpolicy.CanEnable(config) {
-		tc.sensitiveChecker = rpc.NewModerationSvcHttpClient(fmt.Sprintf("%s:%d", config.Moderation.Host, config.Moderation.Port))
+		tc.sensitiveChecker = rpc.NewModerationSvcHttpClient(fmt.Sprintf("%s:%d", config.Moderation.Host, config.Moderation.Port), config.APIToken)
 	}
 	tc.userStore = database.NewUserStore()
 	return tc, nil

@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
-	"strings"
 
 	"github.com/XSAM/otelsql"
 	_ "github.com/marcboeker/go-duckdb"
@@ -31,13 +30,15 @@ func NewS3Writer(ctx context.Context, cfg *config.Config) (Writer, error) {
 	LOAD httpfs;
 	INSTALL json;
 	LOAD json;
-	SET s3_region = '%s';
-	SET s3_endpoint = '%s';
-	SET s3_access_key_id = '%s';
-	SET s3_secret_access_key = '%s';
+	SET s3_region = %s;
+	SET s3_endpoint = %s;
+	SET s3_access_key_id = %s;
+	SET s3_secret_access_key = %s;
 	SET s3_use_ssl = %t;
-	SET s3_url_style = '%s';
-	`, cfg.S3.Region, cfg.S3.Endpoint, cfg.S3.AccessKeyID, cfg.S3.AccessKeySecret, cfg.S3.EnableSSL, urlStyle)
+	SET s3_url_style = %s;
+	`, duckDBStringLiteral(cfg.S3.Region), duckDBStringLiteral(cfg.S3.Endpoint),
+		duckDBStringLiteral(cfg.S3.AccessKeyID), duckDBStringLiteral(cfg.S3.AccessKeySecret),
+		cfg.S3.EnableSSL, duckDBStringLiteral(urlStyle))
 	db, err := otelsql.Open("duckdb", "")
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to duckdb, cause:%w", err)
@@ -55,22 +56,20 @@ func NewS3Writer(ctx context.Context, cfg *config.Config) (Writer, error) {
 }
 
 func (r *duckdbWriter) ConvertToParquet(ctx context.Context, method string, objNames []string, thread int, path string) error {
-	fileStr := ""
-	if len(objNames) > 1 {
-		fileStr = "[" + strings.Join(objNames, ",") + "]"
-	} else {
-		fileStr = objNames[0]
+	if len(objNames) == 0 {
+		return fmt.Errorf("no object names to convert")
 	}
+	fileStr := duckDBStringList(objNames)
 	exportCMD := fmt.Sprintf(`
 	SET preserve_insertion_order=false;
 	SET threads = %d; 
-	COPY (SELECT * FROM %s(%s)) TO '%s' (
+	COPY (SELECT * FROM %s(%s)) TO %s (
 		FORMAT 'PARQUET', 
 		CODEC 'Snappy', 
 		PER_THREAD_OUTPUT TRUE, 
 		FILENAME_PATTERN '{i}' 
 	);
-	`, thread, method, fileStr, path)
+	`, thread, method, fileStr, duckDBStringLiteral(path))
 	slog.Debug("export parquet sql", slog.String("sql", exportCMD))
 	_, err := r.db.ExecContext(ctx, exportCMD)
 	if err != nil {

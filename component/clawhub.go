@@ -419,7 +419,7 @@ func (c *clawHubComponent) PublishSkill(ctx context.Context, req *types.ClawHubP
 		return nil, errorx.ErrForbidden
 	}
 
-	if err := c.commitSkillFiles(ctx, files, username, namespace, slug, fmt.Sprintf("Publish version %s", version)); err != nil {
+	if err := c.commitSkillFiles(ctx, files, user, slug, fmt.Sprintf("Publish version %s", version)); err != nil {
 		return nil, err
 	}
 
@@ -511,7 +511,8 @@ func (c *clawHubComponent) createSkill(ctx context.Context, files map[string][]b
 	}, nil
 }
 
-func (c *clawHubComponent) commitSkillFiles(ctx context.Context, files map[string][]byte, username, namespace, slug, message string) error {
+func (c *clawHubComponent) commitSkillFiles(ctx context.Context, files map[string][]byte, user database.User, slug, message string) error {
+	namespace := user.Username
 	var commitErr error
 	for attempt := 1; attempt <= 2; attempt++ {
 		uploadedPaths := sortedUploadPaths(files)
@@ -548,8 +549,9 @@ func (c *clawHubComponent) commitSkillFiles(ctx context.Context, files map[strin
 			RepoType:  types.SkillRepo,
 			Revision:  types.MainBranch,
 			Files:     commitFiles,
-			Username:  username,
-			Email:     fmt.Sprintf("%s@users.noreply.csghub.com", username),
+			Username:  user.Username,
+			UserId:    user.ID,
+			Email:     fmt.Sprintf("%s@users.noreply.csghub.com", user.Username),
 			Message:   message,
 		})
 		if commitErr == nil {

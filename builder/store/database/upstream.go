@@ -399,7 +399,7 @@ func (s *upstreamStoreImpl) GetLLMConfigIDBySourceID(ctx context.Context, source
 // Plaintext remains available in memory for existing callers and create responses.
 func (t *Upstream) encryptCredentials() error {
 	var err error
-	t.EncryptedAuthHeader, err = encryptStoredCredential(t.AuthHeader, "upstream-api-key", credentialOwner(t.LLMConfigID))
+	t.EncryptedAuthHeader, err = encryptStoredCredential(t.AuthHeader, CredentialPurposeUpstreamAPIKey, credentialOwner(t.LLMConfigID))
 	if err != nil {
 		return err
 	}
@@ -410,7 +410,7 @@ func (t *Upstream) encryptCredentials() error {
 // decryptCredentials restores stored values explicitly after a successful query.
 func (t *Upstream) decryptCredentials() error {
 	var err error
-	t.AuthHeader, err = decryptStoredCredential(t.EncryptedAuthHeader, t.CredentialVersion, "upstream-api-key", credentialOwner(t.LLMConfigID))
+	t.AuthHeader, err = decryptStoredCredential(t.EncryptedAuthHeader, t.CredentialVersion, CredentialPurposeUpstreamAPIKey, credentialOwner(t.LLMConfigID))
 	return err
 }
 

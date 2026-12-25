@@ -1,6 +1,7 @@
 package event
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"time"
@@ -45,20 +46,43 @@ func InitEventPublisher(cfg *config.Config) error {
 
 // Publish a message to the specified subject
 func (ec *EventPublisher) PublishMeteringEvent(message []byte) error {
+	return ec.PublishMeteringEventContext(context.Background(), message)
+}
+
+// PublishMeteringEventContext publishes a metering event with bounded retries
+// that respect ctx cancellation and deadline both in the MQ backend (when it
+// implements ContextPublisher) and during retry backoff.
+func (ec *EventPublisher) PublishMeteringEventContext(ctx context.Context, message []byte) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	const maxAttempts = 3
 	var err error
-	for range 3 {
-		err = ec.MQ.Publish(bldmq.MeterDurationSendSubject, message)
+	for attempt := range maxAttempts {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("publish metering event canceled: %w", ctxErr)
+		}
+		if cp, ok := ec.MQ.(bldmq.ContextPublisher); ok {
+			err = cp.PublishContext(ctx, bldmq.MeterDurationSendSubject, message)
+		} else {
+			err = ec.MQ.Publish(bldmq.MeterDurationSendSubject, message)
+		}
 		if err == nil {
+			return nil
+		}
+		if attempt == maxAttempts-1 {
 			break
 		}
-		time.Sleep(1 * time.Second)
+		timer := time.NewTimer(1 * time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return fmt.Errorf("publish metering event canceled after attempt %d: %w", attempt+1, ctx.Err())
+		case <-timer.C:
+		}
 	}
 
-	if err != nil {
-		return fmt.Errorf("failed to publish metering event for 3 retries, %w", err)
-	}
-
-	return nil
+	return fmt.Errorf("failed to publish metering event for %d retries, %w", maxAttempts, err)
 }
 
 func (ec *EventPublisher) PublishRechargeEvent(message []byte) error {

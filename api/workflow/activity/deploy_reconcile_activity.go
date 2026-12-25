@@ -360,6 +360,7 @@ func (a *Activities) ReconcileWorkflowStatus(ctx context.Context) error {
 
 	reconcileWorkflowByPhase(ctx, a, workflowInitialPhases, a.deployConfig.StuckTimeoutMin)
 	reconcileWorkflowByPhase(ctx, a, workflowRunningPhases, a.deployConfig.RunningReconcileHour*60)
+	a.reconcilePriorityConfirmations(ctx)
 
 	a.getLogger(ctx).Info("reconcile(wf): completed", "elapsed_seconds", time.Since(startTime).Seconds())
 	return nil
@@ -473,12 +474,81 @@ func reconcileWorkflowCluster(ctx context.Context, a *Activities, cid string, wf
 	)
 }
 
-// markWorkflowFailed sets a workflow to WorkflowFailed and persists it.
+// reconcilePriorityConfirmations settles creation reservations whose remote
+// result was unknown. The reservation must neither clear early, because a
+// delayed Argo object could still land, nor block forever. Reconciliation
+// asks the runner whether the object exists: an existing object confirms
+// creation, and an absent object confirms the create request can no longer
+// land once the reservation is older than the grace period. Runner errors
+// leave the reservation for the next round.
+func (a *Activities) reconcilePriorityConfirmations(ctx context.Context) {
+	logger := a.getLogger(ctx)
+	if a.deployer == nil {
+		return
+	}
+	reservations, err := a.stores.argoWorkFlow.ListUnconfirmedPriorityReservations(ctx, maxReconcilePerRun)
+	if err != nil {
+		logger.Error("reconcile(wf): list unconfirmed priority reservations failed", "error", err)
+		return
+	}
+	if len(reservations) == 0 {
+		return
+	}
+	grace := time.Duration(a.deployConfig.StuckTimeoutMin) * time.Minute
+	if grace <= 0 {
+		grace = 15 * time.Minute
+	}
+	byCluster := make(map[string][]database.UnconfirmedPriorityReservation)
+	for _, r := range reservations {
+		byCluster[r.ClusterID] = append(byCluster[r.ClusterID], r)
+	}
+	runClusterParallel(ctx, byCluster, func(cid string, items []database.UnconfirmedPriorityReservation) {
+		if checkHeartbeatForCluster(ctx, a, cid) {
+			logger.Warn("reconcile(wf): cluster heartbeat timed out, keep priority reservations",
+				"cluster_id", cid, "count", len(items))
+			return
+		}
+		clusterBatchDo(ctx, a, cid, items,
+			func(r *database.UnconfirmedPriorityReservation) (string, runnerTypes.BatchStatusItem) {
+				return r.TaskId, runnerTypes.BatchStatusItem{Type: runnerTypes.ResourceTypeWorkflow, Name: r.TaskId}
+			},
+			func(r *database.UnconfirmedPriorityReservation, result *runnerTypes.BatchStatusItemResult, err error) {
+				confirmed := false
+				reason := ""
+				switch {
+				case err == nil && result != nil:
+					confirmed = true
+					reason = "workflow exists in cluster"
+				case result != nil && result.Error == runnerTypes.WorkflowNotFoundError && time.Since(r.CreatedAt) >= grace:
+					confirmed = true
+					reason = "workflow absent after grace period"
+				}
+				if !confirmed {
+					return
+				}
+				if err := a.stores.argoWorkFlow.ConfirmPriorityReservation(ctx, r.ChangeID); err != nil {
+					logger.Error("reconcile(wf): confirm priority reservation failed",
+						"change_id", r.ChangeID, "workflow_id", r.WorkflowID, "error", err)
+					return
+				}
+				logger.Info("reconcile(wf): priority creation reservation confirmed",
+					"change_id", r.ChangeID, "workflow_id", r.WorkflowID, "reason", reason)
+			})
+	})
+}
+
+// markWorkflowFailed sets a workflow to WorkflowFailed and persists it. The
+// store skips the transition while an in-flight priority reservation exists,
+// so a retry that is still creating its Argo object stays active and protected.
 func markWorkflowFailed(ctx context.Context, a *Activities, wf *database.ArgoWorkflow, cid string) {
 	wf.Status = v1alpha1.WorkflowFailed
 	wf.StatusUpdateAt = time.Now()
-	if _, err := a.stores.argoWorkFlow.UpdateWorkFlow(ctx, *wf); err != nil {
+	marked, err := a.stores.argoWorkFlow.MarkWorkflowFailed(ctx, *wf)
+	if err != nil {
 		a.getLogger(ctx).Error("reconcile(wf): mark failed error", "wf_id", wf.ID, "error", err)
+	} else if !marked {
+		a.getLogger(ctx).Info("reconcile(wf): mark failed skipped while a priority operation is in flight",
+			"wf_id", wf.ID, "cluster_id", cid)
 	} else {
 		a.getLogger(ctx).Info("reconcile(wf): workflow marked failed",
 			"wf_id", wf.ID, "cluster_id", cid)

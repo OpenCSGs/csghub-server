@@ -38,13 +38,15 @@ func NewS3Reader(ctx context.Context, cfg *config.Config) (Reader, error) {
 	LOAD httpfs;
 	INSTALL json;
 	LOAD json;
-	SET s3_region = '%s';
-	SET s3_endpoint = '%s';
-	SET s3_access_key_id = '%s';
-	SET s3_secret_access_key = '%s';
+	SET s3_region = %s;
+	SET s3_endpoint = %s;
+	SET s3_access_key_id = %s;
+	SET s3_secret_access_key = %s;
 	SET s3_use_ssl = %t;
-	SET s3_url_style = '%s';
-	`, cfg.S3.Region, cfg.S3.Endpoint, cfg.S3.AccessKeyID, cfg.S3.AccessKeySecret, cfg.S3.EnableSSL, urlStyle)
+	SET s3_url_style = %s;
+	`, duckDBStringLiteral(cfg.S3.Region), duckDBStringLiteral(cfg.S3.Endpoint),
+		duckDBStringLiteral(cfg.S3.AccessKeyID), duckDBStringLiteral(cfg.S3.AccessKeySecret),
+		cfg.S3.EnableSSL, duckDBStringLiteral(urlStyle))
 	db, err := otelsql.Open("duckdb", "")
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to duckdb, cause:%w", err)
@@ -81,7 +83,7 @@ func (r *duckdbReader) RowCount(ctx context.Context, objNames []string, req type
 }
 
 func (r *duckdbReader) TopN(ctx context.Context, objName string, count int) ([]string, []string, [][]interface{}, error) {
-	topN := fmt.Sprintf("SELECT * FROM read_parquet('s3://%s/%s') limit %d;", r.bucket, objName, count)
+	topN := fmt.Sprintf("SELECT * FROM read_parquet(%s) limit %d;", duckDBStringLiteral(fmt.Sprintf("s3://%s/%s", r.bucket, objName)), count)
 	slog.Debug("query topN", slog.String("query", topN))
 	rows, err := r.db.QueryContext(ctx, topN)
 	if err != nil {
@@ -158,20 +160,16 @@ func (r *duckdbReader) getColumnsAndValues(rows *sql.Rows) ([]string, []string, 
 }
 
 func (r *duckdbReader) genSelectMultiObjStr(objNames []string, lfs bool) string {
-	var parquetFiles []string
+	parquetFiles := make([]string, 0, len(objNames))
 	for _, objName := range objNames {
 		if lfs {
-			parquetFiles = append(parquetFiles, fmt.Sprintf("'s3://%s/%s'", r.bucket, objName))
+			parquetFiles = append(parquetFiles, duckDBStringLiteral(fmt.Sprintf("s3://%s/%s", r.bucket, objName)))
 		} else {
-			parquetFiles = append(parquetFiles, fmt.Sprintf("'%s'", objName))
+			parquetFiles = append(parquetFiles, duckDBStringLiteral(objName))
 		}
 	}
-	fileStr := ""
-	if len(objNames) > 1 {
-		fileStr = "[" + strings.Join(parquetFiles, ",") + "]"
-	} else {
-		fileStr = parquetFiles[0]
+	if len(parquetFiles) == 1 {
+		return parquetFiles[0]
 	}
-
-	return fileStr
+	return "[" + strings.Join(parquetFiles, ",") + "]"
 }

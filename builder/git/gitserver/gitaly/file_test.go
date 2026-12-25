@@ -286,6 +286,18 @@ func TestGitalyFile_GetRepoFileContents(t *testing.T) {
 	}, file)
 }
 
+func TestGitalyFile_CreateRepoFilePreReceiveError(t *testing.T) {
+	tester := newGitalyTester(t)
+	stream := &MockGrpcStreamClientFull[*gitalypb.UserCommitFilesRequest, *gitalypb.UserCommitFilesResponse]{
+		data: []*gitalypb.UserCommitFilesResponse{{PreReceiveError: "model upload rejected"}},
+	}
+	tester.mocks.operationClient.EXPECT().UserCommitFiles(mock.Anything).Return(stream, nil).Once()
+	tester.mocks.repoStore.EXPECT().FindByPath(mock.Anything, types.ModelRepo, "ns", "n").Return(&database.Repository{ID: 1}, nil).Once()
+	err := tester.CreateRepoFile(&types.CreateFileReq{Namespace: "ns", Name: "n", Username: "name", Branch: "main", Message: "new", FilePath: "README.md", Content: "YWJj", RepoType: types.ModelRepo, UserId: 1})
+	require.ErrorIs(t, err, gitserver.ErrPreReceiveRejected)
+	require.ErrorContains(t, err, "model upload rejected")
+}
+
 func TestGitalyFile_CreateRepoFile(t *testing.T) {
 	tester := newGitalyTester(t)
 
@@ -308,6 +320,7 @@ func TestGitalyFile_CreateRepoFile(t *testing.T) {
 		FilePath:  "foo",
 		Content:   "bar",
 		RepoType:  types.ModelRepo,
+		UserId:    1,
 	})
 	require.NoError(t, err)
 	repository := &gitalypb.Repository{
@@ -395,6 +408,7 @@ func TestGitalyFile_UpdateRepoFile(t *testing.T) {
 		Content:   "bar",
 		Username:  "user-1",
 		RepoType:  types.ModelRepo,
+		UserId:    1,
 	})
 	require.NoError(t, err)
 	repository := &gitalypb.Repository{
@@ -483,6 +497,7 @@ func TestGitalyFile_DeleteRepoFile(t *testing.T) {
 		Content:   "bar",
 		Username:  "user-1",
 		RepoType:  types.ModelRepo,
+		UserId:    1,
 	})
 	require.NoError(t, err)
 	repository := &gitalypb.Repository{
@@ -1028,6 +1043,32 @@ func TestGitalyFile_GetRepoAllLfsPointers(t *testing.T) {
 	}, data)
 }
 
+func TestGetRepoAllLfsPointersUsesAdmittedRevisions(t *testing.T) {
+	tester := newGitalyTester(t)
+	commit := strings.Repeat("a", 40)
+	pointer := types.Pointer{Oid: strings.Repeat("b", 64), Size: 123}
+	tester.mocks.blobClient.EXPECT().ListLFSPointers(mock.Anything, &gitalypb.ListLFSPointersRequest{
+		Repository: &gitalypb.Repository{StorageName: "st", RelativePath: "models_ns/n.git"},
+		Revisions:  []string{commit, strings.Repeat("c", 40)},
+		Limit:      1,
+	}).Return(&MockGrpcStreamClient[*gitalypb.ListLFSPointersResponse]{
+		data: []*gitalypb.ListLFSPointersResponse{{LfsPointers: []*gitalypb.LFSPointer{
+			{Oid: "pointer-blob", Data: []byte(pointer.StringContent())},
+		}}},
+	}, nil).Once()
+
+	result, err := tester.GetRepoAllLfsPointers(context.Background(), gitserver.GetRepoAllFilesReq{
+		RelativePath: "models_ns/n.git",
+		LFSRevisions: []string{commit, strings.Repeat("c", 40)},
+		Limit:        1,
+	})
+
+	require.NoError(t, err)
+	require.Len(t, result, 1)
+	require.Equal(t, pointer.Oid, result[0].FileOid)
+	require.Equal(t, pointer.Size, result[0].FileSize)
+}
+
 func TestGitalyFile_CreateRepoLarge(t *testing.T) {
 	tester := newGitalyTester(t)
 
@@ -1052,6 +1093,7 @@ func TestGitalyFile_CreateRepoLarge(t *testing.T) {
 		FilePath:  "foo",
 		Content:   string(body),
 		RepoType:  types.ModelRepo,
+		UserId:    1,
 	})
 	require.NoError(t, err)
 	repository := &gitalypb.Repository{
@@ -1224,4 +1266,41 @@ func TestGitalyFile_GetTreeUnpagedBatchesMetadata(t *testing.T) {
 			require.EqualValues(t, 9000, file.Size)
 		}
 	}
+}
+
+func TestGitalyFile_GetTreeIncompleteMetadata(t *testing.T) {
+	tester := newGitalyTester(t)
+	tester.mocks.repoStore.EXPECT().FindByPath(mock.Anything, types.ModelRepo, "ns", "n").Return(&database.Repository{ID: 1}, nil)
+	entries := []*gitalypb.TreeEntry{{Type: gitalypb.TreeEntry_TREE, Path: []byte("dir")}, {Type: gitalypb.TreeEntry_BLOB, Path: []byte("dir/a")}}
+	tester.mocks.commitClient.EXPECT().GetTreeEntries(mock.Anything, mock.Anything).Return(&MockGrpcStreamClient[*gitalypb.GetTreeEntriesResponse]{data: []*gitalypb.GetTreeEntriesResponse{{Entries: entries}}}, nil)
+	tester.mocks.blobClient.EXPECT().GetBlobs(mock.Anything, mock.MatchedBy(func(req *gitalypb.GetBlobsRequest) bool {
+		return len(req.RevisionPaths) == 1 && string(req.RevisionPaths[0].Path) == "dir/a" && req.RevisionPaths[0].Revision == "head"
+	})).Return(&MockGrpcStreamClient[*gitalypb.GetBlobsResponse]{}, nil)
+	_, err := tester.GetTree(t.Context(), types.GetTreeRequest{Namespace: "ns", Name: "n", RepoType: types.ModelRepo, Ref: "head", Recursive: true, RequireComplete: true})
+	require.ErrorContains(t, err, "incomplete tree metadata")
+}
+
+func TestFileCommitRejection(t *testing.T) {
+	const msg = "ref update denied"
+	access, err := status.New(codes.PermissionDenied, "denied").WithDetails(&gitalypb.UserCommitFilesError{
+		Error: &gitalypb.UserCommitFilesError_AccessCheck{AccessCheck: &gitalypb.AccessCheckError{ErrorMessage: msg}},
+	})
+	require.NoError(t, err)
+	for _, reject := range []error{
+		fileCommitRejection(&gitalypb.UserCommitFilesResponse{PreReceiveError: "GitLab: " + msg}, nil),
+		fileCommitRejection(nil, access.Err()),
+		fileCommitRejection(nil, status.Error(codes.Unknown, "update reference: running pre-receive hooks: GitLab: "+msg)),
+	} {
+		var details *gitserver.PreReceiveRejection
+		require.ErrorIs(t, reject, gitserver.ErrPreReceiveRejected)
+		require.ErrorAs(t, reject, &details)
+		require.Equal(t, msg, details.Message)
+	}
+	hook, err := status.New(codes.PermissionDenied, "denied").WithDetails(&gitalypb.UserCommitFilesError{
+		Error: &gitalypb.UserCommitFilesError_CustomHook{CustomHook: &gitalypb.CustomHookError{HookType: gitalypb.CustomHookError_HOOK_TYPE_PRERECEIVE, Stderr: []byte(msg)}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, gitserver.ErrPreReceiveRejected, fileCommitRejection(nil, hook.Err()))
+	require.NoError(t, fileCommitRejection(nil, status.Error(codes.PermissionDenied, msg)))
+	require.NoError(t, fileCommitRejection(nil, status.Error(codes.Unavailable, "update reference: running pre-receive hooks: GitLab: "+msg)))
 }

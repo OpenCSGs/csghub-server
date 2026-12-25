@@ -13,6 +13,7 @@ import (
 )
 
 func TestDataviewerStore_CreateAndGetViewerByRepoIDAndUpdate(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDataviewer)
 
 	ctx := context.TODO()
@@ -41,6 +42,7 @@ func TestDataviewerStore_CreateAndGetViewerByRepoIDAndUpdate(t *testing.T) {
 
 // TestDataviewerStore_CreateAndGetAndUpdateJob checks job creation, workflow lookup, and affected-row validation.
 func TestDataviewerStore_CreateAndGetAndUpdateJob(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewDataViewerStoreWithDB(db)
 	ctx := context.Background()
@@ -81,6 +83,7 @@ func TestDataviewerStore_CreateAndGetAndUpdateJob(t *testing.T) {
 
 // TestDataviewerStore_GetRunningJobsByRepoID checks the pending/running interval and repository scope.
 func TestDataviewerStore_GetRunningJobsByRepoID(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	mock.ExpectQuery(mockSQLPattern(
 		"SELECT",
@@ -96,6 +99,7 @@ func TestDataviewerStore_GetRunningJobsByRepoID(t *testing.T) {
 
 // TestDataviewerStore_GetLastSuccessfulJobByRepoID checks successful-job ordering and empty-result handling.
 func TestDataviewerStore_GetLastSuccessfulJobByRepoID(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	rows := sqlmock.NewRows([]string{"id", "repo_id", "status", "workflow_id"})
 	rows.AddRow(9, 7, types.WorkflowDone, "workflow-a")
@@ -114,6 +118,7 @@ func TestDataviewerStore_GetLastSuccessfulJobByRepoID(t *testing.T) {
 
 // TestDataviewerStore_GetLastSuccessfulJobByRepoID_NoMatch checks successful-job ordering and empty-result handling.
 func TestDataviewerStore_GetLastSuccessfulJobByRepoID_NoMatch(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	rows := sqlmock.NewRows([]string{"id", "repo_id", "status", "workflow_id"})
 

@@ -119,9 +119,11 @@ func TestBuildLocalModelFilterFilter_BindsEveryPlaceholder(t *testing.T) {
 	require.Contains(t, filter.joins[3].sql, "lr_task")
 
 	require.Contains(t, filter.p, "lr_metadata.id IS NOT NULL")
-	require.Contains(t, filter.p, "EXISTS (SELECT 1 FROM repository_tags")
-	require.Contains(t, filter.n, "EXISTS (SELECT 1 FROM repository_tags")
-	require.Contains(t, filter.n, "NOT EXISTS (SELECT 1 FROM repository_tags")
+	require.Contains(t, filter.p, "repository.id IN (SELECT rt.repository_id FROM repository_tags rt")
+	require.Contains(t, filter.n, "repository.id IN (SELECT rt.repository_id FROM repository_tags rt")
+	// The tag subquery must stay uncorrelated so PostgreSQL can hash it once
+	// instead of running an index lookup for every candidate row.
+	require.NotContains(t, filter.p+" "+filter.n, "repository_tags rt WHERE rt.repository_id")
 
 	joinSQL := ""
 	for _, join := range filter.joins {
@@ -353,4 +355,13 @@ func TestLocalModelFilterTagIDsFromTags(t *testing.T) {
 	require.Equal(t, []int64{8}, ids.Native)
 	require.Equal(t, []int64{9}, ids.UnsupportedFramework)
 	require.Equal(t, []int64{10}, ids.UnsupportedRuntime)
+}
+
+func TestBuildLocalModelFilterFilter_UsesAliasInTagSubquery(t *testing.T) {
+	criteria := testLocalModelFilterCriteria()
+	filter := buildLocalModelFilterFilter("r", criteria, criteria.TagIDs)
+	sql := filter.p + " " + filter.n
+
+	require.Contains(t, sql, "r.id IN (SELECT rt.repository_id FROM repository_tags rt")
+	require.NotContains(t, sql, "repository.id IN (SELECT rt.repository_id FROM repository_tags rt")
 }

@@ -162,11 +162,12 @@ func TestUserComponent_ListNotebooksByNamespace(t *testing.T) {
 func TestAccountStatusCECompatibility(t *testing.T) {
 	ctx := context.Background()
 	internal := initializeTestInternalComponent(ctx, t)
+	testShellStore(t, internal.internalComponentImpl)
 	for _, status := range []types.AccountStatus{types.AccountStatusActive, types.AccountStatusBanned} {
-		key := &database.SSHKey{User: &database.User{AccountStatus: status}}
+		key := &database.SSHKey{ID: 1, User: &database.User{UUID: "owner", AccountStatus: status}}
 		internal.mocks.stores.SSHMock().EXPECT().FindByFingerpringSHA256(ctx, "dUQ5GwtKsCPC8Scv1OLnOEvIW0QWULVSWyj5bZwQHwM").Return(key, nil).Once()
 		authorized, err := internal.GetAuthorizedKeys(ctx, "foobar")
 		require.NoError(t, err)
-		require.Same(t, key, authorized)
+		require.GreaterOrEqual(t, authorized.ID, int64(shellHandleMin))
 	}
 }

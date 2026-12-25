@@ -1,8 +1,11 @@
 package handler
 
 import (
+	"context"
 	"errors"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
@@ -325,4 +328,42 @@ func TestSpaceResourceHandler_UpdateScenarioConstraint(t *testing.T) {
 
 		tester.ResponseEq(t, 400, "max_replica must be >= 0", nil)
 	})
+}
+
+func TestSpaceResourceDeleteErrors(t *testing.T) {
+	for code, err := range map[int]error{400: errorx.BadRequest(errors.New("referenced"), nil), 404: errorx.ErrResourceNotFound} {
+		tester := NewSpaceResourceTester(t).WithHandleFunc(func(h *SpaceResourceHandler) gin.HandlerFunc { return h.Delete })
+		tester.mocks.spaceResource.EXPECT().Delete(tester.Ctx(), int64(1)).Return(err)
+		tester.WithUser().WithParam("id", "1").Execute()
+		tester.ResponseEqCode(t, code)
+	}
+}
+
+func TestSpaceResourceUnavailable(t *testing.T) {
+	create := NewSpaceResourceTester(t).WithHandleFunc(func(h *SpaceResourceHandler) gin.HandlerFunc { return h.Create })
+	req := &types.CreateSpaceResourceReq{ClusterID: "c", Name: "n", Resources: "{}"}
+	create.mocks.spaceResource.EXPECT().Create(create.Ctx(), req).Return(nil, errorx.ErrResourceUnavailable)
+	create.WithBody(t, req).WithUser().Execute()
+	create.ResponseEqCode(t, 503)
+	update := NewSpaceResourceTester(t).WithHandleFunc(func(h *SpaceResourceHandler) gin.HandlerFunc { return h.Update })
+	update.mocks.spaceResource.EXPECT().Update(update.Ctx(), &types.UpdateSpaceResourceReq{ID: 1, Name: "n", Resources: "{}"}).Return(nil, errorx.ErrResourceUnavailable)
+	update.WithBody(t, &types.UpdateSpaceResourceReq{Name: "n", Resources: "{}"}).WithUser().WithParam("id", "1").Execute()
+	update.ResponseEqCode(t, 503)
+}
+
+func TestSpaceResourceCanceledWrite(t *testing.T) {
+	for _, code := range []int{499, 504} {
+		ctx, cancel := context.WithCancel(t.Context())
+		if code == 504 {
+			cancel()
+			ctx, cancel = context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+		}
+		cancel()
+		w := httptest.NewRecorder()
+		g, _ := gin.CreateTestContext(w)
+		g.Request = httptest.NewRequestWithContext(ctx, "POST", "/", nil)
+		respondResourceWriteError(g, ctx.Err())
+		g.Writer.WriteHeaderNow()
+		assert.Equal(t, code, w.Code)
+	}
 }

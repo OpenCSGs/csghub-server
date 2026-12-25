@@ -23,8 +23,10 @@ var (
 )
 
 // edgeMonthExpr is the business month (UTC+8) of a usage row; it matches the
-// month bounds MonthlyEarnings is queried with.
-const edgeMonthExpr = `to_char(u.created_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM')`
+// month bounds MonthlyEarnings is queried with. On the UTC-pinned connection,
+// casting first interprets zone-less timestamps as UTC and leaves legacy
+// timestamptz instants unchanged before converting to the business month.
+const edgeMonthExpr = `to_char(u.created_at::timestamptz AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM')`
 
 // EdgeMonthTotals is one owner's usage in one business month. Amount and
 // OwnerAmount are rounded once, from the month's sums, to whole cents.

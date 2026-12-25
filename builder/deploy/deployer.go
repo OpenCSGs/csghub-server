@@ -16,6 +16,7 @@ import (
 
 	"opencsg.com/csghub-server/builder/deploy/common"
 	"opencsg.com/csghub-server/builder/loki"
+	"opencsg.com/csghub-server/builder/securityscan"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
@@ -73,6 +74,10 @@ type Deployer interface {
 	GetSharedModeResourceName(VXPUConfig map[string]string) string
 	LabelNode(ctx context.Context, req *types.NodeLabel) error
 	CreateDataflowJob(ctx context.Context, req *types.DataflowArgoJobReq) (*types.DataflowArgoJobResp, error)
+	GetClusterSemaphore(ctx context.Context, clusterID string) (*types.ClusterSemaphoreRes, error)
+	GetWorkflowPriorities(ctx context.Context, clusterID string) (*types.RunnerWorkflowPrioritiesRes, error)
+	UpdateClusterSemaphore(ctx context.Context, clusterID string, limit int) error
+	UpdateWorkflowPriority(ctx context.Context, clusterID, namespace, taskID string, priority int32) error
 	DeleteDataflowJob(ctx context.Context, req *types.DataflowArgoReq) error
 	DeleteSandbox(ctx context.Context, req *runnerTypes.SandboxDeleteRequest) error
 	GetWorkFlow(ctx context.Context, req types.ArgoWorkFlowDeleteReq) (*types.ArgoWorkFlowRes, error)
@@ -159,12 +164,10 @@ func (d *deployer) serverlessDeploy(ctx context.Context, dr types.DeployRequest)
 		deploy.Status = common.Pending
 		deploy.StatusUpdateAt = time.Now()
 	}
-	slog.Debug("do deployer.serverlessDeploy", slog.Any("dr", dr), slog.Any("deploy", deploy))
 	err = d.deployTaskStore.UpdateDeploy(ctx, deploy)
 	if err != nil {
 		return nil, fmt.Errorf("fail reset deploy image, %w", err)
 	}
-	slog.Debug("return deployer.serverlessDeploy", slog.Any("dr", dr), slog.Any("deploy", deploy))
 	return deploy, nil
 }
 
@@ -236,7 +239,6 @@ func (d *deployer) buildDeploy(ctx context.Context, dr types.DeployRequest) (*da
 			return nil, fmt.Errorf("fail to check serverless deploy for spaceID %v, %w", dr.SpaceID, err)
 		}
 	}
-	slog.Debug("do deployer.buildDeploy", slog.Any("dr", dr), slog.Any("deploy", deploy))
 	if deploy == nil {
 		// create new deploy for:
 		// 1. create inference/finetune/notebook
@@ -247,7 +249,6 @@ func (d *deployer) buildDeploy(ctx context.Context, dr types.DeployRequest) (*da
 	if err != nil {
 		return nil, err
 	}
-	slog.Debug("return deployer.buildDeploy", slog.Any("dr", dr), slog.Any("deploy", deploy))
 	return deploy, nil
 }
 
@@ -263,14 +264,26 @@ func (d *deployer) Deploy(ctx context.Context, dr types.DeployRequest) (int64, e
 }
 
 func (d *deployer) Prepare(ctx context.Context, dr types.DeployRequest) (*database.DeployTask, *database.DeployTask, error) {
+	sandboxImage, err := d.prepareSandboxImage(ctx, &dr)
+	if err != nil {
+		return nil, nil, err
+	}
+	if sandboxImage != "" {
+		dr.ImageID = sandboxImage
+	}
+	gate := securityscan.NewGate(d.config)
+	release, err := gate.Prepare(ctx, dr)
+	if err != nil {
+		return nil, nil, err
+	}
+
 	//check reserved resource
-	err := d.checkOrderDetail(ctx, dr)
+	err = d.checkOrderDetail(ctx, dr)
 	if err != nil {
 		return nil, nil, err
 	}
 
 	deploy, err := d.buildDeploy(ctx, dr)
-	slog.Debug("do deployer.Deploy", slog.Any("dr", dr), slog.Any("deploy", deploy))
 	if err != nil || deploy == nil {
 		return nil, nil, fmt.Errorf("failed to create deploy in db, %w", err)
 	}
@@ -279,7 +292,6 @@ func (d *deployer) Prepare(ctx context.Context, dr types.DeployRequest) (*databa
 	bldTaskMsg := ""
 
 	imgStrLen := len(strings.Trim(deploy.ImageID, " "))
-	slog.Debug("do deployer.Deploy check image", slog.Any("deploy.ImageID", deploy.ImageID), slog.Any("imgStrLen", imgStrLen))
 	if imgStrLen > 0 {
 		// skip build step for model as inference or finetune
 		bldTaskStatus = common.TaskStatusBuildSkip
@@ -297,14 +309,18 @@ func (d *deployer) Prepare(ctx context.Context, dr types.DeployRequest) (*databa
 		return nil, nil, fmt.Errorf("create build task for repo %d failed: %w", dr.RepoID, err)
 	}
 	runTask := &database.DeployTask{
-		DeployID: deploy.ID,
-		TaskType: common.TaskTypeDeploy, // deploy task
+		DeployID:        deploy.ID,
+		TaskType:        common.TaskTypeDeploy, // deploy task
+		SandboxImageRef: sandboxImage,
 	}
 	err = d.deployTaskStore.CreateDeployTask(ctx, runTask)
 	if err != nil {
 		return nil, nil, fmt.Errorf("create deploy task for repo %d failed: %w", dr.RepoID, err)
 	}
 
+	if err := gate.Save(ctx, release, buildTask, runTask); err != nil {
+		return nil, nil, fmt.Errorf("bind space release: %w", err)
+	}
 	buildTask.Deploy = deploy
 	runTask.Deploy = deploy
 
@@ -484,6 +500,17 @@ func (d *deployer) Purge(ctx context.Context, dr types.DeployRequest) error {
 }
 
 func (d *deployer) Wakeup(ctx context.Context, dr types.DeployRequest) error {
+	if securityscan.Enforced && dr.SpaceID > 0 {
+		var active *types.ServingSpaceRelease
+		status, err := d.imageRunner.Status(ctx, &types.StatusRequest{SvcName: dr.SvcName, ClusterID: dr.ClusterID, LiveSpace: true})
+		if err == nil && status != nil {
+			active = status.ServingSpace
+		}
+		target := &database.Deploy{ID: dr.DeployID, SpaceID: dr.SpaceID, RepoID: dr.RepoID, GitPath: dr.Path, ImageID: dr.ImageID, UserID: dr.UserID, Annotation: dr.Annotation}
+		if _, err := securityscan.NewGate(d.config).Resume(ctx, target, "wakeup", active); err != nil {
+			return err
+		}
+	}
 	svcName := dr.SvcName
 	svcURL := fmt.Sprintf("http://%s.%s", svcName, d.internalRootDomain)
 
@@ -691,7 +718,7 @@ func (d *deployer) InstanceLogs(ctx context.Context, dr types.DeployRequest) (*M
 		Limit:     dr.Limit,
 	})
 	if err != nil {
-		slog.Error("failed to read deploy logs", slog.Any("deploy", deploy), slog.Any("error", err))
+		slog.Error("failed to read deploy logs", slog.Int64("deploy_id", deploy.ID), slog.Any("error", err))
 		return nil, err
 	}
 
@@ -773,6 +800,12 @@ func (d *deployer) UpdateDeploy(ctx context.Context, dur *types.DeployUpdateReq,
 		resource, err = d.spaceResourceStore.FindByID(ctx, *dur.ResourceID)
 		if err != nil {
 			return fmt.Errorf("error finding space resource %d, %w", *dur.ResourceID, err)
+		}
+		if resource == nil {
+			return errorx.ErrResourceNotFound
+		}
+		if err := types.ValidateKubernetesResource(resource.ID, resource.Scenarios); err != nil {
+			return err
 		}
 		err = json.Unmarshal([]byte(resource.Resources), &hardware)
 		if err != nil {
@@ -902,25 +935,36 @@ func hasGGUFEntryPoint(variables *string, existingVariables string) bool {
 }
 
 func (d *deployer) StartDeploy(ctx context.Context, deploy *database.Deploy) error {
+	sandboxImage, err := d.restartSandboxImage(ctx, deploy)
+	if err != nil {
+		return err
+	}
+	gate := securityscan.NewGate(d.config)
+	release, err := gate.Resume(ctx, deploy, "restart", nil)
+	if err != nil {
+		return err
+	}
 	deploy.Status = common.Pending
 	deploy.StatusUpdateAt = time.Now()
 	// update deploy table
-	err := d.deployTaskStore.UpdateDeploy(ctx, deploy)
+	err = d.deployTaskStore.UpdateDeploy(ctx, deploy)
 	if err != nil {
 		return fmt.Errorf("failed to update deploy, %w", err)
 	}
 
-	// start model as inference/serverless task
 	runTask := &database.DeployTask{
-		DeployID: deploy.ID,
-		TaskType: 1,
+		DeployID:        deploy.ID,
+		TaskType:        common.TaskTypeDeploy,
+		SandboxImageRef: sandboxImage,
 	}
 	err = d.deployTaskStore.CreateDeployTask(ctx, runTask)
 	if err != nil {
 		return fmt.Errorf("create deploy task failed: %w", err)
 	}
 
-	// go func() { _ = d.scheduler.Queue(runTask.ID) }()
+	if err := gate.Save(ctx, release, nil, runTask); err != nil {
+		return fmt.Errorf("bind restarted space release: %w", err)
+	}
 	runTask.Deploy = deploy
 	go DeployWorkflow(nil, runTask) // runTask is the only task
 
@@ -1010,6 +1054,8 @@ func (d *deployer) SubmitEvaluation(ctx context.Context, req types.EvaluationReq
 		DatasetRevisions: req.DatasetCommits,
 		FrameworkConfig:  req.FrameworkConfig,
 		Hardware:         &req.Hardware,
+		Priority:         req.Priority,
+		PriorityTierID:   req.PriorityTierID,
 	}
 	if req.ResourceId == 0 {
 		flowReq.ShareMode = true
@@ -1086,22 +1132,24 @@ func (d *deployer) SubmitClawEvaluation(ctx context.Context, req types.ClawEvalu
 	}
 	uniqueFlowName := d.snowflakeNode.Generate().Base36()
 	flowReq := &types.ArgoWorkFlowReq{
-		TaskName:     req.TaskName,
-		TaskId:       uniqueFlowName,
-		TaskType:     req.TaskType,
-		TaskDesc:     req.TaskDesc,
-		Image:        req.Image,
-		Username:     req.Username,
-		UserUUID:     req.UserUUID,
-		RepoIds:      []string{req.Model},
-		Entrypoint:   "claw-eval",
-		ClusterID:    req.ClusterID,
-		Templates:    templates,
-		RepoType:     req.RepoType,
-		ResourceId:   req.ResourceId,
-		ResourceName: req.ResourceName,
-		Nodes:        req.Nodes,
-		Scheduler:    common.GenerateScheduler(cluster.VXPUConfig),
+		TaskName:       req.TaskName,
+		TaskId:         uniqueFlowName,
+		TaskType:       req.TaskType,
+		TaskDesc:       req.TaskDesc,
+		Image:          req.Image,
+		Username:       req.Username,
+		UserUUID:       req.UserUUID,
+		RepoIds:        []string{req.Model},
+		Entrypoint:     "claw-eval",
+		ClusterID:      req.ClusterID,
+		Priority:       req.Priority,
+		PriorityTierID: req.PriorityTierID,
+		Templates:      templates,
+		RepoType:       req.RepoType,
+		ResourceId:     req.ResourceId,
+		ResourceName:   req.ResourceName,
+		Nodes:          req.Nodes,
+		Scheduler:      common.GenerateScheduler(cluster.VXPUConfig),
 		DeployExtend: types.DeployExtend{
 			NodeAffinity: req.NodeAffinity,
 			Tolerations:  req.Tolerations,
@@ -1172,23 +1220,25 @@ func (d *deployer) SubmitSecurityEvaluation(ctx context.Context, req types.Secur
 		},
 	}
 	flowReq := &types.ArgoWorkFlowReq{
-		TaskName:     req.TaskName,
-		TaskId:       uniqueFlowName,
-		TaskType:     req.TaskType,
-		TaskDesc:     req.TaskDesc,
-		Image:        req.Image,
-		Datasets:     req.Datasets,
-		Username:     req.Username,
-		UserUUID:     req.UserUUID,
-		RepoIds:      []string{req.Model},
-		Entrypoint:   "security-eval",
-		ClusterID:    req.ClusterID,
-		Templates:    templates,
-		RepoType:     req.RepoType,
-		ResourceId:   req.ResourceId,
-		ResourceName: req.ResourceName,
-		Nodes:        req.Nodes,
-		Scheduler:    common.GenerateScheduler(cluster.VXPUConfig),
+		TaskName:       req.TaskName,
+		TaskId:         uniqueFlowName,
+		TaskType:       req.TaskType,
+		TaskDesc:       req.TaskDesc,
+		Image:          req.Image,
+		Datasets:       req.Datasets,
+		Username:       req.Username,
+		UserUUID:       req.UserUUID,
+		RepoIds:        []string{req.Model},
+		Entrypoint:     "security-eval",
+		ClusterID:      req.ClusterID,
+		Priority:       req.Priority,
+		PriorityTierID: req.PriorityTierID,
+		Templates:      templates,
+		RepoType:       req.RepoType,
+		ResourceId:     req.ResourceId,
+		ResourceName:   req.ResourceName,
+		Nodes:          req.Nodes,
+		Scheduler:      common.GenerateScheduler(cluster.VXPUConfig),
 		DeployExtend: types.DeployExtend{
 			NodeAffinity: req.NodeAffinity,
 			Tolerations:  req.Tolerations,
@@ -1345,6 +1395,8 @@ func (d *deployer) SubmitFinetuneJob(ctx context.Context, req types.FinetuneReq)
 		ResourceId:         req.ResourceId,
 		ResourceName:       req.ResourceName,
 		FinetunedModelName: finetunedModelName,
+		Priority:           req.Priority,
+		PriorityTierID:     req.PriorityTierID,
 		Nodes:              req.Nodes,
 		Scheduler:          common.GenerateScheduler(cluster.VXPUConfig),
 		DeployExtend: types.DeployExtend{
@@ -1444,6 +1496,10 @@ func (d *deployer) GetSharedModeResourceName(VXPUConfig map[string]string) strin
 		resourceName = VXPUConfig[types.ClusterCFGVGPUResourceReqKey]
 	}
 	return resourceName
+}
+
+func (d *deployer) GetWorkflowPriorities(ctx context.Context, clusterID string) (*types.RunnerWorkflowPrioritiesRes, error) {
+	return d.imageRunner.GetWorkflowPriorities(ctx, clusterID)
 }
 
 func (d *deployer) BatchStatus(ctx context.Context, req *runnerTypes.BatchStatusRequest) (*runnerTypes.BatchStatusResponse, error) {

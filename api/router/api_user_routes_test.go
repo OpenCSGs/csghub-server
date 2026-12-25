@@ -197,6 +197,7 @@ func newTokenRoutesTestRouter(t *testing.T) *gin.Engine {
 
 	mc := middleware.MiddlewareCollection{}
 	mc.Auth.NeedLogin = middleware.MustLogin()
+	mc.Auth.NeedAPIKey = middleware.NeedAPIKey(&config.Config{APIToken: "test-api-key"})
 
 	router := gin.New()
 	router.Use(setTestUser)
@@ -231,15 +232,43 @@ func TestTokenRoutes_AnonymousWriteAccess_Returns401(t *testing.T) {
 	}
 }
 
-func TestTokenRoutes_VerifyToken_NoAuthRequired(t *testing.T) {
+func TestTokenRoutes_VerifyToken_RequiresAPIKey(t *testing.T) {
 	router := newTokenRoutesTestRouter(t)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/token/some-token-value", nil)
-	resp := httptest.NewRecorder()
-	router.ServeHTTP(resp, req)
+	t.Run("anonymous request is rejected with 401", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/token/some-token-value", nil)
+		resp := httptest.NewRecorder()
+		router.ServeHTTP(resp, req)
 
-	assert.Equal(t, http.StatusOK, resp.Code,
-		"GET /token/:token_value (token verify) should NOT require login")
+		assert.Equal(t, http.StatusUnauthorized, resp.Code)
+	})
+
+	t.Run("user login without API key is rejected with 401", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/token/some-token-value", nil)
+		req.Header.Set("X-Test-User", "testuser")
+		resp := httptest.NewRecorder()
+		router.ServeHTTP(resp, req)
+
+		assert.Equal(t, http.StatusUnauthorized, resp.Code)
+	})
+
+	t.Run("invalid API key is rejected with 401", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/token/some-token-value", nil)
+		req.Header.Set("Authorization", "Bearer wrong-api-key")
+		resp := httptest.NewRecorder()
+		router.ServeHTTP(resp, req)
+
+		assert.Equal(t, http.StatusUnauthorized, resp.Code)
+	})
+
+	t.Run("valid API key passes through", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/token/some-token-value", nil)
+		req.Header.Set("Authorization", "Bearer test-api-key")
+		resp := httptest.NewRecorder()
+		router.ServeHTTP(resp, req)
+
+		assert.Equal(t, http.StatusOK, resp.Code)
+	})
 }
 
 func TestTokenRoutes_LoginUser_CreateToken_PassesThrough(t *testing.T) {
@@ -437,7 +466,7 @@ func TestUsersListRoute_AnonymousAccess_Returns401(t *testing.T) {
 		"anonymous GET /users should return 401")
 }
 
-func TestUsersListRoute_LoginUser_PassesThrough(t *testing.T) {
+func TestUsersListRoute_LoginUser_Forbidden(t *testing.T) {
 	router := newGetUsersTestRouter(t)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/users", nil)
@@ -445,8 +474,7 @@ func TestUsersListRoute_LoginUser_PassesThrough(t *testing.T) {
 	resp := httptest.NewRecorder()
 	router.ServeHTTP(resp, req)
 
-	assert.Equal(t, http.StatusOK, resp.Code,
-		"logged-in user GET /users should reach the proxy (component returns limited info for non-admin)")
+	assert.Equal(t, http.StatusForbidden, resp.Code)
 }
 
 // TestUserRoutes_TokenDisplayProxy preserves the application filter and login
@@ -492,7 +520,8 @@ func TestUserRoutes_BuiltinKeyDisplayProxy(t *testing.T) {
 			cancel()
 			if loggedIn {
 				assert.Equal(t, http.StatusOK, resp.Code)
-				assert.Equal(t, path, resp.Body.String())
+				assert.Equal(t, "/api/v1/namespaces/namespace-uuid/apikeys/builtin/display", resp.Body.String())
+				assert.Contains(t, resp.Header().Get("Cache-Control"), "no-store")
 			} else {
 				assert.Equal(t, http.StatusUnauthorized, resp.Code)
 			}

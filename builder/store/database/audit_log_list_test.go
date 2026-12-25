@@ -13,6 +13,7 @@ import (
 )
 
 func TestAuditLogStore_List(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAuditLogList)
 	ctx := context.Background()
 

@@ -80,6 +80,7 @@ func (c *testRepositoryDeletionJobClient) recordedOrganizationInputs() []databas
 
 // TestRepositoryDeletionCaptureRequiresBusinessTransaction rejects invalid transactions before either capture path records effects.
 func TestRepositoryDeletionCaptureRequiresBusinessTransaction(t *testing.T) {
+	t.Parallel()
 	for _, organization := range []bool{false, true} {
 		name := "repository"
 		if organization {

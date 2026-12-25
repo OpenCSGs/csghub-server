@@ -140,6 +140,7 @@ type Space struct {
 	ClusterID            string               `json:"cluster_id"`
 	MinReplica           int                  `json:"min_replica,omitempty"`
 	RepoSize             int64                `json:"repo_size"`
+	ShareAccess          *InstanceShareAccess `json:"share_access,omitempty"`
 }
 
 type SpaceStatus struct {

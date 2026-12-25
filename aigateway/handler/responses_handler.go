@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,7 +13,7 @@ import (
 	"opencsg.com/csghub-server/aigateway/types"
 	"opencsg.com/csghub-server/api/httpbase"
 	"opencsg.com/csghub-server/builder/rpc"
-	commontrace "opencsg.com/csghub-server/common/utils/trace"
+	commontypes "opencsg.com/csghub-server/common/types"
 )
 
 // ResponsesHandlerImpl extends OpenAIHandlerImpl to serve the /v1/responses
@@ -102,6 +104,141 @@ func (b *responsesParsedBody) HasMultimodalContent() bool {
 	return b.Req.HasMultimodalContent()
 }
 
+// AutoRouteContext satisfies types.AutoRouteContextProvider so the Planner
+// can describe the turn to the model ranking service.
+func (b *responsesParsedBody) AutoRouteContext() types.AutoRouteInput {
+	if b == nil || b.Req == nil {
+		return types.AutoRouteInput{}
+	}
+	input := b.Req.AutoRouteContext()
+	// The Responses pipeline resolves hosted runtimes itself, so the
+	// capability that decides whether replayed reasoning can be forwarded
+	// comes from that resolver rather than from the generic protocol matrix.
+	// Only this protocol can carry an input item array, so no other handler
+	// sets the predicate.
+	input.UpstreamRejectsReasoningInput = func(model types.Model, upstream commontypes.UpstreamConfig) bool {
+		return responsespkg.RejectsReasoningInput(responsesRoutingTarget(model, upstream))
+	}
+	return input
+}
+
+// UpstreamCandidateFilter checks adapter compatibility and native reasoning
+// replay with the same routing target that Execute uses.
+func (b *responsesParsedBody) UpstreamCandidateFilter() types.UpstreamCandidateFilter {
+	req := b.Req
+	encryptedReplay := hasEncryptedResponsesInput(req.Input)
+	var requestErr error
+	if err := validateResponsesAdapterRequest(req); err != nil {
+		requestErr = &responsesAdapterRejection{Stage: "validation", Err: err}
+	}
+	// Model names affect conversion eligibility through developer-instruction
+	// merging. Cache the verdict once per merge behavior. Upstream-specific
+	// reasoning checks still run separately.
+	adapterInputErrors := make(map[bool]error, 2)
+	checkAdapterInput := func(ctx context.Context, modelName string) error {
+		mergeDeveloperInstructions := requiresMergedDeveloperInstructions(modelName)
+		if err, checked := adapterInputErrors[mergeDeveloperInstructions]; checked {
+			return err
+		}
+		_, _, err := responsesChatRequestForAdapter(ctx, req, modelName)
+		if err != nil {
+			err = &responsesAdapterRejection{Stage: "conversion", Err: err}
+		}
+		adapterInputErrors[mergeDeveloperInstructions] = err
+		return err
+	}
+	return func(ctx context.Context, model types.Model, upstream commontypes.UpstreamConfig) error {
+		target := responsesExecutionTarget(&resolvedModelTarget{Model: &model, Upstream: upstream, Target: upstream.URL})
+		decision, err := responsespkg.ResolveRouting(target)
+		if err != nil {
+			return err
+		}
+		switch decision.Mode {
+		case responsespkg.ResponsesModeNative:
+			if encryptedReplay && responsespkg.RejectsReasoningInput(target) {
+				return unsupportedResponsesFeature("input.encrypted_content")
+			}
+			return nil
+		case responsespkg.ResponsesModeChatAdapter:
+			if requestErr != nil {
+				return requestErr
+			}
+			if err := checkAdapterInput(ctx, resolveEndpointModelName(model.ID, upstream)); err != nil {
+				return err
+			}
+			// The reasoning adapter configuration comes from the target's
+			// upstream metadata, so that check must stay per candidate.
+			if err := applyResponsesChatAdapterReasoning(ctx, req, &types.ChatCompletionRequest{}, upstream.Metadata); err != nil {
+				return &responsesAdapterRejection{Stage: "conversion", Err: err}
+			}
+			return nil
+		default:
+			return unsupportedResponsesFeature("responses")
+		}
+	}
+}
+
+func hasEncryptedResponsesInput(raw json.RawMessage) bool {
+	var items []struct {
+		EncryptedContent string `json:"encrypted_content"`
+	}
+	if json.Unmarshal(raw, &items) != nil {
+		return false
+	}
+	for _, item := range items {
+		if item.EncryptedContent != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// responsesRoutingTarget describes one upstream of a model to the Responses
+// router. Hosted identity comes from the upstream rather than the model: a
+// single llm_config may hold a hosted deploy together with admin-added external
+// upstreams, and the model-level deploy snapshot describes only the hosted one.
+// Rows synced before the upstream source column existed are stored as
+// "external", so the per-upstream deploy snapshot is the reliable signal there.
+func responsesRoutingTarget(model types.Model, upstream commontypes.UpstreamConfig) responsespkg.RoutingTarget {
+	hosted := upstream.Source == commontypes.UpstreamSourceCSGHubDeploy ||
+		(upstream.Source == "" && model.SvcName != "")
+	runtimeFramework, imageID := model.RuntimeFramework, model.ImageID
+	if upstream.Metadata != nil && upstream.Metadata.InternalModelInfo != nil {
+		info := upstream.Metadata.InternalModelInfo
+		hosted = true
+		runtimeFramework, imageID = info.RuntimeFramework, info.ImageID
+	}
+	return responsespkg.RoutingTarget{
+		ModelID:            model.ID,
+		Target:             upstream.URL,
+		CSGHubHosted:       hosted,
+		RuntimeFramework:   runtimeFramework,
+		ImageID:            imageID,
+		SupportedEndpoints: upstream.SupportedEndpoints,
+		IsFullURL:          upstream.IsFullURL,
+	}
+}
+
+// responsesExecutionTarget describes the upstream of the current attempt to the
+// Responses router. It shares the per-upstream identity used to filter auto
+// candidates, so a candidate that survived filtering is forwarded with the same
+// hosted identity, while the URL stays the one the Planner resolved for this
+// attempt.
+func responsesExecutionTarget(mt *resolvedModelTarget) responsespkg.RoutingTarget {
+	target := responsesRoutingTarget(*mt.Model, mt.Upstream)
+	target.Target = mt.Target
+	// Compatibility: before the identity moved per upstream, an external
+	// upstream of a hosted model that declared no protocol was resolved through
+	// the model's hosted runtime, which reaches the standard Responses path.
+	// Keep that resolution for those existing configurations; an explicit
+	// declaration still takes precedence.
+	if !target.CSGHubHosted && mt.Model.SvcName != "" && !mt.Upstream.HasProtocolDeclaration() {
+		target.CSGHubHosted = true
+		target.RuntimeFramework, target.ImageID = mt.Model.RuntimeFramework, mt.Model.ImageID
+	}
+	return target
+}
+
 // --- Phase 1: Extract ---
 
 func (h *responsesPipelineHandler) Extract(c *gin.Context) (*types.RequestMetadata, error) {
@@ -112,7 +249,7 @@ func (h *responsesPipelineHandler) Extract(c *gin.Context) (*types.RequestMetada
 	// stripped: the Planner must see the same request id the chat path uses.
 	plan.ResolveSecurityEvalState(c)
 
-	req := &types.ResponsesRequest{RetainRoutingBody: h.handler.retainAutoRoutingBody}
+	req := &types.ResponsesRequest{RetainRoutingBody: h.handler.retainAutoRoutingBody, RetainNativeBody: true}
 	if err := c.BindJSON(req); err != nil {
 		writeResponsesError(c, http.StatusBadRequest, types.ErrCodeInvalidRequest, types.ErrTypeInvalidRequest, err.Error())
 		return nil, err
@@ -170,81 +307,17 @@ func (h *responsesPipelineHandler) Extract(c *gin.Context) (*types.RequestMetada
 // --- Phase 3: Execute ---
 
 func (h *responsesPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetadata, p *types.RequestPlan) error {
-	ctx := c.Request.Context()
 	pb := meta.ParsedBody.(*responsesParsedBody)
 	req := pb.Req
 	// Planning has consumed the routing snapshot; do not retain it during streaming.
 	req.RawBody = nil
 
-	// Record resolved model on the preflight span and end it.
-	if pt := plan.GetPreflightTracer(c); pt != nil {
-		pt.SetTargetModel(pb.PublicModelID, p.ModelTarget)
-		pt.End()
-		plan.SetPreflightTracer(c, nil)
-	}
+	// Record resolved model on the preflight span, end it, and obtain the
+	// post-preflight request context whose active span is restored to the
+	// pre-preflight parent.
+	_ = plan.FinishPreflight(c, pb.PublicModelID, p.ModelTarget)
 
-	mt := modelTargetToResolved(p.ModelTarget)
-	ctx = types.WithResponsesInputMedia(ctx, mt.Upstream, req.Input)
-
-	// Responses-specific routing (native vs chat-adapter).  This is separate
-	// from the Planner's protocol routing — the Planner handles the general
-	// protocol routing matrix and disabled check, while responsespkg.ResolveRouting
-	// decides whether to use the native Responses endpoint or adapt to Chat.
-	decision, err := responsespkg.ResolveRouting(responsespkg.RoutingTarget{
-		ModelID:            mt.Model.ID,
-		Target:             mt.Target,
-		CSGHubHosted:       isCSGHubHostedModel(mt.Model),
-		RuntimeFramework:   mt.Model.RuntimeFramework,
-		ImageID:            mt.Model.ImageID,
-		SupportedEndpoints: mt.Upstream.SupportedEndpoints,
-		IsFullURL:          mt.Upstream.IsFullURL,
-	})
-	if err != nil {
-		writeResponsesError(c, http.StatusBadRequest, types.ErrCodeUnsupportedFeature, types.ErrTypeInvalidRequest, err.Error())
-		return nil
-	}
-	if decision.Mode == responsespkg.ResponsesModeDisabled {
-		writeResponsesError(c, http.StatusBadRequest, types.ErrCodeUnsupportedFeature, types.ErrTypeInvalidRequest, "/v1/responses is disabled for this model")
-		return nil
-	}
-
-	// Apply backend URL from routing decision.
-	resolvedTarget := withResponsesBackendURL(mt, decision.BackendURL)
-
-	requestID := commontrace.GetTraceIDInGinContext(c)
-	traceCtx, generationRecorder := h.handler.startResponsesTrace(
-		ctx,
-		c.Request.Header,
-		pb.PublicModelID,
-		resolvedTarget,
-		req,
-		decision,
-		requestID,
-		meta.TenantID,
-	)
-	ctx = traceCtx
-	c.Request = c.Request.WithContext(traceCtx)
-
-	responseCapture := h.handler.setupResponsesCapture(c, req, resolvedTarget, decision, meta.TenantID)
-
-	// Content safety was checked by the Planner.  If the Planner flagged
-	// sensitive content, HandlePlanError already rendered the response.
-	// Here we only need to determine whether to enable the moderation
-	// component for stream-time output moderation, using the same model
-	// enrollment gate as the prompt check (NeedSensitiveCheck && not
-	// whitelisted).
-	responsesModeration := h.handler.sensitiveModeration(ctx, resolvedTarget.Model, resolvedTarget.Upstream.Provider)
-
-	switch decision.Mode {
-	case responsespkg.ResponsesModeNative:
-		h.handler.executeNativeResponses(c, req, resolvedTarget, decision, pb.Owner, meta.TenantID, pb.PublicModelID, pb.PublicPreviousRespID, responsesModeration, responseCapture, generationRecorder, p)
-	case responsespkg.ResponsesModeChatAdapter:
-		h.handler.executeAdapterResponses(c, req, resolvedTarget, meta.TenantID, pb.PublicModelID, responsesModeration, responseCapture, generationRecorder, p)
-	default:
-		writeResponsesError(c, http.StatusBadRequest, types.ErrCodeUnsupportedFeature, types.ErrTypeInvalidRequest, "unsupported responses execution mode")
-	}
-
-	return nil
+	return h.executeResponsesWithFallback(c, meta, pb, p)
 }
 
 // --- Error handling ---
@@ -254,6 +327,33 @@ func (h *responsesPipelineHandler) HandlePlanError(c *gin.Context, meta *types.R
 	if pt := plan.GetPreflightTracer(c); pt != nil {
 		pt.RecordError(err, "plan_error")
 		plan.SetPreflightTracer(c, nil)
+	}
+
+	// A chat-adapter incompatibility detected while filtering upstream
+	// candidates is the same rejection executeAdapterResponses renders: keep
+	// the client contract identical (raw error text, no plan wrapper prefix)
+	// and record the gateway-originated metrics/log evidence here, because the
+	// execution path is never reached.
+	var adapterRejection *responsesAdapterRejection
+	if errors.As(err, &adapterRejection) {
+		// Resolution failed, so the plan carries no model target; fall back to
+		// the requested model to keep the log attributable.
+		modelName := ""
+		if p != nil && p.ModelTarget != nil {
+			modelName = p.ModelTarget.ModelName
+		}
+		if modelName == "" && meta != nil {
+			modelName = meta.Model
+		}
+		recordResponsesAdapterRequestError(c, modelName, adapterRejection.Stage, adapterRejection.Err)
+		// Keep the plan path's historical code: candidate-filter rejections
+		// have always been rendered as unsupported_feature. The adapter's own
+		// classification would turn conversion errors without the
+		// "unsupported_feature:" prefix (for example duplicated tool names)
+		// into invalid_request_error, a public contract change this
+		// observability fix must not introduce.
+		writeResponsesError(c, http.StatusBadRequest, types.ErrCodeUnsupportedFeature, types.ErrTypeInvalidRequest, adapterRejection.Err.Error())
+		return
 	}
 
 	// Responses has a special sensitive-content response: it returns a

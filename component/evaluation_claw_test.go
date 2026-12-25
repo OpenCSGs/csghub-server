@@ -343,6 +343,7 @@ func TestEvaluationComponent_GetClawEvaluation(t *testing.T) {
 		TaskId:   "task-1",
 		Status:   "Succeeded",
 	}, nil)
+	mockWorkflow.EXPECT().PrioritiesByIDs(ctx, []int64{1}).Return(map[int64]int32{}, nil)
 
 	res, err := c.GetEvaluation(ctx, types.EvaluationGetReq{ID: 1, Username: "user1"})
 	require.NoError(t, err)
@@ -372,6 +373,7 @@ func TestEvaluationComponent_GetClawEvaluationByTaskID(t *testing.T) {
 		TaskId:   "task-1",
 		Status:   "Succeeded",
 	}, nil)
+	mockWorkflow.EXPECT().PrioritiesByIDs(ctx, []int64{123}).Return(map[int64]int32{}, nil)
 
 	res, err := c.GetEvaluation(ctx, types.EvaluationGetReq{TaskID: "task-1", Username: "user1"})
 	require.NoError(t, err)
@@ -425,6 +427,7 @@ func TestEvaluationComponent_GetClawEvaluationSummary(t *testing.T) {
 		Status:    "Succeeded",
 		ResultURL: summaryServer.URL,
 	}, nil)
+	mockWorkflow.EXPECT().PrioritiesByIDs(ctx, []int64{1}).Return(map[int64]int32{}, nil)
 
 	res, err := c.GetEvaluation(ctx, types.EvaluationGetReq{ID: 1, Username: "user1"})
 	require.NoError(t, err)

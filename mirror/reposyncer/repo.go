@@ -23,9 +23,11 @@ import (
 	"opencsg.com/csghub-server/builder/temporal"
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/errorx"
+	"opencsg.com/csghub-server/common/modelmirror"
 	"opencsg.com/csghub-server/common/types"
 	"opencsg.com/csghub-server/common/utils/common"
 	"opencsg.com/csghub-server/component"
+	"opencsg.com/csghub-server/mirror/admission"
 	"opencsg.com/csghub-server/mirror/hook"
 )
 
@@ -45,11 +47,14 @@ type commitCheckpointStore interface {
 // repo sync. NoLFS reports that the repository has no LFS objects, so the
 // caller can finish the task without entering the LFS queue.
 type RepoSyncResult struct {
-	Task  *database.MirrorTask
-	NoLFS bool
+	Task    *database.MirrorTask
+	NoLFS   bool
+	Receipt string // Approved snapshot to persist at repo completion.
 }
 
 type RepoSyncWorker struct {
+	scanModel       types.ModelSafetyScan
+	withCurrentTask WithCurrentMirrorTask
 	sourcePolicy    common.PublicHTTPPolicy
 	recordLatestLFS func(context.Context, int64, int64, string, []string) error
 
@@ -69,7 +74,7 @@ type RepoSyncWorker struct {
 
 func NewRepoSyncWorker(config *config.Config) (*RepoSyncWorker, error) {
 	var err error
-	w := &RepoSyncWorker{}
+	w := &RepoSyncWorker{withCurrentTask: database.GetDB().WithMirrorTaskPublication}
 	w.initLatestLFS()
 	w.git, err = git.NewGitServer(config)
 	if err != nil {
@@ -83,6 +88,7 @@ func NewRepoSyncWorker(config *config.Config) (*RepoSyncWorker, error) {
 	w.syncClientSettingStore = database.NewSyncClientSettingStore()
 	w.mirrorTaskStore = database.NewMirrorTaskStore()
 	w.config = config
+	w.scanModel = rpc.NewModelSafetyScan(config)
 	w.sourcePolicy.TrustedDomains = config.Mirror.TrustedDomains
 	w.workflowClient = temporal.GetClient()
 	msgSender := hook.NewMessageSender(
@@ -114,14 +120,29 @@ func (w *RepoSyncWorker) SyncRepo(
 	if mirror.Repository == nil {
 		return RepoSyncResult{}, fmt.Errorf("mirror repository is nil")
 	}
+	metadataReview, err := admission.CheckMetadata(ctx, w.scanModel, mirror.Repository.RepositoryType, types.ModelSafetyRequest{SourcePath: mirror.SourceUrl, Path: mirror.Repository.Path, Description: mirror.Repository.Description})
+	if err != nil {
+		return RepoSyncResult{Task: mt}, err
+	}
 	// Revalidate persisted sources before any work, including resumed tasks.
 	if _, err := w.sourcePolicy.ResolveURL(ctx, mirror.SourceUrl); err != nil {
 		return RepoSyncResult{Task: mt}, fmt.Errorf("invalid mirror source: %w", err)
 	}
 	mt.Mirror = mirror
+	previousPayload := mt.Payload
+	// Only a no-LFS publication checkpoint may skip the clone and LFS scan.
+	if receipt, pending := admission.ResumeWithoutLFS(mirror.Repository.RepositoryType, mt.Payload); pending {
+		if metadataReview != "" {
+			if err := admission.RequireMetadataApproval(mt.AfterLastCommitID, metadataReview, w.config.Mirror.ApprovedREADMECommits); err != nil {
+				return RepoSyncResult{Task: mt}, err
+			}
+		}
+		mt.Payload = receipt
+		return w.publishWithoutLFS(ctx, mt, previousPayload, metadataReview)
+	}
 
 	// Send Message
-	err := w.sendMessage(ctx, mirror, types.MirrorRepoSyncStart)
+	err = w.sendMessage(ctx, mirror, types.MirrorRepoSyncStart)
 	if err != nil {
 		slog.Error("failed to send notice message", slog.Any("error", err))
 	}
@@ -189,6 +210,10 @@ func (w *RepoSyncWorker) SyncRepo(
 		RepoType:     mirror.Repository.RepositoryType,
 		RelativePath: relativePath,
 	}
+	if admission.Applies(mirror.Repository.RepositoryType) {
+		req.AdmitCommit = admission.ReviewCommit(ctx, w.scanModel, w.config.Mirror.ApprovedREADMECommits, metadataReview)
+		req.ModelSnapshot = &modelmirror.Snapshot{}
+	}
 	if mirror.Repository.IsOpenCSGRepo() && !w.config.Saas {
 		syncClientSetting, err := w.syncClientSettingStore.First(ctx)
 		if err != nil {
@@ -213,18 +238,21 @@ func (w *RepoSyncWorker) SyncRepo(
 		slog.Any("name", name),
 	)
 
-	resp, err := w.git.GetRepo(ctx, gitserver.GetRepoReq{
-		Namespace:    namespace,
-		Name:         name,
-		RepoType:     mirror.Repository.RepositoryType,
-		RelativePath: relativePath,
-	})
-	if err != nil {
-		return RepoSyncResult{Task: mt}, fmt.Errorf("failed to get repo, error: %w", err)
+	var branch, revision string
+	if snapshot := req.ModelSnapshot; snapshot != nil {
+		branch = snapshot.Branch
+		revision = snapshot.Commit()
+		if revision == "" {
+			return RepoSyncResult{Task: mt}, modelmirror.ErrApprovalRequired
+		}
+	} else {
+		resp, err := w.git.GetRepo(ctx, gitserver.GetRepoReq{Namespace: namespace, Name: name, RepoType: mirror.Repository.RepositoryType, RelativePath: relativePath})
+		if err != nil {
+			return RepoSyncResult{Task: mt}, fmt.Errorf("failed to get repo: %w", err)
+		}
+		branch = strings.TrimPrefix(resp.DefaultBranch, "refs/heads/")
+		revision = branch
 	}
-
-	parts := strings.Split(resp.DefaultBranch, "/")
-	branch := parts[len(parts)-1]
 	mirror.Repository.DefaultBranch = branch
 
 	slog.Info(
@@ -239,14 +267,24 @@ func (w *RepoSyncWorker) SyncRepo(
 		ctx,
 		namespace,
 		name,
-		branch,
+		revision,
 		mirror.Repository.RepositoryType,
 		relativePath,
 	)
 	if err != nil {
 		return RepoSyncResult{Task: mt}, fmt.Errorf("failed to get repo last commit: %w", err)
 	}
-	if beforeCommitID != "" && commit.ID != beforeCommitID {
+	if snapshot := req.ModelSnapshot; snapshot != nil {
+		if snapshot.Commit() != commit.ID {
+			return RepoSyncResult{Task: mt}, modelmirror.ErrApprovalRequired
+		}
+		snapshot.MetadataDigest = admission.MetadataDigest(mirror.SourceUrl, mirror.Repository.Path, mirror.Repository.Description)
+		mt.Payload = snapshot.Receipt()
+		if err := admission.RequireApproval(mirror.Repository.RepositoryType, commit.ID, mt.Payload); err != nil {
+			return RepoSyncResult{Task: mt}, err
+		}
+	}
+	if beforeCommitID != "" && commit.ID != beforeCommitID && req.ModelSnapshot == nil {
 		// Point HEAD to old commit
 		slog.Info(
 			"Point HEAD to old commit",
@@ -285,17 +323,25 @@ func (w *RepoSyncWorker) SyncRepo(
 		return RepoSyncResult{Task: mt}, err
 	}
 
-	w.generateDescriptionFromReadme(ctx, mirror.Repository.RepositoryType, namespace, name, commit.ID)
+	// The post-publication push callback generates the description for staged models.
+	if req.ModelSnapshot == nil {
+		w.generateDescriptionFromReadme(ctx, mirror.Repository.RepositoryType, namespace, name, commit.ID)
+	}
 
 	// Fast path: repos with no LFS objects publish the new commit immediately and
 	// skip the LFS queue entirely. Code and skill repos usually have no LFS files,
 	// so this avoids waiting for an empty LFS sync phase just to flip HEAD.
+	var revisions []string
+	if req.ModelSnapshot != nil {
+		revisions = req.ModelSnapshot.Revisions()
+	}
 	lfsPointers, err := w.git.GetRepoAllLfsPointers(ctx, gitserver.GetRepoAllFilesReq{
 		Namespace:    namespace,
 		Name:         name,
 		RepoType:     mirror.Repository.RepositoryType,
 		RelativePath: relativePath,
 		Limit:        1,
+		LFSRevisions: revisions,
 	})
 	if err != nil {
 		return RepoSyncResult{Task: mt}, fmt.Errorf("failed to check lfs pointers: %w", err)
@@ -306,13 +352,7 @@ func (w *RepoSyncWorker) SyncRepo(
 				return RepoSyncResult{Task: mt}, err
 			}
 		}
-		if err := PublishCommitAndTriggerCallback(
-			ctx, w.git, w.workflowClient,
-			mirror.Repository, namespace, name, relativePath, commit.ID,
-		); err != nil {
-			return RepoSyncResult{Task: mt}, fmt.Errorf("failed to publish commit without lfs: %w", err)
-		}
-		return RepoSyncResult{Task: mt, NoLFS: true}, nil
+		return w.publishWithoutLFS(ctx, mt, previousPayload, metadataReview)
 	}
 
 	if beforeCommitID != "" && commit.ID == beforeCommitID {
@@ -324,7 +364,25 @@ func (w *RepoSyncWorker) SyncRepo(
 		)
 	}
 
-	return RepoSyncResult{Task: mt, NoLFS: false}, nil
+	return completedRepoSync(mt, false), nil
+}
+
+func (w *RepoSyncWorker) publishWithoutLFS(ctx context.Context, mt *database.MirrorTask, previousPayload, approvedMetadata string) (RepoSyncResult, error) {
+	if err := PublishCommitAndTriggerCallback(
+		ctx, w.git, w.workflowClient, PublicationInput{Task: mt, PreviousPayload: &previousPayload, ApprovedMetadata: approvedMetadata}, w.withCurrentTask,
+	); err != nil {
+		return RepoSyncResult{Task: mt}, fmt.Errorf("failed to publish commit without lfs: %w", err)
+	}
+	return completedRepoSync(mt, true), nil
+}
+
+// completedRepoSync carries the receipt validated during staging or publication.
+func completedRepoSync(mt *database.MirrorTask, noLFS bool) RepoSyncResult {
+	result := RepoSyncResult{Task: mt, NoLFS: noLFS}
+	if admission.Applies(mt.Mirror.Repository.RepositoryType) {
+		result.Receipt = mt.Payload
+	}
+	return result
 }
 
 // ensureSkillMetadataFile adds the required metadata file when an imported

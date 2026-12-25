@@ -2,6 +2,7 @@ package component
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"testing"
 	"time"
@@ -901,7 +902,7 @@ func TestModelComponent_Relations(t *testing.T) {
 			types.SpaceRepo:   {{Path: "sp"}},
 		}, nil,
 	)
-	mc.mocks.components.space.EXPECT().ListByPath(ctx, []string{"sp"}).Return([]*types.Space{
+	mc.mocks.components.space.EXPECT().ListByPath(ctx, []string{"sp"}, "user").Return([]*types.Space{
 		{Name: "s1"},
 	}, nil)
 
@@ -915,11 +916,71 @@ func TestModelComponent_Relations(t *testing.T) {
 	}, rels)
 }
 
+func TestModelComponent_Relations_RelatedSpacesOmitSecretsAndEnv(t *testing.T) {
+	ctx := context.TODO()
+	mc := initializeTestModelComponent(ctx, t)
+	sc := initializeTestSpaceComponent(ctx, t)
+	mc.spaceComponent = sc.spaceComponentImpl
+
+	repo := &database.Repository{ID: 123, Path: "ns/n"}
+	pubSpaceRepo := &database.Repository{ID: 11, Name: "s1", Path: "pub/s1", Private: false}
+	privAllowedRepo := &database.Repository{ID: 12, Name: "s2", Path: "user/priv", Private: true}
+	privDeniedRepo := &database.Repository{ID: 13, Name: "s3", Path: "other/priv", Private: true}
+
+	mc.mocks.stores.ModelMock().EXPECT().FindByPath(ctx, "ns", "n").Return(&database.Model{
+		RepositoryID: 123,
+		Repository:   repo,
+	}, nil).Once()
+	mc.mocks.components.repo.EXPECT().AllowReadAccessRepo(ctx, repo, "user").Return(true, nil).Once()
+	mc.mocks.components.repo.EXPECT().RelatedRepos(ctx, int64(123), "user").Return(
+		map[types.RepositoryType][]*database.Repository{
+			types.SpaceRepo: {pubSpaceRepo, privAllowedRepo, privDeniedRepo},
+		}, nil,
+	).Once()
+
+	sc.mocks.stores.SpaceMock().EXPECT().ListByPath(ctx, []string{"pub/s1", "user/priv", "other/priv"}, false).Return(
+		[]database.Space{
+			{
+				ID: 1, RepositoryID: 11, Env: `{"ENV_TOKEN":"pub-env"}`, Secrets: `{"SECRET_KEY":"pub-secret"}`,
+				Repository: pubSpaceRepo,
+			},
+			{
+				ID: 2, RepositoryID: 12, Env: `{"ENV_TOKEN":"priv-env"}`, Secrets: `{"SECRET_KEY":"priv-secret"}`,
+				Repository: privAllowedRepo,
+			},
+			{
+				ID: 3, RepositoryID: 13, Env: `{"ENV_TOKEN":"denied-env"}`, Secrets: `{"SECRET_KEY":"denied-secret"}`,
+				Repository: privDeniedRepo,
+			},
+		}, nil,
+	).Once()
+	sc.mocks.components.repo.EXPECT().AllowReadAccessRepo(ctx, privAllowedRepo, "user").Return(true, nil).Once()
+	sc.mocks.components.repo.EXPECT().AllowReadAccessRepo(ctx, privDeniedRepo, "user").Return(false, nil).Once()
+
+	rels, err := mc.Relations(ctx, "ns", "n", "user")
+	require.NoError(t, err)
+	require.Len(t, rels.Spaces, 2)
+	for _, sp := range rels.Spaces {
+		require.Empty(t, sp.Env)
+		require.Empty(t, sp.Secrets)
+	}
+
+	encoded, err := json.Marshal(rels)
+	require.NoError(t, err)
+	body := string(encoded)
+	require.NotContains(t, body, `"secrets"`)
+	require.NotContains(t, body, `"env"`)
+	require.NotContains(t, body, "pub-secret")
+	require.NotContains(t, body, "priv-secret")
+	require.NotContains(t, body, "denied-secret")
+}
+
 func TestModelComponent_SetRelationDatasets(t *testing.T) {
 	ctx := context.TODO()
 	mc := initializeTestModelComponent(ctx, t)
 
 	mc.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "user").Return(database.User{
+		ID:              123,
 		RoleAssignments: superAdminRoleAssignments(),
 	}, nil)
 	mc.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").Return(
@@ -933,6 +994,7 @@ func TestModelComponent_SetRelationDatasets(t *testing.T) {
 		RepoType:  types.ModelRepo,
 	}).Return(&types.File{}, nil)
 	mc.mocks.gitServer.EXPECT().UpdateRepoFile(&types.UpdateFileReq{
+		UserId:    123,
 		Username:  "user",
 		Message:   "update dataset tags",
 		Branch:    "main",
@@ -956,6 +1018,7 @@ func TestModelComponent_AddRelationDataset(t *testing.T) {
 	mc := initializeTestModelComponent(ctx, t)
 
 	mc.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "user").Return(database.User{
+		ID:              123,
 		RoleAssignments: superAdminRoleAssignments(),
 	}, nil)
 	mc.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").Return(
@@ -969,6 +1032,7 @@ func TestModelComponent_AddRelationDataset(t *testing.T) {
 		RepoType:  types.ModelRepo,
 	}).Return(&types.File{}, nil)
 	mc.mocks.gitServer.EXPECT().UpdateRepoFile(&types.UpdateFileReq{
+		UserId:    123,
 		Username:  "user",
 		Message:   "add relation dataset",
 		Branch:    "main",
@@ -992,6 +1056,7 @@ func TestModelComponent_DeleteRelationDataset(t *testing.T) {
 	mc := initializeTestModelComponent(ctx, t)
 
 	mc.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "user").Return(database.User{
+		ID:              123,
 		RoleAssignments: superAdminRoleAssignments(),
 	}, nil)
 	mc.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").Return(
@@ -1007,6 +1072,7 @@ func TestModelComponent_DeleteRelationDataset(t *testing.T) {
 		Content: "LS0tCiBkYXRhc2V0czoKICAgLSBkczE=",
 	}, nil)
 	mc.mocks.gitServer.EXPECT().UpdateRepoFile(&types.UpdateFileReq{
+		UserId:    123,
 		Username:  "user",
 		Message:   "delete relation dataset",
 		Branch:    "main",

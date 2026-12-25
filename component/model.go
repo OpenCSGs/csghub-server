@@ -195,23 +195,55 @@ type modelComponentImpl struct {
 }
 
 func (c *modelComponentImpl) Index(ctx context.Context, filter *types.RepoFilter, per, page int, needOpWeight bool) ([]*types.Model, int, error) {
-	resModels, _, total, err := c.indexReposAndModels(ctx, filter, per, page, needOpWeight)
-	return resModels, total, err
+	result, err := c.indexReposAndModels(ctx, filter, per, page, needOpWeight)
+	if err != nil {
+		return nil, 0, err
+	}
+	return result.models, result.total, nil
+}
+
+// repoPageResult is the model page plus the repository page it was built from,
+// so callers can fill repository-only fields without re-querying.
+type repoPageResult struct {
+	models     []*types.Model
+	repos      []*database.Repository
+	total      int
+	totalExact bool
+	hasMore    bool
 }
 
 // indexReposAndModels keeps the existing list mapping in one place so the
 // local-model-filter endpoint can reuse it and still see the repos (for repo_size
 // and default_branch) instead of duplicating the repo -> model mapping.
-func (c *modelComponentImpl) indexReposAndModels(ctx context.Context, filter *types.RepoFilter, per, page int, needOpWeight bool) ([]*types.Model, []*database.Repository, int, error) {
+func (c *modelComponentImpl) indexReposAndModels(ctx context.Context, filter *types.RepoFilter, per, page int, needOpWeight bool) (*repoPageResult, error) {
+	result := &repoPageResult{}
 	var (
+		repos     []*database.Repository
+		meta      *types.RepoPageMeta
 		err       error
 		resModels []*types.Model
 	)
-	repos, total, err := c.repoComponent.PublicToUser(ctx, types.ModelRepo, filter.Username, filter, per, page)
+	if filter.SkipCount {
+		repos, meta, err = c.repoComponent.PublicToUserPage(ctx, types.ModelRepo, filter.Username, filter, per, page)
+	} else {
+		var total int
+		repos, total, err = c.repoComponent.PublicToUser(ctx, types.ModelRepo, filter.Username, filter, per, page)
+		meta = &types.RepoPageMeta{Total: total}
+	}
 	if err != nil {
 		newError := fmt.Errorf("failed to get public model repos,error:%w", err)
-		return nil, nil, 0, newError
+		return nil, newError
 	}
+	// SkipCount fetches one extra repo so has_more can be derived without COUNT.
+	// Trim it before loading models, otherwise a page repo without a model row
+	// lets the extra repo's model take its place.
+	if filter.SkipCount && len(repos) > per {
+		repos = repos[:per]
+	}
+	result.repos = repos
+	result.total = meta.Total
+	result.totalExact = meta.TotalExact
+	result.hasMore = meta.HasMore
 	var repoIDs []int64
 	for _, repo := range repos {
 		repoIDs = append(repoIDs, repo.ID)
@@ -219,7 +251,7 @@ func (c *modelComponentImpl) indexReposAndModels(ctx context.Context, filter *ty
 	models, err := c.modelStore.ByRepoIDs(ctx, repoIDs)
 	if err != nil {
 		newError := fmt.Errorf("failed to get models by repo ids,error:%w", err)
-		return nil, nil, 0, newError
+		return nil, newError
 	}
 
 	// loop through repos to keep the repos in sort order
@@ -299,7 +331,8 @@ func (c *modelComponentImpl) indexReposAndModels(ctx context.Context, filter *ty
 	if needOpWeight {
 		c.addOpWeightToModel(ctx, repoIDs, resModels)
 	}
-	return resModels, repos, total, nil
+	result.models = resModels
+	return result, nil
 }
 
 // IndexV2 returns basic model data only (no tags, mirror status, or other enrichment data).
@@ -410,7 +443,9 @@ func (c *modelComponentImpl) Create(ctx context.Context, req *types.CreateModelR
 		return nil, fmt.Errorf("failed to create database model, cause: %w", err)
 	}
 
-	_ = c.gitServer.CommitFiles(ctx, *commitFilesReq)
+	if err := c.gitServer.CommitFiles(ctx, *commitFilesReq); err != nil && dbRepo.NewUploadReview != nil {
+		return nil, fmt.Errorf("private model created but initial commit failed: %w", err)
+	}
 
 	for _, tag := range model.Repository.Tags {
 		tags = append(tags, types.RepoTag{
@@ -519,6 +554,7 @@ func (c *modelComponentImpl) Update(ctx context.Context, req *types.UpdateModelR
 		ReportURL:            model.ReportURL,
 		MediumRiskCount:      model.MediumRiskCount,
 		HighRiskCount:        model.HighRiskCount,
+		XnetEnabled:          dbRepo.XnetEnabled,
 	}
 
 	return resModel, nil
@@ -1042,6 +1078,7 @@ func (c *modelComponentImpl) SetRelationDatasets(ctx context.Context, req types.
 	readmeReq.RepoType = types.ModelRepo
 	readmeReq.Namespace = req.Namespace
 	readmeReq.Name = req.Name
+	readmeReq.UserId = user.ID
 	readmeReq.Username = req.CurrentUser
 	readmeReq.Email = user.Email
 	readmeReq.Content = base64.StdEncoding.EncodeToString([]byte(output))
@@ -1095,6 +1132,7 @@ func (c *modelComponentImpl) AddRelationDataset(ctx context.Context, req types.R
 	readmeReq.RepoType = types.ModelRepo
 	readmeReq.Namespace = req.Namespace
 	readmeReq.Name = req.Name
+	readmeReq.UserId = user.ID
 	readmeReq.Username = req.CurrentUser
 	readmeReq.Email = user.Email
 	readmeReq.Content = base64.StdEncoding.EncodeToString([]byte(output))
@@ -1153,6 +1191,7 @@ func (c *modelComponentImpl) DelRelationDataset(ctx context.Context, req types.R
 	readmeReq.RepoType = types.ModelRepo
 	readmeReq.Namespace = req.Namespace
 	readmeReq.Name = req.Name
+	readmeReq.UserId = user.ID
 	readmeReq.Username = req.CurrentUser
 	readmeReq.Email = user.Email
 	readmeReq.Content = base64.StdEncoding.EncodeToString([]byte(output))
@@ -1200,7 +1239,7 @@ func (c *modelComponentImpl) getRelations(ctx context.Context, fromRepoID int64,
 	for _, repo := range spaceRepos {
 		spacePaths = append(spacePaths, repo.Path)
 	}
-	spaces, err := c.spaceComponent.ListByPath(ctx, spacePaths)
+	spaces, err := c.spaceComponent.ListByPath(ctx, spacePaths, currentUser)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get space info by paths, error: %w", err)
 	}
@@ -1313,7 +1352,7 @@ func (c *modelComponentImpl) Deploy(ctx context.Context, deployReq types.DeployA
 		}
 	}
 
-	resource, err := c.spaceResourceStore.FindByID(ctx, req.ResourceID)
+	resource, err := lookupKubernetesResource(ctx, c.spaceResourceStore, req.ResourceID)
 	if err != nil {
 		return -1, fmt.Errorf("cannot find resource, %w", err)
 	}
@@ -1416,6 +1455,9 @@ func (c *modelComponentImpl) Wakeup(ctx context.Context, namespace, name string,
 	deploy, err := c.deployTaskStore.GetDeployByID(ctx, deployId)
 	if err != nil {
 		return fmt.Errorf("can't get inference deployment,%w", err)
+	}
+	if spaceAdmissionEnabled && deploy.SpaceID > 0 {
+		return errorx.ErrForbiddenMsg("use the Space wakeup endpoint")
 	}
 	return c.deployer.Wakeup(ctx, types.DeployRequest{
 		DeployID:  deployId,

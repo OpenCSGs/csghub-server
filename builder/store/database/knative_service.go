@@ -19,6 +19,7 @@ type KnativeServiceStore interface {
 	GetByCluster(ctx context.Context, clusterID string) ([]KnativeService, error)
 	Add(ctx context.Context, service *KnativeService) error
 	Update(ctx context.Context, service *KnativeService) error
+	UpsertForTask(ctx context.Context, service *KnativeService, placeholder bool) (bool, error)
 	Delete(ctx context.Context, clusterID, svcName string) error
 }
 
@@ -79,6 +80,30 @@ func (s *knativeServiceImpl) Add(ctx context.Context, service *KnativeService) e
 func (s *knativeServiceImpl) Update(ctx context.Context, service *KnativeService) error {
 	_, err := s.db.Operator.Core.NewUpdate().Model(service).WherePK().Exec(ctx)
 	return err
+}
+
+// UpsertForTask serializes task transitions at the row, including across Runner
+// replicas. A replayed placeholder must never reset an observed task's status.
+// A false result means another writer already owns the row.
+func (s *knativeServiceImpl) UpsertForTask(ctx context.Context, service *KnativeService, placeholder bool) (bool, error) {
+	if service.TaskID <= 0 || service.DeployID <= 0 {
+		return false, fmt.Errorf("missing Knative deployment or task identity")
+	}
+	q := s.db.Operator.Core.NewInsert().Model(service).ExcludeColumn("id", "created_at").
+		On("CONFLICT(name, cluster_id) DO UPDATE").
+		Where("COALESCE(knative_service.deploy_id, 0) IN (0, EXCLUDED.deploy_id)").
+		Returning("id")
+	if placeholder {
+		q.Where("COALESCE(knative_service.task_id, 0) < EXCLUDED.task_id")
+	} else {
+		q.Where("COALESCE(knative_service.task_id, 0) <= EXCLUDED.task_id")
+	}
+	res, err := q.Exec(ctx)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // delete

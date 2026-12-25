@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/uptrace/bun"
 	"opencsg.com/csghub-server/common/config"
@@ -40,9 +41,18 @@ func replaceAdminRoleGrants(ctx context.Context, tx bun.Tx, roleCode string, per
 	if _, err = tx.NewDelete().Model((*AdminRolePermission)(nil)).Where("role_code = ?", roleCode).Exec(ctx); err != nil {
 		return err
 	}
-	grants := make([]AdminRolePermission, 0, len(permissions))
+	grants := make([]AdminRolePermission, 0, len(permissions)+1)
+	needLegacyResourcePrice := false
 	for _, code := range permissions {
 		grants = append(grants, AdminRolePermission{RoleCode: roleCode, PermissionCode: code})
+		if code == types.AdminAccountingResourcePrice || code == types.AdminPermission("accounting/*") {
+			needLegacyResourcePrice = true
+		}
+	}
+	if needLegacyResourcePrice && !slices.Contains(permissions, legacyAdminAssetResourcePrice) {
+		// Dual-write legacy asset/resource_price during rolling upgrades so
+		// older replicas keep authorizing custom roles saved on new replicas.
+		grants = append(grants, AdminRolePermission{RoleCode: roleCode, PermissionCode: legacyAdminAssetResourcePrice})
 	}
 	if len(grants) > 0 {
 		if _, err = tx.NewInsert().Model(&grants).Exec(ctx); err != nil {

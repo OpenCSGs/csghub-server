@@ -15,6 +15,7 @@ import (
 
 // TestAgentPromptStore_ListByUsername owns setup and SQL expectations for each selected scenario.
 func TestAgentPromptStore_ListByUsername(t *testing.T) {
+	t.Parallel()
 	sqlFixturesAgentPrompt.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -190,6 +191,7 @@ func TestAgentPromptStore_ListByUsername(t *testing.T) {
 
 // TestAgentPromptStore_FindByID owns setup and SQL expectations for each selected scenario.
 func TestAgentPromptStore_FindByID(t *testing.T) {
+	t.Parallel()
 	sqlFixturesAgentPrompt.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 

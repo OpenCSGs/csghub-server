@@ -2,16 +2,28 @@ package deploy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"opencsg.com/csghub-server/builder/deploy/common"
+	"opencsg.com/csghub-server/builder/deploy/imagerunner"
 	"opencsg.com/csghub-server/common/types"
 )
+
+// IsDefiniteDataflowCreateFailure reports whether a dataflow job creation
+// failure proves the Argo object was not created. Unknown outcomes (transport
+// errors, timeouts, 5xx) return false.
+func IsDefiniteDataflowCreateFailure(err error) bool {
+	return errors.Is(err, imagerunner.ErrDataflowWorkflowNotCreated)
+}
 
 func (d *deployer) CreateDataflowJob(ctx context.Context, req *types.DataflowCreateReq) (*types.DataflowArgoJobResp, error) {
 	cluster, err := d.clusterStore.ByClusterID(ctx, req.ClusterID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get cluster %s for dataflow job, error: %w", req.ClusterID, err)
+		// Nothing was sent to the runner, so the Argo object was certainly not
+		// created.
+		return nil, fmt.Errorf("%w: failed to get cluster %s for dataflow job, error: %w",
+			imagerunner.ErrDataflowWorkflowNotCreated, req.ClusterID, err)
 	}
 
 	runnerReq := &types.DataflowArgoJobReq{
@@ -33,6 +45,7 @@ func (d *deployer) CreateDataflowJob(ctx context.Context, req *types.DataflowCre
 		Template:    req.Template,
 		DagTasks:    req.DagTasks,
 		AccessToken: req.AccessToken,
+		Priority:    req.Priority,
 		// extra
 		Nodes:     req.Nodes,
 		Scheduler: common.GenerateScheduler(cluster.VXPUConfig),

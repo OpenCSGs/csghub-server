@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 )
 
 func TestRedactingHandlerRedactsSensitiveAttributes(t *testing.T) {
@@ -168,16 +169,32 @@ func TestSafeURLRedactsCredentialPathsAndOAuthCallbacks(t *testing.T) {
 		"https://example.com/api/v1/fedap/oauth/callback?code=code-secret&state=state-secret&plain=visible",
 		"/api/v1/federation-adapter/oauth/callback?CODE=code-secret&State=state-secret",
 		"/api/v1/callback/casdoor?code=code-secret&state=state-secret",
+		"/api/v1/callback/portico?code=code-secret&state=state-secret&plain=visible",
+		"/api/v1/callback/portico?CODE=code-secret&STATE=state-secret&plain=visible",
+		"/api/v1/signin/casdoor?state=https%3A%2F%2Fbiz.example.com%2Fcb%3Fnext%3D%2Fprivate%26ticket%3Dstate-secret&plain=visible",
+		"/api/v1/signin/casdoor/?CODE=code-secret&STATE=state-secret&plain=visible",
+		"/api/v1/signin/portico?state=https%3A%2F%2Fbiz.example.com%2Fcb%3Fnext%3D%2Fprivate%26ticket%3Dstate-secret&plain=visible",
+		"https://hub.example.com/api/v1/signin/portico?code=code-secret&State=state-secret&plain=visible",
 	} {
 		t.Run(raw, func(t *testing.T) {
 			parsed, err := url.Parse(raw)
 			require.NoError(t, err)
 			original := parsed.String()
-			got := SafeURL(parsed).String()
-			for _, secret := range []string{"path-secret", "path%2Dsecret", "code-secret", "state-secret"} {
+			safe := SafeURL(parsed)
+			got := safe.String()
+			for _, secret := range []string{"path-secret", "path%2Dsecret", "code-secret", "state-secret", "biz.example.com", "private", "ticket"} {
 				require.NotContains(t, got, secret)
 			}
 			require.Contains(t, got, url.QueryEscape(redactedValue))
+			if strings.Contains(raw, "plain=visible") {
+				require.Equal(t, "visible", safe.Query().Get("plain"))
+				require.Contains(t, got, "plain=visible")
+			}
+			for key := range parsed.Query() {
+				if normalizeLogKey(key) == "code" || normalizeLogKey(key) == "state" {
+					require.Equal(t, redactedValue, safe.Query().Get(key))
+				}
+			}
 			require.Equal(t, original, parsed.String())
 		})
 	}
@@ -221,4 +238,152 @@ func TestRedactingHandlerRedactsNestedURLStrings(t *testing.T) {
 	require.Contains(t, output.String(), "sslmode=disable")
 	require.Contains(t, config.Database.DSN, "db-secret")
 	require.Contains(t, config.Nats.URL, "nats-secret")
+}
+
+func TestRedactingHandlerRedactsKeyValueEnvVarStructs(t *testing.T) {
+	type workflowLike struct {
+		Name string          `json:"name"`
+		Env  []corev1.EnvVar `json:"env"`
+		Pair struct {
+			Key   string `json:"key"`
+			Value string `json:"value"`
+		} `json:"pair"`
+	}
+
+	wf := workflowLike{
+		Name: "wf-1",
+		Env: []corev1.EnvVar{
+			{Name: "ACCESS_TOKEN", Value: "access-token-secret"},
+			{Name: "HF_TOKEN", Value: "hf-token-secret"},
+			{Name: "OPENAI_API_KEY", Value: "openai-key-secret"},
+			{Name: "S3_ACCESS_ID", Value: "s3-access-id-secret"},
+			{Name: "S3_ACCESS_SECRET", Value: "s3-access-secret-val"},
+			{Name: "STARHUB_SERVER_S3_ACCESS_KEY_ID", Value: "oss-ak-secret"},
+			{Name: "PUBLIC_FLAG", Value: "enabled"},
+		},
+	}
+	wf.Pair.Key = "PRIVATE_KEY"
+	wf.Pair.Value = "private-key-secret"
+
+	var output bytes.Buffer
+	logger := slog.New(NewRedactingHandler(slog.NewJSONHandler(&output, nil)))
+	logger.Info("create workflow", slog.Any("awf", wf))
+
+	line := output.String()
+	for _, secret := range []string{
+		"access-token-secret",
+		"hf-token-secret",
+		"openai-key-secret",
+		"s3-access-id-secret",
+		"s3-access-secret-val",
+		"oss-ak-secret",
+		"private-key-secret",
+	} {
+		require.NotContains(t, line, secret)
+	}
+	require.Contains(t, line, "PUBLIC_FLAG")
+	require.Contains(t, line, "enabled")
+	require.Contains(t, line, redactedValue)
+}
+
+func TestRedactingHandlerRedactsStructsWithBothNameAndKey(t *testing.T) {
+	type dualKeyEntry struct {
+		Name  string `json:"name"`
+		Key   string `json:"key"`
+		Value string `json:"value"`
+	}
+
+	entries := []dualKeyEntry{
+		{Name: "", Key: "ACCESS_TOKEN", Value: "empty-name-secret"},
+		{Name: "display-label", Key: "OPENAI_API_KEY", Value: "non-sensitive-name-secret"},
+		{Name: "HF_TOKEN", Key: "public-key", Value: "sensitive-name-secret"},
+		{Name: "display-label", Key: "PUBLIC_FLAG", Value: "visible-value"},
+	}
+
+	var output bytes.Buffer
+	logger := slog.New(NewRedactingHandler(slog.NewJSONHandler(&output, nil)))
+	logger.Info("entries", slog.Any("entries", entries))
+
+	line := output.String()
+	for _, secret := range []string{"empty-name-secret", "non-sensitive-name-secret", "sensitive-name-secret"} {
+		require.NotContains(t, line, secret)
+	}
+	require.Contains(t, line, "visible-value")
+	require.Contains(t, line, "PUBLIC_FLAG")
+	require.Contains(t, line, redactedValue)
+}
+
+func TestRedactingHandlerRedactsRenamedJSONTagEntryFields(t *testing.T) {
+	type renamedEnvEntry struct {
+		Name  string `json:"env_name"`
+		Value string `json:"data"`
+	}
+	type renamedKeyEntry struct {
+		Key   string `json:"secret_key_label"`
+		Value string `json:"payload"`
+	}
+
+	entries := []any{
+		renamedEnvEntry{Name: "ACCESS_TOKEN", Value: "renamed-env-secret"},
+		renamedEnvEntry{Name: "PUBLIC_FLAG", Value: "renamed-env-public"},
+		renamedKeyEntry{Key: "OPENAI_API_KEY", Value: "renamed-key-secret"},
+		renamedKeyEntry{Key: "APP_MODE", Value: "renamed-key-public"},
+	}
+
+	var output bytes.Buffer
+	logger := slog.New(NewRedactingHandler(slog.NewJSONHandler(&output, nil)))
+	logger.Info("renamed entries", slog.Any("entries", entries))
+
+	line := output.String()
+	require.NotContains(t, line, "renamed-env-secret")
+	require.NotContains(t, line, "renamed-key-secret")
+	require.Contains(t, line, `"env_name":"ACCESS_TOKEN"`)
+	require.Contains(t, line, `"data":"[REDACTED]"`)
+	require.Contains(t, line, `"payload":"[REDACTED]"`)
+	require.Contains(t, line, "renamed-env-public")
+	require.Contains(t, line, "renamed-key-public")
+}
+
+func TestRedactingHandlerRedactsJSONIgnoredEntryKeyFields(t *testing.T) {
+	type hiddenNameEntry struct {
+		Name  string `json:"-"`
+		Value string `json:"value"`
+	}
+	type hiddenKeyEntry struct {
+		Key   string `json:"-"`
+		Value string `json:"payload"`
+	}
+
+	entries := []any{
+		hiddenNameEntry{Name: "ACCESS_TOKEN", Value: "hidden-name-secret"},
+		hiddenNameEntry{Name: "PUBLIC_FLAG", Value: "hidden-name-public"},
+		hiddenKeyEntry{Key: "OPENAI_API_KEY", Value: "hidden-key-secret"},
+		hiddenKeyEntry{Key: "APP_MODE", Value: "hidden-key-public"},
+	}
+
+	var output bytes.Buffer
+	logger := slog.New(NewRedactingHandler(slog.NewJSONHandler(&output, nil)))
+	logger.Info("hidden key entries", slog.Any("entries", entries))
+
+	line := output.String()
+	require.NotContains(t, line, "hidden-name-secret")
+	require.NotContains(t, line, "hidden-key-secret")
+	require.NotContains(t, line, "ACCESS_TOKEN")
+	require.NotContains(t, line, "OPENAI_API_KEY")
+	require.NotContains(t, line, "PUBLIC_FLAG")
+	require.NotContains(t, line, "APP_MODE")
+	require.Contains(t, line, `"value":"[REDACTED]"`)
+	require.Contains(t, line, `"payload":"[REDACTED]"`)
+	require.Contains(t, line, `"value":"hidden-name-public"`)
+	require.Contains(t, line, `"payload":"hidden-key-public"`)
+}
+
+func TestEmailVerificationURLRedaction(t *testing.T) {
+	for _, path := range []string{"/api/v1/user/", "/api/v1/admin/common/user/", "/user/"} {
+		raw := path + "email-verification-code/target%40example.com?plain=visible"
+		got := SafeURLString(raw)
+		require.NotContains(t, got, "target")
+		require.Contains(t, got, "email-verification-code/")
+		require.Contains(t, got, "plain=visible")
+	}
 }

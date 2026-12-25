@@ -1,6 +1,7 @@
 package types
 
 import (
+	"context"
 	"path"
 	"strings"
 	"time"
@@ -42,12 +43,29 @@ type SensitiveCheckStatus int
 // RepositoryUpdateOptions carries explicit visibility intent and its persistence guard.
 // Omitted visibility preserves the existing model setting during metadata updates.
 type RepositoryUpdateOptions struct {
-	Private *bool
+	ModelXnetEnable *ModelXnetEnableOptions
+	// InheritanceOnly updates organization permissions without replaying a repository snapshot.
+	InheritanceOnly bool
+	// ResetUploadReview makes a metadata edit private in the same transaction.
+	ResetUploadReview *UploadReviewWrite
+	GuardUpload       bool
+	// ApprovedUpload identifies the exact approved version required for publication.
+	ApprovedUpload *UploadReview
+	Private        *bool
 	// DeferPublication keeps this explicit public request pending even if synchronization
 	// finishes before persistence. It is request intent, not the stored PendingPublish value.
 	DeferPublication bool
 	// RequireSensitiveCheckPass rechecks a manual public request under the repository row lock.
 	RequireSensitiveCheckPass bool
+}
+
+// ModelXnetEnableOptions binds an enable request to its original default branch.
+// SetDefaultBranch is only supplied for a branch switch. It runs under the
+// repository lock before commit and must not perform another database lookup.
+type ModelXnetEnableOptions struct {
+	ExpectedDefaultBranch string
+	RequiredOIDs          []string // Deduplicated LFS objects in the checked target commit.
+	SetDefaultBranch      func(ctx context.Context, relativePath string) error
 }
 
 // String returns a string representation of the sensitive check status.
@@ -171,6 +189,16 @@ type RepoRequest struct {
 	Per       int    `json:"per"`
 }
 
+type RepoModerationRequest struct {
+	Automatic bool           `json:"automatic,omitempty"`
+	Namespace string         `json:"namespace"`
+	Name      string         `json:"name"`
+	RepoType  RepositoryType `json:"repo_type"`
+	Mode      string         `json:"mode,omitempty"`
+	Branch    string         `json:"branch,omitempty"`
+	CommitSHA string         `json:"commit_sha,omitempty"`
+}
+
 type RepoFullCheckResult struct {
 	Skipped    bool   `json:"skipped"`
 	WorkflowID string `json:"workflow_id"`
@@ -255,59 +283,60 @@ type InstanceInfo struct {
 
 // repo object(cover model/space/code/dataset) for deployer
 type DeployRequest struct {
-	DeployID            int64      `json:"deploy_id,omitempty"`
-	DeployName          string     `json:"deploy_name,omitempty"`
-	SpaceID             int64      `json:"space_id,omitempty"`
-	Path                string     `json:"model_id,omitempty"` // csghub ask for model_id = namespace/name
-	Namespace           string     `json:"namespace,omitempty"`
-	Name                string     `json:"name,omitempty"`
-	Status              string     `json:"status"`
-	GitPath             string     `json:"git_path,omitempty"`
-	GitBranch           string     `json:"git_branch,omitempty"`
-	Sdk                 string     `json:"sdk,omitempty"`
-	SdkVersion          string     `json:"sdk_version,omitempty"`
-	Env                 string     `json:"env,omitempty"`
-	Secret              string     `json:"secret,omitempty"`
-	Template            string     `json:"template,omitempty"`
-	Hardware            string     `json:"hardware,omitempty"`
-	ImageID             string     `json:"image_id,omitempty"`
-	UserID              int64      `json:"user_id,omitempty"`
-	ModelID             int64      `json:"repo_model_id,omitempty"` // for URM code logic
-	RepoID              int64      `json:"repository_id,omitempty"`
-	RuntimeFramework    string     `json:"runtime_framework,omitempty"`
-	ContainerPort       int        `json:"container_port,omitempty"`
-	Annotation          string     `json:"annotation,omitempty"`
-	MinReplica          int        `json:"min_replica,omitempty"`
-	MaxReplica          int        `json:"max_replica,omitempty"`
-	SvcName             string     `json:"svc_name,omitempty"`
-	Endpoint            string     `json:"endpoint,omitempty"`
-	CreatedAt           time.Time  `json:"created_at,omitempty"`
-	UpdatedAt           time.Time  `json:"updated_at,omitempty"`
-	ClusterID           string     `json:"cluster_id,omitempty"`
-	SecureLevel         int        `json:"secure_level,omitempty"`
-	ActualReplica       int        `json:"actual_replica,omitempty"`
-	DesiredReplica      int        `json:"desired_replica,omitempty"`
-	Instances           []Instance `json:"instances,omitempty"`
-	InstanceName        string     `json:"instance_name,omitempty"`
-	Private             bool       `json:"private"`
-	Type                int        `json:"type,omitempty"`
-	ProxyEndpoint       string     `json:"proxy_endpoint,omitempty"`
-	UserUUID            string     `json:"user_uuid,omitempty"`
-	SKU                 string     `json:"sku,omitempty"`
-	OrderDetailID       int64      `json:"order_detail_id,omitempty"`
-	PayMode             PayMode    `json:"pay_mode,omitempty"`
-	Provider            string     `json:"provider,omitempty"`
-	ResourceType        string     `json:"resource_type,omitempty"`
-	RepoTag             string     `json:"repo_tag,omitempty"`
-	Task                string     `json:"task,omitempty"`
-	EngineArgs          string     `json:"engine_args,omitempty"`
-	Variables           string     `json:"variables,omitempty"`
-	Entrypoint          string     `json:"entrypoint,omitempty"`
-	Reason              string     `json:"reason,omitempty"`
-	Message             string     `json:"message,omitempty"`
-	SupportFunctionCall bool       `json:"support_function_call,omitempty"`
-	OwnerNamespace      string     `json:"owner_namespace,omitempty"`
-	LLMConfigID         int64      `json:"llm_config_id,omitempty"` // aigateway llm_config resolved from the deploy's upstream
+	DeployID            int64                `json:"deploy_id,omitempty"`
+	DeployName          string               `json:"deploy_name,omitempty"`
+	SpaceID             int64                `json:"space_id,omitempty"`
+	Path                string               `json:"model_id,omitempty"` // csghub ask for model_id = namespace/name
+	Namespace           string               `json:"namespace,omitempty"`
+	Name                string               `json:"name,omitempty"`
+	Status              string               `json:"status"`
+	GitPath             string               `json:"git_path,omitempty"`
+	GitBranch           string               `json:"git_branch,omitempty"`
+	Sdk                 string               `json:"sdk,omitempty"`
+	SdkVersion          string               `json:"sdk_version,omitempty"`
+	Env                 string               `json:"env,omitempty"`
+	Secret              string               `json:"secret,omitempty"`
+	Template            string               `json:"template,omitempty"`
+	Hardware            string               `json:"hardware,omitempty"`
+	ImageID             string               `json:"image_id,omitempty"`
+	UserID              int64                `json:"user_id,omitempty"`
+	ModelID             int64                `json:"repo_model_id,omitempty"` // for URM code logic
+	RepoID              int64                `json:"repository_id,omitempty"`
+	RuntimeFramework    string               `json:"runtime_framework,omitempty"`
+	ContainerPort       int                  `json:"container_port,omitempty"`
+	Annotation          string               `json:"annotation,omitempty"`
+	MinReplica          int                  `json:"min_replica,omitempty"`
+	MaxReplica          int                  `json:"max_replica,omitempty"`
+	SvcName             string               `json:"svc_name,omitempty"`
+	Endpoint            string               `json:"endpoint,omitempty"`
+	CreatedAt           time.Time            `json:"created_at,omitempty"`
+	UpdatedAt           time.Time            `json:"updated_at,omitempty"`
+	ClusterID           string               `json:"cluster_id,omitempty"`
+	SecureLevel         int                  `json:"secure_level,omitempty"`
+	ActualReplica       int                  `json:"actual_replica,omitempty"`
+	DesiredReplica      int                  `json:"desired_replica,omitempty"`
+	Instances           []Instance           `json:"instances,omitempty"`
+	InstanceName        string               `json:"instance_name,omitempty"`
+	Private             bool                 `json:"private"`
+	Type                int                  `json:"type,omitempty"`
+	ProxyEndpoint       string               `json:"proxy_endpoint,omitempty"`
+	UserUUID            string               `json:"user_uuid,omitempty"`
+	SKU                 string               `json:"sku,omitempty"`
+	OrderDetailID       int64                `json:"order_detail_id,omitempty"`
+	PayMode             PayMode              `json:"pay_mode,omitempty"`
+	Provider            string               `json:"provider,omitempty"`
+	ResourceType        string               `json:"resource_type,omitempty"`
+	RepoTag             string               `json:"repo_tag,omitempty"`
+	Task                string               `json:"task,omitempty"`
+	EngineArgs          string               `json:"engine_args,omitempty"`
+	Variables           string               `json:"variables,omitempty"`
+	Entrypoint          string               `json:"entrypoint,omitempty"`
+	Reason              string               `json:"reason,omitempty"`
+	Message             string               `json:"message,omitempty"`
+	SupportFunctionCall bool                 `json:"support_function_call,omitempty"`
+	OwnerNamespace      string               `json:"owner_namespace,omitempty"`
+	LLMConfigID         int64                `json:"llm_config_id,omitempty"` // aigateway llm_config resolved from the deploy's upstream
+	ShareAccess         *InstanceShareAccess `json:"share_access,omitempty"`
 
 	Since    string `json:"since,omitempty"`
 	Limit    int    `json:"limit,omitempty"`
@@ -392,6 +421,22 @@ type RepoFilter struct {
 	// LocalModelFilter enables the three-state local inference filter on the new
 	// endpoint. Nil keeps every existing query byte-for-byte unchanged.
 	LocalModelFilter *LocalModelFilterCriteria
+	// SkipCount makes the V1 list queries skip the exact COUNT and fetch one
+	// extra row at the normal offset. The store reports has_more, the total and
+	// its exactness through RepoPageMeta; callers must trim the page to per.
+	// Search queries always run COUNT and ignore it. V2 queries ignore it. Only
+	// the local-model-filter page query sets it.
+	SkipCount bool
+}
+
+// RepoPageMeta describes a repository list page independently of its rows.
+// Total is exact when TotalExact is true; otherwise it is a lower bound for a
+// non-empty page. HasMore is derived from the extra row when COUNT was skipped
+// and from Total otherwise.
+type RepoPageMeta struct {
+	Total      int
+	TotalExact bool
+	HasMore    bool
 }
 
 type BatchGetFilter struct {

@@ -112,9 +112,11 @@ func (c *Client) DeleteRepoBranch(ctx context.Context, req gitserver.DeleteBranc
 		return err
 	}
 
-	glID := "user-1"
+	glID := "user-" + commitsession.InternalHookUserID
 	if req.CommitSession {
 		glID = "user-" + commitsession.HookUserID
+	} else if req.UserID > 0 {
+		glID = commitFilesGlID(req.UserID)
 	}
 
 	deleteBranchReq := &gitalypb.UserDeleteBranchRequest{
@@ -158,6 +160,10 @@ func (c *Client) CreateBranch(ctx context.Context, req gitserver.CreateBranchReq
 	if err != nil {
 		return err
 	}
+	var oldObjectID []byte
+	if req.OnlyIfAbsent {
+		oldObjectID = []byte(strings.Repeat("0", len(req.CommitID)))
+	}
 	createBranchReq := &gitalypb.UpdateReferencesRequest{
 		Repository: &gitalypb.Repository{
 			StorageName:  c.config.GitalyServer.Storage,
@@ -168,6 +174,7 @@ func (c *Client) CreateBranch(ctx context.Context, req gitserver.CreateBranchReq
 			{
 				Reference:   []byte("refs/heads/" + req.BranchName),
 				NewObjectId: []byte(req.CommitID),
+				OldObjectId: oldObjectID,
 			},
 		},
 	}
@@ -188,6 +195,12 @@ func (c *Client) CreateBranch(ctx context.Context, req gitserver.CreateBranchReq
 
 	_, err = client.CloseAndRecv()
 	if err != nil {
+		if req.OnlyIfAbsent && status.Code(err) == codes.Aborted {
+			return fmt.Errorf("branch %q already exists or is being updated: %w", req.BranchName, gitserver.ErrBranchUpdateConflict)
+		}
+		if req.OnlyIfAbsent && status.Code(err) == codes.InvalidArgument {
+			return fmt.Errorf("%w: %s", errorx.ErrBadRequest, status.Convert(err).Message())
+		}
 		return errorx.CreateBranchFailed(err, errorx.Ctx().
 			Set("repo_type", req.RepoType).
 			Set("path", relativePath).
@@ -200,7 +213,13 @@ func (c *Client) CreateBranch(ctx context.Context, req gitserver.CreateBranchReq
 
 func (c *Client) SetDefaultBranch(ctx context.Context, req gitserver.SetDefaultBranchReq) error {
 	repoType := fmt.Sprintf("%ss", string(req.RepoType))
-	relativePath, err := c.BuildRelativePath(ctx, req.RepoType, req.Namespace, req.Name)
+	// XNet can supply the storage path from its locked repository row.
+	// An explicit upload identity always requires an ID-checked lookup.
+	relativePath := req.RelativePath
+	var err error
+	if relativePath == "" || req.ExpectedRepoID != 0 {
+		relativePath, err = c.branchRepositoryPath(ctx, req.RepoType, req.Namespace, req.Name, req.ExpectedRepoID)
+	}
 	if err != nil {
 		return err
 	}

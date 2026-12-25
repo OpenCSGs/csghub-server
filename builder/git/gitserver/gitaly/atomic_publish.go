@@ -18,8 +18,18 @@ import (
 	"opencsg.com/csghub-server/common/commitsession"
 )
 
+func publishHookID(userID int64, legacy bool) string {
+	if legacy {
+		return "user-" + commitsession.PublishHookUserID
+	}
+	return "user-" + commitsession.PublishHookUserID + strconv.FormatInt(userID, 10)
+}
+
 // Unlike UpdateReferences, receive-pack runs the repository's pre- and post-receive hooks.
 func (c *Client) publishStagedCommit(ctx context.Context, path string, req gitserver.FFBranchReq) error {
+	if req.UserID <= 0 {
+		return errors.New("missing commit session publisher")
+	}
 	data, err := atomicPublishRequest(req)
 	if err != nil {
 		return err
@@ -31,7 +41,7 @@ func (c *Client) publishStagedCommit(ctx context.Context, path string, req gitse
 	repo := fmt.Sprintf("%ss/%s/%s", req.RepoType, req.Namespace, req.Name)
 	if err := stream.Send(&gitalypb.PostReceivePackRequest{
 		Repository:       &gitalypb.Repository{RelativePath: path, StorageName: c.config.GitalyServer.Storage, GlRepository: repo},
-		GlId:             "user-" + commitsession.PublishHookUserID,
+		GlId:             publishHookID(req.UserID, c.config.Git.CommitSessionLegacyPublishID),
 		GlRepository:     repo,
 		GlUsername:       req.Username,
 		GitConfigOptions: []string{"receive.advertiseAtomic=true"},

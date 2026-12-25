@@ -123,6 +123,20 @@ func TestGetPipelineTaskFromTags_OCR(t *testing.T) {
 	require.Equal(t, types.OpticalCharacterRecognition, task)
 }
 
+func TestWatchSpaceChangeSkipsMalformedRepository(t *testing.T) {
+	for _, name := range []string{"spaces_team", "spaces_team/", "spaces_team/demo/extra"} {
+		t.Run(name, func(t *testing.T) {
+			gc := initializeTestGitCallbackComponent(t.Context(), t)
+			err := gc.WatchSpaceChange(t.Context(), &types.GiteaCallbackPushReq{
+				Repository: types.GiteaCallbackPushReq_Repository{FullName: name},
+				Commits:    []types.GiteaCallbackPushReq_Commit{{Modified: []string{"app.py"}}},
+			})
+			require.NoError(t, err)
+			gc.mocks.stores.SpaceMock().AssertNotCalled(t, "FindByPath", mock.Anything, mock.Anything, mock.Anything)
+		})
+	}
+}
+
 func TestGitCallbackComponent_WatchSpaceChange(t *testing.T) {
 	ctx := mock.Anything
 	gc := initializeTestGitCallbackComponent(context.TODO(), t)
@@ -138,7 +152,7 @@ func TestGitCallbackComponent_WatchSpaceChange(t *testing.T) {
 	err := gc.WatchSpaceChange(context.TODO(), &types.GiteaCallbackPushReq{
 		Ref: "main",
 		Repository: types.GiteaCallbackPushReq_Repository{
-			FullName: "spaces_b/c/d",
+			FullName: "spaces_b/c",
 		},
 		Commits: []types.GiteaCallbackPushReq_Commit{
 			{Modified: []string{types.ReadmeFileName, "main.py"}},

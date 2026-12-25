@@ -133,7 +133,7 @@ func TestEventStreamDecoder_Write(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			decoder := &eventStreamDecoder{}
+			decoder := NewSSE()
 			var gotEvts []*Event
 
 			for _, input := range tt.inputs {

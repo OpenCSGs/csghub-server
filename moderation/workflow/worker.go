@@ -14,6 +14,9 @@ func RegisterWorker(cfg *config.Config, wfClient temporal.Client) {
 	wfWorker.RegisterWorkflowWithOptions(RepoFullCheckWorkflow, workflow.RegisterOptions{
 		Name: common.RepoFullCheckWorkflowName,
 	})
+	// Keep the original workflow registered for in-flight histories.
+	wfWorker.RegisterWorkflowWithOptions(RepoRevisionWorkflow, workflow.RegisterOptions{Name: common.RepoRevisionWorkflowName})
+	wfWorker.RegisterActivity(&activity.RevisionActivities{Config: cfg})
 	wfWorker.RegisterActivity(activity.RepoSensitiveCheckPending)
 	wfWorker.RegisterActivity(activity.GenRepoFileList)
 	wfWorker.RegisterActivity(activity.CheckRepoFiles)

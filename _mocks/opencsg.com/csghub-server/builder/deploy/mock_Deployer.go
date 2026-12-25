@@ -694,6 +694,65 @@ func (_c *MockDeployer_GetClusterById_Call) RunAndReturn(run func(context.Contex
 	return _c
 }
 
+// GetClusterSemaphore provides a mock function with given fields: ctx, clusterID
+func (_m *MockDeployer) GetClusterSemaphore(ctx context.Context, clusterID string) (*commontypes.ClusterSemaphoreRes, error) {
+	ret := _m.Called(ctx, clusterID)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetClusterSemaphore")
+	}
+
+	var r0 *commontypes.ClusterSemaphoreRes
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, string) (*commontypes.ClusterSemaphoreRes, error)); ok {
+		return rf(ctx, clusterID)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, string) *commontypes.ClusterSemaphoreRes); ok {
+		r0 = rf(ctx, clusterID)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*commontypes.ClusterSemaphoreRes)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, string) error); ok {
+		r1 = rf(ctx, clusterID)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockDeployer_GetClusterSemaphore_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetClusterSemaphore'
+type MockDeployer_GetClusterSemaphore_Call struct {
+	*mock.Call
+}
+
+// GetClusterSemaphore is a helper method to define mock.On call
+//   - ctx context.Context
+//   - clusterID string
+func (_e *MockDeployer_Expecter) GetClusterSemaphore(ctx interface{}, clusterID interface{}) *MockDeployer_GetClusterSemaphore_Call {
+	return &MockDeployer_GetClusterSemaphore_Call{Call: _e.mock.On("GetClusterSemaphore", ctx, clusterID)}
+}
+
+func (_c *MockDeployer_GetClusterSemaphore_Call) Run(run func(ctx context.Context, clusterID string)) *MockDeployer_GetClusterSemaphore_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(string))
+	})
+	return _c
+}
+
+func (_c *MockDeployer_GetClusterSemaphore_Call) Return(_a0 *commontypes.ClusterSemaphoreRes, _a1 error) *MockDeployer_GetClusterSemaphore_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockDeployer_GetClusterSemaphore_Call) RunAndReturn(run func(context.Context, string) (*commontypes.ClusterSemaphoreRes, error)) *MockDeployer_GetClusterSemaphore_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // GetEvaluation provides a mock function with given fields: ctx, req
 func (_m *MockDeployer) GetEvaluation(ctx context.Context, req commontypes.EvaluationGetReq) (*commontypes.ArgoWorkFlowRes, error) {
 	ret := _m.Called(ctx, req)
@@ -1107,6 +1166,65 @@ func (_c *MockDeployer_GetWorkflowLogsNonStream_Call) Return(_a0 *loki.LokiQuery
 }
 
 func (_c *MockDeployer_GetWorkflowLogsNonStream_Call) RunAndReturn(run func(context.Context, commontypes.WorkflowLogReq, map[string]string) (*loki.LokiQueryResponse, error)) *MockDeployer_GetWorkflowLogsNonStream_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// GetWorkflowPriorities provides a mock function with given fields: ctx, clusterID
+func (_m *MockDeployer) GetWorkflowPriorities(ctx context.Context, clusterID string) (*commontypes.RunnerWorkflowPrioritiesRes, error) {
+	ret := _m.Called(ctx, clusterID)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetWorkflowPriorities")
+	}
+
+	var r0 *commontypes.RunnerWorkflowPrioritiesRes
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, string) (*commontypes.RunnerWorkflowPrioritiesRes, error)); ok {
+		return rf(ctx, clusterID)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, string) *commontypes.RunnerWorkflowPrioritiesRes); ok {
+		r0 = rf(ctx, clusterID)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*commontypes.RunnerWorkflowPrioritiesRes)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, string) error); ok {
+		r1 = rf(ctx, clusterID)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockDeployer_GetWorkflowPriorities_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetWorkflowPriorities'
+type MockDeployer_GetWorkflowPriorities_Call struct {
+	*mock.Call
+}
+
+// GetWorkflowPriorities is a helper method to define mock.On call
+//   - ctx context.Context
+//   - clusterID string
+func (_e *MockDeployer_Expecter) GetWorkflowPriorities(ctx interface{}, clusterID interface{}) *MockDeployer_GetWorkflowPriorities_Call {
+	return &MockDeployer_GetWorkflowPriorities_Call{Call: _e.mock.On("GetWorkflowPriorities", ctx, clusterID)}
+}
+
+func (_c *MockDeployer_GetWorkflowPriorities_Call) Run(run func(ctx context.Context, clusterID string)) *MockDeployer_GetWorkflowPriorities_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(string))
+	})
+	return _c
+}
+
+func (_c *MockDeployer_GetWorkflowPriorities_Call) Return(_a0 *commontypes.RunnerWorkflowPrioritiesRes, _a1 error) *MockDeployer_GetWorkflowPriorities_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockDeployer_GetWorkflowPriorities_Call) RunAndReturn(run func(context.Context, string) (*commontypes.RunnerWorkflowPrioritiesRes, error)) *MockDeployer_GetWorkflowPriorities_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -2111,6 +2229,54 @@ func (_c *MockDeployer_UpdateCluster_Call) RunAndReturn(run func(context.Context
 	return _c
 }
 
+// UpdateClusterSemaphore provides a mock function with given fields: ctx, clusterID, limit
+func (_m *MockDeployer) UpdateClusterSemaphore(ctx context.Context, clusterID string, limit int) error {
+	ret := _m.Called(ctx, clusterID, limit)
+
+	if len(ret) == 0 {
+		panic("no return value specified for UpdateClusterSemaphore")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(context.Context, string, int) error); ok {
+		r0 = rf(ctx, clusterID, limit)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// MockDeployer_UpdateClusterSemaphore_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'UpdateClusterSemaphore'
+type MockDeployer_UpdateClusterSemaphore_Call struct {
+	*mock.Call
+}
+
+// UpdateClusterSemaphore is a helper method to define mock.On call
+//   - ctx context.Context
+//   - clusterID string
+//   - limit int
+func (_e *MockDeployer_Expecter) UpdateClusterSemaphore(ctx interface{}, clusterID interface{}, limit interface{}) *MockDeployer_UpdateClusterSemaphore_Call {
+	return &MockDeployer_UpdateClusterSemaphore_Call{Call: _e.mock.On("UpdateClusterSemaphore", ctx, clusterID, limit)}
+}
+
+func (_c *MockDeployer_UpdateClusterSemaphore_Call) Run(run func(ctx context.Context, clusterID string, limit int)) *MockDeployer_UpdateClusterSemaphore_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(string), args[2].(int))
+	})
+	return _c
+}
+
+func (_c *MockDeployer_UpdateClusterSemaphore_Call) Return(_a0 error) *MockDeployer_UpdateClusterSemaphore_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MockDeployer_UpdateClusterSemaphore_Call) RunAndReturn(run func(context.Context, string, int) error) *MockDeployer_UpdateClusterSemaphore_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // UpdateDeploy provides a mock function with given fields: ctx, dur, _a2
 func (_m *MockDeployer) UpdateDeploy(ctx context.Context, dur *commontypes.DeployUpdateReq, _a2 *database.Deploy) error {
 	ret := _m.Called(ctx, dur, _a2)
@@ -2155,6 +2321,56 @@ func (_c *MockDeployer_UpdateDeploy_Call) Return(_a0 error) *MockDeployer_Update
 }
 
 func (_c *MockDeployer_UpdateDeploy_Call) RunAndReturn(run func(context.Context, *commontypes.DeployUpdateReq, *database.Deploy) error) *MockDeployer_UpdateDeploy_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// UpdateWorkflowPriority provides a mock function with given fields: ctx, clusterID, namespace, taskID, priority
+func (_m *MockDeployer) UpdateWorkflowPriority(ctx context.Context, clusterID string, namespace string, taskID string, priority int32) error {
+	ret := _m.Called(ctx, clusterID, namespace, taskID, priority)
+
+	if len(ret) == 0 {
+		panic("no return value specified for UpdateWorkflowPriority")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(context.Context, string, string, string, int32) error); ok {
+		r0 = rf(ctx, clusterID, namespace, taskID, priority)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// MockDeployer_UpdateWorkflowPriority_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'UpdateWorkflowPriority'
+type MockDeployer_UpdateWorkflowPriority_Call struct {
+	*mock.Call
+}
+
+// UpdateWorkflowPriority is a helper method to define mock.On call
+//   - ctx context.Context
+//   - clusterID string
+//   - namespace string
+//   - taskID string
+//   - priority int32
+func (_e *MockDeployer_Expecter) UpdateWorkflowPriority(ctx interface{}, clusterID interface{}, namespace interface{}, taskID interface{}, priority interface{}) *MockDeployer_UpdateWorkflowPriority_Call {
+	return &MockDeployer_UpdateWorkflowPriority_Call{Call: _e.mock.On("UpdateWorkflowPriority", ctx, clusterID, namespace, taskID, priority)}
+}
+
+func (_c *MockDeployer_UpdateWorkflowPriority_Call) Run(run func(ctx context.Context, clusterID string, namespace string, taskID string, priority int32)) *MockDeployer_UpdateWorkflowPriority_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(string), args[2].(string), args[3].(string), args[4].(int32))
+	})
+	return _c
+}
+
+func (_c *MockDeployer_UpdateWorkflowPriority_Call) Return(_a0 error) *MockDeployer_UpdateWorkflowPriority_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MockDeployer_UpdateWorkflowPriority_Call) RunAndReturn(run func(context.Context, string, string, string, int32) error) *MockDeployer_UpdateWorkflowPriority_Call {
 	_c.Call.Return(run)
 	return _c
 }

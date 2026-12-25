@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"opencsg.com/csghub-server/aigateway/token"
@@ -17,6 +18,9 @@ type LLMLogRecorder struct {
 	modelID   string
 	userUUID  string
 	tools     json.RawMessage
+	input     types.ResponsesRequest
+	inputOnce sync.Once
+	inputErr  error
 	messages  []commontypes.LLMLogMessage
 	metadata  map[string]any
 
@@ -67,11 +71,8 @@ func NewLLMLogRecorder(requestID, modelID, userUUID string, req *types.Responses
 	if len(req.Tools) > 0 {
 		recorder.tools = append(json.RawMessage(nil), req.Tools...)
 	}
-	messages, err := normalizeResponsesInputMessages(req)
-	if err != nil {
-		return nil, err
-	}
-	recorder.messages = messages
+	recorder.input.Input = req.Input
+	recorder.input.Instructions = req.Instructions
 	return recorder, nil
 }
 
@@ -246,6 +247,9 @@ func (r *LLMLogRecorder) Record(usage *token.Usage) (*commontypes.LLMLogRecord, 
 		return nil, nil
 	}
 	inputMessages, outputMessages := r.Messages()
+	if r.inputErr != nil {
+		return nil, r.inputErr
+	}
 	messages := append(inputMessages, outputMessages...)
 	metadata := normalizeResponsesLogMetadata(r.metadata)
 	if r.responseID != "" {
@@ -280,6 +284,10 @@ func (r *LLMLogRecorder) Messages() (input, output []commontypes.LLMLogMessage) 
 	if r == nil {
 		return nil, nil
 	}
+	r.inputOnce.Do(func() {
+		r.messages, r.inputErr = normalizeResponsesInputMessages(&r.input)
+		r.input = types.ResponsesRequest{}
+	})
 	input = append([]commontypes.LLMLogMessage(nil), r.messages...)
 	output = r.outputMessages()
 	return input, output

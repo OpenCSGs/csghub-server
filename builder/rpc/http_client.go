@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -21,6 +22,7 @@ import (
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/errorx"
 	commonlog "opencsg.com/csghub-server/common/log"
+	common "opencsg.com/csghub-server/common/utils/common"
 	"opencsg.com/csghub-server/common/utils/trace"
 )
 
@@ -39,6 +41,23 @@ type HttpClient struct {
 
 func NewHttpDoer(endpoint string, opts ...RequestOption) HttpDoer {
 	return NewHttpClient(endpoint, opts...)
+}
+
+// WithPublicHTTPPolicy replaces the transport with one that only dials
+// public addresses, unless allowPrivate explicitly permits private targets.
+func (c *HttpClient) WithPublicHTTPPolicy(allowPrivate bool, trustedDomains []string) *HttpClient {
+	if allowPrivate {
+		return c
+	}
+	policy := common.PublicHTTPPolicy{TrustedDomains: trustedDomains}
+	c.hc.Transport = otelhttp.NewTransport(policy.Transport())
+	return c
+}
+
+// WithCheckRedirect replaces the HTTP redirect policy for this client.
+func (c *HttpClient) WithCheckRedirect(fn func(*http.Request, []*http.Request) error) *HttpClient {
+	c.hc.CheckRedirect = fn
+	return c
 }
 
 func NewHttpClient(endpoint string, opts ...RequestOption) *HttpClient {
@@ -282,9 +301,10 @@ func (c *HttpClient) PostResponse(ctx context.Context, path string, data interfa
 
 // HTTPStatusError preserves a remote HTTP status without exposing response bodies or credentials.
 type HTTPStatusError struct {
-	StatusCode int
-	Path       string
-	cause      error
+	StatusCode    int
+	Path          string
+	cause         error
+	routeNotFound bool
 }
 
 // Error retains the existing client error format for non-successful responses.
@@ -301,9 +321,45 @@ func IsDependencyUnavailable(err error) bool {
 	return errorx.IsDependencyTimeout(err) || (errors.As(err, &status) && status.StatusCode == http.StatusServiceUnavailable)
 }
 
+var ginDefaultRouteNotFoundBody = []byte("404 page not found")
+
 // responseStatusError preserves known business errors when both status and code match.
 func responseStatusError(resp *http.Response, path string) error {
 	err := &HTTPStatusError{StatusCode: resp.StatusCode, Path: commonlog.SafeURLString(path)}
+	if resp.StatusCode == http.StatusNotFound {
+		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 4097))
+		if readErr != nil || len(raw) > 4096 {
+			return err
+		}
+		ctValues := resp.Header.Values("Content-Type")
+		if len(ctValues) == 1 {
+			mediaType, params, parseErr := mime.ParseMediaType(ctValues[0])
+			if parseErr == nil && mediaType == "text/plain" &&
+				(len(params) == 0 || (len(params) == 1 && strings.EqualFold(params["charset"], "utf-8"))) &&
+				bytes.Equal(raw, ginDefaultRouteNotFoundBody) {
+				err.routeNotFound = true
+				return err
+			}
+			if parseErr == nil && mediaType == "application/json" {
+				var body struct {
+					Msg string `json:"msg"`
+				}
+				if json.Unmarshal(raw, &body) == nil && body.Msg == errorx.ErrNotFound.Error() {
+					err.cause = errorx.ErrNotFound
+				}
+			}
+			return err
+		}
+		if len(ctValues) == 0 {
+			var body struct {
+				Msg string `json:"msg"`
+			}
+			if json.Unmarshal(raw, &body) == nil && body.Msg == errorx.ErrNotFound.Error() {
+				err.cause = errorx.ErrNotFound
+			}
+		}
+		return err
+	}
 	var expected error
 	switch resp.StatusCode {
 	case http.StatusForbidden:

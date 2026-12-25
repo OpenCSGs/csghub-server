@@ -86,6 +86,9 @@ type SandboxV2EnsurePersistentResult struct {
 	BuildTaskID int64 `json:"build_task_id"`
 	RunTaskID   int64 `json:"run_task_id"`
 	Adopted     bool  `json:"adopted"`
+	// RuntimeRef names the runtime of a provider that keeps no deploy row
+	// (for Agent Substrate, the actor uid); DeployID is 0 then.
+	RuntimeRef string `json:"runtime_ref,omitempty"`
 }
 
 type SandboxV2InspectPersistentRequest struct {

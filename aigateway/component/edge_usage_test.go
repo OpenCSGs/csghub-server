@@ -12,16 +12,10 @@ import (
 	commontypes "opencsg.com/csghub-server/common/types"
 )
 
-type edgeUsageCall struct {
-	event, caller      string
-	upstream           int64
-	prompt, completion int64
-}
+type fakeEdgeUsageRecorder struct{ calls []commontypes.EdgeUsageInput }
 
-type fakeEdgeUsageRecorder struct{ calls []edgeUsageCall }
-
-func (f *fakeEdgeUsageRecorder) RecordEdgeUsage(_ context.Context, eventUUID, callerUUID string, upstreamID, promptTokens, completionTokens int64) error {
-	f.calls = append(f.calls, edgeUsageCall{eventUUID, callerUUID, upstreamID, promptTokens, completionTokens})
+func (f *fakeEdgeUsageRecorder) RecordEdgeUsage(_ context.Context, input commontypes.EdgeUsageInput) error {
+	f.calls = append(f.calls, input)
 	return nil
 }
 
@@ -39,12 +33,18 @@ func TestRecordEdgeUsage_OnlyLiteUpstreams(t *testing.T) {
 	}
 
 	m.recordEdgeUsage(context.Background(), event, model, usage)
-	require.Equal(t, []edgeUsageCall{{event.Uuid.String(), "caller", 7, 10, 20}}, rec.calls)
+	require.Equal(t, []commontypes.EdgeUsageInput{{
+		EventUUID: event.Uuid.String(), CallerUUID: "caller", UpstreamID: 7, PromptTokens: 10, CompletionTokens: 20,
+	}}, rec.calls)
+	event.Scene = commontypes.SceneMultiModalServerless
+	event.Value = 3
+	m.recordEdgeUsage(context.Background(), event, model, usage)
+	require.Equal(t, int64(3), *rec.calls[1].MediaUnits)
 
 	// A request served by another upstream of the same model is not edge usage.
 	model.UpstreamID = 6
 	m.recordEdgeUsage(context.Background(), event, model, usage)
-	require.Len(t, rec.calls, 1)
+	require.Len(t, rec.calls, 2)
 
 	// Without a recorder (CE) nothing happens.
 	(&openaiComponentImpl{}).recordEdgeUsage(context.Background(), event, model, usage)

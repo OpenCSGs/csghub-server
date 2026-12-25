@@ -16,6 +16,7 @@ import (
 
 // TestInvitationStore_CreateInvitationActivity owns setup and SQL expectations for each selected scenario.
 func TestInvitationStore_CreateInvitationActivity(t *testing.T) {
+	t.Parallel()
 	sqlFixturesInvitation.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -95,6 +96,7 @@ func TestInvitationStore_CreateInvitationActivity(t *testing.T) {
 // reward moves, that a confirmed gift may also replace a skip or expiry, and
 // that the caller learns whether this call moved the reward.
 func TestInvitationStore_UpdateInviteeStatus(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		status   types.InvitationActivityStatus
@@ -142,6 +144,7 @@ func TestInvitationStore_UpdateInviteeStatus(t *testing.T) {
 
 // TestInvitationStore_AwardCreditToInviter owns setup and SQL expectations for each selected scenario.
 func TestInvitationStore_AwardCreditToInviter(t *testing.T) {
+	t.Parallel()
 	sqlFixturesInvitation.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -244,6 +247,7 @@ func TestInvitationStore_AwardCreditToInviter(t *testing.T) {
 
 // TestInvitationStore_ExpireStaleInviterAward owns setup and SQL expectations for each selected scenario.
 func TestInvitationStore_ExpireStaleInviterAward(t *testing.T) {
+	t.Parallel()
 	sqlFixturesInvitation.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -358,6 +362,7 @@ func TestInvitationStore_ExpireStaleInviterAward(t *testing.T) {
 
 // TestInvitationStore_ConcurrentMixedOperations checks independent award and status contracts.
 func TestInvitationStore_ConcurrentMixedOperations(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesInvitation)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	store := database.NewInvitationStoreWithDB(db)
@@ -455,6 +460,7 @@ func TestInvitationStore_ConcurrentMixedOperations(t *testing.T) {
 
 // TestInvitationStore_AwardMultipleActivitiesOnceEach checks business outcomes and ordered SQL calls with mocks.
 func TestInvitationStore_AwardMultipleActivitiesOnceEach(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 
 	db := newFixtureStoreDB(t, sqlFixturesInvitation)
@@ -519,6 +525,7 @@ func TestInvitationStore_AwardMultipleActivitiesOnceEach(t *testing.T) {
 
 // TestInvitationStore_CreateInvitation checks invitation insert values and affected-row validation.
 func TestInvitationStore_CreateInvitation(t *testing.T) {
+	t.Parallel()
 	for _, found := range []bool{true, false} {
 		db, mock := newMockStoreDB(t)
 		rows := sqlmock.NewRows([]string{"id"})
@@ -542,6 +549,7 @@ func TestInvitationStore_CreateInvitation(t *testing.T) {
 
 // TestInvitationStore_GetInvitationByUserUUID checks lookup keys and nil results for unknown invitations.
 func TestInvitationStore_GetInvitationByUserUUID(t *testing.T) {
+	t.Parallel()
 	for _, found := range []bool{true, false} {
 		db, mock := newMockStoreDB(t)
 		rows := sqlmock.NewRows([]string{"id", "user_uuid", "invite_code", "invites", "total_credit", "pending_credit"})
@@ -564,6 +572,7 @@ func TestInvitationStore_GetInvitationByUserUUID(t *testing.T) {
 
 // TestInvitationStore_GetInvitationByInviteCode checks lookup keys and nil results for unknown invitations.
 func TestInvitationStore_GetInvitationByInviteCode(t *testing.T) {
+	t.Parallel()
 	for _, found := range []bool{true, false} {
 		db, mock := newMockStoreDB(t)
 		rows := sqlmock.NewRows([]string{"id", "user_uuid", "invite_code", "invites", "total_credit", "pending_credit"})
@@ -586,6 +595,7 @@ func TestInvitationStore_GetInvitationByInviteCode(t *testing.T) {
 
 // TestInvitationStore_GetInvitationActivityByID checks activity lookup and nullable missing results.
 func TestInvitationStore_GetInvitationActivityByID(t *testing.T) {
+	t.Parallel()
 	for _, found := range []bool{true, false} {
 		db, mock := newMockStoreDB(t)
 		rows := sqlmock.NewRows([]string{"id", "inviter_uuid", "invitee_uuid", "inviter_status", "invitee_status"})
@@ -607,6 +617,7 @@ func TestInvitationStore_GetInvitationActivityByID(t *testing.T) {
 
 // TestInvitationStore_GetInvitationActivityByInviteeUUID checks activity lookup and nullable missing results.
 func TestInvitationStore_GetInvitationActivityByInviteeUUID(t *testing.T) {
+	t.Parallel()
 	for _, found := range []bool{true, false} {
 		db, mock := newMockStoreDB(t)
 		rows := sqlmock.NewRows([]string{"id", "inviter_uuid", "invitee_uuid", "inviter_status", "invitee_status"})
@@ -632,6 +643,7 @@ func TestInvitationStore_GetInvitationActivityByInviteeUUID(t *testing.T) {
 
 // TestInvitationStore_ListInvitationActivities checks optional filters, cursor, sort mode, and pagination.
 func TestInvitationStore_ListInvitationActivities(t *testing.T) {
+	t.Parallel()
 	for _, filtered := range []bool{false, true} {
 		db, mock := newMockStoreDB(t)
 		req := types.InvitationActivityFilter{Per: 2, Page: 2}
@@ -663,6 +675,7 @@ func TestInvitationStore_ListInvitationActivities(t *testing.T) {
 // the invitation above the limit is still recorded and only the inviter
 // reward is skipped, while the invitee reward stays granted.
 func TestInvitationStore_CreateInvitationActivityInviterRewardLimit(t *testing.T) {
+	t.Parallel()
 	sqlFixturesInvitation.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
 		db := newFixtureStoreDB(t, sqlFixturesInvitation)
@@ -721,6 +734,7 @@ func TestInvitationStore_CreateInvitationActivityInviterRewardLimit(t *testing.T
 // closed activity records the invitation for statistics but creates no pending
 // credit and no releasable reward.
 func TestInvitationStore_CreateInvitationActivitySkipsClosedRewards(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesInvitation)
 	store := database.NewInvitationStoreWithDB(db)
@@ -744,6 +758,7 @@ func TestInvitationStore_CreateInvitationActivitySkipsClosedRewards(t *testing.T
 	})
 	require.NoError(t, err)
 	require.False(t, createResult.InviterRewardLimitReached)
+	require.True(t, createResult.Activated)
 
 	activity, err := store.GetInvitationActivityByInviteeUUID(ctx, inviteeUUID)
 	require.NoError(t, err)
@@ -1023,3 +1038,143 @@ var sqlFixturesInvitation = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 		},
 	},
 })
+
+// TestInvitationStore_EnsureInvitationActivity checks the idempotent
+// registration-time insert: the row carries inviter_status='invited' and
+// invitee_status='pending', the unique invitee_uuid makes repeats a no-op, and
+// an insert conflict still succeeds without touching invitation counters.
+func TestInvitationStore_EnsureInvitationActivity(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		affected int64
+		wantErr  bool
+	}{
+		{name: "inserts the invited row", affected: 1},
+		{name: "conflict on invitee_uuid is a no-op", affected: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock := newMockStoreDB(t)
+			store := database.NewInvitationStoreWithDB(db)
+			rows := sqlmock.NewRows([]string{"id", "created_at", "updated_at"})
+			if tc.affected > 0 {
+				rows.AddRow(9, time.Now(), time.Now())
+			}
+			mock.ExpectQuery(mockSQLPattern(
+				`INSERT INTO "invitation_activities" AS "invitation_activity"`,
+				`'invited'`, `'pending'`,
+				`ON CONFLICT (invitee_uuid) DO NOTHING`,
+				`RETURNING "id", "created_at", "updated_at"`,
+			)).WillReturnRows(rows)
+
+			err := store.EnsureInvitationActivity(context.Background(), types.CreateInvitationActivityReq{
+				InviterUUID:         "inviter-a",
+				InviteCode:          "CODE10",
+				InviteeUUID:         "invitee-a",
+				InviteeName:         "Invitee A",
+				InviterCreditAmount: 100,
+				InviteeCreditAmount: 50,
+			})
+			if tc.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+// TestInvitationStore_ActivateInvitationActivity checks the activation
+// transaction: only an 'invited' row is promoted, the inviter counters move
+// once, and a row that a concurrent activation already promoted is a no-op.
+func TestInvitationStore_ActivateInvitationActivity(t *testing.T) {
+	t.Parallel()
+	activityRow := func(status string) *sqlmock.Rows {
+		return sqlmock.NewRows([]string{
+			"id", "invite_code", "inviter_uuid", "inviter_name", "invitee_uuid", "invitee_name",
+			"register_at", "inviter_credit_amount", "invitee_credit_amount",
+			"inviter_status", "invitee_status", "award_at", "created_at", "updated_at",
+		}).AddRow(5, "CODE10", "inviter-a", "", "invitee-a", "Invitee A",
+			time.Now(), 0.0, 0.0, status, "pending", time.Time{}, time.Now(), time.Now())
+	}
+	// Fresh rows per case: sqlmock rows objects are stateful across replays.
+	invitationRows := func() *sqlmock.Rows {
+		return sqlmock.NewRows([]string{"id", "invite_code", "user_uuid", "invites", "total_credit", "pending_credit"}).
+			AddRow(3, "CODE10", "inviter-a", 0, 0.0, 0.0)
+	}
+
+	for _, tc := range []struct {
+		name          string
+		invited       bool
+		activated     int64
+		wantActivated bool
+	}{
+		{name: "activates the invited row and counts once", invited: true, activated: 1, wantActivated: true},
+		{name: "already activated by a concurrent attempt is a no-op", invited: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock := newMockStoreDB(t)
+			store := database.NewInvitationStoreWithDB(db)
+
+			mock.ExpectBegin()
+			mock.ExpectQuery(mockSQLPattern(
+				`SELECT "invitation"."id"`,
+				`FROM "invitations"`,
+				`FOR UPDATE NOWAIT`,
+			)).WillReturnRows(invitationRows())
+			activityQuery := mock.ExpectQuery(mockSQLPattern(
+				`SELECT "invitation_activity"."id"`,
+				`FROM "invitation_activities"`,
+				`(invitee_uuid = 'invitee-a')`,
+				`(inviter_status = 'invited')`,
+				`FOR UPDATE NOWAIT`,
+			))
+			if tc.invited {
+				activityQuery.WillReturnRows(activityRow("invited"))
+			} else {
+				// A concurrent activation already promoted the row: the guarded
+				// select sees no 'invited' row left.
+				activityQuery.WillReturnRows(sqlmock.NewRows([]string{
+					"id", "invite_code", "inviter_uuid", "inviter_name", "invitee_uuid", "invitee_name",
+					"register_at", "inviter_credit_amount", "invitee_credit_amount",
+					"inviter_status", "invitee_status", "award_at", "created_at", "updated_at",
+				}))
+			}
+			if tc.invited {
+				// Unlimited reward slot: zero max_rewards_count_per_user.
+				mock.ExpectQuery(mockSQLPattern(
+					`SELECT "account_activity"."id"`,
+					`WHERE (act_id = 1004)`,
+				)).WillReturnRows(sqlmock.NewRows([]string{
+					"id", "act_id", "act_code", "act_name", "status", "begin_at", "end_at", "description",
+					"voucher_value", "valid_duration", "voucher_token_value", "voucher_compute_value",
+					"valid_duration_month", "csglite_month", "max_rewards_count_per_user", "reward_release_day",
+				}).AddRow(1, 1004, "inviter_credit", "Inviter Credit", "active", nil, nil, nil,
+					0, 0, 0, 0, 0, 0, 0, 0))
+				mock.ExpectExec(mockSQLPattern(
+					`UPDATE "invitation_activities"`,
+					`inviter_status = 'pending'`,
+					`(id = 5)`,
+				)).WillReturnResult(sqlmock.NewResult(0, tc.activated))
+				mock.ExpectExec(mockSQLPattern(
+					`UPDATE "invitations"`,
+					`invites = invites + 1`,
+					`(id = 3)`,
+				)).WillReturnResult(sqlmock.NewResult(0, 1))
+			}
+			mock.ExpectCommit()
+
+			result, err := store.ActivateInvitationActivity(context.Background(), types.CreateInvitationActivityReq{
+				InviterUUID:         "inviter-a",
+				InviteCode:          "CODE10",
+				InviteeUUID:         "invitee-a",
+				InviteeName:         "Invitee A",
+				InviterCreditAmount: 100,
+				InviteeCreditAmount: 50,
+			})
+			require.NoError(t, err)
+			require.False(t, result.InviterRewardLimitReached)
+			require.Equal(t, tc.wantActivated, result.Activated)
+		})
+	}
+}

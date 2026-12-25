@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -8,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"opencsg.com/csghub-server/api/httpbase"
 	"opencsg.com/csghub-server/common/config"
+	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 	"opencsg.com/csghub-server/common/utils/common"
 	"opencsg.com/csghub-server/component"
@@ -49,8 +51,7 @@ func (h *MonitorHandler) CPUUsage(ctx *gin.Context) {
 	}
 	resp, err := h.monitor.CPUUsage(ctx.Request.Context(), req)
 	if err != nil {
-		slog.ErrorContext(ctx.Request.Context(), "Failed to get cpu usage", slog.Any("req", req), slog.Any("error", err))
-		httpbase.ServerError(ctx, err)
+		handleMonitorError(ctx, req, "get cpu usage", err)
 		return
 	}
 
@@ -77,8 +78,7 @@ func (h *MonitorHandler) CPUUsageEvaluation(ctx *gin.Context) {
 	}
 	resp, err := h.monitor.CPUUsage(ctx.Request.Context(), req)
 	if err != nil {
-		slog.ErrorContext(ctx.Request.Context(), "Failed to get cpu usage", slog.Any("req", req), slog.Any("error", err))
-		httpbase.ServerError(ctx, err)
+		handleMonitorError(ctx, req, "get cpu usage", err)
 		return
 	}
 
@@ -107,8 +107,7 @@ func (h *MonitorHandler) MemoryUsage(ctx *gin.Context) {
 	}
 	resp, err := h.monitor.MemoryUsage(ctx.Request.Context(), req)
 	if err != nil {
-		slog.ErrorContext(ctx.Request.Context(), "Failed to get memory usage", slog.Any("req", req), slog.Any("error", err))
-		httpbase.ServerError(ctx, err)
+		handleMonitorError(ctx, req, "get memory usage", err)
 		return
 	}
 
@@ -135,8 +134,7 @@ func (h *MonitorHandler) MemoryUsageEvaluation(ctx *gin.Context) {
 	}
 	resp, err := h.monitor.MemoryUsage(ctx.Request.Context(), req)
 	if err != nil {
-		slog.ErrorContext(ctx.Request.Context(), "Failed to get memory usage", slog.Any("req", req), slog.Any("error", err))
-		httpbase.ServerError(ctx, err)
+		handleMonitorError(ctx, req, "get memory usage", err)
 		return
 	}
 
@@ -165,8 +163,7 @@ func (h *MonitorHandler) RequestCount(ctx *gin.Context) {
 	}
 	resp, err := h.monitor.RequestCount(ctx.Request.Context(), req)
 	if err != nil {
-		slog.ErrorContext(ctx.Request.Context(), "Failed to get request count", slog.Any("req", req), slog.Any("error", err))
-		httpbase.ServerError(ctx, err)
+		handleMonitorError(ctx, req, "get request count", err)
 		return
 	}
 
@@ -195,12 +192,21 @@ func (h *MonitorHandler) RequestLatency(ctx *gin.Context) {
 	}
 	resp, err := h.monitor.RequestLatency(ctx.Request.Context(), req)
 	if err != nil {
-		slog.ErrorContext(ctx.Request.Context(), "Failed to get request latency", slog.Any("req", req), slog.Any("error", err))
-		httpbase.ServerError(ctx, err)
+		handleMonitorError(ctx, req, "get request latency", err)
 		return
 	}
 
 	httpbase.OK(ctx, resp)
+}
+
+func handleMonitorError(ctx *gin.Context, req *types.MonitorReq, action string, err error) {
+	if errors.Is(err, errorx.ErrForbidden) || errors.Is(err, errorx.ErrInstanceShareExpiredOrRevoked) {
+		slog.WarnContext(ctx.Request.Context(), "not allowed to "+action, slog.Any("req", req), slog.Any("error", err))
+		httpbase.ForbiddenError(ctx, err)
+		return
+	}
+	slog.ErrorContext(ctx.Request.Context(), "Failed to "+action, slog.Any("req", req), slog.Any("error", err))
+	httpbase.ServerError(ctx, err)
 }
 
 func getRequestParameters(ctx *gin.Context) (*types.MonitorReq, error) {

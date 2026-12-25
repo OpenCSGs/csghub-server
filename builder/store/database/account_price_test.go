@@ -14,6 +14,7 @@ import (
 )
 
 func TestAccountPriceStore_Create(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountPrice)
 
 	ctx := context.TODO()
@@ -33,6 +34,7 @@ func TestAccountPriceStore_Create(t *testing.T) {
 }
 
 func TestAccountPriceStore_Update(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountPrice)
 
 	ctx := context.TODO()
@@ -55,6 +57,7 @@ func TestAccountPriceStore_Update(t *testing.T) {
 }
 
 func TestAccountPriceStore_Delete(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountPrice)
 
 	ctx := context.TODO()
@@ -74,6 +77,7 @@ func TestAccountPriceStore_Delete(t *testing.T) {
 }
 
 func TestAccountPriceStore_GetByID(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountPrice)
 
 	ctx := context.TODO()
@@ -91,6 +95,7 @@ func TestAccountPriceStore_GetByID(t *testing.T) {
 }
 
 func TestAccountPriceStore_GetLatestByTime(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountPrice)
 	ctx := context.TODO()
 
@@ -148,6 +153,7 @@ func TestAccountPriceStore_GetLatestByTime(t *testing.T) {
 }
 
 func TestAccountPriceStore_ListBySkuType(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountPrice)
 	ctx := context.TODO()
 
@@ -232,6 +238,7 @@ func TestAccountPriceStore_ListBySkuType(t *testing.T) {
 }
 
 func TestAccountPriceStore_ListBySkuType_WithSort(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountPrice)
 
 	ctx := context.TODO()
@@ -278,6 +285,7 @@ func TestAccountPriceStore_ListBySkuType_WithSort(t *testing.T) {
 }
 
 func TestAccountPriceStore_ListByIds(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountPrice)
 	ctx := context.TODO()
 
@@ -332,6 +340,7 @@ func TestAccountPriceStore_ListByIds(t *testing.T) {
 
 // TestAccountPriceStore_BatchCreate owns setup and SQL expectations for each selected scenario.
 func TestAccountPriceStore_BatchCreate(t *testing.T) {
+	t.Parallel()
 	sqlFixturesAccountPrice.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -411,6 +420,7 @@ func TestAccountPriceStore_BatchCreate(t *testing.T) {
 }
 
 func TestAccountPriceStore_BatchCreate_Empty(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountPrice)
 
 	ctx := context.TODO()
@@ -424,6 +434,7 @@ func TestAccountPriceStore_BatchCreate_Empty(t *testing.T) {
 
 // TestAccountPriceStore_ListBySkuTypeAndKinds owns setup and SQL expectations for each selected scenario.
 func TestAccountPriceStore_ListBySkuTypeAndKinds(t *testing.T) {
+	t.Parallel()
 	sqlFixturesAccountPrice.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -525,6 +536,7 @@ func TestAccountPriceStore_ListBySkuTypeAndKinds(t *testing.T) {
 
 // TestAccountPriceStore_OffLineBySkuTypeAndResourceID owns setup and SQL expectations for each selected scenario.
 func TestAccountPriceStore_OffLineBySkuTypeAndResourceID(t *testing.T) {
+	t.Parallel()
 	sqlFixturesAccountPrice.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -668,6 +680,7 @@ func TestAccountPriceStore_OffLineBySkuTypeAndResourceID(t *testing.T) {
 }
 
 func TestAccountPriceStore_CountByResourceIDs(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountPrice)
 
 	ctx := context.TODO()
@@ -728,6 +741,7 @@ func TestAccountPriceStore_CountByResourceIDs(t *testing.T) {
 }
 
 func TestAccountPriceStore_Create_UpstreamCostResolutionTiersCoexist(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountPrice)
 
 	ctx := context.TODO()

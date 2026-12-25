@@ -37,6 +37,10 @@ func (ac *accountingComponentImpl) RechargeAccountingUser(ctx context.Context, u
 	return nil, nil
 }
 
+func (ac *accountingComponentImpl) DeductBonusAccountingUser(ctx context.Context, userUUID string, req types.DeductBonusReq) (interface{}, error) {
+	return nil, nil
+}
+
 func (ac *accountingComponentImpl) CreateOrUpdateQuota(currentUser string, req types.AcctQuotaReq) (interface{}, error) {
 	return nil, nil
 }
@@ -106,6 +110,26 @@ func (ac *accountingComponentImpl) UpdatePriceTimeRule(currentUser string, id in
 }
 
 func (ac *accountingComponentImpl) DeletePriceTimeRule(currentUser string, id int64) (interface{}, error) {
+	return nil, nil
+}
+
+func (ac *accountingComponentImpl) ListHolidayCalendars(region string, year int) (interface{}, error) {
+	return nil, nil
+}
+
+func (ac *accountingComponentImpl) ImportHolidayCalendar(req types.AcctHolidayImportReq) (interface{}, error) {
+	return nil, nil
+}
+
+func (ac *accountingComponentImpl) AddHolidayCalendarDay(req types.AcctHolidayDayReq) (interface{}, error) {
+	return nil, nil
+}
+
+func (ac *accountingComponentImpl) UpdateHolidayCalendarDay(id int64, req types.AcctHolidayDayReq) (interface{}, error) {
+	return nil, nil
+}
+
+func (ac *accountingComponentImpl) DeleteHolidayCalendarDay(id int64) (interface{}, error) {
 	return nil, nil
 }
 

@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -65,8 +66,16 @@ func (rfc *repoFullCheck) Execute(ctx workflow.Context, repo common.Repo, cfg *c
 	if err != nil {
 		return fmt.Errorf("failed to get repo, error: %w", err)
 	}
-	err = workflow.ExecuteActivity(actCtx, activity.RepoSensitiveCheckPending, repo, cfg).Get(ctx, nil)
+	if repo.UploadCheck != nil && repo.UploadCheck.RepositoryID != dbRepo.ID {
+		return fmt.Errorf("model replaced since check submission")
+	}
+	dbRepo.UploadCheck = repo.UploadCheck
+	err = workflow.ExecuteActivity(actCtx, activity.RepoSensitiveCheckPending, dbRepo, cfg).Get(ctx, nil)
 	if err != nil {
+		var stale *temporal.ApplicationError
+		if errors.As(err, &stale) && stale.Type() == activity.StaleUploadAttempt {
+			return nil
+		}
 		logger.Error("failed to update repo sensitive check status", "error", err, "repo", repo, "status", types.SensitiveCheckPending)
 		return err
 	}

@@ -13,6 +13,7 @@ import (
 
 // TestMemberStore_CRUD verifies membership changes and the returned user fields.
 func TestMemberStore_CRUD(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesMember)
@@ -69,6 +70,7 @@ func TestMemberStore_CRUD(t *testing.T) {
 }
 
 func TestMemberStore_OrgMembersWithNilUser(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMember)
 
 	ctx := context.TODO()
@@ -94,6 +96,7 @@ func TestMemberStore_OrgMembersWithNilUser(t *testing.T) {
 }
 
 func TestMemberStore_UserUUIDsByOrganizationID(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesMember)
@@ -149,6 +152,7 @@ func TestMemberStore_UserUUIDsByOrganizationID(t *testing.T) {
 }
 
 func TestMemberStore_Update(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesMember)

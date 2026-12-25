@@ -4,14 +4,18 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/require"
 	"opencsg.com/csghub-server/builder/store/database"
+	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/testutil"
 	"opencsg.com/csghub-server/common/types"
 )
 
 func TestXnetMigrationTaskStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesXnetMigrationTask)
 
 	ctx := context.TODO()
@@ -84,6 +88,7 @@ func TestXnetMigrationTaskStore_CRUD(t *testing.T) {
 
 // TestXnetMigrationTaskStore_EnsureActive checks business outcomes and ordered SQL calls with mocks.
 func TestXnetMigrationTaskStore_EnsureActive(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 
@@ -122,6 +127,7 @@ func TestXnetMigrationTaskStore_EnsureActive(t *testing.T) {
 
 // TestXnetMigrationTaskStore_EnsureActiveReusesInitialTask checks business outcomes and ordered SQL calls with mocks.
 func TestXnetMigrationTaskStore_EnsureActiveReusesInitialTask(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 
@@ -151,6 +157,7 @@ func TestXnetMigrationTaskStore_EnsureActiveReusesInitialTask(t *testing.T) {
 
 // TestXnetMigrationTaskStore_UpdateIfNonTerminal owns setup and SQL expectations for each selected scenario.
 func TestXnetMigrationTaskStore_UpdateIfNonTerminal(t *testing.T) {
+	t.Parallel()
 	sqlFixturesXnetMigrationTask.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -190,6 +197,7 @@ func TestXnetMigrationTaskStore_UpdateIfNonTerminal(t *testing.T) {
 }
 
 func TestXnetMigrationTaskStore_CompleteCurrentConvergesAfterConcurrentFailure(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesXnetMigrationTask)
@@ -211,7 +219,7 @@ func TestXnetMigrationTaskStore_CompleteCurrentConvergesAfterConcurrentFailure(t
 	require.Equal(t, types.XnetMigrationTaskStatusRunning, staleTask.Status)
 	require.NoError(t, store.UpdateXnetMigrationTaskIfNonTerminal(ctx, task.ID, "exhausted", types.XnetMigrationTaskStatusFailed))
 
-	require.NoError(t, store.CompleteCurrentXnetMigrationTask(ctx, repo.ID, "late success"))
+	require.NoError(t, store.CompleteCurrentXnetMigrationTask(ctx, types.XnetMigrationCompletion{RepositoryID: repo.ID, ExpectedTaskID: task.ID, LastMessage: "late success"}))
 
 	completed, err := store.GetXnetMigrationTaskByID(ctx, task.ID)
 	require.NoError(t, err)
@@ -223,6 +231,7 @@ func TestXnetMigrationTaskStore_CompleteCurrentConvergesAfterConcurrentFailure(t
 }
 
 func TestXnetMigrationTaskStore_CompleteCurrentCompletesReplacementTask(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesXnetMigrationTask)
@@ -239,7 +248,7 @@ func TestXnetMigrationTaskStore_CompleteCurrentCompletesReplacementTask(t *testi
 	currentTask, err := store.EnsureActiveXnetMigrationTask(ctx, repo.ID)
 	require.NoError(t, err)
 
-	require.NoError(t, store.CompleteCurrentXnetMigrationTask(ctx, repo.ID, "done"))
+	require.NoError(t, store.CompleteCurrentXnetMigrationTask(ctx, types.XnetMigrationCompletion{RepositoryID: repo.ID, ExpectedTaskID: oldTask.ID, LastMessage: "done"}))
 
 	oldTask, err = store.GetXnetMigrationTaskByID(ctx, oldTask.ID)
 	require.NoError(t, err)
@@ -257,6 +266,7 @@ func TestXnetMigrationTaskStore_CompleteCurrentCompletesReplacementTask(t *testi
 // sqlFixturesXnetMigrationTask shares exact SQL and columns and decodes only the selected test.
 var sqlFixturesXnetMigrationTask = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitions{
 	Queries: map[string]string{
+		"lockCompletionRepository":         `SELECT "repository"."id", "repository"."current_xnet_migration_task_id", "repository"."repository_type", "repository"."xnet_migration_intent", "repository"."default_branch" FROM "repositories" AS "repository" WHERE (id = 1) AND "repository"."deleted_at" IS NULL FOR UPDATE`,
 		"selectXnetMigrationTasks_89f8f31": `SELECT "xnet_migration_task"."id", "xnet_migration_task"."repository_id", "xnet_migration_task"."last_message", "xnet_migration_task"."status", "xnet_migration_task"."created_at", "xnet_migration_task"."updated_at" FROM "xnet_migration_tasks" AS "xnet_migration_task" WHERE (id = 1)`,
 		"selectNamespaces_663dc98":         `SELECT EXISTS (SELECT "namespace"."id", "namespace"."path", "namespace"."user_id", "namespace"."namespace_type", "namespace"."mirrored", "namespace"."deleted_at", "namespace"."uuid", "namespace"."created_at", "namespace"."updated_at" FROM "namespaces" AS "namespace" WHERE (path = 'xnet-owner') AND "namespace"."deleted_at" IS NULL)`,
 		"selectUsers_79c17e4":              `SELECT "user"."id", "user"."git_id", "user"."name", "user"."username", "user"."email", "user"."password", "user"."namespace_id", "user"."uuid", "user"."account_status", "user"."status_id", "user"."reg_provider", "user"."gender", "user"."role_mask", "user"."phone", "user"."phone_area", "user"."phone_verified", "user"."email_verified", "user"."last_login_at", "user"."avatar", "user"."company_verified", "user"."password_hash", "user"."homepage", "user"."bio", "user"."can_change_user_name", "user"."verify_status", "user"."labels", "user"."deleted_at", "user"."login_frozen", "user"."retain_data", "user"."created_at", "user"."updated_at" FROM "users" AS "user" WHERE (username = 'xnet-owner') AND "user"."deleted_at" IS NULL`,
@@ -325,7 +335,7 @@ var sqlFixturesXnetMigrationTask = testutil.NewSharedSQLFixtures(testutil.SQLFix
 {"sql":"UPDATE \"repositories\" AS \"repository\" SET current_xnet_migration_task_id = 2 WHERE (id = 1) AND \"repository\".\"deleted_at\" IS NULL","affected":1},
 {"tx":"commit"},
 {"tx":"begin"},
-{"columns":["id","current_xnet_migration_task_id"],"rows":[[1,2]],"sql_ref":"selectRepositories_c5858ab"},
+{"columns":["id","current_xnet_migration_task_id","repository_type","xnet_migration_intent","default_branch"],"rows":[[1,2,"dataset","inactive",""]],"sql_ref":"lockCompletionRepository"},
 {"affected":1,"sql_ref":"updateRepositories_640676f"},
 {"sql":"UPDATE \"xnet_migration_tasks\" AS \"xnet_migration_task\" SET last_message = 'done', status = 'completed' WHERE (id = 2) AND (status IN ('pending', 'running', 'failed'))","affected":1},
 {"tx":"commit"},
@@ -352,9 +362,9 @@ var sqlFixturesXnetMigrationTask = testutil.NewSharedSQLFixtures(testutil.SQLFix
 {"tx":"commit"},
 {"sql":"UPDATE \"xnet_migration_tasks\" AS \"xnet_migration_task\" SET \"repository_id\" = 0, \"last_message\" = 'running', \"status\" = 'running', \"updated_at\" = '{{timestamp}}' WHERE (\"xnet_migration_task\".\"id\" = 1)","bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:29.137733+00:00"}],"affected":1},
 {"rows":[[1,0,"running","running",{"time":"2026-11-05T13:58:29.135641Z"},{"time":"2026-11-05T13:58:29.137733Z"}]],"sql_ref":"selectXnetMigrationTasks_89f8f31","columns_ref":"xnetMigrationTasksFields_8ee2510"},
-{"sql":"UPDATE \"xnet_migration_tasks\" AS \"xnet_migration_task\" SET last_message = 'exhausted', status = 'failed' WHERE (id = 1) AND (status NOT IN ('completed', 'failed'))","affected":1},
+{"sql":"UPDATE \"xnet_migration_tasks\" AS \"xnet_migration_task\" SET last_message = 'exhausted', status = 'failed' WHERE (id = 1) AND (status NOT IN ('completed', 'failed', 'paused'))","affected":1},
 {"tx":"begin"},
-{"columns":["id","current_xnet_migration_task_id"],"rows":[[1,1]],"sql_ref":"selectRepositories_c5858ab"},
+{"columns":["id","current_xnet_migration_task_id","repository_type","xnet_migration_intent","default_branch"],"rows":[[1,1,"dataset","inactive",""]],"sql_ref":"lockCompletionRepository"},
 {"affected":1,"sql_ref":"updateRepositories_640676f"},
 {"sql":"UPDATE \"xnet_migration_tasks\" AS \"xnet_migration_task\" SET last_message = 'late success', status = 'completed' WHERE (id = 1) AND (status IN ('pending', 'running', 'failed'))","affected":1},
 {"tx":"commit"},
@@ -365,7 +375,7 @@ var sqlFixturesXnetMigrationTask = testutil.NewSharedSQLFixtures(testutil.SQLFix
 		"TestXnetMigrationTaskStore_UpdateIfNonTerminal/pending_transitions_to_running": {
 			"default": `[
 {"columns":["id","created_at","updated_at"],"rows":[[3,{"time":"2026-11-05T13:58:29.073398Z"},{"time":"2026-11-05T13:58:29.073398Z"}]],"sql_ref":"insertXnetMigrationTasks_5ea19ad"},
-{"sql":"UPDATE \"xnet_migration_tasks\" AS \"xnet_migration_task\" SET last_message = 'late update', status = 'running' WHERE (id = 3) AND (status NOT IN ('completed', 'failed'))","affected":1},
+{"sql":"UPDATE \"xnet_migration_tasks\" AS \"xnet_migration_task\" SET last_message = 'late update', status = 'running' WHERE (id = 3) AND (status NOT IN ('completed', 'failed', 'paused'))","affected":1},
 {"rows":[[3,123,"late update","running",{"time":"2026-11-05T13:58:29.073398Z"},{"time":"2026-11-05T13:58:29.073398Z"}]],"sql_ref":"selectXnetMigrationTasks_4991f7d","columns_ref":"xnetMigrationTasksFields_8ee2510"}
 ]`,
 		},
@@ -373,7 +383,7 @@ var sqlFixturesXnetMigrationTask = testutil.NewSharedSQLFixtures(testutil.SQLFix
 			"default": `[
 {"columns":["id","created_at","updated_at"],"rows":[[4,{"time":"2026-11-05T13:58:29.073398Z"},{"time":"2026-11-05T13:58:29.073398Z"}]],"sql_ref":"insertXnetMigrationTasks_5ea19ad"},
 {"sql":"UPDATE \"xnet_migration_tasks\" AS \"xnet_migration_task\" SET \"repository_id\" = 0, \"last_message\" = 'terminal', \"status\" = 'completed', \"updated_at\" = '{{timestamp}}' WHERE (\"xnet_migration_task\".\"id\" = 4)","bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:29.075915+00:00"}],"affected":1},
-{"sql":"UPDATE \"xnet_migration_tasks\" AS \"xnet_migration_task\" SET last_message = 'late update', status = 'failed' WHERE (id = 4) AND (status NOT IN ('completed', 'failed'))","affected":0},
+{"sql":"UPDATE \"xnet_migration_tasks\" AS \"xnet_migration_task\" SET last_message = 'late update', status = 'failed' WHERE (id = 4) AND (status NOT IN ('completed', 'failed', 'paused'))","affected":0},
 {"sql":"SELECT \"xnet_migration_task\".\"id\", \"xnet_migration_task\".\"repository_id\", \"xnet_migration_task\".\"last_message\", \"xnet_migration_task\".\"status\", \"xnet_migration_task\".\"created_at\", \"xnet_migration_task\".\"updated_at\" FROM \"xnet_migration_tasks\" AS \"xnet_migration_task\" WHERE (id = 4)","rows":[[4,0,"terminal","completed",{"time":"2026-11-05T13:58:29.073398Z"},{"time":"2026-11-05T13:58:29.075915Z"}]],"columns_ref":"xnetMigrationTasksFields_8ee2510"}
 ]`,
 		},
@@ -381,7 +391,7 @@ var sqlFixturesXnetMigrationTask = testutil.NewSharedSQLFixtures(testutil.SQLFix
 			"default": `[
 {"columns":["id","created_at","updated_at"],"rows":[[5,{"time":"2026-11-05T13:58:29.073398Z"},{"time":"2026-11-05T13:58:29.073398Z"}]],"sql_ref":"insertXnetMigrationTasks_5ea19ad"},
 {"sql":"UPDATE \"xnet_migration_tasks\" AS \"xnet_migration_task\" SET \"repository_id\" = 0, \"last_message\" = 'terminal', \"status\" = 'failed', \"updated_at\" = '{{timestamp}}' WHERE (\"xnet_migration_task\".\"id\" = 5)","bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:29.076754+00:00"}],"affected":1},
-{"sql":"UPDATE \"xnet_migration_tasks\" AS \"xnet_migration_task\" SET last_message = 'late update', status = 'completed' WHERE (id = 5) AND (status NOT IN ('completed', 'failed'))","affected":0},
+{"sql":"UPDATE \"xnet_migration_tasks\" AS \"xnet_migration_task\" SET last_message = 'late update', status = 'completed' WHERE (id = 5) AND (status NOT IN ('completed', 'failed', 'paused'))","affected":0},
 {"sql":"SELECT \"xnet_migration_task\".\"id\", \"xnet_migration_task\".\"repository_id\", \"xnet_migration_task\".\"last_message\", \"xnet_migration_task\".\"status\", \"xnet_migration_task\".\"created_at\", \"xnet_migration_task\".\"updated_at\" FROM \"xnet_migration_tasks\" AS \"xnet_migration_task\" WHERE (id = 5)","rows":[[5,0,"terminal","failed",{"time":"2026-11-05T13:58:29.073398Z"},{"time":"2026-11-05T13:58:29.076754Z"}]],"columns_ref":"xnetMigrationTasksFields_8ee2510"}
 ]`,
 		},
@@ -443,3 +453,83 @@ var sqlFixturesXnetMigrationTask = testutil.NewSharedSQLFixtures(testutil.SQLFix
 		},
 	},
 })
+
+func TestXnetMigrationTaskStore_ModelCompletionFence(t *testing.T) {
+	now := time.Unix(100, 0)
+	for _, tc := range []struct {
+		name           string
+		current        int64
+		intent         database.XnetMigrationIntent
+		branch         string
+		taskStatus     string
+		taskRepoID     int64
+		allowCompleted bool
+		unmigrated     bool
+		rows           int64
+		wantErr        error
+	}{
+		{"stop committed during scan", 7, database.XnetMigrationPaused, "main", "", 0, false, false, 0, nil},
+		{"task replaced during scan", 8, database.XnetMigrationActive, "main", "", 0, false, false, 0, errorx.ErrXnetMigrationRevalidate},
+		{"default branch switched during scan", 7, database.XnetMigrationActive, "dev", "", 0, false, false, 0, errorx.ErrXnetMigrationRevalidate},
+		{"task paused while intent active", 7, database.XnetMigrationActive, "main", "paused", 42, false, false, 0, errorx.ErrXnetMigrationRevalidate},
+		{"task from another repository", 7, database.XnetMigrationActive, "main", "running", 99, false, false, 0, errorx.ErrXnetMigrationRevalidate},
+		{"completed task ignored for result callback", 7, database.XnetMigrationActive, "main", "completed", 42, false, false, 0, nil},
+		{"completed task enabling explicit request", 7, database.XnetMigrationActive, "main", "completed", 42, true, false, 1, nil},
+		{"legacy task ownership repaired", 7, database.XnetMigrationActive, "main", "failed", 0, false, false, 1, nil},
+		{"unmigrated metadata blocks completion", 7, database.XnetMigrationActive, "main", "running", 42, false, true, 0, errorx.ErrXnetMigrationRevalidate},
+		{"zero-row update is a conflict", 7, database.XnetMigrationActive, "main", "running", 42, false, false, 0, errorx.ErrXnetMigrationRevalidate},
+		{"active task", 7, database.XnetMigrationActive, "main", "running", 42, false, false, 1, nil},
+		{"failed task converges after late success", 7, database.XnetMigrationActive, "main", "failed", 42, false, false, 1, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock := newModelXnetStoreDB(t)
+			mock.ExpectBegin()
+			mock.ExpectQuery(mockSQLPattern("SELECT", "current_xnet_migration_task_id", "xnet_migration_intent", "WHERE (id = 42)", "FOR UPDATE")).
+				WillReturnRows(sqlmock.NewRows([]string{"id", "current_xnet_migration_task_id", "repository_type", "xnet_migration_intent", "default_branch"}).
+					AddRow(42, tc.current, "model", string(tc.intent), tc.branch))
+			taskSelectable := tc.taskStatus != ""
+			if taskSelectable {
+				mock.ExpectQuery(mockSQLPattern(
+					`SELECT "xnet_migration_task"."id"`, `FROM "xnet_migration_tasks" AS "xnet_migration_task"`,
+					"WHERE (id = 7)", "FOR UPDATE",
+				)).WillReturnRows(sqlmock.NewRows([]string{
+					"id", "repository_id", "last_message", "status", "created_at", "updated_at",
+				}).AddRow(7, tc.taskRepoID, "", tc.taskStatus, now, now))
+			}
+			taskProgressable := taskSelectable &&
+				(tc.taskRepoID == 0 || tc.taskRepoID == 42) &&
+				(tc.taskStatus != "completed" || tc.allowCompleted) &&
+				(tc.taskStatus == "pending" || tc.taskStatus == "running" || tc.taskStatus == "failed" || tc.taskStatus == "completed")
+			if taskProgressable {
+				mock.ExpectQuery(mockSQLPattern(
+					"SELECT EXISTS", `FROM "lfs_meta_objects" AS "lfs_meta_object"`,
+					"WHERE (repository_id = 42 AND xnet_used = false))",
+				)).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(tc.unmigrated))
+			}
+			if taskProgressable && !tc.unmigrated {
+				mock.ExpectExec(mockSQLPattern(
+					`UPDATE "xnet_migration_tasks"`, "repository_id = 42", "status = 'completed'", "WHERE (id = 7)",
+				)).WillReturnResult(sqlmock.NewResult(0, tc.rows))
+				if tc.rows == 1 {
+					mock.ExpectExec(mockSQLPattern(`UPDATE "repositories"`, "SET xnet_enabled = TRUE", `WHERE (id = 42) AND "repository"."deleted_at" IS NULL`)).
+						WillReturnResult(sqlmock.NewResult(0, 1))
+				}
+			}
+			if tc.wantErr == nil {
+				mock.ExpectCommit()
+			} else {
+				mock.ExpectRollback()
+			}
+			err := database.NewXnetMigrationTaskStoreWithDB(db).CompleteCurrentXnetMigrationTask(context.Background(),
+				types.XnetMigrationCompletion{
+					RepositoryID: 42, ExpectedTaskID: 7, ExpectedBranch: "main", AllowCompletedTask: tc.allowCompleted,
+				})
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}

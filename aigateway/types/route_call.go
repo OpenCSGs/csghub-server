@@ -26,4 +26,4 @@ type UpstreamLoadAtStart struct {
 	Queued    bool   `json:"queued"`
 }
 
-type UpstreamLoadLookup func(model string, upstreamID int64) *UpstreamLoadAtStart
+type UpstreamLoadLookup func(ctx context.Context, model string, upstreamID int64) *UpstreamLoadAtStart

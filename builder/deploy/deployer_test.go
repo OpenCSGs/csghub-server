@@ -26,6 +26,7 @@ import (
 	"opencsg.com/csghub-server/builder/loki"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/config"
+	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/tests"
 	"opencsg.com/csghub-server/common/types"
 
@@ -875,6 +876,7 @@ func TestDeployer_SubmitSecurityEvaluation(t *testing.T) {
 			require.Equal(t, "security-eval", awfr.Entrypoint)
 			require.Equal(t, []string{"target-model"}, awfr.RepoIds)
 			require.Equal(t, []string{"commit-1", "commit-2"}, awfr.DatasetRevisions)
+			require.Equal(t, int32(100), awfr.Priority)
 
 			env := awfr.Templates[0].Env
 			require.NotEmpty(t, env["SECURITY_EVAL_JOB_ID"])
@@ -933,6 +935,7 @@ func TestDeployer_SubmitSecurityEvaluation(t *testing.T) {
 		Token:            "token",
 		DownloadEndpoint: "https://hf-mirror",
 		ClusterID:        "cluster-1",
+		Priority:         100,
 	})
 	require.NoError(t, err)
 	require.Equal(t, &types.ArgoWorkFlowRes{ID: 9}, resp)
@@ -1358,6 +1361,7 @@ func TestDeployer_Wakeup(t *testing.T) {
 			Endpoint:  "http://test-svc.app.opencsg.com",
 		}
 
+		prepareWakeupRelease(t, d, &dr)
 		err := d.Wakeup(ctx, dr)
 		require.NoError(t, err)
 	})
@@ -1379,6 +1383,7 @@ func TestDeployer_Wakeup(t *testing.T) {
 			ClusterID: "cluster-1",
 		}
 
+		prepareWakeupRelease(t, d, &dr)
 		err := d.Wakeup(ctx, dr)
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "cluster not found")
@@ -1411,6 +1416,7 @@ func TestDeployer_Wakeup(t *testing.T) {
 			Endpoint:  "http://test-svc.app.opencsg.com",
 		}
 
+		prepareWakeupRelease(t, d, &dr)
 		err := d.Wakeup(ctx, dr)
 		require.NoError(t, err)
 	})
@@ -1441,6 +1447,7 @@ func TestDeployer_Wakeup(t *testing.T) {
 			Endpoint:  "http://test-svc.app.opencsg.com",
 		}
 
+		prepareWakeupRelease(t, d, &dr)
 		err := d.Wakeup(ctx, dr)
 		require.NoError(t, err)
 		time.Sleep(100 * time.Millisecond)
@@ -1472,6 +1479,7 @@ func TestDeployer_Wakeup(t *testing.T) {
 			Endpoint:  "http://test-svc.app.opencsg.com",
 		}
 
+		prepareWakeupRelease(t, d, &dr)
 		err := d.Wakeup(ctx, dr)
 		require.NoError(t, err)
 		time.Sleep(100 * time.Millisecond)
@@ -1613,4 +1621,16 @@ func TestDeployerStopPreservesRunnerFailure(t *testing.T) {
 	runner.EXPECT().Stop(mock.Anything, mock.Anything).Return(nil, failure).Once()
 	d := &deployer{imageRunner: runner}
 	require.ErrorIs(t, d.Stop(context.Background(), types.DeployRequest{DeployID: 3, OrderDetailID: 9}), failure)
+}
+
+func TestDeployer_UpdateDeployActorResource(t *testing.T) {
+	ctx := t.Context()
+	store := mockdb.NewMockSpaceResourceStore(t)
+	d := &deployer{spaceResourceStore: store}
+	id := int64(5)
+	store.EXPECT().FindByID(ctx, id).Return(&database.SpaceResource{ID: id, Scenarios: int64(types.ScenarioSubstrateActor)}, nil)
+	row := &database.Deploy{SKU: "2"}
+	err := d.UpdateDeploy(ctx, &types.DeployUpdateReq{ResourceID: &id}, row)
+	require.ErrorIs(t, err, errorx.ErrBadRequest)
+	require.Equal(t, "2", row.SKU)
 }

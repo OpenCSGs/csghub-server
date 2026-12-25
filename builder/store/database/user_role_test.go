@@ -318,6 +318,13 @@ func TestUserRoleStoreListAdminUsers(t *testing.T) {
 		{name: "unknown role", req: types.AdminUserListRequest{RoleCode: "missing", Page: 1, Per: 10}, ids: []int64{}, total: 0},
 		{name: "role filter is bound", req: types.AdminUserListRequest{RoleCode: "alpha' OR 1=1 --", Page: 1, Per: 10}, ids: []int64{}, total: 0},
 		{name: "page beyond end retains count", req: types.AdminUserListRequest{Page: 3, Per: 2}, ids: []int64{}, total: 3},
+		{name: "search matches username", req: types.AdminUserListRequest{Search: "one", Page: 1, Per: 10}, ids: []int64{1}, total: 1},
+		{name: "search is case-insensitive", req: types.AdminUserListRequest{Search: "ONE", Page: 1, Per: 10}, ids: []int64{1}, total: 1},
+		{name: "search combines with role filter", req: types.AdminUserListRequest{RoleCode: "alpha", Search: "one", Page: 1, Per: 10}, ids: []int64{1}, total: 1},
+		{name: "search excludes non-administrator matches", req: types.AdminUserListRequest{Search: "ordinary", Page: 1, Per: 10}, ids: []int64{}, total: 0},
+		{name: "search without match", req: types.AdminUserListRequest{Search: "missing", Page: 1, Per: 10}, ids: []int64{}, total: 0},
+		{name: "search escapes LIKE wildcards", req: types.AdminUserListRequest{Search: "%", Page: 1, Per: 10}, ids: []int64{}, total: 0},
+		{name: "search trims surrounding whitespace", req: types.AdminUserListRequest{Search: " one ", Page: 1, Per: 10}, ids: []int64{1}, total: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			users, total, err := store.ListAdminUsers(ctx, tc.req)
@@ -391,6 +398,9 @@ func TestUserRoleStoreListGlobalAdminUsers(t *testing.T) {
 		{name: "custom role filter preserves other global summaries", req: types.AdminUserListRequest{RoleCode: "test", Page: 1, Per: 10, GlobalOnly: true}, ids: []int64{2, 1}, total: 2},
 		{name: "second global role filter", req: types.AdminUserListRequest{RoleCode: "custom_owner", Page: 1, Per: 10, GlobalOnly: true}, ids: []int64{9, 1}, total: 2},
 		{name: "unrestricted mode retains all administrator roles", req: types.AdminUserListRequest{Page: 1, Per: 10}, ids: []int64{9, 3, 2, 1}, total: 4},
+		{name: "search matches nickname-only text", req: types.AdminUserListRequest{Search: "name only", Page: 1, Per: 10}, ids: []int64{3}, total: 1},
+		{name: "search matches username-only text", req: types.AdminUserListRequest{Search: "name-only", Page: 1, Per: 10}, ids: []int64{3}, total: 1},
+		{name: "search combines with global role filter", req: types.AdminUserListRequest{RoleCode: "test", Search: "two", Page: 1, Per: 10, GlobalOnly: true}, ids: []int64{2}, total: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			users, total, err := store.ListAdminUsers(ctx, tc.req)
@@ -998,9 +1008,13 @@ func runCompetingManagerChanges(t *testing.T, firstAction, secondAction string) 
 	}
 	_, err = first.Core.NewCreateTable().Model((*UserStatus)(nil)).Exec(setupCtx)
 	require.NoError(t, err)
-	// Account bans revoke bound organization keys in the same transaction.
-	_, err = first.Core.NewCreateTable().Model((*AccessToken)(nil)).Exec(setupCtx)
+	// Account bans retire personal tokens and audit affected organization keys atomically.
+	_, err = first.Core.ExecContext(setupCtx, "ALTER TABLE users ADD COLUMN tokens_valid_after TIMESTAMP")
 	require.NoError(t, err)
+	for _, model := range []any{(*AccessToken)(nil), (*Namespace)(nil), (*AuditLog)(nil), (*OAuthSession)(nil), (*OAuthRefreshToken)(nil)} {
+		_, err = first.Core.NewCreateTable().Model(model).Exec(setupCtx)
+		require.NoError(t, err)
+	}
 	seedAdminRoleMutationUsers(t, first)
 	firstGrant := types.AdminAccountAdminSetUser
 	if !config.SupportsMultipleAdminRoles() {
@@ -1429,4 +1443,32 @@ func TestAtomicAdminRoleChanges(t *testing.T) {
 			require.Equal(t, wantHistory, count)
 		})
 	}
+}
+
+func TestUserDirectoryContactSearchRequiresAdmin(t *testing.T) {
+	db := newUserRoleRelationTestDB(t)
+	store := NewUserStoreWithDB(db)
+	ctx := context.Background()
+	_, err := db.Core.ExecContext(ctx, "UPDATE users SET phone='5551234' WHERE id=1")
+	require.NoError(t, err)
+	for _, input := range []struct {
+		key   string
+		exact bool
+	}{
+		{"one@example.com", true}, {"one@example", false}, {"5551234", true}, {"55512", false},
+	} {
+		req := types.UserListReq{Search: input.key, ExactMatch: input.exact, Per: 10, Page: 1}
+		_, total, err := store.IndexWithSearch(ctx, req)
+		require.NoError(t, err)
+		require.Zero(t, total)
+		_, total, err = store.IndexWithSearch(types.WithAdminAuthorization(ctx), req)
+		require.NoError(t, err)
+		require.Equal(t, 1, total)
+	}
+	hits, err := store.SearchByKeywordExcludingIDs(ctx, "one@example", nil, 10)
+	require.NoError(t, err)
+	require.Empty(t, hits)
+	hits, err = store.SearchByKeywordExcludingIDs(ctx, "role-one", nil, 10)
+	require.NoError(t, err)
+	require.Len(t, hits, 1)
 }

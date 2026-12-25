@@ -10,6 +10,7 @@ import (
 )
 
 func TestAccountEventStore_CreateGet(t *testing.T) {
+	t.Parallel()
 	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAccountEvent)
 

@@ -208,10 +208,19 @@ func accountAgentStops(ctx context.Context, tx bun.Tx, uuid string) (map[int64]*
 		}
 		if deployment != nil {
 			attachAgentStop(linked, *deployment, target)
-		} else {
-			if target.Kind != "agent" {
-				standalone = append(standalone, *target)
+		} else if target.Kind != "agent" {
+			// A runtime with no deploy row (an Agent Substrate actor) is
+			// deleted by the runtime ref the allocation accepted. Before its
+			// provision completes there is none yet, so the worker looks for
+			// an actor row under the allocation's name once the provision
+			// workflow is canceled.
+			if allocation.RuntimeRef != nil && *allocation.RuntimeRef != "" {
+				target.Kind = types.ResourceStopKindAgentSubstrateActor
+				target.Name = *allocation.RuntimeRef
+			} else {
+				target.PendingActorName = allocation.ResourceKey
 			}
+			standalone = append(standalone, *target)
 		}
 		attached[allocation.LogicalInstanceID] = true
 	}

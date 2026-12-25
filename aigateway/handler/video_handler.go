@@ -89,15 +89,9 @@ func (h *videoPipelineHandler) Extract(c *gin.Context) (*types.RequestMetadata, 
 // --- Phase 3: Execute ---
 
 func (h *videoPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetadata, p *types.RequestPlan) error {
-	ctx := c.Request.Context()
 	nsUUID := meta.TenantID
 	requestID := commontrace.GetTraceIDInGinContext(c)
-
-	if pt := plan.GetPreflightTracer(c); pt != nil {
-		pt.SetTargetModel(meta.Model, p.ModelTarget)
-		pt.End()
-		plan.SetPreflightTracer(c, nil)
-	}
+	ctx := plan.FinishPreflight(c, meta.Model, p.ModelTarget)
 
 	mt := p.ModelTarget
 	input := meta.ParsedBody.(*createVideoInput)
@@ -106,7 +100,7 @@ func (h *videoPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetada
 	}
 
 	// Modal price guard — stays in Execute.
-	if guardErr := checkModalRequestAllowed(mt.Model, input.adapterReq.Size); guardErr != nil {
+	if guardErr := checkVideoRequestAllowed(mt.Model, input.adapterReq.Size); guardErr != nil {
 		handleModelTargetError(c, ctx, input.modelID, "modal price guard rejected request", guardErr)
 		return nil
 	}

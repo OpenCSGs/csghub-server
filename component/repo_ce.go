@@ -52,6 +52,7 @@ func NewRepoComponent(config *config.Config) (RepoComponent, error) {
 		return nil, err
 	}
 	c.repoStore = database.NewRepoStoreWithDBAndJobClients(database.GetDB(), deletionJobClient, tupleJobs)
+	c.protectedBranchStore = database.NewProtectedBranchStore()
 	c.repoFileStore = database.NewRepoFileStore()
 	c.repoRelationsStore = database.NewRepoRelationsStore()
 	c.repoStatisticsStore = database.NewRepositoryStatisticsStore()
@@ -127,6 +128,10 @@ func NewRepoComponent(config *config.Config) (RepoComponent, error) {
 		return nil, err
 	}
 	c.rebac, err = rebacfactory.NewAuthorizer()
+	if err != nil {
+		return nil, err
+	}
+	c.instanceShare, err = NewInstanceShareComponent(config)
 	if err != nil {
 		return nil, err
 	}

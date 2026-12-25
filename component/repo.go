@@ -73,6 +73,7 @@ type repoComponentImpl struct {
 	orgStore                       database.OrgStore
 	namespaceStore                 database.NamespaceStore
 	repoStore                      database.RepoStore
+	protectedBranchStore           database.ProtectedBranchStore
 	repoFileStore                  database.RepoFileStore
 	repoRelationsStore             database.RepoRelationsStore
 	repoStatisticsStore            database.RepositoryStatisticsStore
@@ -120,6 +121,7 @@ type repoComponentImpl struct {
 	rebac                          rebac.Authorizer
 	repositoryAccessCache          storecache.RedisClient
 	datasetSnapshotBuilds          singleflight.Group
+	instanceShare                  InstanceShareComponent
 	extendRepoImpl
 }
 
@@ -136,6 +138,9 @@ type RepoComponent interface {
 	EnsureRepositoryOwnerAccess(ctx context.Context, repoType types.RepositoryType, namespace, name, currentUser string) error
 	// PublicToUser gets repositories visible to the given user.
 	PublicToUser(ctx context.Context, repoType types.RepositoryType, userName string, filter *types.RepoFilter, per, page int) (repos []*database.Repository, count int, err error)
+	// PublicToUserPage is PublicToUser with the page's total and has_more
+	// reported explicitly instead of being encoded in count.
+	PublicToUserPage(ctx context.Context, repoType types.RepositoryType, userName string, filter *types.RepoFilter, per, page int) (repos []*database.Repository, meta *types.RepoPageMeta, err error)
 	// PublicToUserV2 is like PublicToUser but skips Tag eager-loading for faster list queries.
 	PublicToUserV2(ctx context.Context, repoType types.RepositoryType, userName string, filter *types.RepoFilter, per, page int) (repos []*database.Repository, count int, err error)
 	// LocalModelFilterCandidates returns model repositories left in the local-model-filter
@@ -144,6 +149,12 @@ type RepoComponent interface {
 	CreateFile(ctx context.Context, req *types.CreateFileReq) (*types.CreateFileResp, error)
 	UpdateFile(ctx context.Context, req *types.UpdateFileReq) (*types.UpdateFileResp, error)
 	DeleteFile(ctx context.Context, req *types.DeleteFileReq) (*types.DeleteFileResp, error)
+	ListProtectedBranches(ctx context.Context, req types.ListProtectedBranchesReq) ([]types.ProtectedBranch, error)
+	CreateProtectedBranch(ctx context.Context, req types.CreateProtectedBranchReq) (*types.ProtectedBranch, error)
+	UpdateProtectedBranch(ctx context.Context, req types.UpdateProtectedBranchReq) (*types.ProtectedBranch, error)
+	DeleteProtectedBranch(ctx context.Context, req types.DeleteProtectedBranchReq) error
+	CheckProtectedBranchPush(ctx context.Context, req types.CheckProtectedBranchPushReq) error
+	GetBranchWritePermission(ctx context.Context, req types.GetBranchWritePermissionReq) (*types.BranchWritePermission, error)
 	Commits(ctx context.Context, req *types.GetCommitsReq) ([]types.Commit, *types.RepoPageOpts, error)
 	LastCommit(ctx context.Context, req *types.GetCommitsReq) (*types.Commit, error)
 	FileRaw(ctx context.Context, req *types.GetFileReq) (string, error)
@@ -366,6 +377,9 @@ func (c *repoComponentImpl) createRepoWithResolvedUser(ctx context.Context, req 
 		dbRepo.Private = true
 		dbRepo.SyncStatus = types.SyncStatusPending
 	}
+	if err := c.prepareModelUpload(ctx, &dbRepo, path.Join(req.Namespace, req.Name), req.Readme); err != nil {
+		return nil, nil, nil, err
+	}
 	dbRepo.TupleNamespacePath = req.Namespace
 	newDBRepo, err := c.repoStore.CreateRepo(ctx, dbRepo)
 	if err != nil {
@@ -435,6 +449,8 @@ func (c *repoComponentImpl) UpdateRepo(ctx context.Context, req types.UpdateRepo
 		return nil, errors.New("repository does not exist")
 	}
 	originalRepo := *repo
+	var xnetReadyRevision string
+	var xnetEnable *types.ModelXnetEnableOptions
 	complianceUpdateRequested := req.ComplianceStatus != nil
 	// A public setting during synchronization records intent without exposing incomplete content.
 	deferPublication := req.Private != nil && !*req.Private && repo.RepositoryType == types.ModelRepo &&
@@ -466,7 +482,6 @@ func (c *repoComponentImpl) UpdateRepo(ctx context.Context, req types.UpdateRepo
 		}
 	}
 
-	var requireSensitiveCheck bool
 	// Admin users have full permissions.
 	if isAdmin {
 		if req.ComplianceStatus != nil {
@@ -482,6 +497,21 @@ func (c *repoComponentImpl) UpdateRepo(ctx context.Context, req types.UpdateRepo
 			repo.Private = *req.Private || deferPublication
 		}
 		if req.XnetEnabled != nil {
+			if *req.XnetEnabled && !repo.XnetEnabled && req.RepoType == types.ModelRepo {
+				branch := repo.DefaultBranch
+				if req.DefaultBranch != nil {
+					branch = *req.DefaultBranch
+				}
+				// Upload switches commit a private reservation before writing HEAD.
+				// XNet must not be enabled until that switch has finished.
+				if branch != repo.DefaultBranch && userModel(repo) {
+					return nil, errorx.BadRequest(errors.New("switch the model default branch before enabling XNet"), nil)
+				}
+				xnetReadyRevision, xnetEnable, err = c.validateModelXnetEnable(ctx, repo, branch)
+				if err != nil {
+					return nil, err
+				}
+			}
 			repo.XnetEnabled = *req.XnetEnabled
 		}
 	} else {
@@ -500,13 +530,6 @@ func (c *repoComponentImpl) UpdateRepo(ctx context.Context, req types.UpdateRepo
 		}
 
 		if req.Private != nil {
-			if !*req.Private && !deferPublication {
-				// Reuse the public policy's persistence guard to validate the latest status under lock.
-				requireSensitiveCheck, err = c.allowPublic(repo)
-				if err != nil {
-					return nil, err
-				}
-			}
 			repo.Private = *req.Private || deferPublication
 		}
 	}
@@ -519,6 +542,18 @@ func (c *repoComponentImpl) UpdateRepo(ctx context.Context, req types.UpdateRepo
 
 	if req.DefaultBranch != nil {
 		repo.DefaultBranch = *req.DefaultBranch
+	}
+	settings := types.RepositoryUpdateOptions{Private: req.Private, DeferPublication: deferPublication}
+	if err := c.uploadSettings(ctx, &originalRepo, repo, &settings); err != nil {
+		return nil, err
+	}
+	// An approved upload has its own version-bound sensitive check. All other
+	// public requests still follow the edition's ordinary visibility policy.
+	if !isAdmin && req.Private != nil && !*req.Private && !deferPublication && !settings.RequireSensitiveCheckPass {
+		settings.RequireSensitiveCheckPass, err = c.allowPublic(&originalRepo)
+		if err != nil {
+			return nil, err
+		}
 	}
 	defaultBranchChanged := repo.DefaultBranch != originalRepo.DefaultBranch
 	if defaultBranchChanged && types.SupportsLicenseCompliance(req.RepoType) {
@@ -533,32 +568,38 @@ func (c *repoComponentImpl) UpdateRepo(ctx context.Context, req types.UpdateRepo
 		repo.DefaultBranch != originalRepo.DefaultBranch
 	repositoryUpdateRequired := !complianceUpdateRequested || req.Private != nil || gitRepoChanged || repo.XnetEnabled != originalRepo.XnetEnabled
 
-	if repositoryUpdateRequired {
-		gitRepoReq := gitserver.UpdateRepoReq{
-			Namespace:     req.Namespace,
-			Name:          req.Name,
-			Nickname:      repo.Nickname,
-			Description:   repo.Description,
-			DefaultBranch: repo.DefaultBranch,
-			Private:       repo.Private,
-			RepoType:      req.RepoType,
+	enablingModelXnet := repo.XnetEnabled && !originalRepo.XnetEnabled && repo.RepositoryType == types.ModelRepo
+	if enablingModelXnet {
+		if err := c.verifyModelXnetReadinessRevision(ctx, repo, repo.DefaultBranch, xnetReadyRevision); err != nil {
+			return nil, err
 		}
-		_, err = c.git.UpdateRepo(ctx, gitRepoReq)
-		if err != nil {
-			slog.Error("fail to update repo in git ", slog.Any("req", req), slog.String("error", err.Error()))
-			return nil, fmt.Errorf("fail to update repo in git, error: %w", err)
+		if err := c.repoStore.VerifyModelXnetUpdateReady(ctx, repo.ID); err != nil {
+			return nil, err
 		}
 	}
 
 	resRepo := repo
 	if repositoryUpdateRequired {
+		if xnetEnable != nil {
+			settings.ModelXnetEnable = xnetEnable
+		} else if !(settings.GuardUpload && defaultBranchChanged) {
+			gitRepoReq := gitserver.UpdateRepoReq{
+				Namespace: req.Namespace, Name: req.Name, Nickname: repo.Nickname,
+				Description: repo.Description, DefaultBranch: repo.DefaultBranch,
+				Private: repo.Private, RepoType: req.RepoType,
+			}
+			if settings.GuardUpload {
+				gitRepoReq.DefaultBranch = ""
+			}
+			if _, err = c.git.UpdateRepo(ctx, gitRepoReq); err != nil {
+				slog.Error("fail to update repo in git ", slog.Any("req", req), slog.String("error", err.Error()))
+				return nil, fmt.Errorf("fail to update repo in git, error: %w", err)
+			}
+		}
+
 		var updateOptions []types.RepositoryUpdateOptions
-		if req.Private != nil && (repo.RepositoryType == types.ModelRepo || requireSensitiveCheck) {
-			updateOptions = append(updateOptions, types.RepositoryUpdateOptions{
-				Private:                   req.Private,
-				DeferPublication:          deferPublication,
-				RequireSensitiveCheckPass: requireSensitiveCheck,
-			})
+		if settings.ModelXnetEnable != nil || settings.GuardUpload || settings.ResetUploadReview != nil || req.Private != nil && (repo.RepositoryType == types.ModelRepo || settings.RequireSensitiveCheckPass) {
+			updateOptions = append(updateOptions, settings)
 		}
 		resRepo, err = c.repoStore.UpdateRepo(ctx, *repo, updateOptions...)
 		if err != nil {
@@ -567,6 +608,14 @@ func (c *repoComponentImpl) UpdateRepo(ctx context.Context, req types.UpdateRepo
 		}
 	}
 
+	if settings.ResetUploadReview != nil && defaultBranchChanged {
+		if err := c.applyUploadBranch(ctx, resRepo, settings.ResetUploadReview.UploadReview); err != nil {
+			return nil, fmt.Errorf("model remains private with a pending branch switch: %w", err)
+		}
+		if err := c.submitUploadCheck(ctx, resRepo); err != nil {
+			slog.WarnContext(ctx, "default branch check queued for retry", "repo_id", repo.ID, "error", err)
+		}
+	}
 	if defaultBranchChanged && types.SupportsLicenseCompliance(req.RepoType) {
 		if err := c.repoStore.UpdateLicenseCompliance(ctx, repo.ID, &repo.License, repo.ComplianceStatus, repo.CommercialPermission); err != nil {
 			return nil, fmt.Errorf("fail to reset license compliance after default branch change: %w", err)
@@ -711,6 +760,9 @@ func (c *repoComponentImpl) CreateFork(ctx context.Context, req types.CreateFork
 		User:                 user,
 	}
 
+	if err := c.prepareModelUpload(ctx, &dbRepo, path.Join(req.TargetNamespace, req.TargetName), ""); err != nil {
+		return nil, err
+	}
 	dbRepo.TupleNamespacePath = req.TargetNamespace
 	newDBRepo, err := c.repoStore.CreateRepo(ctx, dbRepo)
 	if err != nil {
@@ -971,16 +1023,29 @@ func validRepositoryAccessIDs(ids []int64) bool {
 
 // PublicToUser gets repositories visible to the authenticated user.
 func (c *repoComponentImpl) PublicToUser(ctx context.Context, repoType types.RepositoryType, userName string, filter *types.RepoFilter, per, page int) (repos []*database.Repository, count int, err error) {
-	scope, err := c.loadRepositoryReadScope(ctx, userName)
+	repos, meta, err := c.PublicToUserPage(ctx, repoType, userName, filter, per, page)
 	if err != nil {
 		return nil, 0, err
 	}
-	repos, count, err = c.repoStore.PublicToUserWithAccess(ctx, repoType, scope, filter, per, page)
+	return repos, meta.Total, nil
+}
+
+// PublicToUserPage gets repositories visible to the authenticated user together
+// with the page's total, its exactness, and whether more rows follow.
+func (c *repoComponentImpl) PublicToUserPage(ctx context.Context, repoType types.RepositoryType, userName string, filter *types.RepoFilter, per, page int) (repos []*database.Repository, meta *types.RepoPageMeta, err error) {
+	scope, err := c.loadRepositoryReadScope(ctx, userName)
 	if err != nil {
-		return nil, 0, fmt.Errorf("failed to get user public repos, error: %w", err)
+		return nil, nil, err
+	}
+	repos, meta, err = c.repoStore.PublicToUserWithAccess(ctx, repoType, scope, filter, per, page)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to get user public repos, error: %w", err)
+	}
+	if meta == nil {
+		meta = &types.RepoPageMeta{}
 	}
 
-	return repos, count, nil
+	return repos, meta, nil
 }
 
 // PublicToUserV2 gets visible repositories without eager-loading Tags for faster list queries.
@@ -1112,12 +1177,21 @@ func (c *repoComponentImpl) CreateFile(ctx context.Context, req *types.CreateFil
 	if err := c.checkFileWriteTarget(repo, req.RepoType, target); err != nil {
 		return nil, err
 	}
+	if req.RequireNewBranch && (req.Branch == "" || req.NewBranch == "" || req.NewBranch == req.Branch) {
+		return nil, fmt.Errorf("%w: a new branch distinct from the base branch is required", errorx.ErrBadRequest)
+	}
+	if err := c.checkProtectedBranchWrite(ctx, repo, types.CheckProtectedBranchPushReq{
+		Branches: []string{target}, Username: req.CurrentUser,
+	}); err != nil {
+		return nil, err
+	}
 
 	user, err = c.userStore.FindByUsername(ctx, req.Username)
 	if err != nil {
 		return nil, fmt.Errorf("fail to check user, cause: %w", err)
 	}
 	req.Email = user.Email
+	req.UserId = user.ID
 
 	_, err = c.namespaceStore.FindByPath(ctx, req.Namespace)
 	if err != nil {
@@ -1127,26 +1201,14 @@ func (c *repoComponentImpl) CreateFile(ctx context.Context, req *types.CreateFil
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
+	if err := c.checkUploadFile(ctx, repo, target, req.FilePath, req.Content); err != nil {
+		return nil, err
+	}
 	useLfs, req = c.checkIfShouldUseLfs(ctx, req)
 
 	if useLfs {
-		objectKey := common.BuildLfsPath(repo.ID, req.Pointer.Oid, repo.Migrated)
-		uploadInfo, err := c.s3Client.PutObject(ctx, c.config.S3.Bucket, objectKey, bytes.NewReader(req.OriginalContent), req.Pointer.Size, minio.PutObjectOptions{})
-		if err != nil {
-			return nil, fmt.Errorf("failed to upload to Minio: %w", err)
-		}
-
-		if uploadInfo.Size != req.Pointer.Size {
-			return nil, fmt.Errorf("uploaded file size does not match expected size: %d != %d", uploadInfo.Size, req.Pointer.Size)
-		}
-		_, err = c.lfsMetaObjectStore.UpdateOrCreate(ctx, database.LfsMetaObject{
-			Oid:          req.Pointer.Oid,
-			Size:         req.Pointer.Size,
-			RepositoryID: repo.ID,
-			Existing:     true,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("failed to create LFS meta object: %w", err)
+		if err := c.storeUploadLFS(ctx, repo, req.Pointer, req.OriginalContent); err != nil {
+			return nil, err
 		}
 	} else {
 		if int64(len(req.Content)) > c.config.Git.MaxUnLfsFileSize {
@@ -1155,10 +1217,12 @@ func (c *repoComponentImpl) CreateFile(ctx context.Context, req *types.CreateFil
 	}
 
 	// TODO:check sensitive content of file
-	isDefaultBranch := req.Branch == repo.DefaultBranch
+	isDefaultBranch := target == repo.DefaultBranch
 	isRootReadme := types.IsRootReadme(req.FilePath)
 	refreshLicenseCompliance := types.SupportsLicenseCompliance(req.RepoType) && isDefaultBranch
-	if isRootReadme && isDefaultBranch {
+	if req.RequireNewBranch {
+		err = c.createFileOnNewBranch(ctx, repo, req)
+	} else if isRootReadme && isDefaultBranch {
 		err = c.createReadmeFile(ctx, req)
 	} else if isRootReadme {
 		err = c.git.CreateRepoFile(req)
@@ -1180,7 +1244,7 @@ func (c *repoComponentImpl) CreateFile(ctx context.Context, req *types.CreateFil
 		slog.Error("failed to set repo update time", slog.Any("error", err), slog.String("repo_type", string(req.RepoType)), slog.String("namespace", req.Namespace), slog.String("name", req.Name))
 	}
 	if supportedRepositoryPackageType(req.RepoType) && c.repositoryPackageSyncer != nil {
-		c.asyncSyncRepositoryPackage(ctx, repo, req.Namespace, req.Name, req.Branch)
+		c.asyncSyncRepositoryPackage(ctx, repo, req.Namespace, req.Name, target)
 	}
 
 	var resp types.CreateFileResp
@@ -1241,7 +1305,19 @@ func (c *repoComponentImpl) UpdateFile(ctx context.Context, req *types.UpdateFil
 		return nil, errorx.ErrForbiddenMsg("users do not have permission to update file in this repo")
 	}
 
-	if err := c.checkFileWriteTarget(repo, req.RepoType, req.Branch); err != nil {
+	target := req.Branch
+	if req.RequireNewBranch {
+		if req.Branch == "" || req.NewBranch == "" || req.NewBranch == req.Branch {
+			return nil, fmt.Errorf("%w: a new branch distinct from the base branch is required", errorx.ErrBadRequest)
+		}
+		target = req.NewBranch
+	}
+	if err := c.checkFileWriteTarget(repo, req.RepoType, target); err != nil {
+		return nil, err
+	}
+	if err := c.checkProtectedBranchWrite(ctx, repo, types.CheckProtectedBranchPushReq{
+		Branches: []string{target}, Username: req.CurrentUser,
+	}); err != nil {
 		return nil, err
 	}
 
@@ -1250,32 +1326,21 @@ func (c *repoComponentImpl) UpdateFile(ctx context.Context, req *types.UpdateFil
 		return nil, fmt.Errorf("fail to check user, cause: %w", err)
 	}
 	req.Email = user.Email
+	req.UserId = user.ID
 
 	_, err = c.namespaceStore.FindByPath(ctx, req.Namespace)
 	if err != nil {
 		return nil, fmt.Errorf("fail to check namespace, cause: %w", err)
 	}
 
+	if err := c.checkUploadFile(ctx, repo, target, req.FilePath, req.Content); err != nil {
+		return nil, err
+	}
 	useLfs, req = c.checkIfShouldUseLfsUpdate(ctx, req)
 
 	if useLfs {
-		objectKey := common.BuildLfsPath(repo.ID, req.Pointer.Oid, repo.Migrated)
-		uploadInfo, err := c.s3Client.PutObject(ctx, c.config.S3.Bucket, objectKey, bytes.NewReader(req.OriginalContent), req.Pointer.Size, minio.PutObjectOptions{})
-		if err != nil {
-			return nil, fmt.Errorf("failed to upload to Minio: %w", err)
-		}
-
-		if uploadInfo.Size != req.Pointer.Size {
-			return nil, fmt.Errorf("uploaded file size does not match expected size: %d != %d", uploadInfo.Size, req.Pointer.Size)
-		}
-		_, err = c.lfsMetaObjectStore.UpdateOrCreate(ctx, database.LfsMetaObject{
-			Oid:          req.Pointer.Oid,
-			Size:         req.Pointer.Size,
-			RepositoryID: repo.ID,
-			Existing:     true,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("failed to create LFS meta object: %w", err)
+		if err := c.storeUploadLFS(ctx, repo, req.Pointer, req.OriginalContent); err != nil {
+			return nil, err
 		}
 	} else {
 		if int64(len(req.Content)) > c.config.Git.MaxUnLfsFileSize {
@@ -1283,7 +1348,11 @@ func (c *repoComponentImpl) UpdateFile(ctx context.Context, req *types.UpdateFil
 		}
 	}
 
-	err = c.git.UpdateRepoFile(req)
+	if req.RequireNewBranch {
+		err = c.updateFileOnNewBranch(ctx, repo, req)
+	} else {
+		err = c.git.UpdateRepoFile(req)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to update %s file, cause: %w", req.RepoType, err)
 	}
@@ -1291,13 +1360,13 @@ func (c *repoComponentImpl) UpdateFile(ctx context.Context, req *types.UpdateFil
 	// TODO:check sensitive content of file
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	isDefaultBranch := req.Branch == repo.DefaultBranch
+	isDefaultBranch := target == repo.DefaultBranch
 	isRootReadme := types.IsRootReadme(req.FilePath)
 	refreshLicenseCompliance := types.SupportsLicenseCompliance(req.RepoType) && isDefaultBranch
 	if isRootReadme && isDefaultBranch {
 		slog.Debug("file is readme", slog.String("content", req.Content))
 		err = c.updateReadmeFile(ctx, req)
-	} else if !isRootReadme {
+	} else if !isRootReadme && !req.RequireNewBranch {
 		slog.Debug("file is not readme", slog.String("filePath", req.FilePath), slog.String("originPath", req.OriginPath))
 		err = c.updateLibraryFile(ctx, req)
 	}
@@ -1316,7 +1385,7 @@ func (c *repoComponentImpl) UpdateFile(ctx context.Context, req *types.UpdateFil
 		slog.Error("failed to set repo update time", slog.Any("error", err), slog.String("repo_type", string(req.RepoType)), slog.String("namespace", req.Namespace), slog.String("name", req.Name))
 	}
 	if supportedRepositoryPackageType(req.RepoType) && c.repositoryPackageSyncer != nil {
-		c.asyncSyncRepositoryPackage(ctx, repo, req.Namespace, req.Name, req.Branch)
+		c.asyncSyncRepositoryPackage(ctx, repo, req.Namespace, req.Name, target)
 	}
 
 	resp := new(types.UpdateFileResp)
@@ -1353,6 +1422,7 @@ func (c *repoComponentImpl) DeleteFile(ctx context.Context, req *types.DeleteFil
 		return nil, fmt.Errorf("fail to check user, cause: %w", err)
 	}
 	req.Email = user.Email
+	req.UserId = user.ID
 
 	_, err = c.namespaceStore.FindByPath(ctx, req.Namespace)
 	if err != nil {
@@ -2663,6 +2733,28 @@ func (c *repoComponentImpl) GetNameSpaceInfo(ctx context.Context, path string) (
 	return ns, nil
 }
 
+func (c *repoComponentImpl) storeUploadLFS(ctx context.Context, repo *database.Repository, pointer *types.Pointer, content []byte) error {
+	objectKey := common.BuildLfsPath(repo.ID, pointer.Oid, repo.Migrated)
+	uploadInfo, err := c.s3Client.PutObject(ctx, c.config.S3.Bucket, objectKey, bytes.NewReader(content), pointer.Size, minio.PutObjectOptions{})
+	if err != nil {
+		return fmt.Errorf("failed to upload to Minio: %w", err)
+	}
+
+	if uploadInfo.Size != pointer.Size {
+		return fmt.Errorf("uploaded file size does not match expected size: %d != %d", uploadInfo.Size, pointer.Size)
+	}
+	_, err = c.lfsMetaObjectStore.UpdateOrCreate(ctx, database.LfsMetaObject{
+		Oid:          pointer.Oid,
+		Size:         pointer.Size,
+		RepositoryID: repo.ID,
+		Existing:     true,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to create LFS meta object: %w", err)
+	}
+	return nil
+}
+
 func (c *repoComponentImpl) checkIfShouldUseLfs(ctx context.Context, req *types.CreateFileReq) (bool, *types.CreateFileReq) {
 	gFile, err := c.git.GetRepoFileContents(ctx, gitserver.GetRepoInfoByPathReq{
 		RepoType:  req.RepoType,
@@ -3002,7 +3094,11 @@ func (c *repoComponentImpl) CommitFiles(ctx context.Context, req types.CommitFil
 
 	commit := gitserver.CommitFilesReq{
 		RepoType: req.RepoType, Namespace: req.Namespace, Name: req.Name, Revision: req.Revision,
-		Username: user.Username, Email: user.Email, Message: req.Message,
+		Username: user.Username, Email: user.Email, UserId: user.ID,
+		Message: req.Message, StartSha: req.StartSha,
+	}
+	if req.NewBranch != "" {
+		return c.commitUploadOnNewBranch(ctx, repo, commit, req)
 	}
 	commit.Files, err = c.prepareFileActions(ctx, repo, commit, req.Files)
 	if err != nil {
@@ -3067,6 +3163,11 @@ func (c *repoComponentImpl) prepareFileActions(ctx context.Context, repo *databa
 			action = gitserver.CommitActionDelete
 		default:
 			return nil, fmt.Errorf("invalid action: %s", file.Action)
+		}
+		if action != gitserver.CommitActionDelete {
+			if err := c.checkUploadFile(ctx, repo, commit.Revision, file.Path, file.Content); err != nil {
+				return nil, err
+			}
 		}
 		cleanedContent := cleanBase64(file.Content)
 
@@ -3525,12 +3626,13 @@ func (c *repoComponentImpl) ChangePath(ctx context.Context, req types.ChangePath
 		return fmt.Errorf("failed to find target namespace, error: %w", err)
 	}
 
+	beforeRename := *repo
 	repo.Path = req.NewPath
 	repo.GitPath = fmt.Sprintf("%ss_%s/%s", req.RepoType, newNamespace, newName)
 	repo.Hashed = true
 	repo.TupleNamespacePath = newNamespace
 	oldPath := fmt.Sprintf("%s/%s", req.Namespace, req.Name)
-	_, err = c.repoStore.UpdateRepo(ctx, *repo)
+	err = c.saveRepoPath(ctx, &beforeRename, repo)
 	if err != nil {
 		return fmt.Errorf("failed to update repo, error: %w", err)
 	}
@@ -3595,6 +3697,7 @@ func (c *repoComponentImpl) TransferOwnership(ctx context.Context, req types.Tra
 		return fmt.Errorf("failed to find target namespace, error: %w", err)
 	}
 
+	beforeRename := *repo
 	newPath := fmt.Sprintf("%s/%s", req.NewNamespace, req.Name)
 	repo.Path = newPath
 	repo.GitPath = fmt.Sprintf("%ss_%s/%s", req.RepoType, req.NewNamespace, req.Name)
@@ -3602,13 +3705,26 @@ func (c *repoComponentImpl) TransferOwnership(ctx context.Context, req types.Tra
 	repo.UserID = targetNamespace.UserID
 	repo.TupleNamespacePath = req.NewNamespace
 	oldPath := fmt.Sprintf("%s/%s", req.Namespace, req.Name)
-	_, err = c.repoStore.UpdateRepo(ctx, *repo)
+	err = c.saveRepoPath(ctx, &beforeRename, repo)
 	if err != nil {
 		return fmt.Errorf("failed to update repo, error: %w", err)
 	}
 	c.syncAgentTemplatesAfterPathChange(ctx, repo, oldPath)
 
 	return nil
+}
+
+func (c *repoComponentImpl) saveRepoPath(ctx context.Context, beforeRename, repo *database.Repository) error {
+	var settings types.RepositoryUpdateOptions
+	if err := c.uploadSettings(ctx, beforeRename, repo, &settings); err != nil {
+		return err
+	}
+	var options []types.RepositoryUpdateOptions
+	if settings.ResetUploadReview != nil {
+		options = append(options, settings)
+	}
+	_, err := c.repoStore.UpdateRepo(ctx, *repo, options...)
+	return err
 }
 
 func (c *repoComponentImpl) checkChangePathDependencies(ctx context.Context, repo *database.Repository) error {

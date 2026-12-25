@@ -4,19 +4,78 @@ import (
 	"bytes"
 	"encoding/json"
 	"strings"
+	"sync"
 )
+
+// responsesInputView is shared by shallow copies of a decoded request.
+type responsesInputView struct {
+	raw, instructions json.RawMessage
+	itemsOnce         sync.Once
+	promptOnce        sync.Once
+	items             []map[string]any
+	itemsValid        bool
+	hasMedia          bool
+	prompt            string
+}
+
+func (v *responsesInputView) decodeItems() {
+	v.itemsOnce.Do(func() {
+		if len(v.raw) == 0 || v.raw[0] != '[' {
+			return
+		}
+		if json.Unmarshal(v.raw, &v.items) != nil {
+			return
+		}
+		v.itemsValid = true
+		for _, item := range v.items {
+			if responsesValueHasMultimodal(item) {
+				v.hasMedia = true
+				break
+			}
+		}
+	})
+}
+
+func (r *ResponsesRequest) cachedInput() *responsesInputView {
+	// A copy can replace a public RawMessage field. Such copies use the
+	// normal helpers; wire-decoded raw slices are immutable.
+	v := r.inputView
+	if v != nil && sameResponsesRaw(r.Input, v.raw) && sameResponsesRaw(r.Instructions, v.instructions) {
+		return v
+	}
+	return nil
+}
+
+func sameResponsesRaw(a, b json.RawMessage) bool {
+	return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0])
+}
 
 func ResponsesPromptText(req *ResponsesRequest) string {
 	if req == nil {
 		return ""
 	}
-	var b strings.Builder
-	if sys := ResponsesInstructionText(req.Instructions); sys != "" {
-		b.WriteString(sys)
-		b.WriteByte('\n')
+	if view := req.cachedInput(); view != nil {
+		view.promptOnce.Do(func() {
+			view.decodeItems()
+			var input string
+			if view.itemsValid {
+				input = responsesItemsText(view.items)
+				view.items = nil
+			} else {
+				input = ResponsesInputText(view.raw)
+			}
+			view.prompt = joinResponsesPrompt(view.instructions, input)
+		})
+		return view.prompt
 	}
-	b.WriteString(ResponsesInputText(req.Input))
-	return b.String()
+	return joinResponsesPrompt(req.Instructions, ResponsesInputText(req.Input))
+}
+
+func joinResponsesPrompt(instructions json.RawMessage, input string) string {
+	if sys := ResponsesInstructionText(instructions); sys != "" {
+		return sys + "\n" + input
+	}
+	return input
 }
 
 // PromptText satisfies types.PromptTextProvider so the Planner can
@@ -33,6 +92,10 @@ func (r *ResponsesRequest) PromptText() string {
 func (r *ResponsesRequest) HasMultimodalContent() bool {
 	if r == nil || len(r.Input) == 0 {
 		return false
+	}
+	if view := r.cachedInput(); view != nil {
+		view.decodeItems()
+		return view.hasMedia
 	}
 	return responsesRawHasMultimodal(r.Input)
 }
@@ -114,6 +177,10 @@ func ResponsesInputText(raw json.RawMessage) string {
 	if err := json.Unmarshal(raw, &items); err != nil {
 		return strings.TrimSpace(string(raw))
 	}
+	return responsesItemsText(items)
+}
+
+func responsesItemsText(items []map[string]any) string {
 	var b strings.Builder
 	for _, item := range items {
 		b.WriteString(responsesItemText(item))

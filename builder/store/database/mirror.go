@@ -598,6 +598,9 @@ func (s *mirrorStoreImpl) ToBeScheduled(ctx context.Context) ([]Mirror, error) {
 	err := s.db.Operator.Core.NewSelect().
 		Model(&mirrors).
 		Relation("MirrorTasks").
+		// remote_updated_at and updated_at are both zone-less UTC wall clocks after the
+		// UTC timestamp normalization, so compare them directly. The scheduling partial
+		// index uses the same expression, which keeps its predicate IMMUTABLE.
 		Where(
 			"mirror.remote_updated_at > mirror.updated_at or (mirror.repository_id = 0 and mirror.status = ?)",
 			types.MirrorQueued,

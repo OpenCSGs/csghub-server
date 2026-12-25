@@ -2,13 +2,17 @@ package config
 
 import (
 	"context"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
 	"net"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +23,7 @@ import (
 	"github.com/naoina/toml"
 	"github.com/sethvargo/go-envconfig"
 	"opencsg.com/csghub-server/common/types"
+	"opencsg.com/csghub-server/common/utils/cryptox"
 )
 
 var configFile = ""
@@ -48,6 +53,10 @@ type ModelConfig struct {
 	//   - "X-Custom-Header": any other custom header required by the upstream service
 	// Note: "Host" is set via req.Host (not req.Header) to comply with Go's HTTP client behavior.
 	Headers map[string]string `env:"HEADERS" default:""`
+	// EnforcePublicOutbound restricts this resolved model connection to public
+	// addresses at dial time. It is set for administrator-managed custom
+	// connections unless the deployment explicitly allows private endpoints.
+	EnforcePublicOutbound bool `json:"-"`
 }
 
 // LLMUnsafeRule is a single guard LLM sensitive rule. Level is the risk level
@@ -109,6 +118,15 @@ func (r *FlowRedirects) UnmarshalJSON(data []byte) error {
 // surface is only registered when Enabled is true; the sandbox-v2
 // (agent-sandbox SIG) path is unaffected and remains the default.
 type SubstrateConfig struct {
+	ComputerImportsFile string `env:"STARHUB_SERVER_SUBSTRATE_COMPUTER_IMPORTS_FILE"`
+	// Only this delegate may use the protected enrollment template.
+	EnrollmentService  string `env:"STARHUB_SERVER_SUBSTRATE_ENROLLMENT_SERVICE" default:"agentichub-server"`
+	ComputerAssetsHost string `env:"STARHUB_SERVER_SUBSTRATE_COMPUTER_ASSETS_HOST"`
+	// ComputerTemplate selects a trusted Worker-only template with Actor enrollment.
+	ComputerTemplate       string `env:"STARHUB_SERVER_SUBSTRATE_COMPUTER_TEMPLATE"`
+	ComputerEnrollmentHost string `env:"STARHUB_SERVER_SUBSTRATE_COMPUTER_ENROLLMENT_HOST"`
+	ComputerServerHost     string `env:"STARHUB_SERVER_SUBSTRATE_COMPUTER_SERVER_HOST"`
+
 	// Enabled gates registration of the substrate routes.
 	Enabled bool `env:"STARHUB_SERVER_SUBSTRATE_ENABLED" default:"false"`
 	// APIEndpoint is the ateapi Control gRPC address (cluster-internal).
@@ -124,9 +142,6 @@ type SubstrateConfig struct {
 	// Atespace is the shared atespace hosting all substrate actors. Per-user
 	// atespaces are deferred until OpenFGA enforcement and quotas land.
 	Atespace string `env:"STARHUB_SERVER_SUBSTRATE_ATESPACE" default:"csghub-sandbox"`
-	// ActorNamePrefix prefixes actor and per-instance template names to
-	// keep the shared atespace namespaced from other consumers.
-	ActorNamePrefix string `env:"STARHUB_SERVER_SUBSTRATE_ACTOR_NAME_PREFIX" default:"s-"`
 	// RouterEndpoint is the atenet router's plain HTTPS ingress address. The
 	// proxy no longer uses it: that listener always reaches actor port 80.
 	// Kept so existing deployments that set it still start.
@@ -170,6 +185,10 @@ type SubstrateConfig struct {
 	// startup: the activity table is memory-local, so restarts reset every
 	// baseline and an immediate sweep would batch-suspend running actors.
 	IdleStartupGraceMin int `env:"STARHUB_SERVER_SUBSTRATE_IDLE_STARTUP_GRACE_MIN" default:"5"`
+	// IdleSuspendConcurrency caps how many idle suspends one sweep runs at
+	// once. An idle suspend waits for its snapshot upload, so a sweep with
+	// many idle actors would otherwise run them one after another.
+	IdleSuspendConcurrency int `env:"STARHUB_SERVER_SUBSTRATE_IDLE_SUSPEND_CONCURRENCY" default:"4"`
 	// IdleCPUListenPort starts the CPU busy-guard: an OTLP/HTTP receiver on
 	// its own port that ingests the substrate workers' usage events (the
 	// collector fans them out to this endpoint), so the idle reclaimer can
@@ -178,16 +197,24 @@ type SubstrateConfig struct {
 	// the guard off with zero behavior change. The judgment window and
 	// busy threshold are package constants.
 	IdleCPUListenPort int `env:"STARHUB_SERVER_SUBSTRATE_IDLE_CPU_LISTEN" default:"0"`
+	// RcloneSecretNamespace holds the Secrets that carry rclone connection
+	// data for volumes created with managedCredentials. The runner creates,
+	// updates and deletes them there, and each generated StorageClass points
+	// at its Secret through csi.storage.k8s.io/node-publish-secret-*. The
+	// runner's ServiceAccount needs Secret access in this namespace.
+	RcloneSecretNamespace string `env:"STARHUB_SERVER_SUBSTRATE_RCLONE_SECRET_NAMESPACE" default:"csi-rclone"`
 }
 
 // DefaultServiceRequestTimeoutSeconds bounds model and Space requests, including streaming.
 const DefaultServiceRequestTimeoutSeconds int64 = 3600
 
 type Config struct {
-	Saas          bool   `env:"STARHUB_SERVER_SAAS" default:"false"`
-	Oversea       bool   `env:"STARHUB_SERVER_OVERSEA" default:"false"`
-	InstanceID    string `env:"STARHUB_SERVER_INSTANCE_ID"`
-	EnableSwagger bool   `env:"STARHUB_SERVER_ENABLE_SWAGGER" default:"false"`
+	// ActorIdentityTrustedPeers binds trusted direct peers to service identities (service=CIDR).
+	ActorIdentityTrustedPeers []string `env:"STARHUB_SERVER_ACTOR_IDENTITY_TRUSTED_PEERS" default:"[]" json:"-"`
+	Saas                      bool     `env:"STARHUB_SERVER_SAAS" default:"false"`
+	Oversea                   bool     `env:"STARHUB_SERVER_OVERSEA" default:"false"`
+	InstanceID                string   `env:"STARHUB_SERVER_INSTANCE_ID"`
+	EnableSwagger             bool     `env:"STARHUB_SERVER_ENABLE_SWAGGER" default:"false"`
 	// enable if you want to acess csghub through https, especially for space rproxy
 	EnableHTTPS bool   `env:"STARHUB_SERVER_ENABLE_HTTPS" default:"false"`
 	APIToken    string `env:"STARHUB_SERVER_API_TOKEN" default:"f3a7b9c1d6e5f8e2a1b5d4f9e6a2b8d7c3a4e2b1d9f6e7a8d2c5a7b4c1e3f5b8a1d4f9b7d6e2f8a5d3b1e7f9c6a8b2d1e4f7d5b6e9f2a4b3c8e1d7f995hd82hf"`
@@ -249,6 +276,9 @@ type Config struct {
 	}
 
 	Mirror struct {
+		// ApprovedREADMECommits uses SHA for README mentions and SHA@sha256(JSON array of source path, target path and description)
+		// for separately reviewed metadata. An explicit rejection cannot be overridden.
+		ApprovedREADMECommits []string `env:"STARHUB_SERVER_MIRROR_APPROVED_README_COMMITS"`
 		// TrustedDomains bypasses mirror destination IP checks for exact administrator-approved DNS names.
 		TrustedDomains   []string `env:"STARHUB_SERVER_MIRROR_TRUSTED_DOMAINS" default:"[api.github.com,github.com,huggingface.co]"`
 		URL              string   `env:"STARHUB_SERVER_MIRROR_URL" default:"http://localhost:8085"`
@@ -303,7 +333,7 @@ type Config struct {
 		Address   string `env:"STARHUB_SERVER_GITALY_SERVER_SOCKET" default:"tcp://localhost:9999"`
 		Storage   string `env:"STARHUB_SERVER_GITALY_STORAGE" default:"default"`
 		Token     string `env:"STARHUB_SERVER_GITALY_TOKEN" default:"abc123secret"`
-		JWTSecret string `env:"STARHUB_SERVER_GITALY_JWT_SECRET" default:"signing-key"`
+		JWTSecret string `env:"STARHUB_SERVER_GITALY_JWT_SECRET"`
 	}
 
 	MirrorServer struct {
@@ -345,6 +375,22 @@ type Config struct {
 	JWT struct {
 		SigningKey string `env:"STARHUB_JWT_SIGNING_KEY" default:"signing-key"`
 		ValidHour  int    `env:"STARHUB_JWT_VALIDATE_HOUR" default:"24"`
+		// AgentTokenTTL bounds the lifetime of a short-lived Agent Substrate
+		// egress token. It is separate from ordinary user JWT lifetime.
+		AgentTokenTTL time.Duration `env:"STARHUB_JWT_AGENT_TOKEN_TTL" default:"15m"`
+	}
+
+	// AgentIDP configures the asymmetric Ed25519 Identity Provider used to exchange
+	// external Agent signatures for short-lived EdDSA JWTs and publish JWKS metadata.
+	AgentIDP struct {
+		Issuer            string `env:"OPENCSG_SERVER_AGENT_IDP_ISSUER" default:"https://opencsg.com"`
+		APIAudience       string `env:"OPENCSG_SERVER_AGENT_IDP_API_AUDIENCE" default:"csghub-api"`
+		AllowedAudiences  string `env:"OPENCSG_SERVER_AGENT_IDP_ALLOWED_AUDIENCES" default:""`
+		TokenTTLSeconds   int    `env:"OPENCSG_SERVER_AGENT_IDP_TOKEN_TTL_SECONDS" default:"300"`
+		ClockSkewSeconds  int    `env:"OPENCSG_SERVER_AGENT_IDP_CLOCK_SKEW_SECONDS" default:"60"`
+		SigningKeyID      string `env:"OPENCSG_SERVER_AGENT_IDP_SIGNING_KEY_ID" default:""`
+		SigningPrivateKey string `env:"OPENCSG_SERVER_AGENT_IDP_SIGNING_PRIVATE_KEY" default:""`
+		LegacyPublicKeys  string `env:"OPENCSG_SERVER_AGENT_IDP_LEGACY_PUBLIC_KEYS" default:""`
 	}
 
 	Space struct {
@@ -511,24 +557,52 @@ type Config struct {
 		// alongside the HTTP API. 0 disables it. The egress gateway calls
 		// this to resolve per-user credentials for agent sandboxes.
 		GrpcPort int `env:"OPENCSG_USER_SERVER_GRPC_PORT" default:"0"`
-		// GrpcCertFile/GrpcKeyFile serve the CredentialProvider over TLS, and
-		// GrpcClientCAFile requires callers to present a client certificate
-		// chaining to that CA (the egress gateway's pod identity). All three
-		// set = mTLS per upstream's provider trust model; all empty = plaintext
-		// for development (the gateway runs --credential-provider-insecure).
-		// Partial configuration is rejected at startup.
-		GrpcCertFile                   string `env:"OPENCSG_USER_SERVER_GRPC_CERT" default:""`
-		GrpcKeyFile                    string `env:"OPENCSG_USER_SERVER_GRPC_KEY" default:""`
-		GrpcClientCAFile               string `env:"OPENCSG_USER_SERVER_GRPC_CLIENT_CA" default:""`
-		SigninSuccessRedirectURL       string `env:"OPENCSG_USER_SERVER_SIGNIN_SUCCESS_REDIRECT_URL" default:"http://localhost:3000/server/callback"`
-		CodeSoulerVScodeRedirectURL    string `env:"OPENCSG_USER_SERVER_CODESOULER_VSCODE_REDIRECT_URL" default:"http://127.0.0.1:37678/callback"`
-		CodeSoulerJetBrainsRedirectURL string `env:"OPENCSG_USER_SERVER_CODESOULER_JETBRAINS_REDIRECT_URL" default:"http://127.0.0.1:37679/callback"`
-		LiteRedirectURL                string `env:"OPENCSG_USER_SERVER_LITE_REDIRECT_URL" default:"http://127.0.0.1:11437/api/cloud/auth/callback"`
+		// GrpcCertFile/GrpcKeyFile serve the CredentialProvider over TLS (they may
+		// point to the same combined PEM bundle such as a Kubernetes podCertificate
+		// credential-bundle.pem), and GrpcClientCAFile requires callers to present a
+		// client certificate chaining to that CA (the egress gateway's pod identity).
+		// All three files are required when GrpcInsecure is set to false.
+		GrpcCertFile     string `env:"OPENCSG_USER_SERVER_GRPC_CERT" default:""`
+		GrpcKeyFile      string `env:"OPENCSG_USER_SERVER_GRPC_KEY" default:""`
+		GrpcClientCAFile string `env:"OPENCSG_USER_SERVER_GRPC_CLIENT_CA" default:""`
+		// GrpcInsecure defaults to true (plaintext gRPC) so local development and
+		// deployments without TLS certificates continue working out of the box.
+		// Helm charts explicitly set OPENCSG_USER_SERVER_GRPC_INSECURE=false along
+		// with certificate/CA paths when mTLS is enabled.
+		GrpcInsecure bool `env:"OPENCSG_USER_SERVER_GRPC_INSECURE" default:"true"`
+		// GrpcAllowedClientSPIFFEIDs pins the exact URI SANs accepted on mTLS client
+		// certificates (defaults to atenet-egress in ate-system).
+		GrpcAllowedClientSPIFFEIDs []string `env:"OPENCSG_USER_SERVER_GRPC_ALLOWED_CLIENT_SPIFFE_IDS" default:"[spiffe://cluster.local/ns/ate-system/sa/atenet-egress]"`
+		// GrpcActorTrustDomain is the expected SPIFFE trust domain for
+		// FetchSecretRequest.actor_spiffe_id (spiffe://<domain>/actor/<atespace>/<name>).
+		GrpcActorTrustDomain string `env:"OPENCSG_USER_SERVER_GRPC_ACTOR_TRUST_DOMAIN" default:"substrate-actor.local"`
+		// GrpcActorAuthzMode controls actor ownership enforcement on FetchSecret:
+		// "enforce" (default) rejects mismatches with PermissionDenied; "audit" logs
+		// mismatches and allows resolution during staged rollouts.
+		GrpcActorAuthzMode string `env:"OPENCSG_USER_SERVER_GRPC_ACTOR_AUTHZ_MODE" default:"enforce"`
+		// GrpcCacheTTL bounds reuse of resolved actor ownership and credentials in
+		// memory (0 disables TTL reuse while keeping singleflight coalescing).
+		GrpcCacheTTL time.Duration `env:"OPENCSG_USER_SERVER_GRPC_CACHE_TTL" default:"10s"`
+		// GrpcCacheMaxEntries caps entries per bounded LRU cache in CredentialProvider.
+		GrpcCacheMaxEntries int `env:"OPENCSG_USER_SERVER_GRPC_CACHE_MAX_ENTRIES" default:"4096"`
+		// GrpcRateLimitQPS and GrpcRateLimitBurst cap uncached DB lookups triggered by
+		// CredentialProvider misses (QPS <= 0 disables rate limiting).
+		GrpcRateLimitQPS   float64 `env:"OPENCSG_USER_SERVER_GRPC_RATE_LIMIT_QPS" default:"200"`
+		GrpcRateLimitBurst int     `env:"OPENCSG_USER_SERVER_GRPC_RATE_LIMIT_BURST" default:"400"`
+		// GrpcShutdownGrace bounds GracefulStop before forcing Stop on shutdown.
+		GrpcShutdownGrace              time.Duration `env:"OPENCSG_USER_SERVER_GRPC_SHUTDOWN_GRACE" default:"5s"`
+		SigninSuccessRedirectURL       string        `env:"OPENCSG_USER_SERVER_SIGNIN_SUCCESS_REDIRECT_URL" default:"http://localhost:3000/server/callback"`
+		CodeSoulerVScodeRedirectURL    string        `env:"OPENCSG_USER_SERVER_CODESOULER_VSCODE_REDIRECT_URL" default:"http://127.0.0.1:37678/callback"`
+		CodeSoulerJetBrainsRedirectURL string        `env:"OPENCSG_USER_SERVER_CODESOULER_JETBRAINS_REDIRECT_URL" default:"http://127.0.0.1:37679/callback"`
+		LiteRedirectURL                string        `env:"OPENCSG_USER_SERVER_LITE_REDIRECT_URL" default:"http://127.0.0.1:11437/api/cloud/auth/callback"`
 		// FlowRedirects is the allowlist of legacy "flows" signin callback
 		// targets as a JSON array, e.g.
 		// [{"name":"langflow","callback_url":"https://langflow.example.com/api/v1/callback/casdoor"}].
 		// The signin callback never redirects to URLs outside this list.
 		FlowRedirects FlowRedirects `env:"OPENCSG_USER_SERVER_FLOW_REDIRECTS" default:"[]"`
+		// CasdoorStrictStateBinding rejects Casdoor callbacks that do not carry a
+		// matching __Host-casdoor_signin_state browser binding cookie.
+		CasdoorStrictStateBinding bool `env:"OPENCSG_USER_SERVER_CASDOOR_STRICT_STATE_BINDING" default:"false"`
 		// NamespaceLookupMaxUUIDs limits the number of namespace UUIDs accepted by
 		// the batch namespace lookup endpoint.
 		NamespaceLookupMaxUUIDs int `env:"OPENCSG_USER_SERVER_NAMESPACE_LOOKUP_MAX_UUIDS" default:"100"`
@@ -536,20 +610,17 @@ type Config struct {
 		// invitation eligibility checks may complete before the award is
 		// canceled for both inviter and invitee.
 		InvitationAwardEligibilityWindow time.Duration `env:"OPENCSG_USER_SERVER_INVITATION_AWARD_ELIGIBILITY_WINDOW" default:"2280h"`
+		// SuperAdminIdleTimeoutMinutes limits continuous inactivity (in minutes) for super-admin JWT sessions in EE and SaaS.
+		SuperAdminIdleTimeoutMinutes int `env:"OPENCSG_USER_SERVER_SUPER_ADMIN_IDLE_TIMEOUT_MINUTES" default:"30"`
+		// SuperAdminValidTimeoutMinutes caps the absolute lifetime (in minutes) for super-admin JWT sessions in EE and SaaS.
+		SuperAdminValidTimeoutMinutes int `env:"OPENCSG_USER_SERVER_SUPER_ADMIN_VALID_TIMEOUT_MINUTES" default:"240"`
+		// AdminIdleTimeoutMinutes limits continuous inactivity (in minutes) for non-super-admin administrator JWT sessions in EE and SaaS.
+		AdminIdleTimeoutMinutes int `env:"OPENCSG_USER_SERVER_ADMIN_IDLE_TIMEOUT_MINUTES" default:"60"`
+		// AdminValidTimeoutMinutes caps the absolute lifetime (in minutes) for non-super-admin administrator JWT sessions in EE and SaaS.
+		AdminValidTimeoutMinutes int `env:"OPENCSG_USER_SERVER_ADMIN_VALID_TIMEOUT_MINUTES" default:"480"`
 	}
 
-	Credential struct {
-		// Default decodes to "opencsg-credential-dev-key-00001" for local/dev use; override in production.
-		MasterKeyBase64                  string `env:"OPENCSG_CREDENTIAL_MASTER_KEY_BASE64" default:"b3BlbmNzZy1jcmVkZW50aWFsLWRldi1rZXktMDAwMDE="`
-		SecretBackend                    string `env:"OPENCSG_CREDENTIAL_SECRET_BACKEND" default:"postgres_encrypted"`
-		RuntimeSessionSigningKey         string `env:"OPENCSG_CREDENTIAL_RUNTIME_SESSION_SIGNING_KEY" default:"credential-runtime-signing-key"`
-		RuntimeSessionMaxDurationSeconds int    `env:"OPENCSG_CREDENTIAL_RUNTIME_SESSION_MAX_DURATION_SECONDS" default:"3600"`
-		VaultAddress                     string `env:"OPENCSG_CREDENTIAL_VAULT_ADDRESS" default:""`
-		VaultToken                       string `env:"OPENCSG_CREDENTIAL_VAULT_TOKEN" default:""`
-		VaultNamespace                   string `env:"OPENCSG_CREDENTIAL_VAULT_NAMESPACE" default:""`
-		VaultKVDefaultMount              string `env:"OPENCSG_CREDENTIAL_VAULT_KV_DEFAULT_MOUNT" default:"secret"`
-		VaultTimeoutSeconds              int    `env:"OPENCSG_CREDENTIAL_VAULT_TIMEOUT_SECONDS" default:"5"`
-	}
+	Credential CredentialConfig
 
 	MultiSync struct {
 		SaasAPIDomain         string `env:"OPENCSG_SAAS_API_DOMAIN" default:"https://hub.opencsg.com"`
@@ -561,6 +632,10 @@ type Config struct {
 		Enabled                               bool   `env:"STARHUB_SERVER_MULTI_SYNC_ENABLED" default:"false"`
 		RefreshAccountSyncQuotaCronExpression string `env:"STARHUB_SERVER_MULTI_SYNC_REFRESH_ACCOUNT_SYNC_QUOTA_CRON_EXPRESSION" default:"0 0 * * *"`
 		HTTPInsecureSkipVerify                bool   `env:"STARHUB_SERVER_MULTI_SYNC_HTTP_INSECURE_SKIP_VERIFY" default:"false"`
+		// ReadOnlyAccounts lists multi-sync service account usernames that are strictly read-only
+		// regardless of credential type. The canonical "multisync" account is always enforced even
+		// when this setting is empty or unset.
+		ReadOnlyAccounts []string `env:"STARHUB_SERVER_MULTI_SYNC_READONLY_ACCOUNTS" default:"[multisync]"`
 	}
 
 	Telemetry struct {
@@ -603,6 +678,13 @@ type Config struct {
 	CSGRelay struct {
 		Host string `env:"OPENCSG_CSGRELAY_SERVER_HOST" default:"http://127.0.0.1"`
 		Port int    `env:"OPENCSG_CSGRELAY_SERVER_PORT" default:"28080"`
+	}
+
+	AgentControlPlane struct {
+		URL           string `env:"OPENCSG_AGENTICHUB_SERVER_URL" default:""`
+		CAFile        string `env:"OPENCSG_AGENTICHUB_SERVER_CA_FILE" default:""`
+		PlatformToken string `env:"OPENCSG_AGENTICHUB_SERVER_PLATFORM_TOKEN" default:""`
+		GatewayHubURL string `env:"OPENCSG_AGENTICHUB_SERVER_GATEWAY_HUB_URL" default:""`
 	}
 
 	Moderation struct {
@@ -770,16 +852,18 @@ type Config struct {
 		OperationTimeout int `env:"STARHUB_SERVER_GIT_OPERATION_TIMEOUT" default:"10"`
 		// Shared by API replicas and the staging-branch cleanup command.
 		CommitSessionSigningKey string `env:"STARHUB_SERVER_GIT_COMMIT_SESSION_SIGNING_KEY"`
-		CommitSessionTTL        int    `env:"STARHUB_SERVER_GIT_COMMIT_SESSION_TTL" default:"86400"`
-		CheckFileSizeEnabled    bool   `env:"STARHUB_SERVER_CHECK_FILE_SIZE_ENABLED" default:"true"`
-		MaxUnLfsFileSize        int64  `env:"STARHUB_SERVER_GIT_MAX_UN_LFS_FILE_SIZE" default:"20971520"`
-		SkipLfsFileValidation   bool   `env:"STARHUB_SERVER_SKIP_LFS_FILE_VALIDATION" default:"false"`
-		SignatureSecertKey      string `env:"STARHUB_SERVER_GIT_SIGNATURE_SECRET_KEY" default:"git-secret"`
-		MinMultipartSize        int64  `env:"STARHUB_SERVER_GIT_MIN_MULTIPART_SIZE" default:"52428800"`
-		LfsExistsCheck          bool   `env:"STARHUB_SERVER_GIT_LFS_EXISTS_CHECK" default:"true"`
-		RepoDataMigrateEnable   bool   `env:"STARHUB_SERVER_GIT_REPO_DATA_MIGRATE_ENABLE" default:"false"`
-		LimitLfsFileUploadSize  bool   `env:"STARHUB_SERVER_GIT_LIMIT_LFS_FILE_UPLOAD_SIZE " default:"true"`
-		TreeOperationTimeout    int    `env:"STARHUB_SERVER_GIT_TREE_OPERATION_TIMEOUT" default:"3"`
+		// Emit the pre-actor identity while transitioning legacy receive hooks.
+		CommitSessionLegacyPublishID bool   `env:"STARHUB_SERVER_GIT_COMMIT_SESSION_LEGACY_PUBLISH_ID" default:"false"`
+		CommitSessionTTL             int    `env:"STARHUB_SERVER_GIT_COMMIT_SESSION_TTL" default:"86400"`
+		CheckFileSizeEnabled         bool   `env:"STARHUB_SERVER_CHECK_FILE_SIZE_ENABLED" default:"true"`
+		MaxUnLfsFileSize             int64  `env:"STARHUB_SERVER_GIT_MAX_UN_LFS_FILE_SIZE" default:"20971520"`
+		SkipLfsFileValidation        bool   `env:"STARHUB_SERVER_SKIP_LFS_FILE_VALIDATION" default:"false"`
+		SignatureSecertKey           string `env:"STARHUB_SERVER_GIT_SIGNATURE_SECRET_KEY" default:"git-secret"`
+		MinMultipartSize             int64  `env:"STARHUB_SERVER_GIT_MIN_MULTIPART_SIZE" default:"52428800"`
+		LfsExistsCheck               bool   `env:"STARHUB_SERVER_GIT_LFS_EXISTS_CHECK" default:"true"`
+		RepoDataMigrateEnable        bool   `env:"STARHUB_SERVER_GIT_REPO_DATA_MIGRATE_ENABLE" default:"false"`
+		LimitLfsFileUploadSize       bool   `env:"STARHUB_SERVER_GIT_LIMIT_LFS_FILE_UPLOAD_SIZE " default:"true"`
+		TreeOperationTimeout         int    `env:"STARHUB_SERVER_GIT_TREE_OPERATION_TIMEOUT" default:"3"`
 		// Maximum seconds for building a ModelScope dataset metadata snapshot.
 		DatasetSnapshotTimeout int   `env:"STARHUB_SERVER_GIT_DATASET_SNAPSHOT_TIMEOUT" default:"300"`
 		FetchTimeout           int   `env:"STARHUB_SERVER_GIT_FETCH_TIMEOUT" default:"240"`
@@ -822,6 +906,7 @@ type Config struct {
 		LLMTraceMaxContentLength               int      `env:"OPENCSG_AIGATEWAY_LLM_TRACE_MAX_CONTENT_LENGTH" default:"256"`
 		LLMTraceMaxInputUserMessages           int      `env:"OPENCSG_AIGATEWAY_LLM_TRACE_MAX_INPUT_USER_MESSAGES" default:"1"`
 		LLMTraceToolDefinitionsMode            string   `env:"OPENCSG_AIGATEWAY_LLM_TRACE_TOOL_DEFINITIONS_MODE" default:"name_only"`
+		InferenceModelCacheTTLSeconds          int      `env:"OPENCSG_AIGATEWAY_INFERENCE_MODEL_CACHE_TTL_SECONDS" default:"15"`
 		ChatMaxFallbackAttempts                int      `env:"OPENCSG_AIGATEWAY_CHAT_MAX_FALLBACK_ATTEMPTS" default:"2"`
 		HealthCheckEnabled                     bool     `env:"OPENCSG_AIGATEWAY_HEALTH_CHECK_ENABLED" default:"true"`
 		HealthCheckL7APIEnabled                bool     `env:"OPENCSG_AIGATEWAY_HEALTH_CHECK_L7_API_ENABLED" default:"true"`
@@ -982,10 +1067,9 @@ type Config struct {
 		// disables the feature entirely and the virtual model is not
 		// published.
 		SemanticRouter struct {
-			ExplorationEnabled       bool   `env:"OPENCSG_AIGATEWAY_ROUTER_EXPLORATION_ENABLED" default:"false"`
+			WireProjection           string `env:"OPENCSG_AIGATEWAY_ROUTER_WIRE_PROJECTION" default:"dual"`
 			FeedbackEnabled          bool   `env:"OPENCSG_AIGATEWAY_ROUTER_FEEDBACK_ENABLED" default:"false"`
 			FeedbackShardingEnabled  bool   `env:"OPENCSG_AIGATEWAY_ROUTER_FEEDBACK_SHARDING_ENABLED" default:"false"`
-			GenerationEnabled        bool   `env:"OPENCSG_AIGATEWAY_ROUTER_GENERATION_ENABLED" default:"true"`
 			CacheEnabled             bool   `env:"OPENCSG_AIGATEWAY_ROUTER_CACHE_ENABLED" default:"false"`
 			CacheEnvironment         string `env:"OPENCSG_AIGATEWAY_ROUTER_CACHE_ENVIRONMENT" default:"default"`
 			CacheNamespace           string `env:"OPENCSG_AIGATEWAY_ROUTER_CACHE_NAMESPACE" default:"csghub"`
@@ -1218,6 +1302,9 @@ type Config struct {
 		// csghub server webhook endpoint
 		WebHookEndpoint    string `env:"STARHUB_SERVER_RUNNER_WEBHOOK_ENDPOINT" default:"http://localhost:8080"`
 		WatchConfigmapName string `env:"STARHUB_SERVER_RUNNER_WATCH_CONFIGMAP_NAME" default:"spaces-runner-config"`
+		// SemaphoreConfigMapName holds the Argo semaphore that caps how many
+		// prioritized workflows of a cluster run at once, in its workflow-priority key.
+		SemaphoreConfigMapName string `env:"STARHUB_SERVER_RUNNER_SEMAPHORE_CONFIGMAP_NAME" default:"csghub-workflow-priority"`
 		// WatchConfigmapKey           string `env:"STARHUB_SERVER_RUNNER_WATCH_CONFIGMAP_KEY" default:""`
 		WatchConfigmapIntervalInSec int    `env:"STARHUB_SERVER_RUNNER_WATCH_CONFIGMAP_INTERVAL_IN_SEC" default:"60"`
 		HearBeatIntervalInSec       int    `env:"STARHUB_SERVER_RUNNER_HEARTBEAT_INTERVAL_IN_SEC" default:"120"`
@@ -1425,6 +1512,57 @@ func LoadConfig() (*Config, error) {
 	return globalConfig, globalConfigError
 }
 
+type agentichubServerLookuper struct{}
+
+func (agentichubServerLookuper) Lookup(key string) (string, bool) {
+	if value, ok := os.LookupEnv(key); ok {
+		return value, true
+	}
+	if suffix, ok := strings.CutPrefix(key, "OPENCSG_AGENTICHUB_SERVER_"); ok {
+		return os.LookupEnv("OPENCSG_AGENT_CONTROL_PLANE_" + suffix)
+	}
+	return "", false
+}
+
+// ErrConfigTOMLDecode indicates the TOML configuration file failed syntax or schema decoding.
+// Raw parser messages are redacted so malformed or reversed secrets never leak into logs or stderr.
+var ErrConfigTOMLDecode = errors.New("failed to decode TOML config")
+
+func sanitizeTOMLDecodeError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if line := extractTOMLErrorLine(err); line > 0 {
+		return fmt.Errorf("%w at line %d (details redacted to avoid exposing sensitive config values)", ErrConfigTOMLDecode, line)
+	}
+	return fmt.Errorf("%w (details redacted to avoid exposing sensitive config values)", ErrConfigTOMLDecode)
+}
+
+func extractTOMLErrorLine(err error) int {
+	var lineErr *toml.LineError
+	if errors.As(err, &lineErr) && lineErr.Line > 0 {
+		return lineErr.Line
+	}
+	msg := err.Error()
+	const prefix = "line "
+	if !strings.HasPrefix(msg, prefix) {
+		return 0
+	}
+	rest := msg[len(prefix):]
+	end := 0
+	for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
+		end++
+	}
+	if end == 0 {
+		return 0
+	}
+	line, convErr := strconv.Atoi(rest[:end])
+	if convErr != nil || line <= 0 {
+		return 0
+	}
+	return line
+}
+
 func loadConfig() (*Config, error) {
 	defer slog.Debug("end load config")
 	slog.Debug("start load config")
@@ -1439,11 +1577,11 @@ func loadConfig() (*Config, error) {
 		if err != nil {
 			return nil, err
 		}
+		defer func() { _ = f.Close() }()
 		err = toml.NewDecoder(f).Decode(cfg)
 		if err != nil {
-			return nil, err
+			return nil, sanitizeTOMLDecodeError(err)
 		}
-
 	}
 
 	// Always read environment variables, even if a config file exists. If a config value is present in both the
@@ -1451,9 +1589,13 @@ func loadConfig() (*Config, error) {
 	// the config file, the default value (specified by the struct field's default tag) will be used.
 	err := envconfig.ProcessWith(context.Background(), &envconfig.Config{
 		Target:           cfg,
+		Lookuper:         agentichubServerLookuper{},
 		DefaultOverwrite: true,
 	})
 	if err != nil {
+		return nil, err
+	}
+	if err := applyPreviousMasterKeysEnv(&cfg.Credential); err != nil {
 		return nil, err
 	}
 
@@ -1531,6 +1673,22 @@ type SensitiveCheckConfig struct {
 	OSSBucket string `env:"STARHUB_SERVER_SENSITIVE_CHECK_OSS_BUCKET" default:"sensitive-check"`
 
 	DictDir string `env:"STARHUB_SERVER_SENSITIVE_CHECK_DICT_DIR" default:"/starhub-bin/vocabulary"`
+	// StaticDict selects one controlled dictionary (a file or a subdirectory)
+	// under DictDir for the static ac_automaton provider. An empty value keeps
+	// the legacy behavior of loading every dictionary under DictDir.
+	StaticDict string `env:"STARHUB_SERVER_SENSITIVE_CHECK_STATIC_DICT"`
+	// DeployAuthHeader is the preconfigured credential injected when an audit
+	// model resolves to a protected Serverless deployment (secure level other
+	// than public). It accepts a Bearer value or a JSON header object.
+	DeployAuthHeader string `env:"STARHUB_SERVER_SENSITIVE_CHECK_DEPLOY_AUTH_HEADER"`
+	// AllowPrivateEndpoints permits administrator-managed moderation
+	// connections to target private or loopback addresses, and to use ports
+	// other than 80/443. It defaults to true because many deployments expose
+	// moderation models on an external IP:port without a public HTTP(S)
+	// domain. Set STARHUB_SERVER_SENSITIVE_CHECK_ALLOW_PRIVATE_ENDPOINTS=false
+	// to restore the strict public 80/443 outbound policy; keep it false where
+	// SSRF protection is required.
+	AllowPrivateEndpoints bool `env:"STARHUB_SERVER_SENSITIVE_CHECK_ALLOW_PRIVATE_ENDPOINTS" default:"true"`
 	// CheckChain selects and orders the sensitive-check providers. Built-in
 	// providers: ac_automaton, mutable_ac_automaton, aliyun_green. EE/SaaS
 	// additionally registers the LLM providers guard_llm (sensitive-word
@@ -1612,6 +1770,13 @@ type SensitiveCheckConfig struct {
 		GuardStream ModelConfig `env:",prefix=STARHUB_SERVER_SENSITIVE_CHECK_LLM_GUARD_STREAM_"`
 	}
 
+	// ModelSafety is independent of the prompt checker chain.
+	ModelSafety struct {
+		Enable    bool        `env:"STARHUB_SERVER_SENSITIVE_CHECK_MODEL_SAFETY_ENABLE" default:"false"`
+		Mode      string      `env:"STARHUB_SERVER_SENSITIVE_CHECK_MODEL_SAFETY_MODE" default:"block"`
+		TimeoutMS int         `env:"STARHUB_SERVER_SENSITIVE_CHECK_MODEL_SAFETY_TIMEOUT_MS" default:"5000"`
+		Model     ModelConfig `env:",prefix=STARHUB_SERVER_SENSITIVE_CHECK_MODEL_SAFETY_"`
+	}
 	// PromptInjection configures the LLM-based prompt-injection detection
 	// provider. It is a member of CheckChain (add "prompt_injection" to
 	// the chain to activate it), mirroring the guard_llm provider: its own
@@ -1739,4 +1904,316 @@ func (c AIGatewayUpstreamLoadConfig) Validate() error {
 	}
 	_, err := c.Stages()
 	return err
+}
+
+const (
+	// DefaultCredentialMasterKeyID identifies the initial master key version when MasterKeyID is omitted.
+	DefaultCredentialMasterKeyID = "v1"
+	// MinCredentialMasterKeyBytes enforces at least 256-bit master key entropy.
+	MinCredentialMasterKeyBytes = 32
+)
+
+var (
+	// ErrCredentialMasterKeyRequired indicates no active credential master key was configured.
+	ErrCredentialMasterKeyRequired = errors.New("credential master key is required")
+	// ErrCredentialMasterKeyInsecure indicates the active master key uses a known publicly exposed default key.
+	ErrCredentialMasterKeyInsecure = errors.New("credential master key uses publicly exposed default key")
+	// ErrCredentialMasterKeyInvalid indicates a malformed key identifier, invalid base64, or insufficient key length.
+	ErrCredentialMasterKeyInvalid = errors.New("credential master key configuration is invalid")
+
+	// leakedDefaultCredentialMasterKey is the retired hardcoded development default ("b3BlbmNzZy1jcmVkZW50aWFsLWRldi1rZXktMDAwMDE=").
+	// It is rejected as the active write key and permitted only inside PreviousMasterKeys during rotation.
+	leakedDefaultCredentialMasterKey = []byte("opencsg-credential-dev-key-00001")
+)
+
+const previousMasterKeysEnv = "OPENCSG_CREDENTIAL_PREVIOUS_MASTER_KEYS"
+
+// applyPreviousMasterKeysEnv parses OPENCSG_CREDENTIAL_PREVIOUS_MASTER_KEYS directly
+// rather than through go-envconfig so malformed env input never echoes raw key material in errors.
+func applyPreviousMasterKeysEnv(cred *CredentialConfig) error {
+	raw, ok := os.LookupEnv(previousMasterKeysEnv)
+	if !ok {
+		return nil
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		cred.PreviousMasterKeys = nil
+		return nil
+	}
+	parsed := make(map[string]string)
+	for _, entry := range strings.Split(trimmed, ",") {
+		k, v, found := strings.Cut(entry, ":")
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		if !found || k == "" || v == "" || strings.Contains(v, ":") {
+			return fmt.Errorf("%w: %s must use comma-separated key_id:base64_key entries", ErrCredentialMasterKeyInvalid, previousMasterKeysEnv)
+		}
+		if _, dup := parsed[k]; dup {
+			return fmt.Errorf("%w: %s contains duplicate key ID", ErrCredentialMasterKeyInvalid, previousMasterKeysEnv)
+		}
+		parsed[k] = v
+	}
+	cred.PreviousMasterKeys = parsed
+	return nil
+}
+
+// CredentialConfig configures credential encryption keys, rotation keyring, and secret storage backends.
+type CredentialConfig struct {
+	MasterKeyID                      string            `env:"OPENCSG_CREDENTIAL_MASTER_KEY_ID" default:"v1" toml:"master_key_id"`
+	MasterKeyBase64                  string            `env:"OPENCSG_CREDENTIAL_MASTER_KEY_BASE64" default:"" toml:"master_key_base64"`
+	PreviousMasterKeys               map[string]string `toml:"previous_master_keys"`
+	HashKeyBase64                    string            `env:"OPENCSG_CREDENTIAL_HASH_KEY_BASE64" default:"" toml:"hash_key_base64"`
+	SecretBackend                    string            `env:"OPENCSG_CREDENTIAL_SECRET_BACKEND" default:"postgres_encrypted"`
+	RuntimeSessionSigningKey         string            `env:"OPENCSG_CREDENTIAL_RUNTIME_SESSION_SIGNING_KEY" default:"credential-runtime-signing-key"`
+	RuntimeSessionMaxDurationSeconds int               `env:"OPENCSG_CREDENTIAL_RUNTIME_SESSION_MAX_DURATION_SECONDS" default:"3600"`
+	VaultAddress                     string            `env:"OPENCSG_CREDENTIAL_VAULT_ADDRESS" default:""`
+	VaultToken                       string            `env:"OPENCSG_CREDENTIAL_VAULT_TOKEN" default:""`
+	VaultNamespace                   string            `env:"OPENCSG_CREDENTIAL_VAULT_NAMESPACE" default:""`
+	VaultKVDefaultMount              string            `env:"OPENCSG_CREDENTIAL_VAULT_KV_DEFAULT_MOUNT" default:"secret"`
+	VaultTimeoutSeconds              int               `env:"OPENCSG_CREDENTIAL_VAULT_TIMEOUT_SECONDS" default:"5"`
+}
+
+// CredentialKeyRing holds the validated active write key and read-only previous keys for rotation.
+type CredentialKeyRing struct {
+	ActiveKeyID string
+	ActiveKey   []byte
+	Keys        map[string][]byte
+	OrderedIDs  []string
+}
+
+// Zero overwrites all decoded key material in memory.
+func (r *CredentialKeyRing) Zero() {
+	if r == nil {
+		return
+	}
+	clear(r.ActiveKey)
+	for _, key := range r.Keys {
+		clear(key)
+	}
+}
+
+// MasterKeyRing validates and decodes the active master key and any previous rotation keys.
+// The known publicly exposed default key is always rejected as the active write key,
+// while remaining allowed in PreviousMasterKeys so historical ciphertexts can be decrypted and re-encrypted.
+func (c CredentialConfig) MasterKeyRing() (*CredentialKeyRing, error) {
+	activeID := strings.TrimSpace(c.MasterKeyID)
+	if activeID == "" {
+		activeID = DefaultCredentialMasterKeyID
+	}
+	if err := validateCredentialKeyID(activeID); err != nil {
+		return nil, err
+	}
+
+	activeKey, err := decodeCredentialMasterKey(c.MasterKeyBase64, true)
+	if err != nil {
+		return nil, err
+	}
+	if isLeakedDefaultMasterKey(activeKey) {
+		clear(activeKey)
+		return nil, fmt.Errorf("%w: set OPENCSG_CREDENTIAL_MASTER_KEY_BASE64 to a unique random 32-byte base64 key", ErrCredentialMasterKeyInsecure)
+	}
+
+	prevIDs, prevKeys, err := parsePreviousMasterKeys(activeID, activeKey, c.PreviousMasterKeys)
+	if err != nil {
+		clear(activeKey)
+		return nil, err
+	}
+
+	keys := make(map[string][]byte, len(prevKeys)+1)
+	keys[activeID] = append([]byte(nil), activeKey...)
+	for id, key := range prevKeys {
+		keys[id] = key
+	}
+
+	orderedIDs := make([]string, 0, len(prevIDs)+1)
+	orderedIDs = append(orderedIDs, activeID)
+	orderedIDs = append(orderedIDs, prevIDs...)
+
+	return &CredentialKeyRing{
+		ActiveKeyID: activeID,
+		ActiveKey:   activeKey,
+		Keys:        keys,
+		OrderedIDs:  orderedIDs,
+	}, nil
+}
+
+func validateCredentialKeyID(id string) error {
+	if err := cryptox.ValidateKeyID(id); err != nil {
+		return fmt.Errorf("%w: %w", ErrCredentialMasterKeyInvalid, err)
+	}
+	return nil
+}
+
+func decodeCredentialMasterKey(encoded string, required bool) ([]byte, error) {
+	label := "previous master key"
+	if required {
+		label = "active master key"
+	}
+	trimmed := strings.TrimSpace(encoded)
+	if trimmed == "" {
+		if required {
+			return nil, fmt.Errorf("%w: %s is empty", ErrCredentialMasterKeyRequired, label)
+		}
+		return nil, fmt.Errorf("%w: %s is empty", ErrCredentialMasterKeyInvalid, label)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(trimmed)
+	if err != nil {
+		clear(decoded)
+		return nil, fmt.Errorf("%w: %s is not valid base64", ErrCredentialMasterKeyInvalid, label)
+	}
+	if len(decoded) < MinCredentialMasterKeyBytes {
+		clear(decoded)
+		return nil, fmt.Errorf("%w: %s must decode to at least %d bytes", ErrCredentialMasterKeyInvalid, label, MinCredentialMasterKeyBytes)
+	}
+	return decoded, nil
+}
+
+func parsePreviousMasterKeys(activeID string, activeKey []byte, raw map[string]string) ([]string, map[string][]byte, error) {
+	if len(raw) == 0 {
+		return nil, nil, nil
+	}
+
+	keys := make(map[string][]byte, len(raw))
+	cleanup := func() {
+		for _, k := range keys {
+			clear(k)
+		}
+	}
+
+	for rawID, rawKey := range raw {
+		id := strings.TrimSpace(rawID)
+		if err := validateCredentialKeyID(id); err != nil {
+			cleanup()
+			return nil, nil, err
+		}
+		if id == activeID {
+			cleanup()
+			return nil, nil, fmt.Errorf("%w: previous master key ID conflicts with active master key ID", ErrCredentialMasterKeyInvalid)
+		}
+		if _, dup := keys[id]; dup {
+			cleanup()
+			return nil, nil, fmt.Errorf("%w: duplicate previous master key ID", ErrCredentialMasterKeyInvalid)
+		}
+		decoded, err := decodeCredentialMasterKey(rawKey, false)
+		if err != nil {
+			cleanup()
+			return nil, nil, err
+		}
+		if subtle.ConstantTimeCompare(decoded, activeKey) == 1 {
+			clear(decoded)
+			cleanup()
+			return nil, nil, fmt.Errorf("%w: previous master key must differ from active master key", ErrCredentialMasterKeyInvalid)
+		}
+		keys[id] = decoded
+	}
+
+	ids := make([]string, 0, len(keys))
+	for id := range keys {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return ids, keys, nil
+}
+
+func isLeakedDefaultMasterKey(key []byte) bool {
+	return subtle.ConstantTimeCompare(key, leakedDefaultCredentialMasterKey) == 1
+}
+
+// HashKey validates and decodes the dedicated keyed-hash secret (HashKeyBase64) used for
+// one-way blind-index hashing independently from reversible encryption master key rotation.
+func (c CredentialConfig) HashKey() ([]byte, error) {
+	trimmed := strings.TrimSpace(c.HashKeyBase64)
+	if trimmed == "" {
+		return nil, fmt.Errorf("%w: credential hash key is empty", ErrCredentialMasterKeyRequired)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(trimmed)
+	if err != nil {
+		clear(decoded)
+		return nil, fmt.Errorf("%w: credential hash key is not valid base64", ErrCredentialMasterKeyInvalid)
+	}
+	if len(decoded) < MinCredentialMasterKeyBytes {
+		clear(decoded)
+		return nil, fmt.Errorf("%w: credential hash key must decode to at least %d bytes", ErrCredentialMasterKeyInvalid, MinCredentialMasterKeyBytes)
+	}
+	return decoded, nil
+}
+
+// DefaultMultiSyncReadOnlyAccount is the canonical multi-source sync service account username.
+const DefaultMultiSyncReadOnlyAccount = "multisync"
+
+// IsMultiSyncReadOnlyAccount reports whether username belongs to a read-only multi-sync
+// service account. Matching trims whitespace and compares case-insensitively. The canonical
+// "multisync" account is always enforced even when cfg is nil or ReadOnlyAccounts is empty.
+func (c *Config) IsMultiSyncReadOnlyAccount(username string) bool {
+	normalized := strings.TrimSpace(username)
+	if normalized == "" {
+		return false
+	}
+	if strings.EqualFold(normalized, DefaultMultiSyncReadOnlyAccount) {
+		return true
+	}
+	if c == nil {
+		return false
+	}
+	for _, entry := range c.MultiSync.ReadOnlyAccounts {
+		for _, part := range strings.Split(entry, ",") {
+			if candidate := strings.TrimSpace(part); candidate != "" && strings.EqualFold(normalized, candidate) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// EffectiveOAuthIssuer returns the canonical OAuth 2.1 issuer URI shared by
+// metadata, JWT access tokens (RFC 9068), and authorization responses (RFC 9207).
+func (c *Config) EffectiveOAuthIssuer() string {
+	if c == nil {
+		return ""
+	}
+	if apiDomain := strings.TrimRight(strings.TrimSpace(c.APIServer.PublicDomain), "/"); apiDomain != "" {
+		return apiDomain
+	}
+	return strings.TrimRight(strings.TrimSpace(c.Frontend.URL), "/")
+}
+
+// EffectiveOAuthSigningKey returns the root key used for HKDF subkey derivation
+// across OAuth access JWTs, flow tokens, and refresh idempotency encryption.
+func (c *Config) EffectiveOAuthSigningKey() string {
+	if c == nil {
+		return ""
+	}
+	return strings.TrimSpace(c.JWT.SigningKey)
+}
+
+const (
+	OAuthFlowTokenTTL       = 15 * time.Minute
+	OAuthAccessTokenTTL     = 30 * time.Minute
+	OAuthRefreshTokenTTL    = 30 * 24 * time.Hour
+	OAuthSessionMaxTTL      = 90 * 24 * time.Hour
+	OAuthRefreshGraceWindow = 10 * time.Second
+	OAuthSessionCacheTTL    = 30 * time.Second
+	OAuthPortalConsentPath  = "/oauth/authorize"
+	OAuthPortalErrorPath    = "/oauth/authorize"
+)
+
+// EffectiveOAuthPortalConsentURL returns the Portal consent page URL.
+func (c *Config) EffectiveOAuthPortalConsentURL() string {
+	if c != nil {
+		if base := strings.TrimRight(strings.TrimSpace(c.Frontend.URL), "/"); base != "" {
+			return base + OAuthPortalConsentPath
+		}
+	}
+	return OAuthPortalConsentPath
+}
+
+// EffectiveOAuthPortalErrorURL returns the Portal OAuth authorization page URL used when
+// client_id or redirect_uri validation fails before redirecting to a client.
+func (c *Config) EffectiveOAuthPortalErrorURL() string {
+	if c != nil {
+		if base := strings.TrimRight(strings.TrimSpace(c.Frontend.URL), "/"); base != "" {
+			return base + OAuthPortalErrorPath
+		}
+	}
+	return OAuthPortalErrorPath
 }

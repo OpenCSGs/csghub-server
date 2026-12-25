@@ -119,6 +119,7 @@ func NewTestRepoComponent(config *config.Config, stores *tests.MockStores, rpcUs
 		userStore:                      stores.User,
 		orgStore:                       stores.Org,
 		repoStore:                      stores.Repo,
+		protectedBranchStore:           stores.ProtectedBranch,
 		repoRelationsStore:             stores.RepoRelation,
 		namespaceStore:                 stores.Namespace,
 		userSvcClient:                  rpcUser,

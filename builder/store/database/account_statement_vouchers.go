@@ -317,6 +317,20 @@ func computeRuleSpecificity(rule types.VoucherComputeRule) int {
 	return specificity
 }
 
+// VoucherAppliesToComputeBilling reports whether the voucher can pay a
+// compute-scene statement for the given cluster and xpu model, using the exact
+// same voucherSortKeyFor evaluation as the deduction path. Unlike
+// VoucherAppliesToComputeFilter (which admits unrestricted compute vouchers
+// when a dashboard omits xpuModel), dedicated compute vouchers do not pay
+// CPU-only (empty xpuModel) charges; only matching universal vouchers qualify.
+func VoucherAppliesToComputeBilling(voucher AccountVoucher, clusterID, xpuModel string) bool {
+	_, ok := voucherSortKeyFor(voucher, voucherUsage{
+		clusterID: clusterID,
+		xpuModel:  xpuModel,
+	})
+	return ok
+}
+
 // VoucherAppliesToComputeFilter reports whether the voucher can pay a compute
 // resource in the requested cluster and xpu model. It evaluates the voucher's
 // compute rules with the same helper the deduct path uses, so a dashboard or

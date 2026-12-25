@@ -5,11 +5,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"opencsg.com/csghub-server/api/httpbase"
@@ -51,8 +53,7 @@ func (h *RemoteRunner) Run(ctx context.Context, req *types.RunRequest) (*types.R
 	if err != nil {
 		return nil, err
 	}
-	// inject scheduler config
-	slog.Debug("send request", slog.Any("body", req))
+	slog.DebugContext(ctx, "request service start", "task_id", req.TaskId, "deploy_id", req.DeployID)
 	svcName := req.SvcName
 	u := fmt.Sprintf("%s/api/v1/service/%s/run", remote, svcName)
 	response, err := h.doRequest(ctx, http.MethodPost, u, req)
@@ -238,6 +239,42 @@ func (h *RemoteRunner) readToChannel(rc io.ReadCloser) <-chan string {
 }
 
 // Helper method to execute the actual HTTP request and read the response.
+// ErrDataflowWorkflowNotCreated reports that the runner answered with a 4xx
+// status for a dataflow job, which proves the Argo object was not created. A
+// transport error or a 5xx reply leaves the outcome unknown.
+var ErrDataflowWorkflowNotCreated = errors.New("dataflow workflow was not created")
+
+// runnerHTTPStatusError carries the status of a non-2xx runner reply, so a
+// caller can react to a specific status instead of matching the message text.
+// Its message keeps the format the transport always produced.
+type runnerHTTPStatusError struct {
+	StatusCode int
+	message    string
+}
+
+func (e *runnerHTTPStatusError) Error() string { return e.message }
+
+// NewRunnerHTTPStatusError returns an error carrying a runner HTTP status code.
+func NewRunnerHTTPStatusError(statusCode int, message string) error {
+	return &runnerHTTPStatusError{StatusCode: statusCode, message: message}
+}
+
+// RunnerHTTPStatus returns the HTTP status of a non-2xx runner reply, or 0
+// when err did not come from one.
+func RunnerHTTPStatus(err error) int {
+	var status *runnerHTTPStatusError
+	if errors.As(err, &status) {
+		return status.StatusCode
+	}
+	return 0
+}
+
+// runnerStatus returns the status of a non-2xx runner reply, or 0 when err did
+// not come from one.
+func runnerStatus(err error) int {
+	return RunnerHTTPStatus(err)
+}
+
 func (h *RemoteRunner) doRequest(ctx context.Context, method, url string, data interface{}) (*http.Response, error) {
 	var buf io.Reader
 	if data != nil {
@@ -260,15 +297,26 @@ func (h *RemoteRunner) doRequest(ctx context.Context, method, url string, data i
 		return nil, errorx.RemoteSvcFail(err, nil)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		var result httpbase.R
+		var result struct {
+			Msg   string `json:"msg"`
+			Error string `json:"error"`
+		}
 		err := json.NewDecoder(resp.Body).Decode(&result)
 		if err != nil {
-			err := fmt.Errorf("unexpected http status: %d, error: %w", resp.StatusCode, err)
-			return nil, errorx.RemoteSvcFail(err, nil)
+			return nil, errorx.RemoteSvcFail(&runnerHTTPStatusError{
+				StatusCode: resp.StatusCode,
+				message:    fmt.Sprintf("unexpected http status: %d, error: %v", resp.StatusCode, err),
+			}, nil)
 		}
-		slog.WarnContext(ctx, "remote runner response with", slog.Any("StatusCode", resp.StatusCode), slog.Any("result", result))
-		err = fmt.Errorf("unexpected http status: %d, upstream error: %s", resp.StatusCode, result.Msg)
-		return nil, errorx.RemoteSvcFail(err, nil)
+		message := result.Msg
+		if message == "" {
+			message = result.Error
+		}
+		slog.WarnContext(ctx, "remote runner response with", slog.Any("StatusCode", resp.StatusCode), slog.Any("error", message))
+		return nil, errorx.RemoteSvcFail(&runnerHTTPStatusError{
+			StatusCode: resp.StatusCode,
+			message:    fmt.Sprintf("unexpected http status: %d, upstream error: %s", resp.StatusCode, message),
+		}, nil)
 	}
 
 	return resp, nil
@@ -395,6 +443,9 @@ func (h *RemoteRunner) SubmitWorkFlow(ctx context.Context, req *types.ArgoWorkFl
 	// Create a new HTTP client with a timeout
 	response, err := h.doRequest(ctx, http.MethodPost, url, req)
 	if err != nil {
+		if mapped := workflowSubmitClientError(err); mapped != nil {
+			return nil, mapped
+		}
 		return nil, fmt.Errorf("failed to submit evaluation job, %w", err)
 	}
 	defer response.Body.Close()
@@ -404,6 +455,21 @@ func (h *RemoteRunner) SubmitWorkFlow(ctx context.Context, req *types.ArgoWorkFl
 		return nil, errorx.InternalServerError(err, nil)
 	}
 	return &res, nil
+}
+
+// errPriorityTierNotFoundMsg is the runner's message for a tier deleted
+// between resolution and assignment. The transport carries no error type for
+// it, so the message is the marker.
+const errPriorityTierNotFoundMsg = "priority tier no longer exists"
+
+// workflowSubmitClientError maps a runner reply that the client itself caused
+// to a client error. Every job type posts to the same runner endpoint, so the
+// mapping is shared; a nil result means the error is not one of them.
+func workflowSubmitClientError(err error) error {
+	if strings.Contains(err.Error(), errPriorityTierNotFoundMsg) {
+		return errorx.InvalidJobPriority(errors.New(errPriorityTierNotFoundMsg), nil)
+	}
+	return nil
 }
 
 // delete workflow
@@ -472,6 +538,9 @@ func (h *RemoteRunner) SubmitFinetuneJob(ctx context.Context, req *types.ArgoWor
 	// Create a new HTTP client with a timeout
 	response, err := h.doRequest(ctx, http.MethodPost, url, req)
 	if err != nil {
+		if mapped := workflowSubmitClientError(err); mapped != nil {
+			return nil, mapped
+		}
 		return nil, fmt.Errorf("failed to submit finetune job from deployer, %w", err)
 	}
 	defer response.Body.Close()
@@ -625,6 +694,9 @@ func (h *RemoteRunner) CreateDataflowWorkflow(ctx context.Context, req *types.Da
 	url := fmt.Sprintf("%s/api/v1/dataflow/jobs", remote)
 	response, err := h.doRequest(ctx, http.MethodPost, url, req)
 	if err != nil {
+		if status := runnerStatus(err); status >= 400 && status < 500 {
+			return nil, fmt.Errorf("%w: failed to create dataflow workflow: %w", ErrDataflowWorkflowNotCreated, err)
+		}
 		return nil, fmt.Errorf("failed to create dataflow workflow, %w", err)
 	}
 	defer response.Body.Close()
@@ -647,6 +719,106 @@ func (h *RemoteRunner) DeleteDataflowWorkflow(ctx context.Context, req *types.Da
 		return fmt.Errorf("failed to delete dataflow workflow, %w", err)
 	}
 	defer response.Body.Close()
+	return nil
+}
+
+func (h *RemoteRunner) GetClusterSemaphore(ctx context.Context, clusterID string) (*types.ClusterSemaphoreRes, error) {
+	remote, err := h.GetRemoteRunnerHost(ctx, clusterID)
+	if err != nil {
+		return nil, err
+	}
+	url := fmt.Sprintf("%s/api/v1/cluster/%s/semaphore", remote, clusterID)
+	response, err := h.doRequest(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get cluster semaphore, %w", err)
+	}
+	defer response.Body.Close()
+	if err := checkRunnerResponse(response); err != nil {
+		return nil, fmt.Errorf("failed to get cluster semaphore, %w", err)
+	}
+	var res types.ClusterSemaphoreRes
+	if err := json.NewDecoder(response.Body).Decode(&res); err != nil {
+		return nil, errorx.InternalServerError(err, nil)
+	}
+	return &res, nil
+}
+
+func (h *RemoteRunner) GetWorkflowPriorities(ctx context.Context, clusterID string) (*types.RunnerWorkflowPrioritiesRes, error) {
+	remote, err := h.GetRemoteRunnerHost(ctx, clusterID)
+	if err != nil {
+		return nil, err
+	}
+	url := fmt.Sprintf("%s/api/v1/cluster/%s/workflow-priorities", remote, clusterID)
+	response, err := h.doRequest(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get workflow priorities, %w", err)
+	}
+	defer response.Body.Close()
+	if err := checkRunnerResponse(response); err != nil {
+		return nil, fmt.Errorf("failed to get workflow priorities, %w", err)
+	}
+	// The list decides whether a tier is still in use, so an absent or null
+	// field must not read as "nothing is in use": the caller would then let a
+	// delete through. An explicitly empty array is a valid answer.
+	var res struct {
+		Workflows *[]types.RunnerWorkflowPriority `json:"workflows"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&res); err != nil {
+		return nil, errorx.InternalServerError(err, nil)
+	}
+	if res.Workflows == nil {
+		return nil, errorx.RemoteSvcFail(errors.New("runner returned no workflow list"), nil)
+	}
+	return &types.RunnerWorkflowPrioritiesRes{Workflows: *res.Workflows}, nil
+}
+
+func (h *RemoteRunner) UpdateClusterSemaphore(ctx context.Context, clusterID string, limit int) error {
+	remote, err := h.GetRemoteRunnerHost(ctx, clusterID)
+	if err != nil {
+		return err
+	}
+	url := fmt.Sprintf("%s/api/v1/cluster/%s/semaphore", remote, clusterID)
+	response, err := h.doRequest(ctx, http.MethodPut, url, types.ClusterSemaphoreReq{Limit: limit})
+	if err != nil {
+		return fmt.Errorf("failed to update cluster semaphore, %w", err)
+	}
+	defer response.Body.Close()
+	if err := checkRunnerResponse(response); err != nil {
+		return fmt.Errorf("failed to update cluster semaphore, %w", err)
+	}
+	return nil
+}
+
+func (h *RemoteRunner) UpdateWorkflowPriority(ctx context.Context, clusterID, namespace, taskID string, priority int32) error {
+	remote, err := h.GetRemoteRunnerHost(ctx, clusterID)
+	if err != nil {
+		return err
+	}
+	url := fmt.Sprintf("%s/api/v1/cluster/%s/workflows/%s/priority", remote, clusterID, taskID)
+	body := types.RunnerWorkflowPriorityReq{Namespace: namespace, Priority: priority}
+	response, err := h.doRequest(ctx, http.MethodPut, url, body)
+	if err != nil {
+		// The runner refuses a workflow that already left Pending with 409
+		// before it patches Argo, so the caller knows nothing was applied.
+		if runnerStatus(err) == http.StatusConflict {
+			return errorx.InvalidJobPriority(errors.New("job is no longer pending"), nil)
+		}
+		return fmt.Errorf("failed to update workflow priority, %w", err)
+	}
+	defer response.Body.Close()
+	if err := checkRunnerResponse(response); err != nil {
+		return fmt.Errorf("failed to update workflow priority, %w", err)
+	}
+	return nil
+}
+
+// checkRunnerResponse turns a non-2xx runner reply into an error that carries
+// the runner's message.
+func checkRunnerResponse(response *http.Response) error {
+	if response.StatusCode >= http.StatusMultipleChoices {
+		body, _ := io.ReadAll(response.Body)
+		return fmt.Errorf("runner responded %d: %s", response.StatusCode, strings.TrimSpace(string(body)))
+	}
 	return nil
 }
 

@@ -131,23 +131,23 @@ func (_c *MockSpaceTemplateComponent_Delete_Call) RunAndReturn(run func(context.
 }
 
 // FindAllByType provides a mock function with given fields: ctx, templateType
-func (_m *MockSpaceTemplateComponent) FindAllByType(ctx context.Context, templateType string) ([]database.SpaceTemplate, error) {
+func (_m *MockSpaceTemplateComponent) FindAllByType(ctx context.Context, templateType string) ([]types.SpaceTemplateResp, error) {
 	ret := _m.Called(ctx, templateType)
 
 	if len(ret) == 0 {
 		panic("no return value specified for FindAllByType")
 	}
 
-	var r0 []database.SpaceTemplate
+	var r0 []types.SpaceTemplateResp
 	var r1 error
-	if rf, ok := ret.Get(0).(func(context.Context, string) ([]database.SpaceTemplate, error)); ok {
+	if rf, ok := ret.Get(0).(func(context.Context, string) ([]types.SpaceTemplateResp, error)); ok {
 		return rf(ctx, templateType)
 	}
-	if rf, ok := ret.Get(0).(func(context.Context, string) []database.SpaceTemplate); ok {
+	if rf, ok := ret.Get(0).(func(context.Context, string) []types.SpaceTemplateResp); ok {
 		r0 = rf(ctx, templateType)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).([]database.SpaceTemplate)
+			r0 = ret.Get(0).([]types.SpaceTemplateResp)
 		}
 	}
 
@@ -179,12 +179,12 @@ func (_c *MockSpaceTemplateComponent_FindAllByType_Call) Run(run func(ctx contex
 	return _c
 }
 
-func (_c *MockSpaceTemplateComponent_FindAllByType_Call) Return(_a0 []database.SpaceTemplate, _a1 error) *MockSpaceTemplateComponent_FindAllByType_Call {
+func (_c *MockSpaceTemplateComponent_FindAllByType_Call) Return(_a0 []types.SpaceTemplateResp, _a1 error) *MockSpaceTemplateComponent_FindAllByType_Call {
 	_c.Call.Return(_a0, _a1)
 	return _c
 }
 
-func (_c *MockSpaceTemplateComponent_FindAllByType_Call) RunAndReturn(run func(context.Context, string) ([]database.SpaceTemplate, error)) *MockSpaceTemplateComponent_FindAllByType_Call {
+func (_c *MockSpaceTemplateComponent_FindAllByType_Call) RunAndReturn(run func(context.Context, string) ([]types.SpaceTemplateResp, error)) *MockSpaceTemplateComponent_FindAllByType_Call {
 	_c.Call.Return(run)
 	return _c
 }

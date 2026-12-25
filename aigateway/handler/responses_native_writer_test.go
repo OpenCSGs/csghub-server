@@ -623,3 +623,26 @@ func TestParseResponsesUsageAcceptsDetailOnlyUsage(t *testing.T) {
 	require.Equal(t, int64(12), usage.InputTokensDetails.CachedTokens)
 	require.Equal(t, int64(3), usage.InputTokensDetails.CachedCreationTokens)
 }
+
+func TestResponsesNativeStreamWriterRewritesSplitMultilineEvent(t *testing.T) {
+	mapper, err := responsespkg.NewIDMapper("test-secret")
+	require.NoError(t, err)
+	w := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(w)
+	transformer := newResponsesNativePayloadTransformer(mapper, responsespkg.IDClaims{NamespaceUUID: "namespace-1", UpstreamID: 7}, "", nil)
+	writer := newResponsesNativeStreamWriter(ctx.Writer, transformer, nil, "")
+	writer.WriteHeader(http.StatusOK)
+	first := "event: response.created\r\ndata: {\"type\":\"response.created\",\r"
+	second := "\n:Keep this comment\r\ndata: \"response\":{\"id\":\"resp_upstream_1\",\"object\":\"response\"}}\r\n\r\n"
+	_, err = writer.Write([]byte(first))
+	require.NoError(t, err)
+	require.Empty(t, w.Body.String())
+	_, err = writer.Write([]byte(second))
+	require.NoError(t, err)
+	body := w.Body.String()
+	require.Contains(t, body, "event: response.created\n")
+	require.Contains(t, body, ":Keep this comment\n\n")
+	require.Contains(t, body, "resp_agw_v1.")
+	require.NotContains(t, body, "resp_upstream_1")
+	require.Equal(t, 1, strings.Count(body, "data:"))
+}

@@ -324,11 +324,13 @@ func (h *GitHTTPHandler) LfsDownload(ctx *gin.Context) {
 	var err error
 	var downloadRequest types.DownloadRequest
 	downloadRequest.Oid = ctx.Param("oid")
-	downloadRequest.Size, err = strconv.ParseInt(ctx.Param("size"), 10, 64)
-	if err != nil {
-		slog.ErrorContext(ctx.Request.Context(), "Invalid lfs file size", slog.String("size", ctx.Param("size")))
-		httpbase.BadRequest(ctx, fmt.Sprintf("Invalid lfs file size: %s", ctx.Param("size")))
-		return
+	// The Git LFS download route provides only the OID.
+	if size := ctx.Param("size"); size != "" {
+		downloadRequest.Size, err = strconv.ParseInt(size, 10, 64)
+		if err != nil {
+			httpbase.BadRequest(ctx, "invalid lfs file size")
+			return
+		}
 	}
 	downloadRequest.Namespace = ctx.GetString("namespace")
 	downloadRequest.Name = ctx.GetString("name")

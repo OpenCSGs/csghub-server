@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/uptrace/bun"
@@ -90,6 +91,10 @@ type xnetPublishRateLimiterImpl struct {
 type LfsMetaObjectStore interface {
 	FindByOID(ctx context.Context, RepoId int64, Oid string) (*LfsMetaObject, error)
 	FindByRepoID(ctx context.Context, repoID int64) ([]LfsMetaObject, error)
+	FindByRepoIDAndOIDs(ctx context.Context, repoID int64, oids []string) ([]LfsMetaObject, error)
+	// EnsureLFSMetaObjects inserts missing metadata rows as unmigrated without
+	// changing existing rows. Used to repair current-version metadata before migration.
+	EnsureLFSMetaObjects(ctx context.Context, repoID int64, objects []LfsMetaObject) error
 	Create(ctx context.Context, lfsObj LfsMetaObject) (*LfsMetaObject, error)
 	RemoveByOid(ctx context.Context, oid string, repoID int64) error
 	UpdateOrCreate(ctx context.Context, input LfsMetaObject) (*LfsMetaObject, error)
@@ -179,6 +184,106 @@ func (s *lfsMetaObjectStoreImpl) FindByRepoID(ctx context.Context, repoID int64)
 	return lfsMetaObjects, nil
 }
 
+const xnetOIDLookupBatchSize = 500
+
+// FindByRepoIDAndOIDs returns metadata for the given object IDs. Callers use it
+// to reject enabling XNet when a referenced object has no migration record.
+func (s *lfsMetaObjectStoreImpl) FindByRepoIDAndOIDs(ctx context.Context, repoID int64, oids []string) ([]LfsMetaObject, error) {
+	if len(oids) == 0 {
+		return nil, nil
+	}
+	unique := make([]string, 0, len(oids))
+	seen := make(map[string]struct{}, len(oids))
+	for _, oid := range oids {
+		oid = strings.TrimSpace(oid)
+		if oid == "" {
+			continue
+		}
+		if _, ok := seen[oid]; ok {
+			continue
+		}
+		seen[oid] = struct{}{}
+		unique = append(unique, oid)
+	}
+	if len(unique) == 0 {
+		return nil, nil
+	}
+	result := make([]LfsMetaObject, 0, len(unique))
+	for start := 0; start < len(unique); start += xnetOIDLookupBatchSize {
+		end := start + xnetOIDLookupBatchSize
+		if end > len(unique) {
+			end = len(unique)
+		}
+		var batch []LfsMetaObject
+		err := s.db.Operator.Core.NewSelect().
+			Model(&batch).
+			Where("repository_id = ?", repoID).
+			Where("oid IN (?)", bun.In(unique[start:end])).
+			Scan(ctx)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, batch...)
+	}
+	return result, nil
+}
+
+// EnsureLFSMetaObjects inserts missing metadata rows as unmigrated while leaving
+// existing rows (including their XNet dispatch state) untouched.
+func (s *lfsMetaObjectStoreImpl) EnsureLFSMetaObjects(ctx context.Context, repoID int64, objects []LfsMetaObject) error {
+	if len(objects) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(objects))
+	rows := make([]LfsMetaObject, 0, len(objects))
+	for _, obj := range objects {
+		obj.Oid = strings.TrimSpace(obj.Oid)
+		if obj.Oid == "" {
+			continue
+		}
+		if _, ok := seen[obj.Oid]; ok {
+			continue
+		}
+		seen[obj.Oid] = struct{}{}
+		obj.ID = 0
+		obj.RepositoryID = repoID
+		if repoID == 0 {
+			return fmt.Errorf("repository id is required to ensure lfs metadata")
+		}
+		// A metadata row created from a Git pointer must start unmigrated and
+		// dispatchable; never trust caller-provided migration state here.
+		obj.XnetUsed = false
+		obj.XnetDispatchStatus = ""
+		obj.XnetDispatchedAt = nil
+		obj.XnetNextAttemptAt = nil
+		obj.XnetDispatchAttempts = 0
+		initializeXnetDispatchState(&obj)
+		rows = append(rows, obj)
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	return s.db.Operator.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if err := lockRepositoryForXnetMetadata(ctx, tx, repoID); err != nil {
+			return err
+		}
+		for start := 0; start < len(rows); start += xnetOIDLookupBatchSize {
+			end := start + xnetOIDLookupBatchSize
+			if end > len(rows) {
+				end = len(rows)
+			}
+			batch := rows[start:end]
+			if _, err := tx.NewInsert().
+				Model(&batch).
+				On("CONFLICT (repository_id, oid) DO NOTHING").
+				Exec(ctx); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 func (s *lfsMetaObjectStoreImpl) Create(ctx context.Context, lfsObj LfsMetaObject) (*LfsMetaObject, error) {
 	initializeXnetDispatchState(&lfsObj)
 	err := s.db.Operator.Core.NewInsert().
@@ -216,13 +321,39 @@ func (s *lfsMetaObjectStoreImpl) UpdateOrCreate(ctx context.Context, input LfsMe
 		return nil, fmt.Errorf("update lfs meta object in tx failed,error:%w", err)
 	}
 
-	initializeXnetDispatchState(&input)
-	res, err := s.db.Core.NewInsert().Model(&input).Exec(ctx, &input)
-	if err := assertAffectedOneRow(res, err); err != nil {
-		return nil, fmt.Errorf("create lfs meta object in tx failed,error:%w", err)
+	err = s.db.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		if err := lockRepositoryForXnetMetadata(ctx, tx, input.RepositoryID); err != nil {
+			return err
+		}
+		initializeXnetDispatchState(&input)
+		res, err := tx.NewInsert().Model(&input).Exec(ctx, &input)
+		if err := assertAffectedOneRow(res, err); err != nil {
+			return fmt.Errorf("create lfs meta object in tx failed,error:%w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	return &input, nil
+}
+
+// lockRepositoryForXnetMetadata serializes metadata inserts with XNet enable and
+// completion transactions, which lock the same repository row for update.
+func lockRepositoryForXnetMetadata(ctx context.Context, tx bun.Tx, repoID int64) error {
+	if repoID == 0 {
+		return fmt.Errorf("repository id is required to lock lfs metadata")
+	}
+	var repo Repository
+	query := tx.NewSelect().Model(&repo).Column("id").Where("id = ?", repoID)
+	if tx.Dialect().Name() == dialect.PG {
+		query = query.For("SHARE")
+	}
+	if err := query.Scan(ctx); err != nil {
+		return fmt.Errorf("lock repository %d for lfs metadata: %w", repoID, err)
+	}
+	return nil
 }
 
 // BulkUpdateOrCreate replaces repository LFS metadata and updates its total size atomically.
@@ -761,6 +892,20 @@ func setXnetMigrationStopIntent(ctx context.Context, tx bun.Tx, repoID *int64) e
 	return err
 }
 
+// Resume only the current paused model task in the same transaction as dispatch.
+// Never replace repository_id or reopen an already completed task.
+func resumePausedXnetTask(ctx context.Context, tx bun.Tx, repoID int64) error {
+	current := tx.NewSelect().Model((*Repository)(nil)).Column("current_xnet_migration_task_id").
+		Where("id = ?", repoID).Where("repository_type = ?", types.ModelRepo)
+	_, err := tx.NewUpdate().Model((*XnetMigrationTask)(nil)).
+		Set("status = ?", types.XnetMigrationTaskStatusRunning).
+		Set("last_message = ?", "Migration resumed").
+		Where("id = (?)", current).
+		Where("status = ?", types.XnetMigrationTaskStatusPaused).
+		Exec(ctx)
+	return err
+}
+
 func (s *lfsMetaObjectStoreImpl) resumeXnetDispatch(
 	ctx context.Context, repoID *int64, resume XnetDispatchResume, statuses []XnetDispatchStatus,
 ) error {
@@ -768,47 +913,59 @@ func (s *lfsMetaObjectStoreImpl) resumeXnetDispatch(
 		return fmt.Errorf("lease duration and max attempts must be positive")
 	}
 	return s.db.Operator.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		if err := lockXnetDispatch(ctx, tx, repoID, true); err != nil {
-			return err
-		}
-		now := resume.Now
-		if now.IsZero() {
-			now = time.Now()
-		}
-		if tx.Dialect().Name() == dialect.PG {
-			if err := tx.NewRaw("SELECT clock_timestamp()").Scan(ctx, &now); err != nil {
-				return fmt.Errorf("get database clock for xnet dispatch resume: %w", err)
-			}
-		}
-		intentQuery := tx.NewUpdate().Model((*Repository)(nil)).Set("xnet_migration_intent = ?", XnetMigrationActive)
-		if repoID != nil {
-			intentQuery = intentQuery.Where("id = ?", *repoID)
-		} else {
-			intentQuery = intentQuery.Where("xnet_migration_intent != ?", XnetMigrationPaused)
-		}
-		if _, err := intentQuery.Exec(ctx); err != nil {
-			return err
-		}
-
-		query := tx.NewUpdate().
-			Model((*LfsMetaObject)(nil)).
-			Set("xnet_dispatch_status = ?", XnetDispatchPending).
-			Set("xnet_dispatched_at = NULL").
-			Set("xnet_next_attempt_at = NULL").
-			Set("xnet_dispatch_attempts = CASE WHEN xnet_dispatch_status = ? OR xnet_dispatch_attempts >= ? THEN 0 ELSE xnet_dispatch_attempts END",
-				XnetDispatchFailed, resume.MaxAttempts).
-			Set("updated_at = ?", now).
-			Where("xnet_used = false").
-			Where("xnet_dispatch_status IN (?) OR (xnet_dispatch_status = ? AND xnet_dispatch_attempts >= ? AND xnet_dispatched_at < ?)",
-				bun.In(statuses), XnetDispatchDispatched, resume.MaxAttempts, now.Add(-resume.LeaseDuration))
-		if repoID != nil {
-			query = query.Where("repository_id = ?", *repoID)
-		} else {
-			query = query.Where("repository_id IN (?)", tx.NewSelect().Model((*Repository)(nil)).Column("id").Where("xnet_migration_intent = ?", XnetMigrationActive))
-		}
-		_, err := query.Exec(ctx)
-		return err
+		return resumeXnetDispatchTx(ctx, tx, repoID, resume, statuses)
 	})
+}
+
+func resumeXnetDispatchTx(
+	ctx context.Context, tx bun.Tx, repoID *int64, resume XnetDispatchResume, statuses []XnetDispatchStatus,
+) error {
+	if err := lockXnetDispatch(ctx, tx, repoID, true); err != nil {
+		return err
+	}
+	now := resume.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if tx.Dialect().Name() == dialect.PG {
+		if err := tx.NewRaw("SELECT clock_timestamp()").Scan(ctx, &now); err != nil {
+			return fmt.Errorf("get database clock for xnet dispatch resume: %w", err)
+		}
+	}
+	intentQuery := tx.NewUpdate().Model((*Repository)(nil)).Set("xnet_migration_intent = ?", XnetMigrationActive)
+	if repoID != nil {
+		intentQuery = intentQuery.Where("id = ?", *repoID)
+	} else {
+		intentQuery = intentQuery.Where("xnet_migration_intent != ?", XnetMigrationPaused)
+	}
+	if _, err := intentQuery.Exec(ctx); err != nil {
+		return err
+	}
+
+	if repoID != nil {
+		if err := resumePausedXnetTask(ctx, tx, *repoID); err != nil {
+			return fmt.Errorf("resume paused xnet task for repository %d: %w", *repoID, err)
+		}
+	}
+
+	query := tx.NewUpdate().
+		Model((*LfsMetaObject)(nil)).
+		Set("xnet_dispatch_status = ?", XnetDispatchPending).
+		Set("xnet_dispatched_at = NULL").
+		Set("xnet_next_attempt_at = NULL").
+		Set("xnet_dispatch_attempts = CASE WHEN xnet_dispatch_status = ? OR xnet_dispatch_attempts >= ? THEN 0 ELSE xnet_dispatch_attempts END",
+			XnetDispatchFailed, resume.MaxAttempts).
+		Set("updated_at = ?", now).
+		Where("xnet_used = false").
+		Where("xnet_dispatch_status IN (?) OR (xnet_dispatch_status = ? AND xnet_dispatch_attempts >= ? AND xnet_dispatched_at < ?)",
+			bun.In(statuses), XnetDispatchDispatched, resume.MaxAttempts, now.Add(-resume.LeaseDuration))
+	if repoID != nil {
+		query = query.Where("repository_id = ?", *repoID)
+	} else {
+		query = query.Where("repository_id IN (?)", tx.NewSelect().Model((*Repository)(nil)).Column("id").Where("xnet_migration_intent = ?", XnetMigrationActive))
+	}
+	_, err := query.Exec(ctx)
+	return err
 }
 
 func xnetDispatchPausedStatuses() []XnetDispatchStatus {
@@ -968,14 +1125,34 @@ func (s *lfsMetaObjectStoreImpl) GetXnetDispatchState(ctx context.Context, query
 }
 
 func (s *lfsMetaObjectStoreImpl) CheckIfAllMigratedToXnet(ctx context.Context, repoID int64) (bool, error) {
-	exists, err := s.db.Operator.Core.NewSelect().
+	return xnetMetadataReady(ctx, s.db.Operator.Core, repoID, nil)
+}
+
+// The final model enable checks run under the repository lock. A metadata
+// replacement can leave all surviving rows migrated while dropping an OID
+// required by the pinned tree. OIDs from the tree and (repository_id, oid)
+// rows are unique, so matching each batch count verifies full coverage.
+func xnetMetadataReady(ctx context.Context, db bun.IDB, repoID int64, requiredOIDs []string) (bool, error) {
+	unmigrated, err := db.NewSelect().
 		Model((*LfsMetaObject)(nil)).
 		Where("repository_id = ? AND xnet_used = false", repoID).
 		Exists(ctx)
-	if err != nil {
+	if err != nil || unmigrated {
 		return false, err
 	}
-	return !exists, nil
+	for batch := range slices.Chunk(requiredOIDs, xnetOIDLookupBatchSize) {
+		count, err := db.NewSelect().Model((*LfsMetaObject)(nil)).
+			Where("repository_id = ? AND xnet_used = true", repoID).
+			Where("oid IN (?)", bun.In(batch)).
+			Count(ctx)
+		if err != nil {
+			return false, fmt.Errorf("check required xnet objects for repository %d: %w", repoID, err)
+		}
+		if count != len(batch) {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func (s *lfsMetaObjectStoreImpl) ExistsByOidExclRepo(ctx context.Context, oid string, repoID int64) (bool, error) {

@@ -11,3 +11,29 @@ func Test_convertUUID(t *testing.T) {
 		t.Errorf("ConvertUUID(%v) = %v; want %v", bytes, uuid, "01234567-89ab-cdef-fedc-ba9876543210")
 	}
 }
+
+func TestDuckDBStringLiteral(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{input: "", want: "''"},
+		{input: "plain", want: "'plain'"},
+		{input: "it's", want: "'it''s'"},
+		{input: "a'; DROP TABLE data; --", want: "'a''; DROP TABLE data; --'"},
+	}
+	for _, testCase := range tests {
+		if got := duckDBStringLiteral(testCase.input); got != testCase.want {
+			t.Errorf("duckDBStringLiteral(%q) = %q; want %q", testCase.input, got, testCase.want)
+		}
+	}
+}
+
+func TestDuckDBStringList(t *testing.T) {
+	if got := duckDBStringList([]string{"a"}); got != "'a'" {
+		t.Errorf("single value = %q; want %q", got, "'a'")
+	}
+	if got := duckDBStringList([]string{"a", "b'c"}); got != "['a','b''c']" {
+		t.Errorf("multiple values = %q; want %q", got, "['a','b''c']")
+	}
+}

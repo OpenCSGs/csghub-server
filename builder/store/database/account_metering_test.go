@@ -15,6 +15,7 @@ import (
 )
 
 func TestAccountMeteringStore_Create(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountMetering)
 
 	ctx := context.TODO()
@@ -38,6 +39,7 @@ func TestAccountMeteringStore_Create(t *testing.T) {
 }
 
 func TestAccountMeteringStore_Create_UpsertStatisticsReasoningToken(t *testing.T) {
+	t.Parallel()
 	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAccountMetering)
 
@@ -81,6 +83,7 @@ func TestAccountMeteringStore_Create_UpsertStatisticsReasoningToken(t *testing.T
 }
 
 func TestAccountMeteringStore_ListByUserIDAndTime(t *testing.T) {
+	t.Parallel()
 	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAccountMetering)
 
@@ -179,6 +182,7 @@ func TestAccountMeteringStore_ListByUserIDAndTime(t *testing.T) {
 }
 
 func TestAccountMeteringStore_GetStatByDate(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesAccountMetering)
@@ -267,6 +271,7 @@ func TestAccountMeteringStore_GetStatByDate(t *testing.T) {
 }
 
 func TestAccountMeteringStore_ListAllByUserUUID(t *testing.T) {
+	t.Parallel()
 	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAccountMetering)
 
@@ -306,6 +311,7 @@ func TestAccountMeteringStore_ListAllByUserUUID(t *testing.T) {
 }
 
 func TestAccountMeteringStore_GetByEventUUID(t *testing.T) {
+	t.Parallel()
 	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAccountMetering)
 
@@ -329,6 +335,7 @@ func TestAccountMeteringStore_GetByEventUUID(t *testing.T) {
 }
 
 func TestAccountMeteringStore_FindByCustomerIDAndRecordAtInMin(t *testing.T) {
+	t.Parallel()
 	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAccountMetering)
 

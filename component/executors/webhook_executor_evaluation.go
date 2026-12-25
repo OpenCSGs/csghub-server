@@ -57,8 +57,7 @@ func (h *argoWorkflowExecutorImpl) ProcessEvent(ctx context.Context, event *type
 			// already exists
 			return nil
 		}
-		_, err = h.store.CreateWorkFlow(ctx, wf)
-		if err != nil {
+		if err := h.createWorkflow(ctx, wf); err != nil {
 			return fmt.Errorf("failed to create argo workflow: %w", err)
 		}
 	case types.RunnerWorkflowChange:
@@ -71,7 +70,7 @@ func (h *argoWorkflowExecutorImpl) ProcessEvent(ctx context.Context, event *type
 		}
 		oldwf, findErr := h.store.FindByTaskID(ctx, wf.TaskId)
 		if errors.Is(findErr, sql.ErrNoRows) {
-			if _, err = h.store.CreateWorkFlow(ctx, wf); err != nil {
+			if err = h.createWorkflow(ctx, wf); err != nil {
 				return fmt.Errorf("failed to create missing argo workflow from change event: %w", err)
 			}
 		} else if findErr != nil {
@@ -92,5 +91,21 @@ func (h *argoWorkflowExecutorImpl) ProcessEvent(ctx context.Context, event *type
 		return fmt.Errorf("unknown event type: %s", event.EventType)
 	}
 
+	return nil
+}
+
+// createWorkflow inserts a workflow row from a runner event and records the
+// priority the runner created the Argo object with. Priority is not a database
+// column of the bun model, so it must be written explicitly after the insert.
+func (h *argoWorkflowExecutorImpl) createWorkflow(ctx context.Context, wf database.ArgoWorkflow) error {
+	created, err := h.store.CreateWorkFlow(ctx, wf)
+	if err != nil {
+		return err
+	}
+	if wf.Priority > 0 {
+		if err := h.store.UpdatePriority(ctx, created.ID, wf.Priority); err != nil {
+			return fmt.Errorf("failed to persist argo workflow priority: %w", err)
+		}
+	}
 	return nil
 }

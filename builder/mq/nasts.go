@@ -13,7 +13,10 @@ import (
 	"opencsg.com/csghub-server/common/config"
 )
 
-var _ MessageQueue = (*Nats)(nil)
+var (
+	_ MessageQueue     = (*Nats)(nil)
+	_ ContextPublisher = (*Nats)(nil)
+)
 
 type Nats struct {
 	conn                 *nats.Conn
@@ -47,14 +50,24 @@ func NewNats(cfg *config.Config) (MessageQueue, error) {
 }
 
 func (n *Nats) Publish(topic string, data []byte) error {
+	return n.PublishContext(context.Background(), topic, data)
+}
+
+func (n *Nats) PublishContext(ctx context.Context, topic string, data []byte) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("[nats] publish canceled before send to subject %s: %w", topic, err)
+	}
 	if topic == LfsMigrationSubject {
 		if err := n.ensureXnetMigrationStreamLimits(); err != nil {
 			return err
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	publishCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	_, err := n.js.Publish(ctx, topic, data)
+	_, err := n.js.Publish(publishCtx, topic, data)
 	if err != nil {
 		return fmt.Errorf("[nats] failed to publish message to subject %s error: %w", topic, err)
 	}
@@ -137,7 +150,7 @@ func (n *Nats) Subscribe(params SubscribeParams) error {
 		if params.AutoACK {
 			action := ""
 			if err != nil && params.IsRedeliverForCBFailed {
-				err = msg.Nak()
+				err = nakAfterCallbackFailure(msg, params.NakBackoff)
 				action = "nak"
 			} else {
 				err = msg.Ack()
@@ -153,6 +166,19 @@ func (n *Nats) Subscribe(params SubscribeParams) error {
 		return fmt.Errorf("[nats] failed to subscribe to topics %s error: %w", params.Topics, err)
 	}
 	return nil
+}
+
+func nakAfterCallbackFailure(msg jetstream.Msg, backoff []time.Duration) error {
+	if len(backoff) == 0 {
+		return msg.Nak()
+	}
+	// Delivery numbers start at one. Keep the first delay when the count
+	// is unavailable so a transient failure cannot trigger a tight loop.
+	delay := backoff[0]
+	if meta, err := msg.Metadata(); err == nil && meta != nil && meta.NumDelivered > 0 {
+		delay = backoff[min(meta.NumDelivered, uint64(len(backoff)))-1]
+	}
+	return msg.NakWithDelay(delay)
 }
 
 func (n *Nats) getOrCreateStreamConsumer(params SubscribeParams) (jetstream.Consumer, error) {

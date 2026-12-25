@@ -12,7 +12,8 @@ func CreateMCPServerRoutes(
 	apiGroup *gin.RouterGroup,
 	middlewareCollection middleware.MiddlewareCollection,
 	mcpServerHandler *handler.MCPServerHandler,
-	repoCommonHandler *handler.RepoHandler) {
+	repoCommonHandler *handler.RepoHandler,
+	pullRequestHandler *handler.PullRequestHandler) {
 	mcpGroup := apiGroup.Group("/mcps")
 	mcpGroup.Use(middleware.RepoType(types.MCPServerRepo), middlewareCollection.Repo.RepoExists)
 	{
@@ -31,6 +32,8 @@ func CreateMCPServerRoutes(
 		// repo common handler functions
 		mcpGroup.GET("/:namespace/:name/all_files", repoCommonHandler.AllFiles)
 		mcpGroup.GET("/:namespace/:name/branches", repoCommonHandler.Branches)
+		registerProtectedBranchRoutes(mcpGroup, middlewareCollection, repoCommonHandler)
+		registerPullRequestRoutes(mcpGroup, middlewareCollection, pullRequestHandler)
 		mcpGroup.GET("/:namespace/:name/tags", repoCommonHandler.Tags)
 		mcpGroup.POST("/:namespace/:name/transfer", middlewareCollection.Auth.NeedLogin, repoCommonHandler.TransferOwnership)
 		mcpGroup.POST("/:namespace/:name/preupload/:revision", repoCommonHandler.Preupload)
@@ -53,6 +56,7 @@ func CreateMCPServerRoutes(
 		mcpGroup.PUT("/:namespace/:name/raw/*file_path", middlewareCollection.Auth.NeedLogin, repoCommonHandler.UpdateFile)
 		mcpGroup.DELETE("/:namespace/:name/raw/*file_path", middlewareCollection.Auth.NeedLogin, repoCommonHandler.DeleteFile)
 		mcpGroup.POST("/:namespace/:name/upload_file", middlewareCollection.Auth.NeedLogin, repoCommonHandler.UploadFile)
+		mcpGroup.POST("/:namespace/:name/upload_file/new_branch", middlewareCollection.Auth.NeedLogin, repoCommonHandler.UploadFilesOnNewBranch)
 		mcpGroup.GET("/:namespace/:name/mirror", middlewareCollection.Auth.NeedLogin, repoCommonHandler.GetMirror)
 		mcpGroup.POST("/:namespace/:name/mirror", middlewareCollection.Auth.NeedLogin, repoCommonHandler.CreateMirror)
 		mcpGroup.POST("/:namespace/:name/mirror/sync", middlewareCollection.Auth.NeedLogin, repoCommonHandler.SyncMirror)

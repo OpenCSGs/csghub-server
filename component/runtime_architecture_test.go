@@ -763,6 +763,101 @@ func TestEvaluationEngineConfigIncludesAscend310PImage(t *testing.T) {
 	require.True(t, found, "evaluation configs must ship the Ascend 310P npu image")
 }
 
+// TestEvaluationEngineConfigIncludesMetaXImage pins the MetaX evaluation image:
+// the framework is shared, so the gpgpu entry is what makes the framework
+// selectable on MetaX C600 resources and what the runner deploys. The entry
+// deliberately carries no driver_version because only gpu frames are compared
+// against the system driver version.
+func TestEvaluationEngineConfigIncludesMetaXImage(t *testing.T) {
+	chdirToServerCommand(t)
+
+	configFiles, err := getJsonfiles("evaluation")
+	require.NoError(t, err)
+	require.NotEmpty(t, configFiles)
+
+	var found bool
+	for _, configPath := range configFiles {
+		content, err := os.ReadFile(configPath)
+		require.NoError(t, err)
+
+		var engineConfig types.EngineConfig
+		require.NoError(t, json.Unmarshal(content, &engineConfig))
+
+		for _, image := range engineConfig.EngineImages {
+			if image.Image != "opencsghq/evalscope:1.11.1-metax" {
+				continue
+			}
+			require.Equal(t, types.ComputeType("gpgpu"), image.ComputeType)
+			require.Equal(t, "1.11.1", image.EngineVersion)
+			require.Empty(t, image.DriverVersion)
+			found = true
+		}
+	}
+	require.True(t, found, "evaluation configs must ship the MetaX gpgpu image")
+}
+
+// TestNotebookEngineConfigIncludesAscend310PImage pins the Ascend 310P notebook
+// image: the portal filters notebook images by compute type, so the npu entry is
+// what makes an image selectable on 310P resources. Other npu entries, such as a
+// 910B image, may coexist and are not constrained here.
+func TestNotebookEngineConfigIncludesAscend310PImage(t *testing.T) {
+	chdirToServerCommand(t)
+
+	configFiles, err := getJsonfiles("notebook")
+	require.NoError(t, err)
+	require.NotEmpty(t, configFiles)
+
+	var found bool
+	for _, configPath := range configFiles {
+		content, err := os.ReadFile(configPath)
+		require.NoError(t, err)
+
+		var engineConfig types.EngineConfig
+		require.NoError(t, json.Unmarshal(content, &engineConfig))
+
+		for _, image := range engineConfig.EngineImages {
+			if image.Image != "opencsghq/notebook:ubuntu-22.04-cann9.0.1-py311-torch2.7.1-npu-310p" {
+				continue
+			}
+			require.Equal(t, types.ComputeType("npu"), image.ComputeType)
+			require.Equal(t, "9.0.1", image.DriverVersion)
+			require.Equal(t, "4.2.4", image.EngineVersion)
+			found = true
+		}
+	}
+	require.True(t, found, "notebook configs must ship the Ascend 310P npu image")
+}
+
+// TestNotebookEngineConfigIncludesMetaXImage pins the MetaX notebook image: the
+// portal filters notebook images by compute type, so the gpgpu entry is what
+// makes an image selectable on MetaX C600 resources.
+func TestNotebookEngineConfigIncludesMetaXImage(t *testing.T) {
+	chdirToServerCommand(t)
+
+	configFiles, err := getJsonfiles("notebook")
+	require.NoError(t, err)
+	require.NotEmpty(t, configFiles)
+
+	var found bool
+	for _, configPath := range configFiles {
+		content, err := os.ReadFile(configPath)
+		require.NoError(t, err)
+
+		var engineConfig types.EngineConfig
+		require.NoError(t, json.Unmarshal(content, &engineConfig))
+
+		for _, image := range engineConfig.EngineImages {
+			if image.Image != "opencsghq/notebook:ubuntu-24.04-maca3.9.0.12-py312-torch2.10.0-metax" {
+				continue
+			}
+			require.Equal(t, types.ComputeType("gpgpu"), image.ComputeType)
+			require.Equal(t, "4.2.4", image.EngineVersion)
+			found = true
+		}
+	}
+	require.True(t, found, "notebook configs must ship the MetaX gpgpu image")
+}
+
 func chdirToServerCommand(t *testing.T) {
 	t.Helper()
 	_, testFile, _, ok := runtime.Caller(0)

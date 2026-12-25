@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/uptrace/bun"
 	"opencsg.com/csghub-server/common/errorx"
@@ -28,7 +29,7 @@ type SpaceStore interface {
 	ByUsername(ctx context.Context, req *types.UserSpacesReq, onlyPublic bool) (spaces []Space, total int, err error)
 	ByUserLikes(ctx context.Context, userID int64, per, page int) (spaces []Space, total int, err error)
 	ByOrgPath(ctx context.Context, namespace string, per, page int, onlyPublic bool) (spaces []Space, total int, err error)
-	ListByPath(ctx context.Context, paths []string) ([]Space, error)
+	ListByPath(ctx context.Context, paths []string, onlyPublic bool) ([]Space, error)
 	CreateAndUpdateRepoPath(ctx context.Context, input Space, path string) (*Space, error)
 	// UpdateWithDeploySecureLevel updates the space row and the secure_level of
 	// its current deploy atomically, used when repo privacy changes
@@ -123,12 +124,20 @@ func (s *spaceStoreImpl) FindByPath(ctx context.Context, namespace, name string)
 }
 
 func (s *spaceStoreImpl) Delete(ctx context.Context, input Space) error {
-	res, err := s.db.Operator.Core.NewDelete().Model(&input).WherePK().Exec(ctx)
-	if err := assertAffectedOneRow(res, err); err != nil {
-		err = errorx.HandleDBError(err, nil)
-		return fmt.Errorf("delete space in tx failed,error:%w", err)
-	}
-	return nil
+	return s.db.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		res, err := tx.NewDelete().Model(&input).WherePK().Exec(ctx)
+		if err := assertAffectedOneRow(res, err); err != nil {
+			err = errorx.HandleDBError(err, nil)
+			return fmt.Errorf("delete space in tx failed,error:%w", err)
+		}
+		if input.ID > 0 {
+			key := InstanceShareKey{InstanceType: types.InstanceShareTypeSpace, InstanceID: input.ID}
+			if err := autoRevokeSharesTx(ctx, tx, &key, 0, types.InstanceShareReasonInstanceDeleted, time.Now().UTC()); err != nil {
+				return fmt.Errorf("invalidate space shares in tx failed: %w", err)
+			}
+		}
+		return nil
+	})
 }
 
 func (s *spaceStoreImpl) ByID(ctx context.Context, id int64) (*Space, error) {
@@ -236,14 +245,20 @@ func (s *spaceStoreImpl) ByOrgPath(ctx context.Context, namespace string, per, p
 	return
 }
 
-func (s *spaceStoreImpl) ListByPath(ctx context.Context, paths []string) ([]Space, error) {
+func (s *spaceStoreImpl) ListByPath(ctx context.Context, paths []string, onlyPublic bool) ([]Space, error) {
+	if len(paths) == 0 {
+		return []Space{}, nil
+	}
 	var spaces []Space
-	err := s.db.Operator.Core.
+	query := s.db.Operator.Core.
 		NewSelect().
 		Model(&Space{}).
 		Relation("Repository").
-		Where("path IN (?)", bun.In(paths)).
-		Scan(ctx, &spaces)
+		Where("path IN (?)", bun.In(paths))
+	if onlyPublic {
+		query = query.Where("repository.private = ?", false)
+	}
+	err := query.Scan(ctx, &spaces)
 	err = errorx.HandleDBError(err, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find space by path,error: %w", err)
@@ -252,7 +267,7 @@ func (s *spaceStoreImpl) ListByPath(ctx context.Context, paths []string) ([]Spac
 	var sortedSpaces []Space
 	for _, path := range paths {
 		for _, ds := range spaces {
-			if ds.Repository.Path == path {
+			if ds.Repository != nil && ds.Repository.Path == path {
 				sortedSpaces = append(sortedSpaces, ds)
 			}
 		}

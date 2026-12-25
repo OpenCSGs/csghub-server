@@ -298,3 +298,19 @@ func TestEvaluationHandler_RunSecurityBadRequest(t *testing.T) {
 
 	tester.ResponseEqCode(t, http.StatusBadRequest)
 }
+
+func TestEvaluationHandler_RunRejectsInvalidJobPriority(t *testing.T) {
+	tester := NewEvaluationTester(t).WithHandleFunc(func(h *EvaluationHandler) gin.HandlerFunc {
+		return h.RunEvaluation
+	})
+	tester.WithUser()
+
+	tester.mocks.sensitive.EXPECT().CheckRequestV2(tester.Ctx(), &types.EvaluationReq{}).Return(true, nil)
+	tester.mocks.evaluation.EXPECT().CreateEvaluation(tester.Ctx(), types.EvaluationReq{
+		Username:       "u",
+		OwnerNamespace: "u",
+	}).Return(nil, errorx.InvalidJobPriority(errors.New("priority tier does not belong to the job's cluster"), nil))
+	tester.WithBody(t, &types.EvaluationReq{}).Execute()
+
+	tester.ResponseEqCode(t, 400)
+}

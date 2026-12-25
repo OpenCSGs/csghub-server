@@ -510,3 +510,12 @@ func TestSpaceComponent_Update_SecureLevelSync(t *testing.T) {
 		require.Nil(t, err)
 	})
 }
+
+func TestSpaceComponent_StopWithoutAppFile(t *testing.T) {
+	ctx := context.TODO()
+	sc := initializeTestSpaceComponent(ctx, t)
+	sc.mocks.stores.SpaceMock().EXPECT().FindByPath(ctx, "ns2", "n2").Return(&database.Space{
+		ID: 1, Repository: &database.Repository{User: database.User{Username: "user"}},
+	}, nil)
+	require.ErrorIs(t, sc.Stop(ctx, "ns2", "n2", "user"), errorx.ErrNoEntryFile)
+}

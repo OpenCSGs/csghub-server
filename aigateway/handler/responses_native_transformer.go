@@ -18,6 +18,7 @@ type responsesNativePayloadTransformer struct {
 	idCache                  map[string]string
 	responsesCounter         token.ResponsesTokenCounter
 	logCapture               *responsespkg.LLMLogRecorder
+	upstreamPayload          func([]byte) map[string]any
 }
 
 func newResponsesNativePayloadTransformer(mapper *responsespkg.IDMapper, claims responsespkg.IDClaims, publicPreviousResponseID string, responsesCounter token.ResponsesTokenCounter, logCapture ...*responsespkg.LLMLogRecorder) *responsesNativePayloadTransformer {
@@ -34,9 +35,21 @@ func newResponsesNativePayloadTransformer(mapper *responsespkg.IDMapper, claims 
 	}
 }
 
+func (t *responsesNativePayloadTransformer) captureTextDelta(delta string) {
+	if t.logCapture != nil {
+		t.logCapture.CaptureOutputTextDelta(delta)
+	}
+	if t.responsesCounter != nil {
+		t.responsesCounter.AppendEvent(types.ResponsesStreamEvent{Type: "response.output_text.delta", Delta: delta})
+	}
+}
+
 func (t *responsesNativePayloadTransformer) transformJSON(data []byte) ([]byte, bool, error) {
 	var obj map[string]any
-	if err := json.Unmarshal(data, &obj); err != nil {
+	if t.upstreamPayload != nil {
+		obj = t.upstreamPayload(data)
+	}
+	if obj == nil && json.Unmarshal(data, &obj) != nil {
 		return nil, false, nil
 	}
 	changed, err := t.rewriteResponseIDs(obj)

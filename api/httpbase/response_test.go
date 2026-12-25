@@ -184,3 +184,11 @@ func TestServerErrorGitFileNotFound(t *testing.T) {
 	require.Equal(t, 404, res.Code)
 	require.Contains(t, res.Body.String(), "GIT-ERR-15")
 }
+
+func TestActorResourceScenarioMismatch(t *testing.T) {
+	w := httptest.NewRecorder()
+	g, _ := gin.CreateTestContext(w)
+	g.Request = httptest.NewRequest("POST", "/", nil)
+	ServerError(g, errorx.BadRequest(errorx.ErrResourceScenarioMismatch, errorx.Ctx().Set("resource_id", 5)))
+	require.Equal(t, http.StatusBadRequest, w.Code)
+}

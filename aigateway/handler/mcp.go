@@ -10,6 +10,8 @@ import (
 	"github.com/gin-gonic/gin"
 	gwcomp "opencsg.com/csghub-server/aigateway/component"
 	"opencsg.com/csghub-server/api/httpbase"
+	"opencsg.com/csghub-server/api/middleware"
+	"opencsg.com/csghub-server/builder/proxy"
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
@@ -25,6 +27,7 @@ type MCPProxyHandler interface {
 type MCPProxyHandlerImpl struct {
 	spaceComp  component.SpaceComponent
 	mcpResComp gwcomp.MCPResourceComponent
+	cfg        *config.Config
 }
 
 func NewMCPProxyHandler(config *config.Config) (MCPProxyHandler, error) {
@@ -36,6 +39,7 @@ func NewMCPProxyHandler(config *config.Config) (MCPProxyHandler, error) {
 	return &MCPProxyHandlerImpl{
 		spaceComp:  spaceComp,
 		mcpResComp: mcpResComp,
+		cfg:        config,
 	}, nil
 }
 
@@ -45,6 +49,10 @@ func (m *MCPProxyHandlerImpl) ProxyToApi(api string) gin.HandlerFunc {
 		authType := httpbase.GetAuthType(ctx)
 		if authType == httpbase.AuthTypeUserOrgApiKey || authType == httpbase.AuthTypeMultiSyncToken {
 			httpbase.UnauthorizedError(ctx, errors.New("unsupported auth type, please access with jwt or access token"))
+			return
+		}
+		if middleware.IsReadOnlyMultiSyncRequest(ctx, m.cfg) {
+			httpbase.ForbiddenError(ctx, errorx.ErrForbidden)
 			return
 		}
 		currentUser := httpbase.GetCurrentUser(ctx)
@@ -82,13 +90,15 @@ func (m *MCPProxyHandlerImpl) ProxyToApi(api string) gin.HandlerFunc {
 			target = "https://" + target
 		}
 		slog.Debug("mcp proxy target", slog.String("svcName", svcName), slog.String("target", target), slog.String("api", api), slog.String("proxyHost", mcpService.ProxyHost))
-		rp, err := newArchiveProxy(target)
+		rp, err := newDirectProxy(target, proxy.WithoutAuthCredentials())
 		if err != nil {
 			slog.Error("fail to create mcp reverse proxy", slog.Any("err", err))
 			httpbase.ServerError(ctx, err)
 			return
 		}
-		rp.ServeHTTP(ctx.Writer, ctx.Request, api, mcpService.ProxyHost)
+		request := ctx.Request.Clone(ctx.Request.Context())
+		common.SanitizeUntrustedProxyRequest(request)
+		rp.ServeHTTP(ctx.Writer, request, api, mcpService.ProxyHost)
 	}
 }
 

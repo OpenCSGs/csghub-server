@@ -14,6 +14,7 @@ import (
 
 // TestAccountAccessTokenQuotaStore_Create verifies both persisted quota bounds against an explicit future period.
 func TestAccountAccessTokenQuotaStore_Create(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountAccessTokenQuota)
 
 	ctx := context.TODO()
@@ -45,6 +46,7 @@ func TestAccountAccessTokenQuotaStore_Create(t *testing.T) {
 }
 
 func TestAccountAccessTokenQuotaStore_Update(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountAccessTokenQuota)
 
 	ctx := context.TODO()
@@ -75,6 +77,7 @@ func TestAccountAccessTokenQuotaStore_Update(t *testing.T) {
 }
 
 func TestAccountAccessTokenQuotaStore_GetByID(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountAccessTokenQuota)
 
 	ctx := context.TODO()
@@ -96,6 +99,7 @@ func TestAccountAccessTokenQuotaStore_GetByID(t *testing.T) {
 }
 
 func TestAccountAccessTokenQuotaStore_GetByID_NotFound(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountAccessTokenQuota)
 
 	ctx := context.TODO()
@@ -106,6 +110,7 @@ func TestAccountAccessTokenQuotaStore_GetByID_NotFound(t *testing.T) {
 }
 
 func TestAccountAccessTokenQuotaStore_FindByTokenID(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountAccessTokenQuota)
 
 	ctx := context.TODO()
@@ -139,6 +144,7 @@ func TestAccountAccessTokenQuotaStore_FindByTokenID(t *testing.T) {
 }
 
 func TestAccountAccessTokenQuotaStore_FindByTokenID_NotFound(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountAccessTokenQuota)
 
 	ctx := context.TODO()
@@ -150,6 +156,7 @@ func TestAccountAccessTokenQuotaStore_FindByTokenID_NotFound(t *testing.T) {
 }
 
 func TestUpdateAPIKeyUsage_ByTokenID(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountAccessTokenQuota)
 
 	ctx := context.TODO()
@@ -214,6 +221,7 @@ func TestUpdateAPIKeyUsage_ByTokenID(t *testing.T) {
 }
 
 func TestUpdateAPIKeyUsage_ZeroTokenIDNoOp(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountAccessTokenQuota)
 
 	ctx := context.TODO()
@@ -249,6 +257,7 @@ func TestUpdateAPIKeyUsage_ZeroTokenIDNoOp(t *testing.T) {
 
 // TestUpdateAPIKeyUsage_PreservesRefreshedCredentials checks business outcomes and ordered SQL calls with mocks.
 func TestUpdateAPIKeyUsage_PreservesRefreshedCredentials(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountAccessTokenQuota)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -373,6 +382,7 @@ var sqlFixturesAccountAccessTokenQuota = testutil.NewSharedSQLFixtures(testutil.
 			"default": `[
 {"sql":"SELECT \"namespace\".\"id\", \"namespace\".\"path\", \"namespace\".\"user_id\", \"namespace\".\"namespace_type\", \"namespace\".\"mirrored\", \"namespace\".\"deleted_at\", \"namespace\".\"uuid\", \"namespace\".\"created_at\", \"namespace\".\"updated_at\" FROM \"namespaces\" AS \"namespace\" WHERE (uuid = 'usage-ns-uuid') LIMIT 1","columns":["id","path","user_id","namespace_type","mirrored","deleted_at","uuid","created_at","updated_at"]},
 {"tx":"begin"},
+{"columns":["id"],"rows":[[1]],"sql":"SELECT \"user\".\"id\" FROM \"users\" AS \"user\" WHERE (id = (SELECT user_id FROM namespaces WHERE uuid = 'usage-ns-uuid' AND namespace_type = 'user' AND deleted_at IS NULL)) AND (NOT login_frozen AND account_status <> 'banned') AND \"user\".\"deleted_at\" IS NULL FOR UPDATE"},
 {"sql":"INSERT INTO \"access_tokens\" (\"id\", \"git_id\", \"name\", \"token\", \"token_lookup_hash\", \"credential_version\", \"credential_kind\", \"user_id\", \"app\", \"permission\", \"is_active\", \"expired_at\", \"deleted_at\", \"ns_uuid\", \"token_type\", \"bound_user_uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 1234, 'usage-token', '{{ciphertext}}', '1a7a77c45dcc764659587500cd8f7ec91e2965cf18cb52be96667242375f3e43', 1, 'personal-api-key', 1, 'aigateway', '', TRUE, DEFAULT, DEFAULT, 'usage-ns-uuid', DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"expired_at\", \"deleted_at\", \"token_type\", \"bound_user_uuid\", \"created_at\", \"updated_at\"","bindings":[{"kind":"ciphertext","value":"v1:-Iih_ANDJ_rLxWzn50zATPsJbesb04aTxhjGLWfeOdXKn_yzEWwe-el-mHR7"}],"columns":["id","expired_at","deleted_at","token_type","bound_user_uuid","created_at","updated_at"],"rows":[[11,null,null,"",null,{"time":"2026-11-05T13:57:46.056405Z"},{"time":"2026-11-05T13:57:46.056405Z"}]]},
 {"sql":"INSERT INTO \"account_access_token_quota\" (\"id\", \"api_key\", \"credential_version\", \"quota_type\", \"value_type\", \"period_start\", \"period_end\", \"usage\", \"quota\", \"last_used_at\", \"allocation\", \"token_id\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '{{ciphertext}}', 1, 'monthly', 'fee', DEFAULT, DEFAULT, DEFAULT, 100, DEFAULT, DEFAULT, 11, DEFAULT, DEFAULT), (DEFAULT, '{{ciphertext}}', 1, 'total', 'fee', DEFAULT, DEFAULT, DEFAULT, 500, DEFAULT, DEFAULT, 11, DEFAULT, DEFAULT) RETURNING \"id\", \"period_start\", \"period_end\", \"usage\", \"last_used_at\", \"allocation\", \"created_at\", \"updated_at\"","bindings":[{"kind":"ciphertext","value":"v1:bxKhdZ9QnYGIA-4v5h4fge9UZnRs6wqZVDWbuSLyf7n2vwr6N7RQfvE0eTxo"},{"kind":"ciphertext","value":"v1:CJV-MXcnHHPuCeQTwMznBWvEds1Cn7csTmuYONF2Pjy1ZMzNerziVeqUWbv6"}],"columns":["id","period_start","period_end","usage","last_used_at","allocation","created_at","updated_at"],"rows":[
   [5,0,0,{"float":0},null,"",{"time":"2026-11-05T13:57:46.056405Z"},{"time":"2026-11-05T13:57:46.056405Z"}],
@@ -417,6 +427,7 @@ var sqlFixturesAccountAccessTokenQuota = testutil.NewSharedSQLFixtures(testutil.
 		"TestUpdateAPIKeyUsage_PreservesRefreshedCredentials": {
 			"default": `[
 {"tx":"begin"},
+{"columns":["id"],"rows":[[1]],"sql":"SELECT \"user\".\"id\" FROM \"users\" AS \"user\" WHERE (id = 1) AND (NOT login_frozen AND account_status <> 'banned') AND \"user\".\"deleted_at\" IS NULL FOR UPDATE"},
 {"columns":["id","expired_at","deleted_at","ns_uuid","bound_user_uuid","created_at","updated_at"],"rows":[[96,null,null,null,null,{"clock_offset_us":3068},{"clock_offset_us":3068}]],"sql":"INSERT INTO \"access_tokens\" (\"id\", \"git_id\", \"name\", \"token\", \"token_lookup_hash\", \"credential_version\", \"credential_kind\", \"user_id\", \"app\", \"permission\", \"is_active\", \"expired_at\", \"deleted_at\", \"ns_uuid\", \"token_type\", \"bound_user_uuid\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 'usage-concurrent-refresh', '{{ciphertext}}', 'b151d424f9bfbbf09c69e328880550836c991adc2c9d44bd42c907cf542e3fc5', 1, 'personal-api-key', 1, 'aigateway', '', TRUE, DEFAULT, DEFAULT, DEFAULT, 'builtin', DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"expired_at\", \"deleted_at\", \"ns_uuid\", \"bound_user_uuid\", \"created_at\", \"updated_at\"","bindings":[{"kind":"ciphertext","value":"v1:DHo46aYkw5v1ngRvuzxbTyPUySLFWLJfZ_ZoYW40upQO-AGIN_6IAfw"}]},
 {"columns":["id","last_used_at","created_at","updated_at","period_start","period_end"],"sql":"INSERT INTO \"account_access_token_quota\" (\"id\", \"api_key\", \"credential_version\", \"quota_type\", \"value_type\", \"period_start\", \"period_end\", \"usage\", \"quota\", \"last_used_at\", \"allocation\", \"token_id\", \"created_at\", \"updated_at\") VALUES (DEFAULT, '{{ciphertext}}', 1, 'monthly', 'fee', 1, 2, -7, 1000, DEFAULT, 'monthly-allocation', 96, DEFAULT, DEFAULT), (DEFAULT, '{{ciphertext}}', 1, 'total', 'token', DEFAULT, DEFAULT, -5, 2000, DEFAULT, 'total-allocation', 96, DEFAULT, DEFAULT) RETURNING \"id\", \"last_used_at\", \"created_at\", \"updated_at\", \"period_start\", \"period_end\"","bindings":[{"kind":"ciphertext","value":"v1:trnZHTNvXZmsg5AVZkF_ltKkcIeF9jDqCnMqpazTudABfaSf-F0yHYY"},{"kind":"ciphertext","value":"v1:QKGQ8nHp3FrhQMJnCaXmhWPYZbXXgW0jfJmM-f-iCYxG0U2AW4lLaS4"}],"rows":[
   [2,null,{"clock_offset_us":3068},{"clock_offset_us":3068},1,2],

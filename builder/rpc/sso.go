@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/casdoor/casdoor-go-sdk/casdoorsdk"
 	"golang.org/x/oauth2"
@@ -24,8 +25,8 @@ type SSOInterface interface {
 	// returns the URL of the SSO authorization endpoint together with the OAuth
 	// state token. The returned state token must be bound to the initiating
 	// browser (e.g. via an http-only session cookie) so the callback can reject
-	// a code redeemed from a different browser. Only supported by SSO providers
-	// that mandate PKCE, e.g. Portico.
+	// a code redeemed from a different browser. Supported by backend-initiated
+	// SSO providers such as Casdoor and Portico.
 	BuildAuthorizationURL(ctx context.Context, state string) (redirectURL, oauthState string, err error)
 	DeleteUser(ctx context.Context, uuid string) error
 	IsExistByName(ctx context.Context, name string) (bool, error)
@@ -43,14 +44,18 @@ func NewSSOClient(config *config.Config) (SSOInterface, error) {
 		if err != nil {
 			return nil, fmt.Errorf("failed to read casdoor certificate file,error:%w", err)
 		}
-		return NewCasdoorClient(&casdoorsdk.AuthConfig{
+		redirectURI := ""
+		if publicDomain := strings.TrimRight(strings.TrimSpace(config.APIServer.PublicDomain), "/"); publicDomain != "" {
+			redirectURI = publicDomain + "/api/v1/callback/casdoor"
+		}
+		return NewCasdoorClientWithRedirectURI(&casdoorsdk.AuthConfig{
 			Endpoint:         config.Casdoor.Endpoint,
 			ClientId:         config.Casdoor.ClientID,
 			ClientSecret:     config.Casdoor.ClientSecret,
 			Certificate:      string(certData),
 			OrganizationName: config.Casdoor.OrganizationName,
 			ApplicationName:  config.Casdoor.ApplicationName,
-		}, config.Casdoor.InvitationQuota), nil
+		}, config.Casdoor.InvitationQuota, redirectURI), nil
 	case SSOTypeParaview:
 		return NewParaviewClient(config), nil
 	case SSOTypePortico:

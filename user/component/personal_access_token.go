@@ -54,12 +54,12 @@ func (c *accessTokenComponentImpl) CreatePersonal(ctx context.Context, username 
 	}
 	req := types.CreateUserTokenRequest{Username: username, TokenName: name, Application: types.AccessTokenAppGit}
 	if settings.ExpiredAt != nil {
-		if !settings.ExpiredAt.After(time.Now()) {
+		if settings.ExpiredAt.IsZero() {
 			return types.PersonalAccessTokenSecret{}, errorx.ReqParamInvalid(errors.New("expiration must be in the future"), nil)
 		}
 		req.ExpiredAt = *settings.ExpiredAt
 	}
-	token, err := c.createAccessToken(ctx, &req)
+	token, err := c.Create(ctx, &req)
 	if err != nil {
 		return types.PersonalAccessTokenSecret{}, err
 	}
@@ -68,6 +68,11 @@ func (c *accessTokenComponentImpl) CreatePersonal(ctx context.Context, username 
 
 // EditPersonal updates only the supplied metadata without changing the secret or status.
 func (c *accessTokenComponentImpl) EditPersonal(ctx context.Context, username string, id int64, edit types.PersonalAccessTokenEdit) error {
+	if edit.ExpirationProvided && edit.ExpiredAt != nil {
+		if err := validateTokenExpiration(*edit.ExpiredAt); err != nil {
+			return err
+		}
+	}
 	if edit.Name == nil && !edit.ExpirationProvided {
 		return errorx.ReqParamInvalid(errors.New("name or expiration is required"), nil)
 	}
@@ -101,7 +106,7 @@ func (c *accessTokenComponentImpl) RotatePersonal(ctx context.Context, username 
 		return types.PersonalAccessTokenSecret{}, err
 	}
 	value := c.genUnique()
-	if err := c.personal.RotatePersonal(ctx, owner, id, value); err != nil {
+	if err := c.personal.RotatePersonal(ctx, owner, id, types.PersonalTokenRotation{Value: value}); err != nil {
 		return types.PersonalAccessTokenSecret{}, err
 	}
 	return types.PersonalAccessTokenSecret{Token: value}, nil
@@ -144,7 +149,9 @@ func (c *accessTokenComponentImpl) refreshActivePersonalToken(ctx context.Contex
 	if err != nil {
 		return types.CheckAccessTokenResp{}, err
 	}
-	token, err := c.personal.RefreshActivePersonalByName(ctx, user.ID, req.TokenName, c.genUnique(), req.NewExpiredAt)
+	token, err := c.personal.RefreshActivePersonalByName(ctx, user.ID, req.TokenName, types.PersonalTokenRotation{
+		Value: c.genUnique(), RequestedExpiry: req.NewExpiredAt, ClearExpiration: req.ClearExpiration,
+	})
 	if err != nil {
 		return types.CheckAccessTokenResp{}, err
 	}

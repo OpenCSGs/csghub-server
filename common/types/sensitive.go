@@ -106,6 +106,8 @@ type MediaModerationRequest struct {
 	DataID string    `json:"data_id"`
 	Seed   string    `json:"seed"`
 	TaskID string    `json:"task_id"`
+	// Submitter is the originating user or internal worker used for audit logs.
+	Submitter string `json:"submitter,omitempty"`
 }
 
 // MediaModerationSubmission identifies an asynchronous provider submission.

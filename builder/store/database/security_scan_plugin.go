@@ -29,6 +29,13 @@ type SecurityScanPluginInstance struct {
 	UpdatedAt        time.Time       `bun:",nullzero,notnull,default:current_timestamp" json:"updated_at"`
 }
 
+// PluginEnabled uses the scan store's connection so dispatch checks stay
+// within the transaction that holds the deployment and task locks.
+func (s *SecurityScanStore) PluginEnabled(ctx context.Context, name string) (bool, error) {
+	return s.db.Core.NewSelect().Model((*SecurityScanPluginInstance)(nil)).
+		Where("name = ? AND enabled = TRUE", name).Exists(ctx)
+}
+
 type SecurityScanPluginStore struct{ db *DB }
 
 func NewSecurityScanPluginStore() *SecurityScanPluginStore {

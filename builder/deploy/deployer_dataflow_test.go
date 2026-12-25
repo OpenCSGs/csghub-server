@@ -3,6 +3,7 @@ package deploy
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/mock"
@@ -10,6 +11,7 @@ import (
 	mockrunner "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/deploy/imagerunner"
 	mockdb "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/builder/deploy/common"
+	"opencsg.com/csghub-server/builder/deploy/imagerunner"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/types"
 )
@@ -127,6 +129,30 @@ func TestDeployer_CreateDataflowWorkflow(t *testing.T) {
 		require.Nil(t, resp)
 		require.Contains(t, err.Error(), "failed to create dataflow job job-1 workflow error")
 		require.Contains(t, err.Error(), "runner error")
+	})
+
+	t.Run("carries the definite failure marker", func(t *testing.T) {
+		req := &types.DataflowCreateReq{ClusterID: "cluster-1", ArgoTaskID: "task-123", JobID: "job-1"}
+		mockRunner := mockrunner.NewMockRunner(t)
+		mockClusterStore := mockdb.NewMockClusterInfoStore(t)
+		mockClusterStore.EXPECT().ByClusterID(ctx, req.ClusterID).Return(database.ClusterInfo{}, nil)
+		mockRunner.EXPECT().CreateDataflowWorkflow(ctx, mock.Anything).Return(nil, fmt.Errorf("4xx: %w", imagerunner.ErrDataflowWorkflowNotCreated))
+
+		d := &deployer{imageRunner: mockRunner, clusterStore: mockClusterStore}
+		_, err := d.CreateDataflowJob(ctx, req)
+		require.Error(t, err)
+		require.True(t, IsDefiniteDataflowCreateFailure(err))
+	})
+
+	t.Run("cluster lookup failure is definite", func(t *testing.T) {
+		req := &types.DataflowCreateReq{ClusterID: "cluster-1", JobID: "job-1"}
+		mockClusterStore := mockdb.NewMockClusterInfoStore(t)
+		mockClusterStore.EXPECT().ByClusterID(ctx, "cluster-1").Return(database.ClusterInfo{}, errors.New("no cluster"))
+
+		d := &deployer{clusterStore: mockClusterStore}
+		_, err := d.CreateDataflowJob(ctx, req)
+		require.Error(t, err)
+		require.True(t, IsDefiniteDataflowCreateFailure(err))
 	})
 
 	t.Run("with scheduler", func(t *testing.T) {

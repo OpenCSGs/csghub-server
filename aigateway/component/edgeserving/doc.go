@@ -9,4 +9,14 @@
 // gateway replica holds it. Nothing is served before an administrator
 // approves the node's application for that model, and a node that drops off
 // is taken out of routing at once.
+//
+// An application can declare inference_protocols as paths relative to /v1.
+// The node reports the same list per model in status messages. Approval
+// publishes only those operations, and routing remains disabled until the
+// node reports all of them. Older applications and nodes can omit the field
+// and retain Chat Completions, Responses and Messages.
+//
+// prompt_price and completion_price use cents per million tokens.
+// media_price uses cents per image, audio result or realtime transcription
+// session and defaults to zero.
 package edgeserving

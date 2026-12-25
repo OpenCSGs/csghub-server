@@ -24,6 +24,10 @@ const (
 	ResourceTypeWorkflow ResourceType = "workflow"
 )
 
+// WorkflowNotFoundError is the per-item error BatchWorkflowStatus reports for
+// a workflow name that is not present in the cluster.
+const WorkflowNotFoundError = "workflow not found in cluster"
+
 // BatchStatusResponse is the response for the batch status API.
 type BatchStatusResponse struct {
 	Items []BatchStatusItemResult `json:"items"`

@@ -25,7 +25,7 @@ var repoSyncCmd = &cobra.Command{
 	Use:     "repo-sync",
 	Short:   "Start the repoisotry sync server",
 	Example: repoSyncExample(),
-	RunE: func(*cobra.Command, []string) (err error) {
+	RunE: func(cmd *cobra.Command, _ []string) (err error) {
 		cfg, err := config.LoadConfig()
 		if err != nil {
 			return err
@@ -47,6 +47,12 @@ var repoSyncCmd = &cobra.Command{
 			slog.Error("failed to initialize database", slog.Any("error", err))
 			return fmt.Errorf("database initialization failed: %w", err)
 		}
+
+		stopPolicy, err := startMirrorModeration(cmd.Context(), cfg)
+		if err != nil {
+			return err
+		}
+		defer stopPolicy()
 
 		r, err := router.NewRouter(cfg)
 		if err != nil {

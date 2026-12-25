@@ -124,10 +124,11 @@ type VoucherBillGroupedRow struct {
 }
 
 type VoucherDashboardReq struct {
-	CurrentUser string `json:"-"`
-	TargetUUID  string `json:"-"`
-	ClusterID   string `json:"cluster_id" form:"cluster_id"`
-	XPUModel    string `json:"xpu_model" form:"xpu_model"`
+	CurrentUser     string `json:"-"`
+	TargetUUID      string `json:"-"`
+	ClusterID       string `json:"cluster_id" form:"cluster_id"`
+	XPUModel        string `json:"xpu_model" form:"xpu_model"`
+	BillingEligible bool   `json:"-" form:"billing_eligible"`
 }
 
 type VoucherDashboardStatusItem struct {

@@ -179,6 +179,12 @@ func (c *repoComponentImpl) CreateCommitSession(ctx context.Context, req types.C
 	if err != nil {
 		return nil, err
 	}
+	if err := c.CheckProtectedBranchPush(ctx, types.CheckProtectedBranchPushReq{
+		RepoType: req.RepoType, Namespace: req.Namespace, Name: req.Name,
+		Branches: []string{req.Revision}, Username: req.CurrentUser,
+	}); err != nil {
+		return nil, err
+	}
 
 	if commitsession.IsRepositoryStagingBranch(c.config.Git.CommitSessionSigningKey, req.RepoType, repo.ID, repo.Path, req.Revision) {
 		return nil, ErrCommitSessionInvalid
@@ -298,6 +304,12 @@ func (c *repoComponentImpl) FinalizeCommitSession(ctx context.Context, req types
 	if err != nil {
 		return nil, err
 	}
+	if err := c.CheckProtectedBranchPush(ctx, types.CheckProtectedBranchPushReq{
+		RepoType: req.RepoType, Namespace: req.Namespace, Name: req.Name,
+		Branches: []string{req.Revision}, Username: req.CurrentUser,
+	}); err != nil {
+		return nil, err
+	}
 
 	sha, err := c.publishCommitSession(ctx, repo, payload, req)
 	if err != nil {
@@ -344,6 +356,7 @@ func (c *repoComponentImpl) publishCommitSession(ctx context.Context, repo *data
 	}
 
 	err = c.git.FFBranch(ctx, gitserver.FFBranchReq{
+		UserID:    user.ID,
 		Namespace: req.Namespace, Name: req.Name, RepoType: req.RepoType,
 		Username: user.Username, Email: user.Email, Branch: req.Revision,
 		CommitID: squashSha, ExpectedOldOid: payload.BaseSha,

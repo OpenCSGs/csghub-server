@@ -27,6 +27,7 @@ func TestPlatformAdminEditionPolicy(t *testing.T) {
 		{name: "nil"},
 		{name: "empty", required: []types.AdminPermission{}},
 		{name: "concrete", required: []types.AdminPermission{types.AdminSystemErrorLog}},
+		{name: "account user read", required: []types.AdminPermission{types.AdminAccountUserRead}},
 		{name: "multiple", required: []types.AdminPermission{types.AdminSystemErrorLog, types.AdminAccountUser}},
 		{name: "membership", required: []types.AdminPermission{types.AdminPermissionAny}},
 		{name: "mixed membership", required: []types.AdminPermission{types.AdminSystemErrorLog, types.AdminPermissionAny}},
@@ -38,6 +39,63 @@ func TestPlatformAdminEditionPolicy(t *testing.T) {
 				expected = []types.AdminPermission{types.AdminPermissionAll}
 			}
 			require.Equal(t, expected, config.PlatformAdminPermissions(tc.required))
+		})
+	}
+}
+
+// TestPlatformAdminAccountUserReadGate verifies the retained-user route requirement is
+// resolved through the edition policy: CE looks up the global wildcard, EE/SaaS look up
+// account/user:read. It covers allow, deny, and permission-store error for that lookup.
+func TestPlatformAdminAccountUserReadGate(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	required := []types.AdminPermission{types.AdminAccountUserRead}
+	lookup := config.PlatformAdminPermissions(required)
+	if expectedPlatformAdminGlobalOnly {
+		require.Equal(t, []types.AdminPermission{types.AdminPermissionAll}, lookup)
+	} else {
+		require.Equal(t, required, lookup)
+	}
+
+	for _, tc := range []struct {
+		name       string
+		allowed    bool
+		checkErr   error
+		wantStatus int
+	}{
+		{name: "edition grant allowed", allowed: true, wantStatus: http.StatusNoContent},
+		{name: "edition grant denied", wantStatus: http.StatusForbidden},
+		{name: "permission store error", checkErr: errors.New("database unavailable"), wantStatus: http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checker := mockdb.NewMockAdminRoleStore(t)
+			permissions := make([]interface{}, len(lookup))
+			for i, permission := range lookup {
+				permissions[i] = permission
+			}
+			checker.EXPECT().HasPermission(mock.Anything, "auditor", permissions...).Return(tc.allowed, tc.checkErr).Once()
+
+			handlerCalled := false
+			authorized := false
+			engine := gin.New()
+			engine.Use(func(ctx *gin.Context) {
+				httpbase.SetCurrentUser(ctx, "auditor")
+				ctx.Next()
+			})
+			engine.GET("/admin/account/user/users/all",
+				newPlatformAdmin(checker)(required...),
+				func(ctx *gin.Context) {
+					handlerCalled = true
+					authorized = types.IsAdminAuthorized(ctx.Request.Context())
+					ctx.Status(http.StatusNoContent)
+				})
+
+			response := httptest.NewRecorder()
+			engine.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/admin/account/user/users/all", nil))
+			require.Equal(t, tc.wantStatus, response.Code)
+			require.Equal(t, tc.wantStatus == http.StatusNoContent, handlerCalled)
+			if handlerCalled {
+				require.True(t, authorized)
+			}
 		})
 	}
 }
@@ -111,6 +169,8 @@ func TestPlatformAdminAuthorization(t *testing.T) {
 		wantChecked bool
 	}{
 		{name: "JWT allowed", authType: httpbase.AuthTypeJwt, username: "admin", userUUID: "user-uuid", allowed: true, wantStatus: http.StatusOK, wantChecked: true},
+		{name: "agent JWT rejected", authType: httpbase.AuthTypeAgentJwt, username: "admin", userUUID: "user-uuid", wantStatus: http.StatusForbidden, wantChecked: false},
+		{name: "OAuth access token rejected", authType: httpbase.AuthTypeOAuthAccessToken, username: "admin", userUUID: "user-uuid", wantStatus: http.StatusForbidden, wantChecked: false},
 		{name: "access token allowed", authType: httpbase.AuthTypeAccessToken, username: "admin", userUUID: "user-uuid", allowed: true, wantStatus: http.StatusOK, wantChecked: true},
 		{name: "permission denied", authType: httpbase.AuthTypeJwt, username: "admin", userUUID: "user-uuid", wantStatus: http.StatusForbidden, wantChecked: true},
 		{name: "query error", authType: httpbase.AuthTypeJwt, username: "admin", userUUID: "user-uuid", checkErr: errors.New("database unavailable"), wantStatus: http.StatusInternalServerError, wantChecked: true},
@@ -235,4 +295,142 @@ func TestPlatformAdminAnyPermission(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestOptionalPlatformAdminMarksAdministrators covers the marker used by
+// owner-facing routes that also need an administrator path for serverless
+// deployments. Non-admins continue through without the marker.
+func TestOptionalPlatformAdminMarksAdministrators(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	required := types.AdminAPIGatewayPublicInference
+	lookup := config.PlatformAdminPermissions([]types.AdminPermission{required})
+	for _, tc := range []struct {
+		name       string
+		allowed    bool
+		checkErr   error
+		wantMarked bool
+	}{
+		{"administrator with the module permission", true, nil, true},
+		{"unrelated module administrator", false, nil, false},
+		{"ordinary user", false, nil, false},
+		{"permission store error", false, errors.New("database unavailable"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checker := mockdb.NewMockAdminRoleStore(t)
+			permissions := make([]interface{}, len(lookup))
+			for i, permission := range lookup {
+				permissions[i] = permission
+			}
+			checker.EXPECT().HasPermission(mock.Anything, "auditor", permissions...).Return(tc.allowed, tc.checkErr).Once()
+
+			marked := false
+			engine := gin.New()
+			engine.Use(func(ctx *gin.Context) {
+				httpbase.SetCurrentUser(ctx, "auditor")
+				ctx.Next()
+			})
+			engine.GET("/deploy", optionalPlatformAdmin(checker)(required), func(ctx *gin.Context) {
+				marked = types.IsAdminAuthorized(ctx.Request.Context())
+				ctx.Status(http.StatusNoContent)
+			})
+
+			recorder := httptest.NewRecorder()
+			engine.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/deploy", nil))
+			require.Equal(t, http.StatusNoContent, recorder.Code)
+			require.Equal(t, tc.wantMarked, marked)
+		})
+	}
+
+	t.Run("anonymous user passes through without a store lookup", func(t *testing.T) {
+		checker := mockdb.NewMockAdminRoleStore(t)
+		marked := false
+		engine := gin.New()
+		engine.GET("/deploy", optionalPlatformAdmin(checker)(required), func(ctx *gin.Context) {
+			marked = types.IsAdminAuthorized(ctx.Request.Context())
+			ctx.Status(http.StatusNoContent)
+		})
+
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/deploy", nil))
+		require.Equal(t, http.StatusNoContent, recorder.Code)
+		require.False(t, marked)
+	})
+
+	t.Run("empty requirement never marks", func(t *testing.T) {
+		checker := mockdb.NewMockAdminRoleStore(t)
+		marked := false
+		engine := gin.New()
+		engine.Use(func(ctx *gin.Context) {
+			httpbase.SetCurrentUser(ctx, "auditor")
+			ctx.Next()
+		})
+		engine.GET("/deploy", optionalPlatformAdmin(checker)(), func(ctx *gin.Context) {
+			marked = types.IsAdminAuthorized(ctx.Request.Context())
+			ctx.Status(http.StatusNoContent)
+		})
+
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/deploy", nil))
+		require.Equal(t, http.StatusNoContent, recorder.Code)
+		require.False(t, marked)
+	})
+
+	t.Run("Any requirement never marks", func(t *testing.T) {
+		checker := mockdb.NewMockAdminRoleStore(t)
+		marked := false
+		engine := gin.New()
+		engine.Use(func(ctx *gin.Context) {
+			httpbase.SetCurrentUser(ctx, "auditor")
+			ctx.Next()
+		})
+		engine.GET("/deploy", optionalPlatformAdmin(checker)(types.AdminPermissionAny), func(ctx *gin.Context) {
+			marked = types.IsAdminAuthorized(ctx.Request.Context())
+			ctx.Status(http.StatusNoContent)
+		})
+
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/deploy", nil))
+		require.Equal(t, http.StatusNoContent, recorder.Code)
+		require.False(t, marked)
+	})
+
+	t.Run("mixed Any requirement never marks", func(t *testing.T) {
+		checker := mockdb.NewMockAdminRoleStore(t)
+		marked := false
+		engine := gin.New()
+		engine.Use(func(ctx *gin.Context) {
+			httpbase.SetCurrentUser(ctx, "auditor")
+			ctx.Next()
+		})
+		engine.GET("/deploy", optionalPlatformAdmin(checker)(types.AdminPermissionAny, required), func(ctx *gin.Context) {
+			marked = types.IsAdminAuthorized(ctx.Request.Context())
+			ctx.Status(http.StatusNoContent)
+		})
+
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/deploy", nil))
+		require.Equal(t, http.StatusNoContent, recorder.Code)
+		require.False(t, marked)
+	})
+
+	t.Run("OAuth access token never marks admin even for admin users", func(t *testing.T) {
+		checker := mockdb.NewMockAdminRoleStore(t)
+		marked := false
+		engine := gin.New()
+		engine.Use(func(ctx *gin.Context) {
+			httpbase.SetCurrentUser(ctx, "auditor")
+			httpbase.SetAuthType(ctx, httpbase.AuthTypeOAuthAccessToken)
+			ctx.Next()
+		})
+		engine.GET("/deploy", optionalPlatformAdmin(checker)(required), func(ctx *gin.Context) {
+			marked = types.IsAdminAuthorized(ctx.Request.Context())
+			ctx.Status(http.StatusNoContent)
+		})
+
+		recorder := httptest.NewRecorder()
+		engine.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/deploy", nil))
+		require.Equal(t, http.StatusNoContent, recorder.Code)
+		require.False(t, marked)
+		checker.AssertNumberOfCalls(t, "HasPermission", 0)
+	})
 }

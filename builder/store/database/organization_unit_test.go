@@ -47,6 +47,7 @@ func TestNewOrgStore_UsesDefaultDBAndMode(t *testing.T) {
 
 // TestOrganizationUnitStore_CreateRoot verifies root hierarchy initialization and administrator membership.
 func TestOrganizationUnitStore_CreateRoot(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesOrganizationUnit)
@@ -124,6 +125,7 @@ func TestOrganizationUnitStore_CreateRoot(t *testing.T) {
 
 // TestOrganizationUnitStore_CreateRootAllowsOnlyOneActiveHierarchyRoot checks duplicate-root rejection before another INSERT.
 func TestOrganizationUnitStore_CreateRootAllowsOnlyOneActiveHierarchyRoot(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesOrganizationUnit)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.Background()
@@ -156,6 +158,7 @@ func TestOrganizationUnitStore_CreateRootAllowsOnlyOneActiveHierarchyRoot(t *tes
 
 // TestOrganizationUnitStore_DeleteRoot removes the complete hierarchy in one transaction and is idempotent.
 func TestOrganizationUnitStore_DeleteRoot(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesOrganizationUnit)
@@ -228,6 +231,7 @@ func TestOrganizationUnitStore_DeleteRoot(t *testing.T) {
 
 // TestOrganizationUnitStore_DeleteRootRepositories checks business outcomes with transaction-bound mock dependencies.
 func TestOrganizationUnitStore_DeleteRootRepositories(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesOrganizationUnit)
@@ -295,6 +299,7 @@ func deletedRepositoryOrganizations(repositories []types.DeletedRepository) map[
 
 // TestOrganizationUnitStore_DeleteRepositories checks business outcomes with transaction-bound mock dependencies.
 func TestOrganizationUnitStore_DeleteRepositories(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesOrganizationUnit)
@@ -344,6 +349,7 @@ func TestOrganizationUnitStore_DeleteRepositories(t *testing.T) {
 
 // TestOrganizationUnitStore_DeletePropagatesRepositoryJobFailure checks business decisions and ordered SQL calls with mocks.
 func TestOrganizationUnitStore_DeletePropagatesRepositoryJobFailure(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 
@@ -379,6 +385,7 @@ func TestOrganizationUnitStore_DeletePropagatesRepositoryJobFailure(t *testing.T
 
 // TestOrganizationUnitStore_DeleteRootIncludesNewChildRepository checks business outcomes and ordered SQL calls with mocks.
 func TestOrganizationUnitStore_DeleteRootIncludesNewChildRepository(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 
@@ -406,6 +413,7 @@ func TestOrganizationUnitStore_DeleteRootIncludesNewChildRepository(t *testing.T
 
 // TestOrganizationUnitStore_CreateRootRejectsExistingNamespace checks business decisions and ordered SQL calls with mocks.
 func TestOrganizationUnitStore_CreateRootRejectsExistingNamespace(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 
@@ -434,6 +442,7 @@ func TestOrganizationUnitStore_CreateRootRejectsExistingNamespace(t *testing.T) 
 
 // TestOrganizationUnitStore_TreeLifecycle verifies real child organizations and closure updates.
 func TestOrganizationUnitStore_TreeLifecycle(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesOrganizationUnit)
@@ -533,6 +542,7 @@ func TestOrganizationUnitStore_TreeLifecycle(t *testing.T) {
 
 // TestOrganizationUnitStore_ChildOrganizationFields verifies editable organization metadata.
 func TestOrganizationUnitStore_ChildOrganizationFields(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesOrganizationUnit)
@@ -558,6 +568,7 @@ func TestOrganizationUnitStore_ChildOrganizationFields(t *testing.T) {
 
 // TestOrganizationUnitStore_RootOrganizationFields verifies top-level organization metadata can use the unit update path.
 func TestOrganizationUnitStore_RootOrganizationFields(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesOrganizationUnit)
@@ -584,6 +595,7 @@ func TestOrganizationUnitStore_RootOrganizationFields(t *testing.T) {
 
 // TestOrganizationUnitStore_CreatorIsRecordOnly verifies creator metadata is not transferable through updates.
 func TestOrganizationUnitStore_CreatorIsRecordOnly(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesOrganizationUnit)

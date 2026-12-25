@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
-	"opencsg.com/csghub-server/builder/moderationpolicy"
+	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -14,6 +16,7 @@ import (
 	"opencsg.com/csghub-server/builder/deploy"
 	"opencsg.com/csghub-server/builder/deploy/common"
 	"opencsg.com/csghub-server/builder/event"
+	"opencsg.com/csghub-server/builder/moderationpolicy"
 	"opencsg.com/csghub-server/builder/redis"
 	"opencsg.com/csghub-server/builder/store/cache"
 	"opencsg.com/csghub-server/builder/store/database"
@@ -26,12 +29,8 @@ import (
 
 var enableSwagger bool
 
-const (
-	// historicalMigrationTimeout limits the migration context during server startup.
-	historicalMigrationTimeout = 15 * time.Minute
-	// historicalMigrationLockExpiration lets the lock outlive the startup migration context by 20 seconds.
-	historicalMigrationLockExpiration = historicalMigrationTimeout + 20*time.Second
-)
+// historicalMigrationTimeout bounds the work after acquiring the migration lease.
+const historicalMigrationTimeout = 15 * time.Minute
 
 func init() {
 	serverCmd.Flags().BoolVar(&enableSwagger, "swagger", false, "Start swagger help docs")
@@ -80,14 +79,6 @@ var serverCmd = &cobra.Command{
 			return fmt.Errorf("database initialization failed: %w", err)
 		}
 
-		appDB := database.GetDB()
-		migrator := migrations.NewMigrator(appDB)
-
-		slog.Info("run migration")
-		ctx, cancel := context.WithTimeout(cmd.Context(), historicalMigrationTimeout)
-		defer cancel()
-		ctx = migrations.WithDatabase(ctx, appDB)
-
 		locker, err := cache.NewCache(cmd.Context(), cache.RedisConfig{
 			Addr:     cfg.Redis.Endpoint,
 			Username: cfg.Redis.User,
@@ -97,30 +88,7 @@ var serverCmd = &cobra.Command{
 			return fmt.Errorf("initializing locker: %w", err)
 		}
 
-		err = locker.RunWhileLocked(ctx, "migration_migrate", historicalMigrationLockExpiration, func(ctx context.Context) error {
-			// migration init
-			err = migrator.Init(ctx)
-			if err != nil {
-				slog.Error("failed to init migration", slog.Any("error", err))
-				return fmt.Errorf("failed to init migration: %w", err)
-			}
-
-			// migration migrate
-			group, err := migrator.Migrate(ctx)
-			if err != nil {
-				return fmt.Errorf("failed to migrate: %w", err)
-			}
-			if err := migrations.RefreshAuditTriggers(ctx, appDB.BunDB); err != nil {
-				return fmt.Errorf("refresh audit row triggers: %w", err)
-			}
-			if group.IsZero() {
-				slog.Info("there are no new migrations to run (database is up to date)")
-			}
-			slog.Info(fmt.Sprintf("migrated to %s", group))
-			return nil
-		})
-
-		if err != nil {
+		if err := runStartupMigrations(cmd.Context(), locker, database.GetDB()); err != nil {
 			return fmt.Errorf("failed to run migration: %w", err)
 		}
 
@@ -178,6 +146,36 @@ var serverCmd = &cobra.Command{
 		router.RunServer(cfg, enableSwagger)
 		return nil
 	},
+}
+
+// Scope signal handling to bootstrap so the HTTP server retains its own shutdown behavior.
+func runStartupMigrations(ctx context.Context, locker cache.RedisClient, appDB *database.DB) error {
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	migrator := migrations.NewMigrator(appDB)
+	slog.Info("run migration")
+	return migrations.RunLocked(ctx, appDB, locker, func(ctx context.Context) error {
+		ctx, cancel := context.WithTimeout(ctx, historicalMigrationTimeout)
+		defer cancel()
+		if err := migrator.Init(ctx); err != nil {
+			slog.Error("failed to init migration", slog.Any("error", err))
+			return fmt.Errorf("failed to init migration: %w", err)
+		}
+
+		group, err := migrator.Migrate(ctx)
+		if err != nil {
+			return fmt.Errorf("failed to migrate: %w", err)
+		}
+		if err := migrations.RefreshAuditTriggers(ctx, appDB.BunDB); err != nil {
+			return fmt.Errorf("refresh audit row triggers: %w", err)
+		}
+		if group.IsZero() {
+			slog.Info("there are no new migrations to run (database is up to date)")
+			return nil
+		}
+		slog.Info(fmt.Sprintf("migrated to %s", group))
+		return nil
+	})
 }
 
 func serverExample() string {

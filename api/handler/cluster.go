@@ -66,6 +66,39 @@ func (h *ClusterHandler) Index(ctx *gin.Context) {
 	httpbase.OK(ctx, clusters)
 }
 
+// ListClusters godoc
+// @Security     ApiKey
+// @Summary      List clusters
+// @Description  Returns every cluster from the database, optionally filtered by enable status.
+// @Tags         Cluster
+// @Accept       json
+// @Produce      json
+// @Param        enable  query  bool  false  "Filter by enable status"
+// @Success      200  {object}  types.Response{data=[]types.ClusterRes} "OK"
+// @Failure      400  {object}  types.APIBadRequest "Bad request"
+// @Failure      401  {object}  types.APIUnauthorized "Unauthorized"
+// @Failure      403  {object}  types.APIForbidden "Forbidden"
+// @Failure      500  {object}  types.APIInternalServerError "Internal server error"
+// @Router       /admin/cluster [get]
+func (h *ClusterHandler) ListClusters(ctx *gin.Context) {
+	var req types.ClusterListReq
+	if raw, ok := ctx.GetQuery("enable"); ok {
+		enable, err := strconv.ParseBool(raw)
+		if err != nil {
+			httpbase.BadRequest(ctx, "enable must be a boolean")
+			return
+		}
+		req.Enable = &enable
+	}
+	clusters, err := h.c.ListClusters(ctx.Request.Context(), req.Enable)
+	if err != nil {
+		slog.ErrorContext(ctx.Request.Context(), "Failed to list clusters", slog.Any("error", err))
+		httpbase.ServerError(ctx, err)
+		return
+	}
+	httpbase.OK(ctx, clusters)
+}
+
 // GetClusterById   godoc
 // @Security     ApiKey
 // @Summary      Get cluster by id

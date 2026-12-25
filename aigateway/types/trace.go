@@ -18,6 +18,10 @@ const (
 	TraceErrSensitivePrompt     = "sensitive_prompt"
 	TraceErrUpstreamUnavailable = "upstream_unavailable"
 	TraceErrUpstreamError       = "upstream_error"
+	// TraceErrGateway marks a failure the gateway itself decided, such as a
+	// request that cannot be adapted to the upstream protocol. These errors
+	// never reached an upstream and must not be reported as upstream errors.
+	TraceErrGateway = "gateway_error"
 )
 
 type GenerationStart struct {

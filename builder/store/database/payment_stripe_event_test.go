@@ -10,6 +10,7 @@ import (
 )
 
 func TestPaymentStripeEventStore_CURD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesPaymentStripeEvent)
 	ctx := context.TODO()
 

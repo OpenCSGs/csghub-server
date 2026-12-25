@@ -274,7 +274,7 @@ func TestSpaceComponent_Index(t *testing.T) {
 
 	sc.mocks.stores.SpaceMock().EXPECT().ByRepoIDs(ctx, []int64{123, 124}).Return(
 		[]database.Space{
-			{ID: 11, RepositoryID: 123, Repository: &database.Repository{
+			{ID: 11, RepositoryID: 123, Env: "SECRET_ENV=1", Secrets: "API_KEY=secret1", Repository: &database.Repository{
 				ID:   123,
 				Name: "r1",
 				User: database.User{
@@ -284,7 +284,7 @@ func TestSpaceComponent_Index(t *testing.T) {
 					Avatar:   "avatar",
 				},
 			}},
-			{ID: 12, RepositoryID: 124, Repository: &database.Repository{
+			{ID: 12, RepositoryID: 124, Env: "SECRET_ENV=2", Secrets: "API_KEY=secret2", Repository: &database.Repository{
 				ID:   124,
 				Name: "r2",
 				User: database.User{
@@ -310,6 +310,10 @@ func TestSpaceComponent_Index(t *testing.T) {
 	data, total, err := sc.Index(ctx, &types.RepoFilter{Sort: "z", Username: "user"}, 10, 1, false)
 	require.Nil(t, err)
 	require.Equal(t, 100, total)
+	for _, sp := range data {
+		require.Empty(t, sp.Secrets)
+		require.Empty(t, sp.Env)
+	}
 	require.Equal(t, []*types.Space{
 		{
 			RepositoryID: 123, Name: "r1", Tags: []types.RepoTag{{Name: "t1"}},
@@ -557,22 +561,87 @@ func TestSpaceComponent_UserLikeSpaces(t *testing.T) {
 
 func TestSpaceComponent_ListByPath(t *testing.T) {
 	ctx := context.TODO()
-	sc := initializeTestSpaceComponent(ctx, t)
 
-	sc.mocks.stores.SpaceMock().EXPECT().ListByPath(ctx, []string{"foo"}).Return(
-		[]database.Space{
-			{ID: 1, RepositoryID: 11, Repository: &database.Repository{ID: 11, Name: "r1"}},
-			{ID: 2, RepositoryID: 12, Repository: &database.Repository{ID: 12, Name: "r2"}},
-		}, nil,
-	)
+	t.Run("empty paths returns nil without store call", func(t *testing.T) {
+		sc := initializeTestSpaceComponent(ctx, t)
+		data, err := sc.ListByPath(ctx, nil, "")
+		require.NoError(t, err)
+		require.Nil(t, data)
+	})
 
-	data, err := sc.ListByPath(ctx, []string{"foo"})
-	require.Nil(t, err)
-	require.Equal(t, []*types.Space{
-		{Name: "r1", Status: "NoAppFile", RepositoryID: 11},
-		{Name: "r2", Status: "NoAppFile", RepositoryID: 12},
-	}, data)
+	t.Run("anonymous user sees only public spaces without secrets or env", func(t *testing.T) {
+		sc := initializeTestSpaceComponent(ctx, t)
+		sc.mocks.stores.SpaceMock().EXPECT().ListByPath(ctx, []string{"pub/s1", "priv/s2"}, true).Return(
+			[]database.Space{
+				{
+					ID: 1, RepositoryID: 11, Env: `{"TOKEN":"secret-env"}`, Secrets: `{"KEY":"secret-val"}`,
+					Repository: &database.Repository{ID: 11, Name: "s1", Path: "pub/s1", Private: false},
+				},
+				// Defense-in-depth: even if store returned a private row, anonymous must still drop it.
+				{
+					ID: 2, RepositoryID: 12, Env: `{"TOKEN":"priv-env"}`, Secrets: `{"KEY":"priv-val"}`,
+					Repository: &database.Repository{ID: 12, Name: "s2", Path: "priv/s2", Private: true},
+				},
+			}, nil,
+		).Once()
 
+		data, err := sc.ListByPath(ctx, []string{"pub/s1", "priv/s2"}, "")
+		require.NoError(t, err)
+		require.Equal(t, []*types.Space{
+			{Name: "s1", Path: "pub/s1", Status: "NoAppFile", RepositoryID: 11},
+		}, data)
+		require.Empty(t, data[0].Secrets)
+		require.Empty(t, data[0].Env)
+	})
+
+	t.Run("authenticated user filters private spaces via AllowReadAccessRepo and strips secrets and env", func(t *testing.T) {
+		sc := initializeTestSpaceComponent(ctx, t)
+		privAllowedRepo := &database.Repository{ID: 12, Name: "s2", Path: "alice/priv", Private: true}
+		privDeniedRepo := &database.Repository{ID: 13, Name: "s3", Path: "bob/priv", Private: true}
+
+		sc.mocks.stores.SpaceMock().EXPECT().ListByPath(ctx, []string{"pub/s1", "alice/priv", "bob/priv"}, false).Return(
+			[]database.Space{
+				{
+					ID: 1, RepositoryID: 11, Env: `{"E":"1"}`, Secrets: `{"S":"1"}`,
+					Repository: &database.Repository{ID: 11, Name: "s1", Path: "pub/s1", Private: false},
+				},
+				{
+					ID: 2, RepositoryID: 12, Env: `{"E":"2"}`, Secrets: `{"S":"2"}`,
+					Repository: privAllowedRepo,
+				},
+				{
+					ID: 3, RepositoryID: 13, Env: `{"E":"3"}`, Secrets: `{"S":"3"}`,
+					Repository: privDeniedRepo,
+				},
+			}, nil,
+		).Once()
+		sc.mocks.components.repo.EXPECT().AllowReadAccessRepo(ctx, privAllowedRepo, "alice").Return(true, nil).Once()
+		sc.mocks.components.repo.EXPECT().AllowReadAccessRepo(ctx, privDeniedRepo, "alice").Return(false, nil).Once()
+
+		data, err := sc.ListByPath(ctx, []string{"pub/s1", "alice/priv", "bob/priv"}, "alice")
+		require.NoError(t, err)
+		require.Equal(t, []*types.Space{
+			{Name: "s1", Path: "pub/s1", Private: false, Status: "NoAppFile", RepositoryID: 11},
+			{Name: "s2", Path: "alice/priv", Private: true, Status: "NoAppFile", RepositoryID: 12},
+		}, data)
+		for _, sp := range data {
+			require.Empty(t, sp.Secrets)
+			require.Empty(t, sp.Env)
+		}
+	})
+
+	t.Run("permission check error fails closed", func(t *testing.T) {
+		sc := initializeTestSpaceComponent(ctx, t)
+		privRepo := &database.Repository{ID: 12, Name: "s2", Path: "bob/priv", Private: true}
+		sc.mocks.stores.SpaceMock().EXPECT().ListByPath(ctx, []string{"bob/priv"}, false).Return(
+			[]database.Space{{ID: 2, RepositoryID: 12, Repository: privRepo}}, nil,
+		).Once()
+		sc.mocks.components.repo.EXPECT().AllowReadAccessRepo(ctx, privRepo, "alice").Return(false, errors.New("rebac error")).Once()
+
+		data, err := sc.ListByPath(ctx, []string{"bob/priv"}, "alice")
+		require.Error(t, err)
+		require.Nil(t, data)
+	})
 }
 
 func TestSpaceComponent_AllowCallApi(t *testing.T) {
@@ -604,12 +673,13 @@ func TestSpaceComponent_Wakeup(t *testing.T) {
 			&database.Deploy{SvcName: "svc"}, nil,
 		)
 
-		sc.mocks.deployer.EXPECT().Wakeup(ctx, types.DeployRequest{
-			SpaceID:   1,
-			Namespace: "ns",
-			Name:      "n",
-			SvcName:   "svc",
-		}).Return(nil)
+		want := types.DeployRequest{
+			SpaceID: 1, Namespace: "ns", Name: "n", SvcName: "svc",
+		}
+		if spaceAdmissionEnabled {
+			want.Annotation = `{"hub-deploy-user":"user","hub-res-name":"ns/n","hub-res-type":"space"}`
+		}
+		sc.mocks.deployer.EXPECT().Wakeup(ctx, want).Return(nil)
 
 		err := sc.Wakeup(ctx, "ns", "n", "user")
 		require.Nil(t, err)
@@ -655,16 +725,6 @@ func TestSpaceComponent_Stop(t *testing.T) {
 		err := sc.Stop(ctx, "ns", "n", "user")
 		require.Nil(t, err)
 	})
-	t.Run("StopWithoutAppFile", func(t *testing.T) {
-		sc.mocks.stores.SpaceMock().EXPECT().FindByPath(ctx, "ns2", "n2").Return(&database.Space{
-			ID:         1,
-			HasAppFile: false,
-			Repository: &database.Repository{User: database.User{Username: "user"}},
-		}, nil)
-
-		err := sc.Stop(ctx, "ns2", "n2", "user")
-		require.Equal(t, true, errors.Is(err, errorx.ErrNoEntryFile))
-	})
 	t.Run("StopByNonCreator", func(t *testing.T) {
 		sc.mocks.stores.SpaceMock().EXPECT().FindByPath(ctx, "ns", "n").Return(&database.Space{
 			ID:         1,
@@ -679,6 +739,32 @@ func TestSpaceComponent_Stop(t *testing.T) {
 		err := sc.Stop(ctx, "ns", "n", "operator")
 		require.ErrorIs(t, err, errorx.ErrForbidden)
 	})
+}
+
+func TestSpaceComponent_DeployRejectsActorResource(t *testing.T) {
+	for name, mask := range map[string]types.ScenarioType{
+		"actor only":       types.ScenarioSubstrateActor,
+		"mixed with space": types.ScenarioSubstrateActor | types.ScenarioSpace,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			sc := initializeTestSpaceComponent(ctx, t)
+			sc.mocks.stores.SpaceMock().EXPECT().FindByPath(ctx, "owner", "demo").Return(&database.Space{
+				ID: 1, SKU: "42", HasAppFile: true,
+				Repository: &database.Repository{Path: "owner/demo", User: database.User{Username: "owner"}},
+			}, nil).Once()
+			sc.mocks.components.repo.EXPECT().GetNamespaceBillingUUID(ctx, "owner").Return("billing", nil).Once()
+			sc.mocks.stores.SpaceResourceMock().EXPECT().FindByID(ctx, int64(42)).Return(&database.SpaceResource{
+				ID: 42, Scenarios: int64(mask),
+			}, nil).Once()
+
+			id, err := sc.Deploy(ctx, "owner", "demo", "owner")
+			require.ErrorIs(t, err, errorx.ErrResourceScenarioMismatch)
+			require.Equal(t, int64(-1), id)
+			sc.mocks.components.repo.AssertNumberOfCalls(t, "CheckAccountAndResource", 0)
+			sc.mocks.deployer.AssertNumberOfCalls(t, "Deploy", 0)
+		})
+	}
 }
 
 func TestSpaceComponent_DeployByNonCreator(t *testing.T) {
@@ -1064,7 +1150,7 @@ func TestSpaceComponent_StatusByPaths(t *testing.T) {
 	})
 
 	t.Run("space not found", func(t *testing.T) {
-		sc.mocks.stores.SpaceMock().EXPECT().ListByPath(ctx, []string{"nonexistent/space"}).
+		sc.mocks.stores.SpaceMock().EXPECT().ListByPath(ctx, []string{"nonexistent/space"}, false).
 			Return([]database.Space{}, nil).Once()
 
 		// When no spaces are found, spaceIDs will be empty, but GetLatestDeploysBySpaceIDs is still called
@@ -1087,7 +1173,7 @@ func TestSpaceComponent_StatusByPaths(t *testing.T) {
 			Sdk:        types.NGINX.Name,
 		}
 
-		sc.mocks.stores.SpaceMock().EXPECT().ListByPath(ctx, []string{"ns1/space1"}).
+		sc.mocks.stores.SpaceMock().EXPECT().ListByPath(ctx, []string{"ns1/space1"}, false).
 			Return([]database.Space{*dbSpace}, nil).Once()
 
 		// GetLatestDeploysBySpaceIDs is called with all found space IDs, even if they don't have HasAppFile
@@ -1110,7 +1196,7 @@ func TestSpaceComponent_StatusByPaths(t *testing.T) {
 			Sdk:        "streamlit",
 		}
 
-		sc.mocks.stores.SpaceMock().EXPECT().ListByPath(ctx, []string{"ns2/space2"}).
+		sc.mocks.stores.SpaceMock().EXPECT().ListByPath(ctx, []string{"ns2/space2"}, false).
 			Return([]database.Space{*dbSpace}, nil).Once()
 
 		// GetLatestDeploysBySpaceIDs is called with all found space IDs, even if they don't have HasAppFile
@@ -1132,7 +1218,7 @@ func TestSpaceComponent_StatusByPaths(t *testing.T) {
 			HasAppFile: true,
 		}
 
-		sc.mocks.stores.SpaceMock().EXPECT().ListByPath(ctx, []string{"ns3/space3"}).
+		sc.mocks.stores.SpaceMock().EXPECT().ListByPath(ctx, []string{"ns3/space3"}, false).
 			Return([]database.Space{*dbSpace}, nil).Once()
 
 		sc.mocks.stores.DeployTaskMock().EXPECT().GetLatestDeploysBySpaceIDs(ctx, []int64{3}).
@@ -1158,7 +1244,7 @@ func TestSpaceComponent_StatusByPaths(t *testing.T) {
 			Status: 23, // Running
 		}
 
-		sc.mocks.stores.SpaceMock().EXPECT().ListByPath(ctx, []string{"ns4/space4"}).
+		sc.mocks.stores.SpaceMock().EXPECT().ListByPath(ctx, []string{"ns4/space4"}, false).
 			Return([]database.Space{*dbSpace}, nil).Once()
 
 		sc.mocks.stores.DeployTaskMock().EXPECT().GetLatestDeploysBySpaceIDs(ctx, []int64{4}).
@@ -1184,7 +1270,7 @@ func TestSpaceComponent_StatusByPaths(t *testing.T) {
 			Status: 26, // Stopped
 		}
 
-		sc.mocks.stores.SpaceMock().EXPECT().ListByPath(ctx, []string{"ns5/space5"}).
+		sc.mocks.stores.SpaceMock().EXPECT().ListByPath(ctx, []string{"ns5/space5"}, false).
 			Return([]database.Space{*dbSpace}, nil).Once()
 
 		sc.mocks.stores.DeployTaskMock().EXPECT().GetLatestDeploysBySpaceIDs(ctx, []int64{5}).
@@ -1227,7 +1313,7 @@ func TestSpaceComponent_StatusByPaths(t *testing.T) {
 			Status: 23, // Running
 		}
 
-		sc.mocks.stores.SpaceMock().EXPECT().ListByPath(ctx, paths).
+		sc.mocks.stores.SpaceMock().EXPECT().ListByPath(ctx, paths, false).
 			Return([]database.Space{*dbSpace6, *dbSpace7, *dbSpace8}, nil).Once()
 
 		sc.mocks.stores.DeployTaskMock().EXPECT().GetLatestDeploysBySpaceIDs(ctx, []int64{6, 7, 8}).
@@ -1252,7 +1338,7 @@ func TestSpaceComponent_StatusByPaths(t *testing.T) {
 	})
 
 	t.Run("ListByPath error", func(t *testing.T) {
-		sc.mocks.stores.SpaceMock().EXPECT().ListByPath(ctx, []string{"error/space"}).
+		sc.mocks.stores.SpaceMock().EXPECT().ListByPath(ctx, []string{"error/space"}, false).
 			Return(nil, errors.New("database error")).Once()
 
 		result, err := sc.StatusByPaths(ctx, []string{"error/space"})
@@ -1269,7 +1355,7 @@ func TestSpaceComponent_StatusByPaths(t *testing.T) {
 			HasAppFile: true,
 		}
 
-		sc.mocks.stores.SpaceMock().EXPECT().ListByPath(ctx, []string{"ns10/space10"}).
+		sc.mocks.stores.SpaceMock().EXPECT().ListByPath(ctx, []string{"ns10/space10"}, false).
 			Return([]database.Space{*dbSpace}, nil).Once()
 
 		sc.mocks.stores.DeployTaskMock().EXPECT().GetLatestDeploysBySpaceIDs(ctx, []int64{10}).

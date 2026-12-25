@@ -47,6 +47,14 @@ var cmdLaunch = &cobra.Command{
 		}
 		policyCtx, stopPolicy := context.WithCancel(cmd.Context())
 		defer stopPolicy()
+		// The moderation service is the controlled upgrade step that
+		// materializes the first database-owned policy from deployment
+		// configuration. Other processes only read it.
+		if created, err := checker.BootstrapPolicy(policyCtx, cfg); err != nil {
+			slog.Error("unable to bootstrap moderation policy from deployment configuration", "error", err)
+		} else if created {
+			slog.Info("moderation policy migrated into the database")
+		}
 		if err := checker.StartPolicy(policyCtx, cfg); err != nil {
 			return fmt.Errorf("initialize moderation policy: %w", err)
 		}

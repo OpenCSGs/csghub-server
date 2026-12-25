@@ -31,6 +31,7 @@ func (c *fakeMirrorDeleteJobCancelClient) JobCancelTx(ctx context.Context, tx *s
 
 // TestMirrorStore_MetadataUpdatePreservesLatestPublication checks business outcomes and ordered SQL calls with mocks.
 func TestMirrorStore_MetadataUpdatePreservesLatestPublication(t *testing.T) {
+	t.Parallel()
 	sqlFixturesMirror.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -82,7 +83,7 @@ func TestMirrorStore_MetadataUpdatePreservesLatestPublication(t *testing.T) {
 				require.Equal(t, repo.ID, current.RepositoryID)
 				require.Equal(t, task.Status, current.Status)
 				require.True(t, current.LastUpdatedAt.Equal(stale.LastUpdatedAt))
-				require.NoError(t, repos.PublishPendingModelRepo(ctx, repo.ID))
+				require.NoError(t, repos.PublishPendingModelRepo(ctx, repo.ID, canPublishAdmittedFixture))
 				got, err := repos.FindById(ctx, repo.ID)
 				require.NoError(t, err)
 				require.Equal(t, !tc.finishFirst, got.Private)
@@ -91,7 +92,7 @@ func TestMirrorStore_MetadataUpdatePreservesLatestPublication(t *testing.T) {
 					_, err = tasks.UpdateStatusAndRepoSyncStatus(ctx, task, database.MirrorNoLfsToSync)
 					require.NoError(t, err)
 				}
-				require.NoError(t, repos.PublishPendingModelRepo(ctx, repo.ID))
+				require.NoError(t, repos.PublishPendingModelRepo(ctx, repo.ID, canPublishAdmittedFixture))
 				got, err = repos.FindById(ctx, repo.ID)
 				require.NoError(t, err)
 				require.Equal(t, tc.cancelPublish, got.Private)
@@ -105,6 +106,7 @@ func TestMirrorStore_MetadataUpdatePreservesLatestPublication(t *testing.T) {
 // TestMirrorStore_UpdateTasklessLegacyFailure preserves failure reporting and
 // configuration changes for legacy mirrors that have not acquired a task yet.
 func TestMirrorStore_UpdateTasklessLegacyFailure(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMirror)
 	ctx := context.Background()
 	store := database.NewMirrorStoreWithDB(db)
@@ -126,6 +128,7 @@ func TestMirrorStore_UpdateTasklessLegacyFailure(t *testing.T) {
 }
 
 func TestMirrorStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMirror)
 
 	ctx := context.TODO()
@@ -233,6 +236,7 @@ func TestMirrorStore_CRUD(t *testing.T) {
 
 // TestMirrorStore_DeleteWithTaskCancelTxCancelsJobsAndDeletesMirror verifies only the current task job is cancelled.
 func TestMirrorStore_DeleteWithTaskCancelTxCancelsJobsAndDeletesMirror(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMirror)
 
 	ctx := context.TODO()
@@ -289,6 +293,7 @@ func TestMirrorStore_DeleteWithTaskCancelTxCancelsJobsAndDeletesMirror(t *testin
 
 // TestMirrorStore_DeletePropagatesJobCancelFailure checks business decisions and ordered SQL calls with mocks.
 func TestMirrorStore_DeletePropagatesJobCancelFailure(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMirror)
 	ctx := context.TODO()
 
@@ -328,6 +333,7 @@ func TestMirrorStore_DeletePropagatesJobCancelFailure(t *testing.T) {
 
 // TestMirrorStore_DeleteWithTaskCancelTxKeepsCompletedRepoStatus verifies completed synchronization remains completed.
 func TestMirrorStore_DeleteWithTaskCancelTxKeepsCompletedRepoStatus(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMirror)
 
 	ctx := context.TODO()
@@ -375,6 +381,7 @@ func TestMirrorStore_DeleteWithTaskCancelTxKeepsCompletedRepoStatus(t *testing.T
 // repo, so the repo lookup inside the transaction must tolerate the missing
 // row instead of rolling the whole deletion back.
 func TestMirrorStore_DeleteWithTaskCancelTxSucceedsWhenRepoDeleted(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMirror)
 
 	ctx := context.TODO()
@@ -428,6 +435,7 @@ func TestMirrorStore_DeleteWithTaskCancelTxSucceedsWhenRepoDeleted(t *testing.T)
 }
 
 func TestMirrorStore_FindWithMapping(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMirror)
 	ctx := context.TODO()
 
@@ -469,6 +477,7 @@ func TestMirrorStore_FindWithMapping(t *testing.T) {
 }
 
 func TestMirrorStore_ToSync(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMirror)
 	ctx := context.TODO()
 
@@ -509,6 +518,7 @@ func TestMirrorStore_ToSync(t *testing.T) {
 }
 
 func TestMirrorStore_IndexWithPagination(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMirror)
 	ctx := context.TODO()
 
@@ -558,6 +568,7 @@ func TestMirrorStore_IndexWithPagination(t *testing.T) {
 
 // TestMirrorStore_IndexSyncWithPagination verifies static search includes usernames.
 func TestMirrorStore_IndexSyncWithPagination(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMirror)
 	ctx := context.TODO()
 
@@ -579,6 +590,7 @@ func TestMirrorStore_IndexSyncWithPagination(t *testing.T) {
 
 // TestMirrorStore_IndexSyncWithPaginationOrdersByCurrentTaskUpdatedAt verifies recent current tasks sort first and taskless mirrors last.
 func TestMirrorStore_IndexSyncWithPaginationOrdersByCurrentTaskUpdatedAt(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMirror)
 	ctx := context.TODO()
 
@@ -617,6 +629,7 @@ func TestMirrorStore_IndexSyncWithPaginationOrdersByCurrentTaskUpdatedAt(t *test
 
 // TestMirrorStore_IndexSyncWithPaginationFiltersTaskStatus verifies status conditions apply only to current tasks before pagination.
 func TestMirrorStore_IndexSyncWithPaginationFiltersTaskStatus(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMirror)
 	ctx := context.TODO()
 
@@ -693,6 +706,7 @@ func mirrorIDs(mirrors []database.Mirror) []int64 {
 }
 
 func TestMirrorStore_StatusCount(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMirror)
 	ctx := context.TODO()
 
@@ -719,6 +733,7 @@ func TestMirrorStore_StatusCount(t *testing.T) {
 }
 
 func TestMirrorStore_FindBySourceURLs(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMirror)
 	ctx := context.TODO()
 
@@ -741,6 +756,7 @@ func TestMirrorStore_FindBySourceURLs(t *testing.T) {
 }
 
 func TestMirrorStore_BatchUpdate(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMirror)
 
 	ctx := context.TODO()
@@ -794,6 +810,7 @@ func TestMirrorStore_BatchUpdate(t *testing.T) {
 
 // TestMirrorStoreBatchUpdatePreservesConcurrentBindingAndCompletion owns setup and SQL expectations for each selected scenario.
 func TestMirrorStoreBatchUpdatePreservesConcurrentBindingAndCompletion(t *testing.T) {
+	t.Parallel()
 	sqlFixturesMirror.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -832,6 +849,7 @@ func TestMirrorStoreBatchUpdatePreservesConcurrentBindingAndCompletion(t *testin
 }
 
 func TestMirrorStore_BatchCreate(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMirror)
 	ctx := context.TODO()
 
@@ -852,6 +870,7 @@ func TestMirrorStore_BatchCreate(t *testing.T) {
 
 // TestMirrorStoreToBeScheduledOrdersByPriority verifies lower numeric priority values are scheduled first.
 func TestMirrorStoreToBeScheduledOrdersByPriority(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMirror)
 	ctx := context.TODO()
 	store := database.NewMirrorStoreWithDB(db)
@@ -874,6 +893,7 @@ func TestMirrorStoreToBeScheduledOrdersByPriority(t *testing.T) {
 }
 
 func TestMirrorStoreDeferredLegacyDoesNotStarveReadyMirror(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMirror)
 
 	ctx := context.Background()
@@ -909,6 +929,7 @@ func TestMirrorStoreDeferredLegacyDoesNotStarveReadyMirror(t *testing.T) {
 }
 
 func TestMirrorStoreFindBySourceURLsMatchesGitSuffix(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMirror)
 	ctx := context.Background()
 	store := database.NewMirrorStoreWithDB(db)
@@ -925,6 +946,7 @@ func TestMirrorStoreFindBySourceURLsMatchesGitSuffix(t *testing.T) {
 }
 
 func TestMirrorStoreDeferDoesNotModifyBoundMirror(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMirror)
 	ctx := context.Background()
 	store := database.NewMirrorStoreWithDB(db)
@@ -941,6 +963,7 @@ func TestMirrorStoreDeferDoesNotModifyBoundMirror(t *testing.T) {
 }
 
 func TestMirrorStoreRetriesOldestDeferralBeforePriority(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMirror)
 	ctx := context.Background()
 	store := database.NewMirrorStoreWithDB(db)
@@ -959,6 +982,7 @@ func TestMirrorStoreRetriesOldestDeferralBeforePriority(t *testing.T) {
 }
 
 func TestMirrorStoreActiveBoundTasksDoNotFillSchedulingBatch(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMirror)
 
 	ctx := context.Background()
@@ -1059,6 +1083,7 @@ func TestMirrorStoreQueueCounts(t *testing.T) {
 
 // TestMirrorStoreQueueCountsAggregatesOnly checks bounded results without JSON identity or diagnostics.
 func TestMirrorStoreQueueCountsAggregatesOnly(t *testing.T) {
+	t.Parallel()
 	sqlDB, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	db := bun.NewDB(sqlDB, pgdialect.New())
@@ -1075,6 +1100,7 @@ func TestMirrorStoreQueueCountsAggregatesOnly(t *testing.T) {
 
 // TestMirrorStoreQueueCountsEmptyAndError distinguishes empty queues from a failed query.
 func TestMirrorStoreQueueCountsEmptyAndError(t *testing.T) {
+	t.Parallel()
 	sqlDB, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	db := bun.NewDB(sqlDB, pgdialect.New())
@@ -2375,8 +2401,8 @@ var sqlFixturesMirror = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinit
 {"sql_ref":"selectMirrorTasks_d93247e","columns":["id","mirror_id"],"rows":[[2,1]]},
 {"columns_ref":"mirrorsFields_31a33c0","sql_ref":"selectMirrors_9bff573","rows":[[1,"","",0,null,null,null,null,null,7,null,null,{"time":"2026-11-14T06:00:00.417Z"},null,null,null,null,null,"finished",null,null,0,null,null,2,{"time":"2026-11-14T06:00:00.404846Z"},{"time":"2026-11-14T06:00:00.420451Z"}]]},
 {"columns_ref":"repositoriesFields_acc79fa","sql_ref":"selectRepositories_7b0da34","rows":[[7,0,"publication/new-task-running","models_publication/new-task-running","new-task-running","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:00.404846Z"},{"time":"2026-11-14T06:00:00.404846Z"}]]},
-{"columns_ref":"mirrorTasksFields_b15ec7a","sql_ref":"selectMirrorTasks_f5193c5","rows":[["",2,1,null,"finished",0,"",3,"","",789,null,0,false,{"time":"2026-11-14T06:00:00.419863Z"},{"time":"2026-11-14T06:00:00.423323Z"},{"time":"2026-11-14T06:00:00.404846Z"},{"time":"2026-11-14T06:00:00.423324Z"}]]},
-{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET private = FALSE, pending_publish = FALSE WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 7)"},
+{"columns_ref":"mirrorTasksFields_b15ec7a","sql_ref":"selectMirrorTasks_f5193c5","rows":[["",2,1,null,"finished",0,"model-mirror-quarantine:v2:{\"branch\":\"main\",\"refs\":{\"refs/heads/main\":\"a430b665ba4cf03166018174b61a789922badbb5\"}}",3,"","a430b665ba4cf03166018174b61a789922badbb5",789,null,0,false,{"time":"2026-11-14T06:00:00.419863Z"},{"time":"2026-11-14T06:00:00.423323Z"},{"time":"2026-11-14T06:00:00.404846Z"},{"time":"2026-11-14T06:00:00.423324Z"}]]},
+` + legacyUploadGuardSQL(7) + `{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET private = FALSE, pending_publish = FALSE WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 7)"},
 {"tx":"commit"},
 {"columns_ref":"repositoriesFields_acc79fa","sql_ref":"selectRepositories_2a8d134","rows":[[7,0,"publication/new-task-running","models_publication/new-task-running","new-task-running","",null,false,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:00.404846Z"},{"time":"2026-11-14T06:00:00.404846Z"}]]}
 ]`,
@@ -2426,8 +2452,8 @@ var sqlFixturesMirror = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinit
 {"sql_ref":"selectMirrorTasks_3a502e4","columns":["id","mirror_id"],"rows":[[4,2]]},
 {"columns_ref":"mirrorsFields_31a33c0","sql_ref":"selectMirrors_c0114a8","rows":[[2,"","",0,null,null,null,null,null,8,null,null,{"time":"2026-11-14T06:00:00.426Z"},null,null,null,null,null,"finished",null,null,0,null,null,4,{"time":"2026-11-14T06:00:00.404846Z"},{"time":"2026-11-14T06:00:00.431078Z"}]]},
 {"columns_ref":"repositoriesFields_acc79fa","sql_ref":"selectRepositories_22a094c","rows":[[8,0,"publication/new-task-already-completed","models_publication/new-task-already-completed","new-task-already-completed","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:00.404846Z"},{"time":"2026-11-14T06:00:00.404846Z"}]]},
-{"columns_ref":"mirrorTasksFields_b15ec7a","sql_ref":"selectMirrorTasks_b4d346b","rows":[["",4,2,null,"finished",0,"",3,"","",789,null,0,false,{"time":"2026-11-14T06:00:00.429209Z"},{"time":"2026-11-14T06:00:00.430517Z"},{"time":"2026-11-14T06:00:00.404846Z"},{"time":"2026-11-14T06:00:00.430518Z"}]]},
-{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET private = FALSE, pending_publish = FALSE WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 8)"},
+{"columns_ref":"mirrorTasksFields_b15ec7a","sql_ref":"selectMirrorTasks_b4d346b","rows":[["",4,2,null,"finished",0,"model-mirror-quarantine:v2:{\"branch\":\"main\",\"refs\":{\"refs/heads/main\":\"192c972fbb2f05ec1247c834113caf4379b7c82f\"}}",3,"","192c972fbb2f05ec1247c834113caf4379b7c82f",789,null,0,false,{"time":"2026-11-14T06:00:00.429209Z"},{"time":"2026-11-14T06:00:00.430517Z"},{"time":"2026-11-14T06:00:00.404846Z"},{"time":"2026-11-14T06:00:00.430518Z"}]]},
+` + legacyUploadGuardSQL(8) + `{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET private = FALSE, pending_publish = FALSE WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 8)"},
 {"tx":"commit"},
 {"columns_ref":"repositoriesFields_acc79fa","sql_ref":"selectRepositories_7425bf3","rows":[[8,0,"publication/new-task-already-completed","models_publication/new-task-already-completed","new-task-already-completed","",null,false,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:00.404846Z"},{"time":"2026-11-14T06:00:00.404846Z"}]]},
 {"tx":"begin"},
@@ -2557,8 +2583,8 @@ var sqlFixturesMirror = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinit
 {"sql_ref":"selectMirrorTasks_d2bd847","columns":["id","mirror_id"],"rows":[[8,4]]},
 {"columns_ref":"mirrorsFields_31a33c0","sql_ref":"selectMirrors_6667455","rows":[[4,"","",0,null,null,null,null,null,10,null,null,{"time":"2026-11-14T06:00:00.444Z"},null,null,null,null,null,"finished",null,null,0,null,null,8,{"time":"2026-11-14T06:00:00.404846Z"},{"time":"2026-11-14T06:00:00.4468Z"}]]},
 {"columns_ref":"repositoriesFields_acc79fa","sql_ref":"selectRepositories_cbdf42f","rows":[[10,0,"publication/snapshot-predates-first-task","models_publication/snapshot-predates-first-task","snapshot-predates-first-task","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:00.404846Z"},{"time":"2026-11-14T06:00:00.404846Z"}]]},
-{"columns_ref":"mirrorTasksFields_b15ec7a","sql_ref":"selectMirrorTasks_a03698b","rows":[["",8,4,null,"finished",0,"",3,"","",789,null,0,false,{"time":"2026-11-14T06:00:00.446306Z"},{"time":"2026-11-14T06:00:00.448975Z"},{"time":"2026-11-14T06:00:00.404846Z"},{"time":"2026-11-14T06:00:00.448976Z"}]]},
-{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET private = FALSE, pending_publish = FALSE WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 10)"},
+{"columns_ref":"mirrorTasksFields_b15ec7a","sql_ref":"selectMirrorTasks_a03698b","rows":[["",8,4,null,"finished",0,"model-mirror-quarantine:v2:{\"branch\":\"main\",\"refs\":{\"refs/heads/main\":\"857755da9e63640407855f27a0cdabd04e28eae4\"}}",3,"","857755da9e63640407855f27a0cdabd04e28eae4",789,null,0,false,{"time":"2026-11-14T06:00:00.446306Z"},{"time":"2026-11-14T06:00:00.448975Z"},{"time":"2026-11-14T06:00:00.404846Z"},{"time":"2026-11-14T06:00:00.448976Z"}]]},
+` + legacyUploadGuardSQL(10) + `{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET private = FALSE, pending_publish = FALSE WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 10)"},
 {"tx":"commit"},
 {"columns_ref":"repositoriesFields_acc79fa","sql_ref":"selectRepositories_84bb3db","rows":[[10,0,"publication/snapshot-predates-first-task","models_publication/snapshot-predates-first-task","snapshot-predates-first-task","",null,false,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:00.404846Z"},{"time":"2026-11-14T06:00:00.404846Z"}]]}
 ]`,

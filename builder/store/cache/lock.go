@@ -32,7 +32,7 @@ func (c *Cache) WaitLockToRun(ctx context.Context, resourceName string, expirati
 }
 
 func (c *Cache) lockAndRun(ctx context.Context, resourceName string, expiration time.Duration, waitUntilAvailable bool, fn func(ctx context.Context) error) (err error) {
-	randomStr, err := c.acquireLock(ctx, resourceName, expiration, waitUntilAvailable)
+	randomStr, err := acquireLock(ctx, c, resourceName, expiration, waitUntilAvailable)
 	if err != nil {
 		err = fmt.Errorf("acquiring lock: %w", err)
 		return
@@ -60,7 +60,7 @@ func (c *Cache) lockAndRun(ctx context.Context, resourceName string, expiration 
 // acquireLock implements poor man's resource lock based on single-instance Redis.
 //
 // Ref: https://redis.io/docs/manual/patterns/distributed-locks/#correct-implementation-with-a-single-instance
-func (c *Cache) acquireLock(ctx context.Context, resourceName string, expiration time.Duration, waitUntilAvailable bool) (randomStr string, err error) {
+func acquireLock(ctx context.Context, c RedisClient, resourceName string, expiration time.Duration, waitUntilAvailable bool) (randomStr string, err error) {
 	if resourceName == "" {
 		err = errors.New("resource name can not be empty")
 		return
@@ -69,7 +69,7 @@ func (c *Cache) acquireLock(ctx context.Context, resourceName string, expiration
 
 	randomStr = uuid.New().String()
 
-	ok, err := c.core.SetNX(ctx, key, randomStr, expiration).Result()
+	ok, err := c.SetNX(ctx, key, randomStr, expiration)
 	if err != nil {
 		err = fmt.Errorf("calling redis SETNX: %w", err)
 		return
@@ -102,7 +102,7 @@ func (c *Cache) acquireLock(ctx context.Context, resourceName string, expiration
 			err = fmt.Errorf("waiting for lock: %w", ctx.Err())
 			return
 		case <-timer.C:
-			ok, err = c.core.SetNX(ctx, key, randomStr, expiration).Result()
+			ok, err = c.SetNX(ctx, key, randomStr, expiration)
 			if err != nil {
 				err = fmt.Errorf("calling redis SETNX: %w", err)
 				return

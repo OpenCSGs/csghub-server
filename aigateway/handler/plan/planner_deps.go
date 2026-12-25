@@ -32,11 +32,22 @@ type ResolveOptions struct {
 	// The resolver uses it to prefer upstreams that natively support the
 	// format. Empty when the caller does not do protocol-aware resolution
 	// (e.g. multimodal tasks).
-	ClientProtocol commontypes.ApiFormat
+	ClientProtocol  commontypes.ApiFormat
+	EdgeFormat      commontypes.ApiFormat
+	CandidateFilter types.UpstreamCandidateFilter
 	// Caller identifies who is calling, for model access whitelist
 	// enforcement during model resolution.
 	Caller *commontypes.GatewayWhitelistCaller
 }
+
+// CandidateFailure identifies a model-local eligibility failure that ranked
+// routing can skip. Infrastructure and request failures must escape directly.
+type CandidateFailure struct {
+	Err error
+}
+
+func (e *CandidateFailure) Error() string { return e.Err.Error() }
+func (e *CandidateFailure) Unwrap() error { return e.Err }
 
 // AutoModelSelector backs the virtual model that stands for automatic
 // model selection.  AutoModelID returns "" when the feature is not
@@ -157,6 +168,13 @@ type ContentSafetyCheckRequest struct {
 // duplicate moderation call.
 type ContentSafetyChecker interface {
 	Check(ctx context.Context, req ContentSafetyCheckRequest) (bool, string, error)
+}
+
+// detailedContentSafetyChecker is optionally implemented by ContentSafetyChecker
+// adapters that distinguish not-required, explicit allow, pending async, block,
+// and unavailable states without changing the public ContentSafetyChecker contract.
+type detailedContentSafetyChecker interface {
+	CheckDetailed(ctx context.Context, req ContentSafetyCheckRequest) (types.InputSafetyVerdict, string, error)
 }
 
 // CodedError is implemented by errors that carry a structured error code.

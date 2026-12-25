@@ -16,11 +16,7 @@ import (
 type extendOpenai struct{}
 
 func NewOpenAIComponentFromConfig(config *config.Config) (OpenAIComponent, error) {
-	cacheClient, err := cache.NewCache(context.Background(), cache.RedisConfig{
-		Addr:     config.Redis.Endpoint,
-		Username: config.Redis.User,
-		Password: config.Redis.Password,
-	})
+	cacheClient, err := cache.NewCache(context.Background(), cache.RedisConfigFromAppConfig(config))
 	if err != nil {
 		return nil, err
 	}
@@ -64,5 +60,9 @@ func (e *extendOpenai) CheckBalance(ctx context.Context, userUUID string, model 
 }
 
 func (e *extendOpenai) enrichModelsWithPrice(_ context.Context, models []types.Model) ([]types.Model, error) {
+	return models, nil
+}
+
+func (e *extendOpenai) enrichModelsWithBasePrice(_ context.Context, models []types.Model) ([]types.Model, error) {
 	return models, nil
 }

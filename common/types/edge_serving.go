@@ -104,10 +104,11 @@ type EdgeNode struct {
 
 // EdgeNodeLive is the latest heartbeat of a connected node.
 type EdgeNodeLive struct {
-	RelayAddr      string   `json:"relay_addr"`
-	RTTMillis      int64    `json:"rtt_ms"`
-	ActiveRequests int      `json:"active_requests"`
-	ReadyModels    []string `json:"ready_models"`
+	RelayAddr      string              `json:"relay_addr"`
+	RTTMillis      int64               `json:"rtt_ms"`
+	ActiveRequests int                 `json:"active_requests"`
+	ReadyModels    []string            `json:"ready_models"`
+	ModelProtocols map[string][]string `json:"model_protocols,omitempty"`
 	// ModelStates maps each ready model to loaded, loading or sleeping (in
 	// service, but loaded only by its first request).
 	ModelStates map[string]string `json:"model_states,omitempty"`
@@ -126,6 +127,10 @@ type SubmitEdgeApplicationReq struct {
 	Quantization  string `json:"quantization"`
 	ContextLength int    `json:"context_length"`
 	Description   string `json:"description"`
+	// InferenceProtocols contains Lite paths relative to /v1. Omit for legacy chat nodes.
+	InferenceProtocols []string `json:"inference_protocols,omitempty"`
+	// MediaPrice is in cents per generated image, audio result, or realtime transcription session.
+	MediaPrice int64 `json:"media_price,omitempty"`
 	// Prices are in cents per million tokens (EdgePriceUnit).
 	PromptPrice     int64  `json:"prompt_price"`
 	CompletionPrice int64  `json:"completion_price"`
@@ -136,29 +141,31 @@ type SubmitEdgeApplicationReq struct {
 
 // EdgeApplication is the API view of an edge serving application.
 type EdgeApplication struct {
-	ID               int64                 `json:"id"`
-	NodeID           int64                 `json:"node_id"`
-	NodeUUID         string                `json:"node_uuid"`
-	NodeName         string                `json:"node_name"`
-	OwnerUsername    string                `json:"owner_username"`
-	ModelName        string                `json:"model_name"`
-	PublicModelID    string                `json:"public_model_id"`
-	LocalModelID     string                `json:"local_model_id"`
-	FileSHA256       string                `json:"file_sha256"`
-	Quantization     string                `json:"quantization"`
-	ContextLength    int                   `json:"context_length"`
-	Description      string                `json:"description"`
-	PromptPrice      int64                 `json:"prompt_price"`
-	CompletionPrice  int64                 `json:"completion_price"`
-	Currency         string                `json:"currency"`
-	MaxConcurrency   int                   `json:"max_concurrency"`
-	Status           EdgeApplicationStatus `json:"status"`
-	CommissionRate   float64               `json:"commission_rate"`
-	ReviewerUsername string                `json:"reviewer_username,omitempty"`
-	ReviewMsg        string                `json:"review_msg,omitempty"`
-	ReviewedAt       *time.Time            `json:"reviewed_at,omitempty"`
-	Precheck         *EdgePrecheck         `json:"precheck,omitempty"`
-	NodeStatus       EdgeNodeStatus        `json:"node_status"`
+	ID                 int64                 `json:"id"`
+	NodeID             int64                 `json:"node_id"`
+	NodeUUID           string                `json:"node_uuid"`
+	NodeName           string                `json:"node_name"`
+	OwnerUsername      string                `json:"owner_username"`
+	ModelName          string                `json:"model_name"`
+	PublicModelID      string                `json:"public_model_id"`
+	LocalModelID       string                `json:"local_model_id"`
+	FileSHA256         string                `json:"file_sha256"`
+	Quantization       string                `json:"quantization"`
+	ContextLength      int                   `json:"context_length"`
+	Description        string                `json:"description"`
+	InferenceProtocols []string              `json:"inference_protocols,omitempty"`
+	MediaPrice         int64                 `json:"media_price"`
+	PromptPrice        int64                 `json:"prompt_price"`
+	CompletionPrice    int64                 `json:"completion_price"`
+	Currency           string                `json:"currency"`
+	MaxConcurrency     int                   `json:"max_concurrency"`
+	Status             EdgeApplicationStatus `json:"status"`
+	CommissionRate     float64               `json:"commission_rate"`
+	ReviewerUsername   string                `json:"reviewer_username,omitempty"`
+	ReviewMsg          string                `json:"review_msg,omitempty"`
+	ReviewedAt         *time.Time            `json:"reviewed_at,omitempty"`
+	Precheck           *EdgePrecheck         `json:"precheck,omitempty"`
+	NodeStatus         EdgeNodeStatus        `json:"node_status"`
 	// ModelState is the node's live state of this model (loaded, loading or
 	// sleeping); empty while the node is offline.
 	ModelState string `json:"model_state,omitempty"`
@@ -167,6 +174,17 @@ type EdgeApplication struct {
 	Stats     *EdgeServingStats `json:"stats,omitempty"`
 	CreatedAt time.Time         `json:"created_at"`
 	UpdatedAt time.Time         `json:"updated_at"`
+}
+
+// EdgeUsageInput identifies a metering event and the units served by its Edge upstream.
+type EdgeUsageInput struct {
+	EventUUID        string
+	CallerUUID       string
+	UpstreamID       int64
+	PromptTokens     int64
+	CompletionTokens int64
+	// MediaUnits is present for a count-based media event, including zero units.
+	MediaUnits *int64
 }
 
 // EdgeStatsWindowDays is the window edge serving statistics summarise.

@@ -78,6 +78,10 @@ func (m *MockModerationSvcClient) SubmitRepoCheck(ctx context.Context, repoType 
 	return args.Error(0)
 }
 
+func (m *MockModerationSvcClient) SubmitRepoRevision(ctx context.Context, req commontypes.RepoModerationRequest) error {
+	return m.Called(ctx, req).Error(0)
+}
+
 func (m *MockModerationSvcClient) SubmitMediaModeration(ctx context.Context, req commontypes.MediaModerationRequest) (*commontypes.MediaModerationSubmission, error) {
 	args := m.Called(ctx, req)
 	if args.Get(0) != nil {
@@ -1912,4 +1916,19 @@ func TestModerationImpl_recordAsyncPromptEvent(t *testing.T) {
 		require.Len(t, writer.events, 1)
 		assert.Equal(t, securityevents.VerdictBlock, writer.events[0].Verdict)
 	})
+}
+
+func TestModerationImpl_CompletePendingPromptCheck_Idempotent(t *testing.T) {
+	modImpl := &moderationImpl{pendingPromptChecks: newPendingPromptCheckCache()}
+	modImpl.registerPendingPromptCheck("sess-1")
+	modImpl.completePendingPromptCheck("sess-1", &rpc.CheckResult{IsSensitive: true, Reason: "first"})
+	// A duplicate completion must not panic or overwrite the first verdict.
+	require.NotPanics(t, func() {
+		modImpl.completePendingPromptCheck("sess-1", &rpc.CheckResult{IsSensitive: false, Reason: "second"})
+	})
+	p, ok := modImpl.pendingPromptChecks.Get("sess-1")
+	require.True(t, ok)
+	require.NotNil(t, p.result)
+	require.True(t, p.result.IsSensitive)
+	require.Equal(t, "first", p.result.Reason)
 }

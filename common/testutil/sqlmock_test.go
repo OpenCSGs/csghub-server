@@ -385,16 +385,27 @@ func TestSQLMockPreparedStatementCannotEscapeTransaction(t *testing.T) {
 
 // TestSQLMockCredentialEnvironmentIsolation pins fixture keys and restores the caller's valid key.
 func TestSQLMockCredentialEnvironmentIsolation(t *testing.T) {
-	const variable = "OPENCSG_CREDENTIAL_MASTER_KEY_BASE64"
+	const (
+		keyVar   = "OPENCSG_CREDENTIAL_MASTER_KEY_BASE64"
+		keyIDVar = "OPENCSG_CREDENTIAL_MASTER_KEY_ID"
+		prevVar  = "OPENCSG_CREDENTIAL_PREVIOUS_MASTER_KEYS"
+	)
 	external := base64.StdEncoding.EncodeToString([]byte(strings.Repeat("x", 32)))
-	t.Setenv(variable, external)
+	t.Setenv(keyVar, external)
+	t.Setenv(keyIDVar, "v2")
+	t.Setenv(prevVar, "v1:"+SQLFixtureCredentialMasterKey)
 	t.Run("fixture", func(t *testing.T) {
 		_, _ = NewMockBunDB(t)
+		require.Equal(t, SQLFixtureCredentialMasterKey, os.Getenv(keyVar))
+		require.Equal(t, config.DefaultCredentialMasterKeyID, os.Getenv(keyIDVar))
+		require.Empty(t, os.Getenv(prevVar))
 		cfg, err := config.LoadConfig()
 		require.NoError(t, err)
 		require.Equal(t, SQLFixtureCredentialMasterKey, cfg.Credential.MasterKeyBase64)
 	})
-	require.Equal(t, external, os.Getenv(variable))
+	require.Equal(t, external, os.Getenv(keyVar))
+	require.Equal(t, "v2", os.Getenv(keyIDVar))
+	require.Equal(t, "v1:"+SQLFixtureCredentialMasterKey, os.Getenv(prevVar))
 }
 
 // TestSQLMockCanceledTransactionAllowsRetry waits for automatic rollback before a fresh attempt.

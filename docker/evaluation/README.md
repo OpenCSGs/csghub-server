@@ -58,6 +58,23 @@ docker buildx build --platform linux/amd64 \
 # do not tag the npu build as latest: latest is used by the CPU/GPU variants and a
 # single-arch npu image would break pulls on other hardware
 
+#opencsg-registry.cn-beijing.cr.aliyuncs.com/opencsghq/evalscope:1.11.1-metax
+# base image: cr.metax-tech.com/public-library/maca-pytorch:3.9.0.12-torch2.10-py312-ubuntu24.04-amd64
+# MetaX (MACA) accelerators such as the MetaX C600-A. EvalScope reuses the MetaX
+# torch build from the base image; installing torch from PyPI would hide MACA
+# devices, so the Dockerfile must keep the base torch in place.
+# cr.metax-tech.com requires a login. When that registry is not reachable, point
+# MACA_BASE at a byte-identical mirror, e.g.
+# --build-arg MACA_BASE=harbor.isuanova.com/mirrors/cr.metax-tech.com/public-library/maca-pytorch:3.9.0.12-torch2.10-py312-ubuntu24.04-amd64
+export BUILDX_NO_DEFAULT_ATTESTATIONS=1
+export IMAGE_TAG=1.11.1-metax
+docker buildx build --platform linux/amd64 \
+  -t ${OPENCSG_ACR}/opencsghq/evalscope:${IMAGE_TAG} \
+  -f Dockerfile.evalscope-metax \
+  --push .
+# do not tag the metax build as latest: latest is used by the CPU/GPU variants and a
+# single-arch metax image would break pulls on other hardware
+
 # opencsg-registry.cn-beijing.cr.aliyuncs.com/opencsghq/security-eval:0.1.0
 export IMAGE_TAG=0.1.0
 docker buildx build --platform linux/amd64 \

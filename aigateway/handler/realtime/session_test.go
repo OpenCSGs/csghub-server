@@ -1153,3 +1153,93 @@ func TestRealtimeUpstreamDropAfterHandshakeMarksFailure(t *testing.T) {
 		t.Fatal("realtime handler did not finish")
 	}
 }
+
+// TestSessionCaptureUsageCumulative verifies DashScope-style running totals:
+// the session total is the latest snapshot and only its growth reaches the
+// TPM window, so multi-round sessions are not double counted.
+func TestSessionCaptureUsageCumulative(t *testing.T) {
+	s := &session{settleCh: make(chan struct{}, 1), usageCumulative: true}
+	snapshot := func() (realtimeUsage, realtimeUsage) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.usage, s.pending
+	}
+	s.captureUsage([]byte(`{"type":"response.done","response":{"usage":{"input_tokens":10,"output_tokens":5}}}`))
+	s.captureUsage([]byte(`{"type":"response.done","response":{"usage":{"input_tokens":15,"output_tokens":9,"input_token_details":{"cached_tokens":2}}}}`))
+
+	usage, pending := snapshot()
+	assert.Equal(t, realtimeUsage{InputTokens: 15, OutputTokens: 9, CachedTokens: 2}, usage)
+	assert.Equal(t, realtimeUsage{InputTokens: 15, OutputTokens: 9, CachedTokens: 2}, pending)
+
+	// A smaller snapshot (provider reset) must not lower the total or add usage.
+	s.captureUsage([]byte(`{"type":"response.done","response":{"usage":{"input_tokens":8,"output_tokens":4}}}`))
+	usage, pending = snapshot()
+	assert.Equal(t, realtimeUsage{InputTokens: 15, OutputTokens: 9, CachedTokens: 2}, usage)
+	assert.Equal(t, realtimeUsage{InputTokens: 15, OutputTokens: 9, CachedTokens: 2}, pending)
+}
+
+// TestSessionCaptureUsagePerResponse keeps the OpenAI semantics: each
+// response.done carries its own amount and they are summed.
+func TestSessionCaptureUsagePerResponse(t *testing.T) {
+	s := &session{settleCh: make(chan struct{}, 1)}
+	s.captureUsage([]byte(`{"type":"response.done","response":{"usage":{"input_tokens":10,"output_tokens":5}}}`))
+	s.captureUsage([]byte(`{"type":"response.done","response":{"usage":{"input_tokens":15,"output_tokens":9}}}`))
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	assert.Equal(t, realtimeUsage{InputTokens: 25, OutputTokens: 14}, s.usage)
+	assert.Equal(t, realtimeUsage{InputTokens: 25, OutputTokens: 14}, s.pending)
+}
+
+func TestUpstreamVendor(t *testing.T) {
+	assert.Equal(t, "dashscope", upstreamVendor(&types.ModelTarget{
+		Model: &types.Model{ExternalModelInfo: types.ExternalModelInfo{Provider: "dashscope"}},
+	}))
+	assert.Equal(t, "dashscope", upstreamVendor(&types.ModelTarget{
+		Model: &types.Model{BaseModel: types.BaseModel{ID: "m"}},
+		Host:  "ws-example.cn-beijing.maas.aliyuncs.com",
+	}))
+	assert.Equal(t, "dashscope", upstreamVendor(&types.ModelTarget{
+		Model: &types.Model{BaseModel: types.BaseModel{ID: "m"}},
+		Host:  "ws-example.cn-beijing.maas.aliyuncs.com:443",
+	}))
+	assert.Equal(t, "dashscope", upstreamVendor(&types.ModelTarget{
+		Model: &types.Model{ExternalModelInfo: types.ExternalModelInfo{Provider: "aliyuncs"}},
+		Host:  "realtime-proxy.example.com",
+	}))
+	assert.Equal(t, "openai", upstreamVendor(&types.ModelTarget{
+		Model: &types.Model{ExternalModelInfo: types.ExternalModelInfo{Provider: "openai"}},
+	}))
+	assert.Equal(t, "", upstreamVendor(&types.ModelTarget{
+		Model: &types.Model{BaseModel: types.BaseModel{ID: "m"}},
+		Host:  "example.com",
+	}))
+	// A look-alike host must not be classified as DashScope: doing so would
+	// switch a per-response upstream to cumulative billing and undercharge it.
+	assert.Equal(t, "", upstreamVendor(&types.ModelTarget{
+		Model: &types.Model{BaseModel: types.BaseModel{ID: "m"}},
+		Host:  "aliyuncs.com.example.org",
+	}))
+	assert.False(t, dashScopeRealtimeUsage(&types.ModelTarget{
+		Model: &types.Model{BaseModel: types.BaseModel{ID: "m"}},
+		Host:  "aliyuncs.com.example.org:8443",
+	}))
+}
+
+func TestDashScopeRealtimeUsageAlias(t *testing.T) {
+	// "ali" is accepted for realtime usage detection ...
+	assert.True(t, dashScopeRealtimeUsage(&types.ModelTarget{
+		Model: &types.Model{ExternalModelInfo: types.ExternalModelInfo{Provider: "ali"}},
+		Host:  "realtime-proxy.example.com",
+	}))
+	// ... but must not change the transcription dialect of a non-Ali proxy,
+	// which stays generic (no ?intent=, default sample rate, no cumulative max).
+	mt := &types.ModelTarget{
+		Model: &types.Model{ExternalModelInfo: types.ExternalModelInfo{Provider: "ali"}},
+		Host:  "realtime-proxy.example.com",
+	}
+	assert.Equal(t, genericTranscriptionDialect, resolveTranscriptionDialect(mt))
+	assert.Equal(t, dashScopeTranscriptionDialect, resolveTranscriptionDialect(&types.ModelTarget{
+		Model: &types.Model{ExternalModelInfo: types.ExternalModelInfo{Provider: "dashscope"}},
+	}))
+}

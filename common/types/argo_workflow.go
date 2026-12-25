@@ -114,20 +114,24 @@ type EvaluationReq struct {
 	FrameworkConfig    string               `json:"framework_config,omitempty"`
 	ShareMode          bool                 `json:"share_mode"`
 	CustomDataSets     []string             `json:"custom_datasets,omitempty"` // custom datasets
-	Token              string               `json:"-"`
-	Hardware           HardWare             `json:"-"`
-	UserUUID           string               `json:"-"`
-	ClusterID          string               `json:"-"`
-	Image              string               `json:"-"`
-	RepoType           string               `json:"-"`
-	TaskType           TaskType             `json:"-"`
-	DownloadEndpoint   string               `json:"-"`
-	ResourceName       string               `json:"-"`
-	Revisions          []string             `json:"-"` // resolved model revisions, index-aligned with ModelIds
-	DatasetRevisions   []string             `json:"-"`
-	DatasetCommits     []string             `json:"-"` // resolved dataset commit SHAs, index-aligned with Datasets
-	UseCustomDataset   bool                 `json:"-"`
-	Nodes              []Node               `json:"-"`
+	// PriorityTierID selects a priority tier of the job's cluster. The server
+	// resolves it into Priority; a client-sent Priority is ignored.
+	PriorityTierID   int64    `json:"priority_tier_id,omitempty"`
+	Priority         int32    `json:"-"`
+	Token            string   `json:"-"`
+	Hardware         HardWare `json:"-"`
+	UserUUID         string   `json:"-"`
+	ClusterID        string   `json:"-"`
+	Image            string   `json:"-"`
+	RepoType         string   `json:"-"`
+	TaskType         TaskType `json:"-"`
+	DownloadEndpoint string   `json:"-"`
+	ResourceName     string   `json:"-"`
+	Revisions        []string `json:"-"` // resolved model revisions, index-aligned with ModelIds
+	DatasetRevisions []string `json:"-"`
+	DatasetCommits   []string `json:"-"` // resolved dataset commit SHAs, index-aligned with Datasets
+	UseCustomDataset bool     `json:"-"`
+	Nodes            []Node   `json:"-"`
 	DeployExtend
 
 	// claw-eval fields
@@ -165,7 +169,13 @@ type ArgoFlowTemplate struct {
 }
 
 type ArgoWorkFlowReq struct {
-	ClusterID          string             `json:"cluster_id"`
+	ClusterID string `json:"cluster_id"`
+	// Priority is the Argo spec.priority resolved by the server from the job's
+	// tier. Zero keeps the legacy priority and leaves the job ungated.
+	Priority int32 `json:"priority,omitempty"`
+	// PriorityTierID is the tier Priority was resolved from. It is retained
+	// for future use; the runner applies Priority and does not look up the tier.
+	PriorityTierID     int64              `json:"priority_tier_id,omitempty"`
 	RepoType           string             `json:"repo_type"`
 	WorkflowVersion    int                `json:"workflow_version,omitempty"`
 	Templates          []ArgoFlowTemplate `json:"templates,omitempty"`
@@ -199,28 +209,31 @@ type ArgoWorkFlowListRes struct {
 }
 
 type ArgoWorkFlowRes struct {
-	ID           int64                  `json:"id"`
-	RepoIds      []string               `json:"repo_ids"`
-	RepoType     string                 `json:"repo_type,omitempty"`
-	Username     string                 `json:"username"`
-	TaskName     string                 `json:"task_name"`
-	Namespace    string                 `json:"namespace,omitempty"` // Namespace of the workflow
-	TaskId       string                 `json:"task_id"`
-	TaskType     TaskType               `json:"task_type"`
-	TaskDesc     string                 `json:"task_desc"`
-	Datasets     []string               `json:"datasets,omitempty"`
-	ResourceId   int64                  `json:"resource_id,omitempty"`
-	ResourceName string                 `json:"resource_name,omitempty"`
-	Status       v1alpha1.WorkflowPhase `json:"status"`
-	Reason       string                 `json:"reason,omitempty"`
-	Image        string                 `bun:",notnull" json:"image"`
-	SubmitTime   time.Time              `json:"submit_time"`
-	StartTime    time.Time              `json:"start_time,omitempty"`
-	EndTime      time.Time              `json:"end_time,omitempty"`
-	ResultURL    string                 `json:"result_url"`
-	DownloadURL  string                 `json:"download_url"`
-	FailuresURL  string                 `json:"failures_url"`
-	PayMode      PayMode                `json:"pay_mode,omitempty"`
+	ID            int64                  `json:"id"`
+	RepoIds       []string               `json:"repo_ids"`
+	RepoType      string                 `json:"repo_type,omitempty"`
+	Username      string                 `json:"username"`
+	TaskName      string                 `json:"task_name"`
+	Namespace     string                 `json:"namespace,omitempty"` // Namespace of the workflow
+	TaskId        string                 `json:"task_id"`
+	TaskType      TaskType               `json:"task_type"`
+	TaskDesc      string                 `json:"task_desc"`
+	Datasets      []string               `json:"datasets,omitempty"`
+	ResourceId    int64                  `json:"resource_id,omitempty"`
+	ResourceName  string                 `json:"resource_name,omitempty"`
+	Status        v1alpha1.WorkflowPhase `json:"status"`
+	Reason        string                 `json:"reason,omitempty"`
+	Image         string                 `bun:",notnull" json:"image"`
+	SubmitTime    time.Time              `json:"submit_time"`
+	StartTime     time.Time              `json:"start_time,omitempty"`
+	EndTime       time.Time              `json:"end_time,omitempty"`
+	ResultURL     string                 `json:"result_url"`
+	DownloadURL   string                 `json:"download_url"`
+	FailuresURL   string                 `json:"failures_url"`
+	PayMode       PayMode                `json:"pay_mode,omitempty"`
+	ClusterID     string                 `json:"cluster_id,omitempty"`
+	ClusterRegion string                 `json:"cluster_region,omitempty"`
+	Priority      int32                  `json:"priority,omitempty"`
 	// RepoRevisions is index-aligned with RepoIds; DatasetRevisions with Datasets.
 	RepoRevisions    []string  `json:"repo_revisions,omitempty"`
 	DatasetRevisions []string  `json:"dataset_revisions,omitempty"`
@@ -235,27 +248,30 @@ type RepoTags struct {
 }
 
 type EvaluationRes struct {
-	ID           int64            `json:"id"`
-	RepoIds      []string         `json:"repo_ids"`
-	RepoType     string           `json:"repo_type,omitempty"`
-	Username     string           `json:"username"`
-	TaskName     string           `json:"task_name"`
-	TaskId       string           `json:"task_id"`
-	TaskType     TaskType         `json:"task_type"`
-	TaskDesc     string           `json:"task_desc"`
-	Datasets     []RepoTags       `json:"datasets,omitempty"`
-	ResourceId   int64            `json:"resource_id,omitempty"`
-	ResourceName string           `json:"resource_name,omitempty"`
-	Status       string           `json:"status"`
-	Reason       string           `json:"reason,omitempty"`
-	Image        string           `bun:",notnull" json:"image"`
-	SubmitTime   time.Time        `json:"submit_time"`
-	StartTime    time.Time        `json:"start_time,omitempty"`
-	EndTime      time.Time        `json:"end_time,omitempty"`
-	ResultURL    string           `json:"result_url"`
-	DownloadURL  string           `json:"download_url"`
-	FailuresURL  string           `json:"failures_url"`
-	Summary      *ClawEvalSummary `json:"summary,omitempty"`
+	ID            int64            `json:"id"`
+	RepoIds       []string         `json:"repo_ids"`
+	RepoType      string           `json:"repo_type,omitempty"`
+	ClusterID     string           `json:"cluster_id,omitempty"`
+	ClusterRegion string           `json:"cluster_region,omitempty"`
+	Priority      int32            `json:"priority,omitempty"`
+	Username      string           `json:"username"`
+	TaskName      string           `json:"task_name"`
+	TaskId        string           `json:"task_id"`
+	TaskType      TaskType         `json:"task_type"`
+	TaskDesc      string           `json:"task_desc"`
+	Datasets      []RepoTags       `json:"datasets,omitempty"`
+	ResourceId    int64            `json:"resource_id,omitempty"`
+	ResourceName  string           `json:"resource_name,omitempty"`
+	Status        string           `json:"status"`
+	Reason        string           `json:"reason,omitempty"`
+	Image         string           `bun:",notnull" json:"image"`
+	SubmitTime    time.Time        `json:"submit_time"`
+	StartTime     time.Time        `json:"start_time,omitempty"`
+	EndTime       time.Time        `json:"end_time,omitempty"`
+	ResultURL     string           `json:"result_url"`
+	DownloadURL   string           `json:"download_url"`
+	FailuresURL   string           `json:"failures_url"`
+	Summary       *ClawEvalSummary `json:"summary,omitempty"`
 	// SecuritySummary is the structured detail of a security evaluation report,
 	// parsed from summary.security in ResultURL.
 	SecuritySummary *SecurityEvalSummary `json:"security_summary,omitempty"`

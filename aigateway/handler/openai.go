@@ -30,6 +30,7 @@ import (
 	"opencsg.com/csghub-server/aigateway/handler/plan"
 	"opencsg.com/csghub-server/aigateway/handler/protocol"
 	responsespkg "opencsg.com/csghub-server/aigateway/handler/responses"
+	"opencsg.com/csghub-server/aigateway/httparchive"
 	"opencsg.com/csghub-server/aigateway/token"
 	"opencsg.com/csghub-server/aigateway/types"
 	"opencsg.com/csghub-server/api/httpbase"
@@ -83,12 +84,8 @@ func NewOpenAIHandlerFromConfig(config *config.Config) (*OpenAIHandlerImpl, erro
 	var modSvcClient rpc.ModerationSvcClient
 	var cacheClient cache.RedisClient
 	if startGatewayPolicy == nil && config.SensitiveCheck.Enable {
-		modSvcClient = rpc.NewModerationSvcHttpClient(fmt.Sprintf("%s:%d", config.Moderation.Host, config.Moderation.Port))
-		cacheClient, err = cache.NewCache(context.Background(), cache.RedisConfig{
-			Addr:     config.Redis.Endpoint,
-			Username: config.Redis.User,
-			Password: config.Redis.Password,
-		})
+		modSvcClient = rpc.NewModerationSvcHttpClient(fmt.Sprintf("%s:%d", config.Moderation.Host, config.Moderation.Port), config.APIToken)
+		cacheClient, err = cache.NewCache(context.Background(), cache.RedisConfigFromAppConfig(config))
 		if err != nil {
 			return nil, err
 		}
@@ -161,6 +158,13 @@ func NewOpenAIHandlerFromConfig(config *config.Config) (*OpenAIHandlerImpl, erro
 		slog.Warn("failed to start availability manager", "error", startErr)
 	} else {
 		handler.availabilityManager = availabilityManager
+		if starter, ok := modelService.(interface {
+			StartInferenceModelCache(time.Duration, component.InferenceAvailability)
+		}); ok {
+			if live, ok := availabilityManager.(component.InferenceAvailability); ok {
+				starter.StartInferenceModelCache(time.Duration(config.AIGateway.InferenceModelCacheTTLSeconds)*time.Second, live)
+			}
+		}
 		// The admission reservation queue consults live circuit state while
 		// a request waits: an upstream that opens its circuit cancels the
 		// queued ticket and triggers a bounded planner re-route.
@@ -243,6 +247,9 @@ func (h *OpenAIHandlerImpl) Shutdown(ctx context.Context) error {
 	if comp, ok := h.openaiComponent.(interface{ ShutdownAutoRouteCache() }); ok {
 		comp.ShutdownAutoRouteCache()
 	}
+	if comp, ok := h.openaiComponent.(interface{ StopInferenceModelCache() }); ok {
+		comp.StopInferenceModelCache()
+	}
 	if comp, ok := h.openaiComponent.(interface{ ShutdownCapacityAdmission() }); ok {
 		comp.ShutdownCapacityAdmission()
 	}
@@ -258,11 +265,11 @@ func (h *OpenAIHandlerImpl) Shutdown(ctx context.Context) error {
 	return errors.Join(shutdownErrors...)
 }
 
-func (h *OpenAIHandlerImpl) UpstreamLoadAtStart(model string, id int64) *types.UpstreamLoadAtStart {
+func (h *OpenAIHandlerImpl) UpstreamLoadAtStart(ctx context.Context, model string, id int64) *types.UpstreamLoadAtStart {
 	if sampler, ok := h.sessionRouter.(interface {
-		UpstreamLoadAtStart(string, int64) *types.UpstreamLoadAtStart
+		UpstreamLoadAtStart(context.Context, string, int64) *types.UpstreamLoadAtStart
 	}); ok {
-		return sampler.UpstreamLoadAtStart(model, id)
+		return sampler.UpstreamLoadAtStart(ctx, model, id)
 	}
 	return nil
 }
@@ -500,8 +507,9 @@ func (h *OpenAIHandlerImpl) GetModel(c *gin.Context) {
 	}
 
 	model, err := h.openaiComponent.GetModelByID(c.Request.Context(), &types.GetModelByIDReq{
-		Caller:  modelCallerWithSelectedNamespace(c),
-		ModelID: modelID,
+		Caller:            modelCallerWithSelectedNamespace(c),
+		ModelID:           modelID,
+		IncludeTimePrices: true,
 	})
 	if err != nil {
 		slog.ErrorContext(c.Request.Context(), "failed to get model by id",
@@ -593,6 +601,7 @@ type chatContext struct {
 	tokenCounter   token.ChatTokenCounter
 	logCapture     component.LLMLogRecorder
 	responseWriter CommonResponseWriter
+	baseHeaders    http.Header
 }
 
 // sensitiveModeration returns the moderation component that must run this
@@ -683,6 +692,52 @@ func (h *OpenAIHandlerImpl) setupChatContext(
 	}
 }
 
+type chatFallbackState struct {
+	handler            *OpenAIHandlerImpl
+	c                  *gin.Context
+	chatCtx            *chatContext
+	modelTarget        *resolvedModelTarget
+	primaryGateTarget  *resolvedModelTarget
+	lastResponseTarget *resolvedModelTarget
+	chatReq            *types.ChatCompletionRequest
+	username           string
+	modelID            string
+	plan               *types.RequestPlan
+	clientProtocol     types.Protocol
+}
+
+func (s *chatFallbackState) baseHeaders() http.Header {
+	if s.chatCtx == nil {
+		return nil
+	}
+	return s.chatCtx.baseHeaders
+}
+
+func (h *OpenAIHandlerImpl) newChatFallbackState(
+	c *gin.Context,
+	chatCtx *chatContext,
+	modelTarget *resolvedModelTarget,
+	chatReq *types.ChatCompletionRequest,
+	username string,
+	modelID string,
+	p *types.RequestPlan,
+	clientProtocol types.Protocol,
+) *chatFallbackState {
+	return &chatFallbackState{
+		handler:            h,
+		c:                  c,
+		chatCtx:            chatCtx,
+		modelTarget:        modelTarget,
+		primaryGateTarget:  cloneResolvedModelTarget(modelTarget),
+		lastResponseTarget: cloneResolvedModelTarget(modelTarget),
+		chatReq:            chatReq,
+		username:           username,
+		modelID:            modelID,
+		plan:               p,
+		clientProtocol:     clientProtocol,
+	}
+}
+
 func (h *OpenAIHandlerImpl) executeChatWithFallback(
 	c *gin.Context,
 	chatCtx *chatContext,
@@ -694,66 +749,125 @@ func (h *OpenAIHandlerImpl) executeChatWithFallback(
 	p *types.RequestPlan,
 	clientProtocol types.Protocol,
 ) (*chatRetryResponseWriter, error) {
+	state := h.newChatFallbackState(c, chatCtx, modelTarget, chatReq, username, modelID, p, clientProtocol)
+	return state.executeWithPrimaryWriter(primaryWriter)
+}
+
+func (s *chatFallbackState) executeWithPrimaryWriter(primaryWriter *chatRetryResponseWriter) (*chatRetryResponseWriter, error) {
+	ctx := s.c.Request.Context()
 	primaryStatusCode := primaryWriter.StatusCode()
 	primaryStreamStarted := primaryWriter.StreamStarted()
-	primaryRetryable := shouldRetryChatAttempt(primaryStatusCode, primaryStreamStarted)
+	primaryRetryable := canRetrySameModelAttempt(ctx, s.plan, primaryStatusCode, primaryStreamStarted, primaryWriter.Committed())
 
-	h.reportChatAttemptResult(c.Request.Context(), chatAttemptReportParams{
-		UpstreamID:     modelTarget.Upstream.ID,
+	s.handler.reportChatAttemptResult(ctx, chatAttemptReportParams{
+		UpstreamID:     s.modelTarget.Upstream.ID,
 		Phase:          chatAttemptPhasePrimary,
-		RequestModelID: modelID,
-		ModelName:      modelTarget.ModelName,
-		Provider:       modelTarget.Model.Provider,
-		Endpoint:       modelTarget.Upstream.URL,
-		Target:         modelTarget.Target,
+		RequestModelID: s.modelID,
+		ModelName:      s.modelTarget.ModelName,
+		Provider:       s.modelTarget.Model.Provider,
+		Endpoint:       s.modelTarget.Upstream.URL,
+		Target:         s.modelTarget.Target,
 		StatusCode:     primaryStatusCode,
 		Retryable:      primaryRetryable,
-		Model:          modelTarget.Model,
+		Model:          s.modelTarget.Model,
 	})
 
-	hasFallbacks := len(modelTarget.AttemptTargets) > 0
+	hasFallbacks := !s.plan.IsBound() && len(s.modelTarget.AttemptTargets) > 0
 	if !primaryRetryable || !hasFallbacks {
-		return h.finishOrTryAnotherModel(c, chatCtx, modelTarget, chatReq, primaryWriter, username, p, clientProtocol), nil
+		return s.finishOrTryAnotherModelWithError(primaryWriter)
 	}
 
-	firstFallbackURL := ""
-	if len(modelTarget.AttemptTargets) > 0 {
-		firstFallbackURL = modelTarget.AttemptTargets[0].URL
-	}
-	slog.InfoContext(c.Request.Context(), "retry chat request with fallback endpoint",
-		slog.String("model_id", modelID),
-		slog.String("user_name", username),
-		slog.Int("available_fallback_attempts", len(modelTarget.AttemptTargets)),
-		slog.String("first_fallback_endpoint", firstFallbackURL),
+	slog.InfoContext(ctx, "retry chat request with fallback endpoint",
+		slog.String("model_id", s.modelID),
+		slog.String("user_name", s.username),
+		slog.Int("available_fallback_attempts", len(s.modelTarget.AttemptTargets)),
+		slog.String("first_fallback_endpoint", s.modelTarget.AttemptTargets[0].URL),
 		slog.String("retry_reason", chatRetryReason(primaryStatusCode)),
 		slog.Int("status_code", primaryStatusCode))
 
-	retryWriter, retryErr := h.retryChatWithFallback(c, chatCtx.responseWriter, modelTarget, chatReq, chatCtx.tokenCounter, chatCtx.logCapture, p)
+	retryWriter, retryErr := s.retryCurrentModelUpstreams(s.modelTarget)
 	if retryErr != nil {
-		if types.IsAdmissionDenied(retryErr) {
+		if types.IsAdmissionDenied(retryErr) || isReasoningRewriteError(retryErr) {
 			return nil, retryErr
 		}
-		slog.ErrorContext(c.Request.Context(), "fallback chat retry failed", slog.Any("error", retryErr))
-		if replayErr := primaryWriter.ReplayBufferedResponse(); replayErr != nil {
-			slog.WarnContext(c.Request.Context(), "failed to replay buffered fallback response after retry error", slog.Any("error", replayErr))
+		slog.ErrorContext(ctx, "fallback chat retry failed", slog.Any("error", retryErr))
+		if !canRetryWithAnotherModel(ctx, s.plan, primaryStatusCode, primaryStreamStarted, primaryWriter.Committed()) {
+			s.restoreLastTargetAndMetrics(primaryWriter)
+			if replayErr := primaryWriter.ReplayBufferedResponse(); replayErr != nil {
+				slog.WarnContext(ctx, "failed to replay buffered fallback response after retry error", slog.Any("error", replayErr))
+			}
+			return primaryWriter, nil
 		}
-		return primaryWriter, nil
+		return s.finishOrTryAnotherModelWithError(primaryWriter)
 	}
 	if retryWriter == nil {
-		return h.finishOrTryAnotherModel(c, chatCtx, modelTarget, chatReq, primaryWriter, username, p, clientProtocol), nil
+		return s.finishOrTryAnotherModelWithError(primaryWriter)
 	}
-	return h.finishOrTryAnotherModel(c, chatCtx, modelTarget, chatReq, retryWriter, username, p, clientProtocol), nil
+	s.lastResponseTarget = cloneResolvedModelTarget(s.modelTarget)
+	return s.finishOrTryAnotherModelWithError(retryWriter)
+}
+
+// executeChatFallbackAfterPrimaryError continues through same-model
+// AttemptTargets and Auto-routed Alternates when the primary attempt fails
+// before producing an HTTP response (e.g. proxy construction or rewrite error).
+func (h *OpenAIHandlerImpl) executeChatFallbackAfterPrimaryError(
+	c *gin.Context,
+	chatCtx *chatContext,
+	modelTarget *resolvedModelTarget,
+	chatReq *types.ChatCompletionRequest,
+	primaryErr error,
+	username string,
+	modelID string,
+	p *types.RequestPlan,
+	clientProtocol types.Protocol,
+) (*chatRetryResponseWriter, error) {
+	state := h.newChatFallbackState(c, chatCtx, modelTarget, chatReq, username, modelID, p, clientProtocol)
+	state.lastResponseTarget = nil
+	return state.executeAfterPrimaryError(primaryErr)
+}
+
+func (s *chatFallbackState) executeAfterPrimaryError(primaryErr error) (*chatRetryResponseWriter, error) {
+	ctx := s.c.Request.Context()
+	if !isReasoningRewriteError(primaryErr) {
+		s.handler.reportChatAttemptResult(ctx, chatAttemptReportParams{
+			UpstreamID:     s.modelTarget.Upstream.ID,
+			Phase:          chatAttemptPhasePrimary,
+			RequestModelID: s.modelID,
+			ModelName:      s.modelTarget.ModelName,
+			Provider:       s.modelTarget.Model.Provider,
+			Endpoint:       s.modelTarget.Upstream.URL,
+			Target:         s.modelTarget.Target,
+			StatusCode:     http.StatusBadGateway,
+			Retryable:      true,
+			Model:          s.modelTarget.Model,
+		})
+	}
+
+	lastErr := primaryErr
+	if !s.plan.IsBound() && len(s.modelTarget.AttemptTargets) > 0 && !clientCanceledAttempt(ctx, 0) {
+		retryWriter, retryErr := s.retryCurrentModelUpstreams(s.modelTarget)
+		if retryErr != nil {
+			if types.IsAdmissionDenied(retryErr) || isReasoningRewriteError(retryErr) {
+				return nil, retryErr
+			}
+			lastErr = retryErr
+		} else if retryWriter != nil {
+			s.lastResponseTarget = cloneResolvedModelTarget(s.modelTarget)
+			return s.finishOrTryAnotherModelWithError(retryWriter)
+		}
+	}
+	return s.tryAlternateModelsAfterProxyError(lastErr)
 }
 
 // chatFailureDeferredToAnotherModel reports whether a failed attempt must
 // stay buffered because the request still has a ranked model that could
 // serve it.  Committing the failure here would send the client a response
 // the gateway is about to replace.
-func chatFailureDeferredToAnotherModel(p *types.RequestPlan, writer *chatRetryResponseWriter) bool {
-	if writer == nil || p.AutoRouteAlternatesRemaining() == 0 {
+func chatFailureDeferredToAnotherModel(ctx context.Context, p *types.RequestPlan, writer *chatRetryResponseWriter) bool {
+	if writer == nil {
 		return false
 	}
-	return shouldRetryChatAttemptWithAnotherModel(writer.StatusCode(), writer.StreamStarted())
+	return canRetryWithAnotherModel(ctx, p, writer.StatusCode(), writer.StreamStarted(), writer.Committed())
 }
 
 // finishOrTryAnotherModel walks the models the ranking service held in
@@ -776,75 +890,188 @@ func (h *OpenAIHandlerImpl) finishOrTryAnotherModel(
 	p *types.RequestPlan,
 	clientProtocol types.Protocol,
 ) *chatRetryResponseWriter {
-	ctx := c.Request.Context()
-	for chatFailureDeferredToAnotherModel(p, writer) {
-		alternate := p.TakeAutoRouteAlternate()
+	state := h.newChatFallbackState(c, chatCtx, modelTarget, chatReq, username, "", p, clientProtocol)
+	return state.finishOrTryAnotherModel(writer)
+}
+
+func (s *chatFallbackState) finishOrTryAnotherModel(writer *chatRetryResponseWriter) *chatRetryResponseWriter {
+	finalWriter, _ := s.finishOrTryAnotherModelWithError(writer)
+	return finalWriter
+}
+
+func (s *chatFallbackState) finishOrTryAnotherModelWithError(writer *chatRetryResponseWriter) (*chatRetryResponseWriter, error) {
+	ctx := s.c.Request.Context()
+	for chatFailureDeferredToAnotherModel(ctx, s.plan, writer) {
+		alternate := s.plan.TakeAutoRouteAlternate()
 		if alternate == nil {
 			break
 		}
-		failedModel := modelTarget.Model.ID
-		failedStatus := writer.StatusCode()
-		if err := h.applyChatAlternateModel(c, chatCtx, modelTarget, chatReq, alternate.ModelID, p, clientProtocol); err != nil {
-			slog.WarnContext(ctx, "automatic routing could not use the next ranked model",
-				slog.String("failed_model", failedModel),
-				slog.String("next_model", alternate.ModelID),
-				slog.Any("error", err))
+		candidateTarget, ok := s.prepareAlternateCandidate(alternate, writer.StatusCode())
+		if !ok {
 			continue
 		}
-		slog.InfoContext(ctx, "retry chat request with the next ranked model",
-			slog.String("failed_model", failedModel),
-			slog.Int("failed_status", failedStatus),
-			slog.String("next_model", alternate.ModelID),
-			slog.Int("next_rank", alternate.Rank),
-			slog.String("user_name", username),
-			slog.Int("remaining_alternates", p.AutoRouteAlternatesRemaining()))
-
-		next, err := h.executeChatProxyAttempt(c, chatCtx.responseWriter, modelTarget, chatReq, p)
-		if err != nil {
-			if types.IsAdmissionDenied(err) {
+		next, attemptErr := s.runAlternateModelAttempts(candidateTarget, alternate)
+		if attemptErr != nil {
+			if isReasoningRewriteError(attemptErr) {
+				return nil, attemptErr
+			}
+			if types.IsAdmissionDenied(attemptErr) {
 				break
 			}
-			slog.ErrorContext(ctx, "chat attempt against the next ranked model failed",
-				slog.String("model", alternate.ModelID), slog.Any("error", err))
-			break
 		}
-		writer = next
-		// Keep the request's routing decision aligned with the model that
-		// served this turn. Billing uses modelTarget below to identify the
-		// concrete model; the routing decision is not persisted in metering.
-		recordAutoRouteFallback(ctx, alternate)
-		h.reportChatAttemptResult(ctx, chatAttemptReportParams{
-			UpstreamID:     modelTarget.Upstream.ID,
-			Phase:          chatAttemptPhaseFallback,
-			RequestModelID: alternate.ModelID,
-			ModelName:      modelTarget.ModelName,
-			Provider:       modelTarget.Model.Provider,
-			Endpoint:       modelTarget.Upstream.URL,
-			Target:         modelTarget.Target,
-			StatusCode:     writer.StatusCode(),
-			Retryable:      shouldRetryChatAttempt(writer.StatusCode(), writer.StreamStarted()),
-			Model:          modelTarget.Model,
-		})
-		// The new model brings its own upstreams, so exhaust those before
-		// giving up on it, exactly as the first model's were exhausted.
-		if shouldRetryChatAttempt(writer.StatusCode(), writer.StreamStarted()) && len(modelTarget.AttemptTargets) > 0 {
-			retried, retryErr := h.retryChatWithFallback(c, chatCtx.responseWriter, modelTarget, chatReq, chatCtx.tokenCounter, chatCtx.logCapture, p)
-			if retryErr != nil {
-				if types.IsAdmissionDenied(retryErr) {
-					break
-				}
-				slog.ErrorContext(ctx, "fallback chat retry failed on the next ranked model", slog.Any("error", retryErr))
-				break
-			}
-			if retried != nil {
-				writer = retried
-			}
+		if next != nil {
+			*s.modelTarget = *candidateTarget
+			s.lastResponseTarget = cloneResolvedModelTarget(candidateTarget)
+			writer = next
 		}
 	}
+	s.restoreLastTargetAndMetrics(writer)
 	if replayErr := writer.ReplayBufferedResponse(); replayErr != nil {
 		slog.WarnContext(ctx, "failed to replay buffered response", slog.Any("error", replayErr))
 	}
-	return writer
+	return writer, nil
+}
+
+func (s *chatFallbackState) tryAlternateModelsAfterProxyError(lastErr error) (*chatRetryResponseWriter, error) {
+	ctx := s.c.Request.Context()
+	for !s.plan.IsBound() && !clientCanceledAttempt(ctx, 0) && s.plan.AutoRouteAlternatesRemaining() > 0 {
+		alternate := s.plan.TakeAutoRouteAlternate()
+		if alternate == nil {
+			break
+		}
+		candidateTarget, ok := s.prepareAlternateCandidate(alternate, 0)
+		if !ok {
+			continue
+		}
+		next, attemptErr := s.runAlternateModelAttempts(candidateTarget, alternate)
+		if attemptErr != nil {
+			if types.IsAdmissionDenied(attemptErr) || isReasoningRewriteError(attemptErr) {
+				return nil, attemptErr
+			}
+			lastErr = attemptErr
+		}
+		if next != nil {
+			*s.modelTarget = *candidateTarget
+			s.lastResponseTarget = cloneResolvedModelTarget(candidateTarget)
+			return s.finishOrTryAnotherModelWithError(next)
+		}
+	}
+	return nil, lastErr
+}
+
+func (s *chatFallbackState) prepareAlternateCandidate(alternate *types.AutoRouteCandidate, failedStatus int) (*resolvedModelTarget, bool) {
+	ctx := s.c.Request.Context()
+	failedModel := s.modelTarget.Model.ID
+	candidateTarget := cloneResolvedModelTarget(s.primaryGateTarget)
+	if candidateTarget == nil {
+		candidateTarget = cloneResolvedModelTarget(s.modelTarget)
+	}
+	if err := s.handler.applyChatAlternateModel(s.c, s.chatCtx, candidateTarget, s.chatReq, alternate.ModelID, s.plan, s.clientProtocol); err != nil {
+		slog.WarnContext(ctx, "automatic routing could not use the next ranked model",
+			slog.String("failed_model", failedModel),
+			slog.String("next_model", alternate.ModelID),
+			slog.Any("error", err))
+		return nil, false
+	}
+	slog.InfoContext(ctx, "retry chat request with the next ranked model",
+		slog.String("failed_model", failedModel),
+		slog.Int("failed_status", failedStatus),
+		slog.String("next_model", alternate.ModelID),
+		slog.Int("next_rank", alternate.Rank),
+		slog.String("user_name", s.username),
+		slog.Int("remaining_alternates", s.plan.AutoRouteAlternatesRemaining()))
+	return candidateTarget, true
+}
+
+func (s *chatFallbackState) restoreLastTargetAndMetrics(writer *chatRetryResponseWriter) {
+	if s.lastResponseTarget != nil {
+		*s.modelTarget = *s.lastResponseTarget
+		s.chatReq.Model = s.modelTarget.ModelName
+		if s.chatCtx != nil {
+			updateChatAttemptRuntime(s.chatCtx.tokenCounter, s.chatCtx.logCapture, s.modelTarget)
+		}
+	}
+	if writer != nil && writer.Buffered() {
+		SetMetricsModelTarget(SetMetricsModelParams{C: s.c, ModelTarget: s.modelTarget, IsStream: s.chatReq.Stream})
+	}
+}
+
+// runAlternateModelAttempts executes the primary upstream and any same-model
+// AttemptTargets of one Auto alternate model.
+func (s *chatFallbackState) runAlternateModelAttempts(candidateTarget *resolvedModelTarget, alternate *types.AutoRouteCandidate) (*chatRetryResponseWriter, error) {
+	ctx := s.c.Request.Context()
+	next, err := s.handler.executeChatProxyAttempt(s.c, s.chatCtx.responseWriter, candidateTarget, s.chatReq, s.plan)
+	if err != nil {
+		if types.IsAdmissionDenied(err) || isReasoningRewriteError(err) {
+			return nil, err
+		}
+		recordAutoRouteFallback(ctx, alternate)
+		if !isReasoningRewriteError(err) {
+			s.handler.reportChatAttemptResult(ctx, chatAttemptReportParams{
+				UpstreamID:     candidateTarget.Upstream.ID,
+				Phase:          chatAttemptPhaseFallback,
+				RequestModelID: alternate.ModelID,
+				ModelName:      candidateTarget.ModelName,
+				Provider:       candidateTarget.Model.Provider,
+				Endpoint:       candidateTarget.Upstream.URL,
+				Target:         candidateTarget.Target,
+				StatusCode:     http.StatusBadGateway,
+				Retryable:      true,
+				Model:          candidateTarget.Model,
+			})
+		}
+		slog.ErrorContext(ctx, "chat attempt against the next ranked model failed",
+			slog.String("model", alternate.ModelID), slog.Any("error", err))
+		if len(candidateTarget.AttemptTargets) > 0 && !clientCanceledAttempt(ctx, 0) {
+			return s.retryCurrentModelUpstreams(candidateTarget)
+		}
+		return nil, err
+	}
+
+	// Keep the request's routing decision aligned with the model that
+	// served this turn. Billing uses modelTarget below to identify the
+	// concrete model; the routing decision is not persisted in metering.
+	recordAutoRouteFallback(ctx, alternate)
+	retryable := canRetrySameModelAttempt(ctx, s.plan, next.StatusCode(), next.StreamStarted(), next.Committed())
+	s.handler.reportChatAttemptResult(ctx, chatAttemptReportParams{
+		UpstreamID:     candidateTarget.Upstream.ID,
+		Phase:          chatAttemptPhaseFallback,
+		RequestModelID: alternate.ModelID,
+		ModelName:      candidateTarget.ModelName,
+		Provider:       candidateTarget.Model.Provider,
+		Endpoint:       candidateTarget.Upstream.URL,
+		Target:         candidateTarget.Target,
+		StatusCode:     next.StatusCode(),
+		Retryable:      retryable,
+		Model:          candidateTarget.Model,
+	})
+	if retryable && len(candidateTarget.AttemptTargets) > 0 {
+		retried, retryErr := s.retryCurrentModelUpstreams(candidateTarget)
+		if retryErr != nil {
+			if types.IsAdmissionDenied(retryErr) || isReasoningRewriteError(retryErr) {
+				return nil, retryErr
+			}
+			slog.ErrorContext(ctx, "fallback chat retry failed on the next ranked model", slog.Any("error", retryErr))
+			return next, nil
+		}
+		if retried != nil {
+			return retried, nil
+		}
+	}
+	return next, nil
+}
+
+func (s *chatFallbackState) retryCurrentModelUpstreams(target *resolvedModelTarget) (*chatRetryResponseWriter, error) {
+	return s.handler.retryChatWithFallbackReq(chatSameModelRetryReq{
+		c:            s.c,
+		writer:       s.chatCtx.responseWriter,
+		modelTarget:  target,
+		chatReq:      s.chatReq,
+		tokenCounter: s.chatCtx.tokenCounter,
+		logCapture:   s.chatCtx.logCapture,
+		plan:         s.plan,
+		baseHeaders:  s.baseHeaders(),
+	})
 }
 
 // applyChatAlternateModel repoints an in-flight request at another model:
@@ -876,32 +1103,20 @@ func (h *OpenAIHandlerImpl) applyChatAlternateModel(
 		// This execution path already has a Chat body, including adapted Responses.
 		clientProtocol = types.ProtocolChat
 	}
-	resolved, err := h.resolveModelTargetWithOptions(resolveModelTargetWithOptionsReq{
-		Ctx: c.Request.Context(), Caller: plan.ModelCallerFromGin(c),
-		ModelID: modelID, Headers: c.Request.Header, ClientProtocol: commonType.ApiFormat(clientProtocol),
+	var baseHeaders http.Header
+	if chatCtx != nil {
+		baseHeaders = chatCtx.baseHeaders
+	}
+	resolved, err := h.resolveAlternateModelTarget(alternateModelResolveReq{
+		C:              c,
+		ModelID:        modelID,
+		PrimaryTarget:  modelTarget,
+		Plan:           p,
+		ClientProtocol: clientProtocol,
+		Headers:        baseHeaders,
 	})
 	if err != nil {
 		return err
-	}
-	if resolved == nil || resolved.Model == nil {
-		return fmt.Errorf("model %q resolved to no target", modelID)
-	}
-	if err := chatAlternateSatisfiesPlanGates(resolved, modelTarget, p); err != nil {
-		return err
-	}
-	if !resolved.Model.SkipBalance() {
-		if err := h.openaiComponent.CheckBalance(c.Request.Context(), httpbase.GetCurrentNamespaceUUID(c), resolved.Model); err != nil {
-			return fmt.Errorf("check balance for alternate model %q: %w", resolved.Model.ID, err)
-		}
-	}
-	if h.tokenPlanQuotaChecker != nil {
-		if nsUUID := httpbase.GetCurrentNamespaceUUID(c); nsUUID != "" {
-			if err := h.tokenPlanQuotaChecker.CheckTokenPlanQuota(c.Request.Context(), commonType.TokenPlanQuotaReq{
-				NsUUID: nsUUID, ModelID: resolved.Model.ID,
-			}); err != nil {
-				return fmt.Errorf("check token plan quota for alternate model %q: %w", resolved.Model.ID, err)
-			}
-		}
 	}
 	backendURL, err := chatAlternateBackendURL(resolved, clientProtocol)
 	if err != nil {
@@ -911,7 +1126,11 @@ func (h *OpenAIHandlerImpl) applyChatAlternateModel(
 	*modelTarget = *withBackendURL(modelTarget, backendURL)
 	applyChatCompletionsEndpointCompatibility(c.Request.Context(), modelTarget)
 	chatReq.Model = modelTarget.ModelName
-	if err := applyModelAuthHeaders(c.Request.Header, modelTarget.Model); err != nil {
+	if chatReq.Stream && len(chatReq.RawBody) > 0 {
+		chatReq.ForceStreamUsage = !strings.Contains(modelTarget.Model.ImageID, "vllm-cpu")
+	}
+	restoreRequestHeaders(c, baseHeaders)
+	if err := applyModelAuthHeadersToRequest(c.Request, modelTarget.Model); err != nil {
 		slog.WarnContext(c.Request.Context(), "invalid auth head for the next ranked model",
 			slog.String("model", modelTarget.ModelName), slog.Any("error", err))
 	}
@@ -1015,6 +1234,7 @@ func (h *OpenAIHandlerImpl) runChatPostProcessAsync(ctx context.Context, input c
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Error("panic in chat post-process", slog.Any("panic", r))
+				finalizeAdmissionLease(context.WithoutCancel(ctx), h, input.AdmissionLease, nil)
 				if input.Trace.Recorder != nil {
 					input.Trace.Recorder.End()
 				}
@@ -1053,7 +1273,9 @@ func (h *OpenAIHandlerImpl) runChatPostProcessAsync(ctx context.Context, input c
 		}
 
 		if input.AdmissionLease != nil {
-			h.openaiComponent.FinalizeCapacityAdmission(usageCtx, input.AdmissionLease, usage)
+			lease := input.AdmissionLease
+			input.AdmissionLease = nil
+			finalizeAdmissionLease(context.WithoutCancel(ctx), h, lease, usage)
 		}
 
 		if usage != nil && isSuccessfulStatus(input.StatusCode) {
@@ -1081,13 +1303,27 @@ func (h *OpenAIHandlerImpl) runChatPostProcessAsync(ctx context.Context, input c
 }
 
 func (h *OpenAIHandlerImpl) executeChatProxyAttempt(c *gin.Context, w CommonResponseWriter, modelTarget *resolvedModelTarget, chatReq *types.ChatCompletionRequest, p *types.RequestPlan) (*chatRetryResponseWriter, error) {
+	proto := types.ProtocolChat
+	if p != nil && p.ClientProtocol != "" {
+		proto = types.Protocol(p.ClientProtocol)
+	}
+	return h.executeChatProxyAttemptWithOptions(c, w, modelTarget, chatReq, p, retryBufferOptions{
+		bufferRetryable:    !p.IsBound(),
+		bufferClientErrors: !p.IsBound() && p.AutoRouteAlternatesRemaining() > 0,
+		protocol:           proto,
+	})
+}
+
+func (h *OpenAIHandlerImpl) executeChatProxyAttemptWithOptions(c *gin.Context, w types.HTTPResponseWriter, modelTarget *resolvedModelTarget, chatReq *types.ChatCompletionRequest, p *types.RequestPlan, bufferOpts retryBufferOptions) (*chatRetryResponseWriter, error) {
 	// Capacity admission: reuse the plan-phase lease on the primary
 	// upstream, or rotate to a pinned lease for a fallback upstream.
 	if err := ensureAdmissionForAttempt(c.Request.Context(), h, p, modelTarget); err != nil {
+		endExecutePrepare(c, "admission_denied")
 		return nil, err
 	}
 	body, err := marshalChatRequestBody(chatReq, modelTarget.ModelName)
 	if err != nil {
+		endExecutePrepare(c, types.ErrCodeInvalidRequest)
 		return nil, err
 	}
 	// Only a request that asked the gateway to choose its model is capped:
@@ -1101,6 +1337,7 @@ func (h *OpenAIHandlerImpl) executeChatProxyAttempt(c *gin.Context, w CommonResp
 	if decision := types.AutoRouteDecisionFromContext(c.Request.Context()); decision != nil && decision.RewriteReasoning != nil {
 		body, err = decision.RewriteReasoning(modelTarget.Upstream.ID, "chat", body)
 		if err != nil {
+			endExecutePrepare(c, "reasoning_rewrite_error")
 			return nil, err
 		}
 	}
@@ -1110,37 +1347,67 @@ func (h *OpenAIHandlerImpl) executeChatProxyAttempt(c *gin.Context, w CommonResp
 	SetMetricsModelTarget(SetMetricsModelParams{C: c, ModelTarget: modelTarget, IsStream: chatReq.Stream})
 	observation := component.ObserveRouteCall(c.Request.Context(), types.RouteCallTarget{Model: modelTarget.Model.ID, UpstreamID: modelTarget.Upstream.ID, Protocol: "chat"}, body)
 	options := []proxy.ReverseProxyOption{proxy.WithResponseModifier(observation.Modify)}
-	if observation.Enabled() {
+	probeNonce := c.GetString(chatStreamEndNonceContextKey)
+	if observation.Enabled() || probeNonce != "" {
 		options = append(options, proxy.WithoutAcceptEncoding())
+	}
+	var probeEnd *chatProbeStreamEnd
+	if chatReq.Stream && probeNonce != "" {
+		probeEnd = &chatProbeStreamEnd{}
+		options = append(options, proxy.WithResponseModifier(probeEnd.prepare))
 	}
 	rp, err := newArchiveProxy(modelTarget.Target, options...)
 	if err != nil {
+		endExecutePrepare(c, "upstream_proxy_init_error")
 		observation.Finish(err)
 		return nil, err
 	}
 	c.Request.Body = io.NopCloser(bytes.NewReader(body))
 	c.Request.ContentLength = int64(len(body))
-	retryWriter := newChatRetryResponseWriterWithClientErrors(w, p.AutoRouteAlternatesRemaining() > 0)
+	retryWriter := newChatRetryResponseWriterWithOptions(w, bufferOpts)
 	if chatReq.Stream && c.GetBool(chatRouteMetadataContextKey) {
 		retryWriter.routedModel = modelTarget.Model.ID
 	}
-	proxyErr := rp.(proxy.ErrorReportingReverseProxy).ServeHTTPWithError(retryWriter, c.Request, proxyToAPI, modelTarget.Host)
+	endExecutePrepare(c, "")
+	proxyErr := rp.(proxy.ErrorReportingReverseProxy).ServeHTTPWithError(retryWriter, httparchive.WithObservedModelAttempt(c.Request, modelTarget.Model.ID, observation.ArchiveAttempt), proxyToAPI, modelTarget.Host)
+	normalizeProxyAttemptWriter(c.Request.Context(), retryWriter, proxyErr)
+	if probeEnd != nil {
+		probeEnd.write(c, probeNonce, retryWriter, proxyErr)
+	}
 	observation.Finish(proxyErr)
 	return retryWriter, nil
 }
 
+type chatSameModelRetryReq struct {
+	c            *gin.Context
+	writer       CommonResponseWriter
+	modelTarget  *resolvedModelTarget
+	chatReq      *types.ChatCompletionRequest
+	tokenCounter token.ChatTokenCounter
+	logCapture   component.LLMLogRecorder
+	plan         *types.RequestPlan
+	baseHeaders  http.Header
+}
+
 func (h *OpenAIHandlerImpl) retryChatWithFallback(c *gin.Context, w CommonResponseWriter, modelTarget *resolvedModelTarget, chatReq *types.ChatCompletionRequest, tokenCounter token.ChatTokenCounter, logCapture component.LLMLogRecorder, p *types.RequestPlan) (*chatRetryResponseWriter, error) {
-	if len(modelTarget.AttemptTargets) < 1 {
-		return nil, nil
-	}
+	return h.retryChatWithFallbackReq(chatSameModelRetryReq{
+		c:            c,
+		writer:       w,
+		modelTarget:  modelTarget,
+		chatReq:      chatReq,
+		tokenCounter: tokenCounter,
+		logCapture:   logCapture,
+		plan:         p,
+	})
+}
+
+func (h *OpenAIHandlerImpl) resolveChatFallbackTargets(ctx context.Context, modelTarget *resolvedModelTarget, p *types.RequestPlan) ([]commonType.UpstreamConfig, string) {
 	fallbackTargets := modelTarget.AttemptTargets
-	// p can be nil in some direct-invocation paths; an empty client protocol
-	// makes the fallback URL resolution fall back to the raw upstream URL.
 	clientProtocol := ""
 	if p != nil {
 		clientProtocol = p.ClientProtocol
 	}
-	if decision := types.AutoRouteDecisionFromContext(c.Request.Context()); decision != nil && decision.SupportsReasoningProtocol != nil {
+	if decision := types.AutoRouteDecisionFromContext(ctx); decision != nil && decision.SupportsReasoningProtocol != nil {
 		clientProtocol = string(types.ProtocolChat)
 		// A pinned request can only retry its original upstream.
 		if len(fallbackTargets) != 1 || fallbackTargets[0].ID != modelTarget.Upstream.ID {
@@ -1149,52 +1416,97 @@ func (h *OpenAIHandlerImpl) retryChatWithFallback(c *gin.Context, w CommonRespon
 				h.chatMaxFallbackAttempts())
 		}
 	}
+	return fallbackTargets, clientProtocol
+}
+
+func (h *OpenAIHandlerImpl) retryChatWithFallbackReq(req chatSameModelRetryReq) (*chatRetryResponseWriter, error) {
+	ctx := req.c.Request.Context()
+	if req.plan.IsBound() || clientCanceledAttempt(ctx, 0) || len(req.modelTarget.AttemptTargets) < 1 {
+		return nil, nil
+	}
+	fallbackTargets, clientProtocol := h.resolveChatFallbackTargets(ctx, req.modelTarget, req.plan)
+	var (
+		lastWriter *chatRetryResponseWriter
+		lastTarget *resolvedModelTarget
+		lastErr    error
+	)
 	for idx, fallbackTarget := range fallbackTargets {
+		if clientCanceledAttempt(ctx, 0) {
+			break
+		}
+		restoreRequestHeaders(req.c, req.baseHeaders)
 		applyChatFallbackTarget(chatFallbackAttempt{
-			ctx:            c.Request.Context(),
-			headers:        c.Request.Header,
-			modelTarget:    modelTarget,
+			ctx:            ctx,
+			req:            req.c.Request,
+			modelTarget:    req.modelTarget,
 			upstream:       fallbackTarget,
 			clientProtocol: clientProtocol,
-			tokenCounter:   tokenCounter,
-			logCapture:     logCapture,
+			tokenCounter:   req.tokenCounter,
+			logCapture:     req.logCapture,
 		})
-		slog.DebugContext(c.Request.Context(), "retrying chat request with fallback endpoint",
-			slog.String("model_id", modelTarget.Model.ID),
-			slog.String("retry_endpoint", modelTarget.Model.Endpoint),
-			slog.String("retry_model_name", modelTarget.ModelName))
-		retryWriter, err := h.executeChatProxyAttempt(c, w, modelTarget, chatReq, p)
+		slog.DebugContext(ctx, "retrying chat request with fallback endpoint",
+			slog.String("model_id", req.modelTarget.Model.ID),
+			slog.String("retry_endpoint", req.modelTarget.Model.Endpoint),
+			slog.String("retry_model_name", req.modelTarget.ModelName))
+		retryWriter, err := h.executeChatProxyAttempt(req.c, req.writer, req.modelTarget, req.chatReq, req.plan)
 		if err != nil {
-			return nil, err
+			if types.IsAdmissionDenied(err) || isReasoningRewriteError(err) {
+				return nil, err
+			}
+			lastErr = err
+			if !isReasoningRewriteError(err) {
+				h.reportChatAttemptResult(ctx, chatAttemptReportParams{
+					UpstreamID:      req.modelTarget.Upstream.ID,
+					Phase:           chatAttemptPhaseFallback,
+					ModelName:       req.modelTarget.ModelName,
+					Provider:        req.modelTarget.Model.Provider,
+					Endpoint:        req.modelTarget.Upstream.URL,
+					Target:          req.modelTarget.Target,
+					StatusCode:      http.StatusBadGateway,
+					Retryable:       true,
+					FallbackAttempt: idx + 1,
+					Model:           req.modelTarget.Model,
+				})
+			}
+			slog.WarnContext(ctx, "fallback chat attempt failed before upstream response, continuing",
+				slog.String("model_id", req.modelTarget.Model.ID),
+				slog.Int64("upstream_id", req.modelTarget.Upstream.ID),
+				slog.Any("error", err))
+			continue
 		}
-		statusCode := retryWriter.StatusCode()
-		streamStarted := retryWriter.StreamStarted()
-		retryable := shouldRetryChatAttempt(statusCode, streamStarted)
-		h.reportChatAttemptResult(c.Request.Context(), chatAttemptReportParams{
-			UpstreamID:      modelTarget.Upstream.ID,
+		lastWriter = retryWriter
+		lastTarget = cloneResolvedModelTarget(req.modelTarget)
+		retryable := canRetrySameModelAttempt(ctx, req.plan, retryWriter.StatusCode(), retryWriter.StreamStarted(), retryWriter.Committed())
+		h.reportChatAttemptResult(ctx, chatAttemptReportParams{
+			UpstreamID:      req.modelTarget.Upstream.ID,
 			Phase:           chatAttemptPhaseFallback,
-			ModelName:       modelTarget.ModelName,
-			Provider:        modelTarget.Model.Provider,
-			Endpoint:        modelTarget.Upstream.URL,
-			Target:          modelTarget.Target,
-			StatusCode:      statusCode,
+			ModelName:       req.modelTarget.ModelName,
+			Provider:        req.modelTarget.Model.Provider,
+			Endpoint:        req.modelTarget.Upstream.URL,
+			Target:          req.modelTarget.Target,
+			StatusCode:      retryWriter.StatusCode(),
 			Retryable:       retryable,
 			FallbackAttempt: idx + 1,
-			Model:           modelTarget.Model,
+			Model:           req.modelTarget.Model,
 		})
-		isLastFallback := idx == len(fallbackTargets)-1
-		// Stop when this attempt has produced a final result for the caller:
-		// - on the last fallback, replay any buffered 502/503/504 response because there is no next target;
-		// - on success or any non-retryable result, ReplayBufferedResponse becomes a no-op if the response
-		//   was already streamed/committed to downstream.
-		if isLastFallback || !retryable {
-			if chatFailureDeferredToAnotherModel(p, retryWriter) {
-				return retryWriter, nil
-			}
-			return retryWriter, retryWriter.ReplayBufferedResponse()
+		if !retryable {
+			break
 		}
 	}
-	return nil, nil
+	if lastWriter == nil {
+		return nil, lastErr
+	}
+	if lastTarget != nil {
+		*req.modelTarget = *lastTarget
+		updateChatAttemptRuntime(req.tokenCounter, req.logCapture, req.modelTarget)
+	}
+	if chatFailureDeferredToAnotherModel(ctx, req.plan, lastWriter) {
+		return lastWriter, nil
+	}
+	if lastWriter.Buffered() {
+		SetMetricsModelTarget(SetMetricsModelParams{C: req.c, ModelTarget: req.modelTarget, IsStream: req.chatReq.Stream})
+	}
+	return lastWriter, lastWriter.ReplayBufferedResponse()
 }
 
 // Chat retries send a Chat body even when the incoming request used Responses.

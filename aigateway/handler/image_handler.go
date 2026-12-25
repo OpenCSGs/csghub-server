@@ -176,15 +176,9 @@ func (h *imagePipelineHandler) Extract(c *gin.Context) (*types.RequestMetadata, 
 // --- Phase 3: Execute ---
 
 func (h *imagePipelineHandler) Execute(c *gin.Context, meta *types.RequestMetadata, p *types.RequestPlan) error {
-	ctx := c.Request.Context()
 	nsUUID := meta.TenantID
 	requestID := commontrace.GetTraceIDInGinContext(c)
-
-	if pt := plan.GetPreflightTracer(c); pt != nil {
-		pt.SetTargetModel(meta.Model, p.ModelTarget)
-		pt.End()
-		plan.SetPreflightTracer(c, nil)
-	}
+	ctx := plan.FinishPreflight(c, meta.Model, p.ModelTarget)
 
 	mt := p.ModelTarget
 	parsed := meta.ParsedBody.(*imageParsedBody)
@@ -322,7 +316,7 @@ func (h *imagePipelineHandler) executeGenerateImage(c *gin.Context, ctx context.
 		}
 	}
 
-	if err := applyModelAuthHeaders(c.Request.Header, mt.Model); err != nil {
+	if err := applyModelAuthHeadersToRequest(c.Request, mt.Model); err != nil {
 		slog.WarnContext(ctx, "invalid auth head", slog.String("model", mt.ModelName), slog.Any("error", err))
 	}
 
@@ -370,7 +364,7 @@ func (h *imagePipelineHandler) executeEditImage(c *gin.Context, ctx context.Cont
 	var w http.ResponseWriter = imageWrapper
 
 	proxyToApi := imageEditProxyPath(mt.Model.Endpoint)
-	if err := applyModelAuthHeaders(c.Request.Header, mt.Model); err != nil {
+	if err := applyModelAuthHeadersToRequest(c.Request, mt.Model); err != nil {
 		slog.WarnContext(ctx, "invalid auth head", slog.String("model", mt.ModelName), slog.Any("error", err))
 	}
 
@@ -388,6 +382,9 @@ func (h *imagePipelineHandler) finishImageTrace(c *gin.Context, ctx context.Cont
 		slog.ErrorContext(ctx, "failed to finalize image response", slog.Any("error", err))
 		return
 	}
+	// Capture tokenID synchronously before spawning the goroutine; Gin pools
+	// and reuses *gin.Context once the handler returns.
+	tokenID := httpbase.GetCurrentTokenID(c)
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -421,7 +418,6 @@ func (h *imagePipelineHandler) finishImageTrace(c *gin.Context, ctx context.Cont
 			generationRecorder.End()
 		}
 		if isSuccessfulStatus(imageWrapper.StatusCode()) && usage != nil {
-			tokenID := httpbase.GetCurrentTokenID(c)
 			if err := h.handler.openaiComponent.RecordUsageFromTokenUsage(usageCtx, nsUUID, mt.Model, mt.ModelName, usage, tokenID); err != nil {
 				slog.ErrorContext(usageCtx, "failed to record image usage", slog.Any("error", err))
 			}

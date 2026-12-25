@@ -11,6 +11,7 @@ import (
 )
 
 func TestAuditLogStore_Create(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAuditLog)
 	ctx := context.TODO()
 

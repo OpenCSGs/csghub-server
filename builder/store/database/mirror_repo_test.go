@@ -52,6 +52,7 @@ func assertQueuedMirrorTask(t *testing.T, ctx context.Context, db *database.DB, 
 
 // TestMirrorRepoStore_CreateMirrorRepoRecordsForExistingRepo verifies existing repos can be bound to one mirror transactionally.
 func TestMirrorRepoStore_CreateMirrorRepoRecordsForExistingRepo(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesMirrorRepo)
@@ -113,6 +114,7 @@ func TestMirrorRepoStore_CreateMirrorRepoRecordsForExistingRepo(t *testing.T) {
 
 // TestMirrorRepoStore_CreateMirrorRepoRecordsUpdatesExistingRepoSourceFields verifies source columns are persisted from the repository row.
 func TestMirrorRepoStore_CreateMirrorRepoRecordsUpdatesExistingRepoSourceFields(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesMirrorRepo)
@@ -151,6 +153,7 @@ func TestMirrorRepoStore_CreateMirrorRepoRecordsUpdatesExistingRepoSourceFields(
 
 // TestMirrorRepoStore_CreateMirrorRepoRecordsForNewRepo verifies new mirror repos keep their final repository address.
 func TestMirrorRepoStore_CreateMirrorRepoRecordsForNewRepo(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesMirrorRepo)
@@ -201,6 +204,7 @@ func TestMirrorRepoStore_CreateMirrorRepoRecordsForNewRepo(t *testing.T) {
 
 // TestMirrorRepoStore_CreateMirrorRepoRecordsForNewCodeRepoSetsLastUpdatedAt preserves GitLab import code row semantics.
 func TestMirrorRepoStore_CreateMirrorRepoRecordsForNewCodeRepoSetsLastUpdatedAt(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesMirrorRepo)
@@ -237,6 +241,7 @@ func TestMirrorRepoStore_CreateMirrorRepoRecordsForNewCodeRepoSetsLastUpdatedAt(
 
 // TestMirrorRepoStore_CreateMirrorRepoRecordsForMCPServerRows verifies prebuilt MCP rows are inserted transactionally.
 func TestMirrorRepoStore_CreateMirrorRepoRecordsForMCPServerRows(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesMirrorRepo)
@@ -301,6 +306,7 @@ func TestMirrorRepoStore_CreateMirrorRepoRecordsForMCPServerRows(t *testing.T) {
 
 // TestMirrorRepoStore_ExistingRepositoryPropagatesJobInsertFailure checks business decisions and ordered SQL calls with mocks.
 func TestMirrorRepoStore_ExistingRepositoryPropagatesJobInsertFailure(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 
@@ -337,6 +343,7 @@ func TestMirrorRepoStore_ExistingRepositoryPropagatesJobInsertFailure(t *testing
 
 // TestMirrorRepoStore_NewRepositoryPropagatesJobInsertFailure checks business decisions and ordered SQL calls with mocks.
 func TestMirrorRepoStore_NewRepositoryPropagatesJobInsertFailure(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 
@@ -558,6 +565,7 @@ var sqlFixturesMirrorRepo = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 
 // TestMirrorCaptureRequiresBusinessTransaction checks enqueue ownership independently from mirror payload validation.
 func TestMirrorCaptureRequiresBusinessTransaction(t *testing.T) {
+	t.Parallel()
 	testutil.CheckSQLMockTransactionCapture(t, func(core *bun.DB) testutil.SQLMockTransactionCapture {
 		jobs := &fakeMirrorJobClient{db: &database.DB{Operator: database.Operator{Core: core}, BunDB: core}}
 		return testutil.SQLMockTransactionCapture{

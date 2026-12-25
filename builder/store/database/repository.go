@@ -25,6 +25,7 @@ import (
 	"opencsg.com/csghub-server/builder/store/cache"
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/errorx"
+	"opencsg.com/csghub-server/common/modelmirror"
 	"opencsg.com/csghub-server/common/types"
 	"opencsg.com/csghub-server/common/types/enum"
 )
@@ -73,10 +74,20 @@ type repoStoreImpl struct {
 }
 
 type RepoStore interface {
+	ReserveUploadPush(ctx context.Context, write types.UploadReviewWrite, oldOID string) error
+	UploadPushes(ctx context.Context, repoID int64) ([]types.UploadPush, error)
+	ResolveUploadPush(ctx context.Context, push types.UploadPush, head string) error
+	PendingUploadChecks(ctx context.Context) ([]Repository, error)
+	UpdateCheckedUploadStatus(ctx context.Context, review types.UploadReview, status types.SensitiveCheckStatus) error
+	ListPendingModelUploads(ctx context.Context, page types.UploadReviewPage) ([]types.UploadReviewItem, int, error)
+	GetUploadReview(ctx context.Context, repoID int64) (*types.UploadReview, error)
+	SetUploadReview(ctx context.Context, write types.UploadReviewWrite) error
 	// CreateRepoTx(ctx context.Context, tx bun.Tx, input Repository) (*Repository, error)
 	CreateRepo(ctx context.Context, input Repository) (*Repository, error)
 	// UpdateRepo preserves model visibility unless explicitly set and rechecks any requested public-setting guard under the row lock.
 	UpdateRepo(ctx context.Context, input Repository, options ...types.RepositoryUpdateOptions) (*Repository, error)
+	// VerifyModelXnetUpdateReady rechecks model-wide LFS migration under the repository row lock before XNet is enabled.
+	VerifyModelXnetUpdateReady(ctx context.Context, repoID int64) error
 	DeleteRepo(ctx context.Context, input Repository) error
 	Find(ctx context.Context, owner, repoType, repoName string) (*Repository, error)
 	FindById(ctx context.Context, id int64) (*Repository, error)
@@ -97,7 +108,7 @@ type RepoStore interface {
 	TagIDs(ctx context.Context, repoID int64, category string) (tagIDs []int64, err error)
 	SetUpdateTimeByPath(ctx context.Context, repoType types.RepositoryType, namespace, name string, update time.Time) error
 	// PublicToUserWithAccess applies the ReBAC repository scope to a list query.
-	PublicToUserWithAccess(ctx context.Context, repoType types.RepositoryType, scope RepositoryAccessScope, filter *types.RepoFilter, per, page int) (repos []*Repository, count int, err error)
+	PublicToUserWithAccess(ctx context.Context, repoType types.RepositoryType, scope RepositoryAccessScope, filter *types.RepoFilter, per, page int) (repos []*Repository, meta *types.RepoPageMeta, err error)
 	// PublicToUserV2WithAccess is the tag-light variant of PublicToUserWithAccess.
 	PublicToUserV2WithAccess(ctx context.Context, repoType types.RepositoryType, scope RepositoryAccessScope, filter *types.RepoFilter, per, page int) (repos []*Repository, count int, err error)
 	// ListLocalModelFilterCandidates returns the repositories that the three-state
@@ -129,8 +140,9 @@ type RepoStore interface {
 	FindWithMirror(ctx context.Context, repoType types.RepositoryType, owner, repoName string) (*Repository, error)
 	RefreshLFSObjectsSize(ctx context.Context, id int64) error
 	FindMirrorFinishedPrivateModelRepo(ctx context.Context) ([]*Repository, error)
-	// PublishPendingModelRepo consumes a publication request after rechecking the current mirror task under locks.
-	PublishPendingModelRepo(ctx context.Context, repoID int64) error
+	// PublishPendingModelRepo checks current ownership and private publication intent under row locks.
+	// The predicate must validate task completion, sensitive-check status and edition-specific admission.
+	PublishPendingModelRepo(ctx context.Context, repoID int64, eligible func(modelmirror.PublicationEvidence) bool) error
 	BatchUpdate(ctx context.Context, repos []*Repository) error
 	FindByRepoTypeAndPaths(ctx context.Context, repoType types.RepositoryType, path []string) ([]Repository, error)
 	FindUnhashedRepos(ctx context.Context, batchSize int, lastID int64) ([]Repository, error)
@@ -150,6 +162,9 @@ var _ RepoDescriptionStore = (*repoStoreImpl)(nil)
 
 // UpdateRepoSensitiveCheckStatus hides failed repositories without changing their publication intent.
 func (s *repoStoreImpl) UpdateRepoSensitiveCheckStatus(ctx context.Context, repoID int64, status types.SensitiveCheckStatus) error {
+	if status == types.SensitiveCheckSkip {
+		return NewRepoModerationStore(s.db).skip(ctx, repoID)
+	}
 	update := s.db.Operator.Core.NewUpdate().
 		Model(&Repository{}).
 		Set("sensitive_check_status = ?", status)
@@ -233,6 +248,8 @@ func NewRepoStoreWithCacheAndRebacTupleJobClient(cfg *config.Config, db *DB, cac
 }
 
 type Repository struct {
+	UploadCheck     *types.UploadReview `bun:"-" json:"upload_check,omitempty"`
+	NewUploadReview *types.UploadReview `bun:"-" json:"-"`
 	// TupleNamespacePath supplies the real owner during creation and explicitly
 	// requests transactional tuple synchronization on ownership/inheritance updates.
 	TupleNamespacePath string `bun:"-" json:"-"`
@@ -691,6 +708,12 @@ func (s *repoStoreImpl) CreateRepo(ctx context.Context, input Repository) (*Repo
 		if err := assertAffectedOneRow(res, err); err != nil {
 			return fmt.Errorf("insert repository: %w", err)
 		}
+		if review := input.NewUploadReview; review != nil {
+			review.RepositoryID = input.ID
+			if err := savePendingUpload(ctx, tx, *review); err != nil {
+				return err
+			}
+		}
 		return enqueueRepositoryTupleTx(ctx, tx, s.rebacTupleJobClient, nil, &input)
 	})
 	if err != nil {
@@ -751,6 +774,25 @@ func lockRepositoryNamespaceForWrite(ctx context.Context, tx bun.Tx, repository 
 	return nil
 }
 
+// A permission edit may race with moderation. Only the locked row supplies
+// repository metadata and visibility for the result and the tuple update.
+func (s *repoStoreImpl) updateInheritanceTx(ctx context.Context, tx bun.Tx, locked, request Repository) (Repository, error) {
+	if request.TupleNamespacePath == "" || locked.Path != request.Path || locked.UserID != request.UserID || locked.RepositoryType != request.RepositoryType {
+		return locked, errorx.ErrForbiddenMsg("repository identity changed before inheritance update")
+	}
+	if locked.OrgInheritBlocked == request.OrgInheritBlocked {
+		return locked, nil
+	}
+	updated := locked
+	updated.TupleNamespacePath = request.TupleNamespacePath
+	updated.OrgInheritBlocked = request.OrgInheritBlocked
+	result, err := tx.NewUpdate().Model(&updated).Set("org_inherit_blocked = ?", updated.OrgInheritBlocked).WherePK().Exec(ctx)
+	if err := assertAffectedOneRow(result, err); err != nil {
+		return locked, err
+	}
+	return updated, enqueueRepositoryTupleTx(ctx, tx, s.rebacTupleJobClient, &locked, &updated)
+}
+
 // UpdateRepo serializes settings changes and preserves publication intent across unrelated edits.
 // An explicit private setting cancels publication even when the repository is already private.
 // Options carry desired visibility, deferred request intent, and any required sensitive-check guard;
@@ -793,22 +835,47 @@ func (s *repoStoreImpl) UpdateRepo(ctx context.Context, input Repository, option
 			return fmt.Errorf("repository path changed concurrently from %q to %q", existing.Path, locked.Path)
 		}
 		existing = locked
+		if settings.InheritanceOnly {
+			updated, err := s.updateInheritanceTx(ctx, bunTx, existing, input)
+			input = updated
+			return err
+		}
 		// Serialize manual public validation with moderation's status/private update.
-		if settings.RequireSensitiveCheckPass && existing.SensitiveCheckStatus != types.SensitiveCheckPass {
+		if settings.RequireSensitiveCheckPass && !sensitiveCheckSatisfied(existing.SensitiveCheckStatus, settings.ApprovedUpload) {
 			return errorx.SensitiveCheckNotPassed(
 				fmt.Errorf("sensitive check status: %s", existing.SensitiveCheckStatus),
 				errorx.Ctx().Set("repo_path", existing.Path).Set("sensitive_check_status", existing.SensitiveCheckStatus.String()),
 			)
 		}
+		if enable := settings.ModelXnetEnable; enable != nil {
+			if existing.Path != input.Path || existing.DefaultBranch != enable.ExpectedDefaultBranch ||
+				(existing.XnetEnabled && existing.DefaultBranch != input.DefaultBranch) {
+				return errorx.ErrXnetMigrationRequired
+			}
+		}
+		if err := checkModelXnetUpdateReady(ctx, tx.Core, &existing, &input, settings.ModelXnetEnable); err != nil {
+			return err
+		}
 		if err := applyModelVisibilityUpdate(ctx, tx.Core, &input, existing, settings); err != nil {
 			return err
+		}
+		if err := applyUploadReview(ctx, bunTx, &input, existing, settings); err != nil {
+			return err
+		}
+		// A switch must not retain the previous branch's license if the worker
+		// has to finish it after an interrupted request.
+		switchingUpload := settings.ResetUploadReview != nil && existing.DefaultBranch != input.DefaultBranch
+		if switchingUpload {
+			input.License = ""
+			input.ComplianceStatus = types.ComplianceStatusPendingReview
+			input.CommercialPermission = types.CommercialPermissionCustomTerms
 		}
 		// Inheritance requests keep the path and owner unchanged; path changes and
 		// transfers still run below. Explicit visibility requests must not be skipped.
 		// Compare the locked state rather than the caller's snapshot.
 		inheritanceUnchanged := input.TupleNamespacePath != "" && input.Path == existing.Path &&
 			input.UserID == existing.UserID && input.OrgInheritBlocked == existing.OrgInheritBlocked
-		if settings.Private == nil && inheritanceUnchanged {
+		if settings.Private == nil && settings.ResetUploadReview == nil && inheritanceUnchanged {
 			input = existing
 			return nil
 		}
@@ -826,31 +893,44 @@ func (s *repoStoreImpl) UpdateRepo(ctx context.Context, input Repository, option
 		// atomically with the classification derived from it.
 		updateQuery := tx.Core.NewUpdate().
 			Model(&input).
-			ExcludeColumn("compliance_status", "commercial_permission", "xnet_migration_intent")
+			ExcludeColumn("xnet_migration_intent")
+		if !switchingUpload {
+			updateQuery.ExcludeColumn("compliance_status", "commercial_permission")
+		}
 		if input.TupleNamespacePath == "" {
 			// Only explicit permission updates may write the inheritance setting.
 			updateQuery.ExcludeColumn("org_inherit_blocked")
 			input.OrgInheritBlocked = existing.OrgInheritBlocked
 		}
-		if types.SupportsLicenseCompliance(input.RepositoryType) {
+		if !switchingUpload && types.SupportsLicenseCompliance(input.RepositoryType) {
 			updateQuery.ExcludeColumn("license")
 		}
 		_, err = updateQuery.WherePK().Exec(ctx)
 		if err != nil {
 			return fmt.Errorf("failed to update repo: %w", err)
 		}
-		input.ComplianceStatus = existing.ComplianceStatus
-		input.CommercialPermission = existing.CommercialPermission
-		if types.SupportsLicenseCompliance(input.RepositoryType) {
-			input.License = existing.License
+		if !switchingUpload {
+			input.ComplianceStatus = existing.ComplianceStatus
+			input.CommercialPermission = existing.CommercialPermission
+			if types.SupportsLicenseCompliance(input.RepositoryType) {
+				input.License = existing.License
+			}
 		}
 		if input.TupleNamespacePath != "" && !inheritanceUnchanged {
-			return enqueueRepositoryTupleTx(ctx, bunTx, s.rebacTupleJobClient, &existing, &input)
+			if err := enqueueRepositoryTupleTx(ctx, bunTx, s.rebacTupleJobClient, &existing, &input); err != nil {
+				return err
+			}
+		}
+		// Run the only external write last. No readiness conflict can follow it.
+		if enable := settings.ModelXnetEnable; enable != nil && enable.SetDefaultBranch != nil {
+			if err := enable.SetDefaultBranch(ctx, existing.GitalyPath()); err != nil {
+				return fmt.Errorf("set default branch before enabling xnet: %w", err)
+			}
 		}
 		return nil
 	})
 	if err != nil {
-		if errors.Is(err, errorx.ErrSensitiveCheckNotPassed) {
+		if errors.Is(err, errorx.ErrSensitiveCheckNotPassed) || errors.Is(err, errorx.ErrXnetMigrationRequired) || errors.Is(err, errorx.ErrForbidden) {
 			return nil, err
 		}
 		return nil, errorx.HandleDBError(err, errorx.Ctx().Set("path", input.Path))
@@ -1245,11 +1325,11 @@ func (s *repoStoreImpl) SetUpdateTimeByPath(ctx context.Context, repoType types.
 }
 
 // PublicToUserWithAccess applies the ReBAC repository scope to a list query.
-func (s *repoStoreImpl) PublicToUserWithAccess(ctx context.Context, repoType types.RepositoryType, scope RepositoryAccessScope, filter *types.RepoFilter, per, page int) (repos []*Repository, count int, err error) {
+func (s *repoStoreImpl) PublicToUserWithAccess(ctx context.Context, repoType types.RepositoryType, scope RepositoryAccessScope, filter *types.RepoFilter, per, page int) (repos []*Repository, meta *types.RepoPageMeta, err error) {
 	return s.publicToUser(ctx, repoType, filter, per, page, &scope)
 }
 
-func (s *repoStoreImpl) publicToUser(ctx context.Context, repoType types.RepositoryType, filter *types.RepoFilter, per, page int, scope *RepositoryAccessScope) (repos []*Repository, count int, err error) {
+func (s *repoStoreImpl) publicToUser(ctx context.Context, repoType types.RepositoryType, filter *types.RepoFilter, per, page int, scope *RepositoryAccessScope) (repos []*Repository, meta *types.RepoPageMeta, err error) {
 	if err = s.ensureLocalModelFilterTagIDs(ctx, filter.LocalModelFilter); err != nil {
 		return
 	}
@@ -1354,7 +1434,7 @@ func (s *repoStoreImpl) publicToUser(ctx context.Context, repoType types.Reposit
 			q.Where("datasets.related_dataset_id IN (?)", bun.In(purchasedDatasetIDs))
 		} else {
 			// If no purchased datasets, return empty result
-			return []*Repository{}, 0, nil
+			return []*Repository{}, &types.RepoPageMeta{Total: 0, TotalExact: true}, nil
 		}
 	}
 
@@ -1390,10 +1470,11 @@ func (s *repoStoreImpl) publicToUser(ctx context.Context, repoType types.Reposit
 	filter.Search = strings.TrimSpace(filter.Search)
 	if filter.Search != "" {
 		filter.Search = strings.ToLower(filter.Search)
+		var total int
 		if !filter.UserPurchased && scope != nil && (scope.Mode == RepositoryAccessReadable && len(scope.ReadableRepositoryIDs) == 0 || scope.Mode == RepositoryAccessPublic) {
-			repos, count, err = s.SearchRepoWithCache(ctx, q, repoType, filter, per, page)
+			repos, total, err = s.SearchRepoWithCache(ctx, q, repoType, filter, per, page)
 		} else {
-			repos, count, err = s.searchRepoWithoutCache(ctx, q, filter, per, page)
+			repos, total, err = s.searchRepoWithoutCache(ctx, q, filter, per, page)
 		}
 		if err == nil && s.DbDriver == "pg" {
 			err = s.loadSearchResultTags(ctx, repos)
@@ -1402,6 +1483,13 @@ func (s *repoStoreImpl) publicToUser(ctx context.Context, repoType types.Reposit
 			Set("repo_type", repoType).
 			Set("filter", filter),
 		)
+		if err == nil {
+			meta = &types.RepoPageMeta{
+				Total:      total,
+				TotalExact: true,
+				HasMore:    (page-1)*per+len(repos) < total,
+			}
+		}
 		return
 	}
 
@@ -1412,21 +1500,13 @@ func (s *repoStoreImpl) publicToUser(ctx context.Context, repoType types.Reposit
 	}
 	applyRepositorySort(q, filter.Sort)
 
-	count, err = q.Count(ctx)
-	err = errorx.HandleDBError(err, errorx.Ctx().
-		Set("repo_type", repoType).
-		Set("filter", filter),
-	)
-	if err != nil {
-		return
-	}
-
-	err = q.Limit(per).Offset((page - 1) * per).Scan(ctx)
-
-	return
+	return scanRepoPage(ctx, q, repoType, filter, per, page, func() ([]*Repository, error) {
+		err := q.Scan(ctx)
+		return repos, err
+	})
 }
 
-func (s *repoStoreImpl) publicToUserTrending(ctx context.Context, repoType types.RepositoryType, filter *types.RepoFilter, per, page int, scope *RepositoryAccessScope) (repos []*Repository, count int, err error) {
+func (s *repoStoreImpl) publicToUserTrending(ctx context.Context, repoType types.RepositoryType, filter *types.RepoFilter, per, page int, scope *RepositoryAccessScope) (repos []*Repository, meta *types.RepoPageMeta, err error) {
 	repoTypeTable := map[types.RepositoryType]string{
 		types.ModelRepo:     "models",
 		types.DatasetRepo:   "datasets",
@@ -1485,7 +1565,7 @@ func (s *repoStoreImpl) publicToUserTrending(ctx context.Context, repoType types
 			q.Where("datasets.related_dataset_id IN (?)", bun.In(purchasedDatasetIDs))
 		} else {
 			// If no purchased datasets, return empty result
-			return []*Repository{}, 0, nil
+			return []*Repository{}, &types.RepoPageMeta{Total: 0, TotalExact: true}, nil
 		}
 	}
 
@@ -1560,26 +1640,15 @@ func (s *repoStoreImpl) publicToUserTrending(ctx context.Context, repoType types
 		}
 	}
 
-	count, err = q.Count(ctx)
-	err = errorx.HandleDBError(err, errorx.Ctx().
-		Set("repo_type", repoType).
-		Set("filter", filter),
-	)
-	if err != nil {
-		return
-	}
-
 	applyLocalModelFilterBoost(q, "r", filter)
-	err = q.OrderExpr("rrs.score DESC NULLS LAST, r.id DESC").
-		Limit(per).
-		Offset((page-1)*per).
-		Scan(ctx, &repos)
-	err = errorx.HandleDBError(err, errorx.Ctx().
-		Set("repo_type", repoType).
-		Set("filter", filter),
-	)
+	q.OrderExpr("rrs.score DESC NULLS LAST, r.id DESC")
+	repos, meta, err = scanRepoPage(ctx, q, repoType, filter, per, page, func() ([]*Repository, error) {
+		var rows []*Repository
+		err := q.Scan(ctx, &rows)
+		return rows, err
+	})
 	if err != nil {
-		return
+		return nil, nil, err
 	}
 
 	if len(repos) > 0 {
@@ -1812,6 +1881,73 @@ func applyLocalModelFilterBoost(q *bun.SelectQuery, alias string, filter *types.
 		args[i] = org
 	}
 	q.OrderExpr(fmt.Sprintf("CASE WHEN split_part(%s.path, '/', 1) IN (%s) THEN 0 ELSE 1 END", alias, strings.Join(placeholders, ", ")), args...)
+}
+
+// scanRepoPage runs the shared paging contract for repository list queries.
+// The caller supplies a fully filtered and ordered query and a scan function
+// that reads the page from it. Without SkipCount the helper returns the exact
+// COUNT total and at most per rows. With SkipCount it fetches per+1 rows,
+// reports HasMore from the extra row, and derives a lower-bound total from the
+// requested page; an empty page past the offset falls back to an exact COUNT on
+// the same query. The extra row is left in place for the caller to trim before
+// doing further work with the page.
+func scanRepoPage(ctx context.Context, q *bun.SelectQuery, repoType types.RepositoryType, filter *types.RepoFilter, per, page int, scan func() ([]*Repository, error)) (repos []*Repository, meta *types.RepoPageMeta, err error) {
+	handleErr := func(err error) error {
+		return errorx.HandleDBError(err, errorx.Ctx().
+			Set("repo_type", repoType).
+			Set("filter", filter),
+		)
+	}
+
+	meta = &types.RepoPageMeta{}
+	if !filter.SkipCount {
+		meta.Total, err = q.Count(ctx)
+		if err != nil {
+			return nil, nil, handleErr(err)
+		}
+		meta.TotalExact = true
+	}
+
+	limit, offset := pageLimitOffset(per, page, filter.SkipCount)
+	q.Limit(limit).Offset(offset)
+	repos, err = scan()
+	if err != nil {
+		return nil, nil, handleErr(err)
+	}
+
+	if !filter.SkipCount {
+		meta.HasMore = offset+len(repos) < meta.Total
+		return repos, meta, nil
+	}
+
+	meta.HasMore = len(repos) > per
+	pageLen := len(repos)
+	if pageLen > per {
+		pageLen = per
+	}
+	meta.Total = offset + pageLen
+	if len(repos) == 0 && offset > 0 {
+		// An empty page past the end makes offset larger than the real total,
+		// so it is not a lower bound. Reuse this query and deadline to return
+		// the exact count; count mode ignores ORDER/LIMIT/OFFSET.
+		meta.Total, err = q.Count(ctx)
+		if err != nil {
+			return nil, nil, handleErr(err)
+		}
+		meta.TotalExact = true
+	}
+	return repos, meta, nil
+}
+
+// pageLimitOffset returns the SQL LIMIT/OFFSET for a repository list page.
+// SkipCount fetches one extra row so the caller can derive has_more without a
+// COUNT while the offset still advances by the requested page size.
+func pageLimitOffset(per, page int, skipCount bool) (limit, offset int) {
+	limit = per
+	if skipCount {
+		limit = per + 1
+	}
+	return limit, (page - 1) * per
 }
 
 // applyRepositorySort applies stable, repository-qualified ordering to list queries.
@@ -3007,7 +3143,7 @@ func hasUnfinishedModelMirror(ctx context.Context, db bun.IDB, repoID int64) (bo
 // PublishPendingModelRepo publishes only the current successful synchronization.
 // Mirror, repository, and task locks match synchronization's lock order. A user
 // setting private while this activity waits cancels publication before it writes.
-func (s *repoStoreImpl) PublishPendingModelRepo(ctx context.Context, repoID int64) error {
+func (s *repoStoreImpl) PublishPendingModelRepo(ctx context.Context, repoID int64, eligible func(modelmirror.PublicationEvidence) bool) error {
 	return s.db.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		var mirror Mirror
 		err := tx.NewSelect().Model(&mirror).Where("repository_id = ?", repoID).Scan(ctx)
@@ -3029,12 +3165,21 @@ func (s *repoStoreImpl) PublishPendingModelRepo(ctx context.Context, repoID int6
 		}
 		repo := task.Mirror.Repository
 		if repo.ID != repoID || !repo.DeletedAt.IsZero() || repo.RepositoryType != types.ModelRepo ||
-			!repo.PendingPublish || !repo.Private || task.Mirror.CurrentTaskID != task.ID ||
-			task.Status != types.MirrorLfsSyncFinished {
+			!repo.PendingPublish || !repo.Private || task.Mirror.CurrentTaskID != task.ID {
 			return nil
 		}
-		if repo.SensitiveCheckStatus != types.SensitiveCheckPass && repo.SensitiveCheckStatus != types.SensitiveCheckSkip {
+		if !eligible(modelmirror.PublicationEvidence{
+			RepositoryID: repo.ID,
+			TaskStatus:   task.Status, SensitiveCheck: repo.SensitiveCheckStatus,
+			SourceURL: task.Mirror.SourceUrl, Path: repo.Path, Description: repo.Description,
+			Commit: task.AfterLastCommitID, Receipt: task.Payload,
+		}) {
 			return nil
+		}
+		if config.Edition == "saas" && repo.Source == types.LocalSource {
+			if err := applyUploadReview(ctx, tx, repo, *repo, types.RepositoryUpdateOptions{Private: new(false)}); err != nil {
+				return err
+			}
 		}
 		_, err = tx.NewUpdate().Model(repo).
 			Set("private = ?", false).

@@ -146,7 +146,56 @@ func TestReconcileAllStatus(t *testing.T) {
 	wfs := a.stores.argoWorkFlow.(*mockdb.MockArgoWorkFlowStore)
 	ds.EXPECT().ListDeploysNeedingReconcile(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil, nil).Times(4)
 	wfs.EXPECT().ListWorkflowsNeedingReconcile(mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil, nil).Times(2)
+	wfs.EXPECT().ListUnconfirmedPriorityReservations(mock.Anything, mock.Anything).Return(nil, nil).Once()
 	require.NoError(t, a.ReconcileAllStatus(context.WithValue(context.Background(), "test", "test")))
+}
+
+// Creation reservations whose remote outcome is unknown are confirmed against
+// the runner: an existing workflow confirms immediately, an absent one only
+// after the grace period, and a cluster or runner error keeps the reservation.
+func TestReconcilePriorityConfirmations(t *testing.T) {
+	a := newTestActivities(t)
+	wfs := a.stores.argoWorkFlow.(*mockdb.MockArgoWorkFlowStore)
+	md := a.deployer.(*mock_deploy.MockDeployer)
+	ctx := context.WithValue(context.Background(), "test", "test")
+	old := time.Now().Add(-2 * time.Hour)
+
+	wfs.EXPECT().ListUnconfirmedPriorityReservations(ctx, maxReconcilePerRun).Return([]database.UnconfirmedPriorityReservation{
+		{ChangeID: "chg-found", WorkflowID: 1, TaskId: "wf-found", ClusterID: "c1", CreatedAt: time.Now()},
+		{ChangeID: "chg-missing-old", WorkflowID: 2, TaskId: "wf-missing-old", ClusterID: "c1", CreatedAt: old},
+		{ChangeID: "chg-missing-new", WorkflowID: 3, TaskId: "wf-missing-new", ClusterID: "c1", CreatedAt: time.Now()},
+		{ChangeID: "chg-other", WorkflowID: 4, TaskId: "wf-other", ClusterID: "c2", CreatedAt: old},
+	}, nil)
+	md.EXPECT().CheckHeartbeatTimeout(mock.Anything, "c1").Return(false, nil).Once()
+	md.EXPECT().CheckHeartbeatTimeout(mock.Anything, "c2").Return(true, nil).Once()
+	md.EXPECT().BatchStatus(mock.Anything, mock.MatchedBy(func(req *runnerTypes.BatchStatusRequest) bool {
+		return req.ClusterID == "c1" && len(req.Items) == 3
+	})).Return(&runnerTypes.BatchStatusResponse{Items: []runnerTypes.BatchStatusItemResult{
+		{Type: runnerTypes.ResourceTypeWorkflow, Name: "wf-found", Phase: "Pending"},
+		{Type: runnerTypes.ResourceTypeWorkflow, Name: "wf-missing-old", Error: runnerTypes.WorkflowNotFoundError},
+		{Type: runnerTypes.ResourceTypeWorkflow, Name: "wf-missing-new", Error: runnerTypes.WorkflowNotFoundError},
+	}}, nil).Once()
+	wfs.EXPECT().ConfirmPriorityReservation(mock.Anything, "chg-found").Return(nil).Once()
+	wfs.EXPECT().ConfirmPriorityReservation(mock.Anything, "chg-missing-old").Return(nil).Once()
+
+	a.reconcilePriorityConfirmations(ctx)
+}
+
+// A runner RPC failure is not an absence proof; the reservation is retried on
+// the next reconciliation round.
+func TestReconcilePriorityConfirmations_RunnerErrorKeepsReservation(t *testing.T) {
+	a := newTestActivities(t)
+	wfs := a.stores.argoWorkFlow.(*mockdb.MockArgoWorkFlowStore)
+	md := a.deployer.(*mock_deploy.MockDeployer)
+	ctx := context.WithValue(context.Background(), "test", "test")
+
+	wfs.EXPECT().ListUnconfirmedPriorityReservations(ctx, maxReconcilePerRun).Return([]database.UnconfirmedPriorityReservation{
+		{ChangeID: "chg-err", WorkflowID: 1, TaskId: "wf-err", ClusterID: "c1", CreatedAt: time.Now().Add(-2 * time.Hour)},
+	}, nil)
+	md.EXPECT().CheckHeartbeatTimeout(mock.Anything, "c1").Return(false, nil).Once()
+	md.EXPECT().BatchStatus(mock.Anything, mock.Anything).Return(nil, assert.AnError).Once()
+
+	a.reconcilePriorityConfirmations(ctx)
 }
 
 func TestReconcileDeployCluster_BatchItemError_TimeoutFallback(t *testing.T) {
@@ -219,10 +268,11 @@ func TestReconcileWorkflowCluster_BatchItemError_TimeoutFallback(t *testing.T) {
 		},
 	}, nil).Once()
 
-	// onBatchError will check hardTimeout, then update the workflow
-	wfs.EXPECT().UpdateWorkFlow(mock.Anything, mock.MatchedBy(func(wf database.ArgoWorkflow) bool {
+	// onBatchError will check hardTimeout, then mark the workflow failed through
+	// the store method that defers to in-flight priority reservations.
+	wfs.EXPECT().MarkWorkflowFailed(mock.Anything, mock.MatchedBy(func(wf database.ArgoWorkflow) bool {
 		return string(wf.Status) == "Failed" && wf.ID == int64(1)
-	})).Return(&database.ArgoWorkflow{ID: 1, Status: "Failed"}, nil).Once()
+	})).Return(true, nil).Once()
 
 	pastTime := time.Now().Add(-2 * time.Hour)
 	wfsList := []database.ArgoWorkflow{

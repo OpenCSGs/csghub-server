@@ -36,7 +36,7 @@ var _ http.Hijacker = (*ResponseWriterWrapper)(nil)
 type ResponseWriterWrapper struct {
 	internalWritter     gin.ResponseWriter
 	moderationComponent component.Moderation
-	eventStreamDecoder  streamdecoder.Decoder
+	eventStreamDecoder  *streamdecoder.SSEDecoder
 	tokenCounter        token.ChatTokenCounter
 	recorder            component.LLMLogRecorder
 	id                  string

@@ -117,6 +117,11 @@ type VideoObject struct {
 	Prompt             string      `json:"prompt,omitempty"`
 	Size               string      `json:"size,omitempty"`
 	Seconds            int64       `json:"seconds,omitempty"`
+	Ratio              string      `json:"ratio,omitempty"`
+	Duration           float64     `json:"duration,omitempty"`
+	Frames             int64       `json:"frames,omitempty"`
+	FramesPerSecond    int64       `json:"framespersecond,omitempty"`
+	LastFrameURL       string      `json:"last_frame_url,omitempty"`
 	Progress           *float64    `json:"progress,omitempty"`
 	Error              *VideoError `json:"error,omitempty"`
 	RemixedFromVideoID string      `json:"remixed_from_video_id,omitempty"`
@@ -142,11 +147,30 @@ func (v *VideoObject) UnmarshalJSON(data []byte) error {
 			}
 		}
 	}
+	// OpenAI-compatible providers may already use these extension names
+	// with different shapes. Read supported values without rejecting an
+	// otherwise valid response. The proxy still forwards the original JSON.
+	var alias videoObject
+	for key, dst := range map[string]any{
+		"duration": &alias.Duration, "ratio": &alias.Ratio,
+		"frames": &alias.Frames, "framespersecond": &alias.FramesPerSecond,
+		"last_frame_url": &alias.LastFrameURL,
+	} {
+		if raw, ok := fields[key]; ok {
+			_ = json.Unmarshal(raw, dst)
+		}
+		// encoding/json also matches noncanonical spellings. Keep only the
+		// exact provider key above, even if a differently typed alias exists.
+		for name := range fields {
+			if strings.EqualFold(name, key) {
+				delete(fields, name)
+			}
+		}
+	}
 	normalized, err := json.Marshal(fields)
 	if err != nil {
 		return err
 	}
-	var alias videoObject
 	if err := json.Unmarshal(normalized, &alias); err != nil {
 		return err
 	}
@@ -160,4 +184,58 @@ type VideoUsage struct {
 	InputTokens  int64 `json:"input_tokens,omitempty"`
 	OutputTokens int64 `json:"output_tokens,omitempty"`
 	TotalTokens  int64 `json:"total_tokens,omitempty"`
+
+	hasOutput, hasTotal bool
+}
+
+// MarshalJSON retains explicit zero counts from Seedance. Other adapters
+// keep the existing omitempty behavior for fields they do not supply.
+func (u VideoUsage) MarshalJSON() ([]byte, error) {
+	var output, total *int64
+	if u.hasOutput || u.OutputTokens != 0 {
+		output = &u.OutputTokens
+	}
+	if u.hasTotal || u.TotalTokens != 0 {
+		total = &u.TotalTokens
+	}
+	return json.Marshal(struct {
+		InputTokens  int64  `json:"input_tokens,omitempty"`
+		OutputTokens *int64 `json:"output_tokens,omitempty"`
+		TotalTokens  *int64 `json:"total_tokens,omitempty"`
+	}{u.InputTokens, output, total})
+}
+
+// SeedanceMetadataKey scopes the provider's output snapshot to its own adapter.
+const SeedanceMetadataKey = "seedance_output"
+
+// ApplySeedanceMetadata projects the same allowlisted fields for live and cached GETs.
+// Numbers in both the provider JSON and the stored JSON decode as float64.
+func (v *VideoObject) ApplySeedanceMetadata(metadata map[string]any) {
+	details, ok := metadata[SeedanceMetadataKey].(map[string]any)
+	if !ok {
+		return
+	}
+	v.Size, _ = details["resolution"].(string)
+	v.Ratio, _ = details["ratio"].(string)
+	v.LastFrameURL, _ = details["last_frame_url"].(string)
+	v.Duration, _ = details["duration"].(float64)
+	if float64(int64(v.Duration)) == v.Duration {
+		v.Seconds = int64(v.Duration)
+	}
+	frames, _ := details["frames"].(float64)
+	fps, _ := details["framespersecond"].(float64)
+	v.Frames = int64(frames)
+	v.FramesPerSecond = int64(fps)
+	output, hasOutput := details["completion_tokens"].(float64)
+	total, hasTotal := details["total_tokens"].(float64)
+	if hasOutput || hasTotal {
+		v.Usage = &VideoUsage{
+			OutputTokens: int64(output), TotalTokens: int64(total),
+			hasOutput: hasOutput, hasTotal: hasTotal,
+		}
+	}
+	if code, _ := details["error_code"].(string); code != "" {
+		message, _ := details["error_message"].(string)
+		v.Error = &VideoError{Code: code, Message: message}
+	}
 }

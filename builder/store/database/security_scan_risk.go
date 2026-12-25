@@ -20,38 +20,59 @@ type securityScanRiskNotice struct {
 // CompleteRiskyScan atomically completes the scan and reserves the first alert for the asset version.
 func (s *SecurityScanStore) CompleteRiskyScan(ctx context.Context, runID string) error {
 	return s.db.BunDB.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		var run SecurityScanRun
-		err := scanRunUpdate(tx, runID, "completed", "risk", "").Returning("repository_id, commit_sha").Scan(ctx, &run)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
+		return reserveScanRisk(ctx, tx, runID, "completed", "")
+	})
+}
+
+// FailSpaceScan preserves an incomplete report's failure while reserving an
+// alert for validated blocking findings from this exact run, never a prior scan.
+func (s *SecurityScanStore) FailSpaceScan(ctx context.Context, runID, reason string) error {
+	return s.db.BunDB.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		blocking, err := tx.NewSelect().TableExpr("security_scan_findings AS f").
+			Join("JOIN security_scan_jobs AS j ON j.id = f.job_id").
+			Join("JOIN security_scan_runs AS r ON r.id = j.run_id").
+			Where("r.id = ? AND r.asset_type = ?", runID, types.SpaceRepo).
+			Where("f.severity IN ('critical', 'high')").Exists(ctx)
 		if err != nil {
 			return err
 		}
-		notice := securityScanRiskNotice{RepositoryID: run.RepositoryID, CommitSHA: run.CommitSHA, RunID: runID}
-		_, err = tx.NewInsert().Model(&notice).On("CONFLICT (repository_id, commit_sha) DO NOTHING").Exec(ctx)
+		if blocking {
+			return reserveScanRisk(ctx, tx, runID, "failed", reason)
+		}
+		_, err = scanRunUpdate(tx, runID, "failed", "unknown", reason).Exec(ctx)
 		return err
 	})
 }
 
-// PublishScanRisk serializes publication for the asset version and persists a successful enqueue.
+func reserveScanRisk(ctx context.Context, tx bun.Tx, runID, status, message string) error {
+	var run SecurityScanRun
+	err := scanRunUpdate(tx, runID, status, "risk", message).Returning("repository_id, commit_sha").Scan(ctx, &run)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	notice := securityScanRiskNotice{RepositoryID: run.RepositoryID, CommitSHA: run.CommitSHA, RunID: runID}
+	_, err = tx.NewInsert().Model(&notice).On("CONFLICT (repository_id, commit_sha) DO NOTHING").Exec(ctx)
+	return err
+}
+
+// PublishScanRisk claims the notice under a write lock. A publish error rolls
+// the claim back so retries can enqueue the original report.
 func (s *SecurityScanStore) PublishScanRisk(ctx context.Context, runID string, publish func(context.Context, string) error) error {
 	return s.db.BunDB.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		var notice securityScanRiskNotice
-		err := tx.NewSelect().Model(&notice).
-			Where("(repository_id, commit_sha) = (SELECT repository_id, commit_sha FROM security_scan_runs WHERE id = ? AND status = 'completed' AND risk = 'risk')", runID).
-			Where("NOT published").For("UPDATE").Scan(ctx)
+		err := tx.NewUpdate().Model(&notice).Set("published = TRUE").
+			Where("(repository_id, commit_sha) = (SELECT repository_id, commit_sha FROM security_scan_runs WHERE id = ? AND risk = 'risk' AND (status = 'completed' OR (asset_type = 'space' AND status = 'failed')))", runID).
+			Where("NOT published").Returning("run_id").Scan(ctx, &notice)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		if err := publish(ctx, notice.RunID); err != nil {
-			return err
-		}
-		_, err = tx.NewUpdate().Model(&notice).Set("published = TRUE").WherePK().Exec(ctx)
-		return err
+		return publish(ctx, notice.RunID)
 	})
 }
 

@@ -12,6 +12,7 @@ import (
 )
 
 func TestKnativeServiceStore_Get(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesKnativeService)
 	ctx := context.TODO()
 
@@ -46,6 +47,7 @@ func TestKnativeServiceStore_Get(t *testing.T) {
 }
 
 func TestKnativeServiceStore_Delete(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesKnativeService)
 
 	ctx := context.TODO()
@@ -65,6 +67,7 @@ func TestKnativeServiceStore_Delete(t *testing.T) {
 }
 
 func TestKnativeServiceStore_Update(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesKnativeService)
 	ctx := context.TODO()
 

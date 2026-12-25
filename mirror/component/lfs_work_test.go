@@ -45,6 +45,8 @@ func (s *fakeLFSTaskStore) UpdateStatusAndRepoSyncStatus(ctx context.Context, ta
 			return task, s.failUpdateErr
 		}
 		task.Status = types.MirrorLfsSyncFailed
+	case database.MirrorFatal:
+		task.Status = types.MirrorLfsSyncFatal
 	case database.MirrorCancel:
 		task.Status = types.MirrorCanceled
 	case database.MirrorRetry:

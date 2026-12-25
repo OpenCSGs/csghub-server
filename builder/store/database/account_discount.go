@@ -110,9 +110,12 @@ func NewAccountDiscountStoreWithDB(db *DB) AccountDiscountStore {
 // AccountDiscount is the unified discount of one user or organization
 // namespace: a single rate multiplier applied to every in-scope fee entry of
 // the namespace during the validity window, optionally capped on the total
-// discounted savings. The unified discount is mutually exclusive with the
-// subscription price discount (AccountPrice.Discount): a fee entry covered by
-// an effective unified discount does not take the subscription discount.
+// discounted savings. By default the unified discount is mutually exclusive
+// with the subscription price discount (AccountPrice.Discount): a fee entry
+// covered by an effective unified discount does not take the subscription
+// discount. StackWithSubscription opts a discount into combining both: the
+// namespace rate applies to the regular price first, then the subscription
+// rate applies to that discounted amount.
 type AccountDiscount struct {
 	ID int64 `bun:",pk,autoincrement" json:"id"`
 	// No is the store-generated discount code, unique across discounts, in the
@@ -131,6 +134,12 @@ type AccountDiscount struct {
 	// AccountPrice.Discount convention. Valid range is (0, 1): a rate of 1
 	// charges the list price and is not a discount.
 	Discount float64 `bun:",notnull" json:"discount"`
+	// StackWithSubscription keeps the subscription price discount and the
+	// token plan in effect when this discount applies. The namespace rate is
+	// applied to the regular price first, then the subscription rate is
+	// applied to that discounted amount. When false the namespace discount
+	// replaces the subscription benefit, preserving the historical behavior.
+	StackWithSubscription bool `bun:",notnull,default:false" json:"stack_with_subscription"`
 	// CapAmount limits the total discounted savings in cents, the unit of
 	// account_statements.value, and is always positive. Once UsedAmount
 	// reaches it the discount stops applying.
@@ -242,6 +251,7 @@ func (a *accountDiscountStoreImpl) Create(ctx context.Context, input AccountDisc
 var discountMutableColumns = []string{
 	"name",
 	"discount",
+	"stack_with_subscription",
 	"cap_amount",
 	"start_at",
 	"end_at",
@@ -261,14 +271,15 @@ var discountMutableColumns = []string{
 // not know the newer dimensions cannot wipe them by omitting them. Clearing a
 // dimension is explicit — Models with mode any, an empty ModelRates slice.
 type AccountDiscountUpdate struct {
-	ID          int64
-	Name        *string
-	Discount    *float64
-	CapAmount   *float64
-	StartAt     *int64
-	EndAt       *int64
-	EffectScope *types.DiscountEffectScope
-	Notes       *string
+	ID                    int64
+	Name                  *string
+	Discount              *float64
+	StackWithSubscription *bool
+	CapAmount             *float64
+	StartAt               *int64
+	EndAt                 *int64
+	EffectScope           *types.DiscountEffectScope
+	Notes                 *string
 }
 
 // Update applies a patch to an existing discount. Identity and accounting
@@ -318,6 +329,9 @@ func (a *accountDiscountStoreImpl) Update(ctx context.Context, input AccountDisc
 		}
 		if input.Discount != nil {
 			updated.Discount = *input.Discount
+		}
+		if input.StackWithSubscription != nil {
+			updated.StackWithSubscription = *input.StackWithSubscription
 		}
 		if input.CapAmount != nil {
 			updated.CapAmount = *input.CapAmount

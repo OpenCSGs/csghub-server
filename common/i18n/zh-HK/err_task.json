@@ -19,5 +19,8 @@
     },
     "error.TASK-ERR-6": {
         "other": "無法確定資源狀態"
+    },
+    "error.TASK-ERR-7": {
+        "other": "所選鏡像不支援所選資源的 NPU 型號"
     }
 }

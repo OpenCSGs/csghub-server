@@ -86,30 +86,33 @@ func (d *deployer) getClusterMap() map[string]database.ClusterInfo {
 }
 
 func (d *deployer) startAcctMeteringProcess() {
+	resMap := d.getResourceMap()
+	slog.Debug("get resources map", slog.Any("resMap", resMap))
+	eventTime := time.Now()
+	clusterMap := d.getClusterMap()
+
 	ctxTimeout, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
 	runningDeploys, err := d.deployTaskStore.ListAllRunningDeploys(ctxTimeout)
 	if err != nil {
-		slog.Error("skip meterting due to fail to get all running deploys in deployer", slog.Any("error", err))
-		return
-	}
-	resMap := d.getResourceMap()
-	slog.Debug("get resources map", slog.Any("resMap", resMap))
-	eventTime := time.Now()
-	clusterMap := d.getClusterMap()
-	for _, deploy := range runningDeploys {
-		d.startAcctMeteringRequest(ctxTimeout, resMap, clusterMap, deploy, eventTime)
+		slog.Error("skip deploy metering due to fail to get all running deploys in deployer", slog.Any("error", err))
+	} else {
+		for _, deploy := range runningDeploys {
+			d.startAcctMeteringRequest(ctxTimeout, resMap, clusterMap, deploy, eventTime)
+		}
 	}
 
 	runningEvaluations, err := d.argoWorkflowStore.ListAllRunningEvaluations(ctxTimeout)
 	if err != nil {
-		slog.Error("skip meterting due to fail to get all running evaluations in deployer", slog.Any("error", err))
-		return
+		slog.Error("skip evaluation metering due to fail to get all running evaluations in deployer", slog.Any("error", err))
+	} else {
+		for _, evaluation := range runningEvaluations {
+			d.startAcctForEvaluations(ctxTimeout, clusterMap, evaluation)
+		}
 	}
-	for _, evaluation := range runningEvaluations {
-		d.startAcctForEvaluations(ctxTimeout, clusterMap, evaluation)
-	}
+
+	d.startAcctMeteringSubstrate(resMap, clusterMap, eventTime)
 }
 
 func (d *deployer) startAcctMeteringRequest(ctx context.Context, resMap map[string]string, clusterMap map[string]database.ClusterInfo,

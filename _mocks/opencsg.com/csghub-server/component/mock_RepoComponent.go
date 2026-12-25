@@ -1164,6 +1164,53 @@ func (_c *MockRepoComponent_CheckDeployReadAccess_Call) RunAndReturn(run func(co
 	return _c
 }
 
+// CheckProtectedBranchPush provides a mock function with given fields: ctx, req
+func (_m *MockRepoComponent) CheckProtectedBranchPush(ctx context.Context, req types.CheckProtectedBranchPushReq) error {
+	ret := _m.Called(ctx, req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for CheckProtectedBranchPush")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(context.Context, types.CheckProtectedBranchPushReq) error); ok {
+		r0 = rf(ctx, req)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// MockRepoComponent_CheckProtectedBranchPush_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'CheckProtectedBranchPush'
+type MockRepoComponent_CheckProtectedBranchPush_Call struct {
+	*mock.Call
+}
+
+// CheckProtectedBranchPush is a helper method to define mock.On call
+//   - ctx context.Context
+//   - req types.CheckProtectedBranchPushReq
+func (_e *MockRepoComponent_Expecter) CheckProtectedBranchPush(ctx interface{}, req interface{}) *MockRepoComponent_CheckProtectedBranchPush_Call {
+	return &MockRepoComponent_CheckProtectedBranchPush_Call{Call: _e.mock.On("CheckProtectedBranchPush", ctx, req)}
+}
+
+func (_c *MockRepoComponent_CheckProtectedBranchPush_Call) Run(run func(ctx context.Context, req types.CheckProtectedBranchPushReq)) *MockRepoComponent_CheckProtectedBranchPush_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(types.CheckProtectedBranchPushReq))
+	})
+	return _c
+}
+
+func (_c *MockRepoComponent_CheckProtectedBranchPush_Call) Return(_a0 error) *MockRepoComponent_CheckProtectedBranchPush_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MockRepoComponent_CheckProtectedBranchPush_Call) RunAndReturn(run func(context.Context, types.CheckProtectedBranchPushReq) error) *MockRepoComponent_CheckProtectedBranchPush_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // CheckUserRepoPermission provides a mock function with given fields: ctx, userName, repo, permission
 func (_m *MockRepoComponent) CheckUserRepoPermission(ctx context.Context, userName string, repo *database.Repository, permission rebac.Permission) (bool, error) {
 	ret := _m.Called(ctx, userName, repo, permission)
@@ -1621,6 +1668,65 @@ func (_c *MockRepoComponent_CreateFork_Call) RunAndReturn(run func(context.Conte
 	return _c
 }
 
+// CreateProtectedBranch provides a mock function with given fields: ctx, req
+func (_m *MockRepoComponent) CreateProtectedBranch(ctx context.Context, req types.CreateProtectedBranchReq) (*types.ProtectedBranch, error) {
+	ret := _m.Called(ctx, req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for CreateProtectedBranch")
+	}
+
+	var r0 *types.ProtectedBranch
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, types.CreateProtectedBranchReq) (*types.ProtectedBranch, error)); ok {
+		return rf(ctx, req)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, types.CreateProtectedBranchReq) *types.ProtectedBranch); ok {
+		r0 = rf(ctx, req)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*types.ProtectedBranch)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, types.CreateProtectedBranchReq) error); ok {
+		r1 = rf(ctx, req)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockRepoComponent_CreateProtectedBranch_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'CreateProtectedBranch'
+type MockRepoComponent_CreateProtectedBranch_Call struct {
+	*mock.Call
+}
+
+// CreateProtectedBranch is a helper method to define mock.On call
+//   - ctx context.Context
+//   - req types.CreateProtectedBranchReq
+func (_e *MockRepoComponent_Expecter) CreateProtectedBranch(ctx interface{}, req interface{}) *MockRepoComponent_CreateProtectedBranch_Call {
+	return &MockRepoComponent_CreateProtectedBranch_Call{Call: _e.mock.On("CreateProtectedBranch", ctx, req)}
+}
+
+func (_c *MockRepoComponent_CreateProtectedBranch_Call) Run(run func(ctx context.Context, req types.CreateProtectedBranchReq)) *MockRepoComponent_CreateProtectedBranch_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(types.CreateProtectedBranchReq))
+	})
+	return _c
+}
+
+func (_c *MockRepoComponent_CreateProtectedBranch_Call) Return(_a0 *types.ProtectedBranch, _a1 error) *MockRepoComponent_CreateProtectedBranch_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockRepoComponent_CreateProtectedBranch_Call) RunAndReturn(run func(context.Context, types.CreateProtectedBranchReq) (*types.ProtectedBranch, error)) *MockRepoComponent_CreateProtectedBranch_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // CreateRepo provides a mock function with given fields: ctx, req
 func (_m *MockRepoComponent) CreateRepo(ctx context.Context, req types.CreateRepoReq) (*gitserver.CreateRepoResp, *database.Repository, *gitserver.CommitFilesReq, error) {
 	ret := _m.Called(ctx, req)
@@ -1964,6 +2070,53 @@ func (_c *MockRepoComponent_DeletePendingDeletion_Call) Return(_a0 error) *MockR
 }
 
 func (_c *MockRepoComponent_DeletePendingDeletion_Call) RunAndReturn(run func(context.Context) error) *MockRepoComponent_DeletePendingDeletion_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// DeleteProtectedBranch provides a mock function with given fields: ctx, req
+func (_m *MockRepoComponent) DeleteProtectedBranch(ctx context.Context, req types.DeleteProtectedBranchReq) error {
+	ret := _m.Called(ctx, req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for DeleteProtectedBranch")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(context.Context, types.DeleteProtectedBranchReq) error); ok {
+		r0 = rf(ctx, req)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// MockRepoComponent_DeleteProtectedBranch_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'DeleteProtectedBranch'
+type MockRepoComponent_DeleteProtectedBranch_Call struct {
+	*mock.Call
+}
+
+// DeleteProtectedBranch is a helper method to define mock.On call
+//   - ctx context.Context
+//   - req types.DeleteProtectedBranchReq
+func (_e *MockRepoComponent_Expecter) DeleteProtectedBranch(ctx interface{}, req interface{}) *MockRepoComponent_DeleteProtectedBranch_Call {
+	return &MockRepoComponent_DeleteProtectedBranch_Call{Call: _e.mock.On("DeleteProtectedBranch", ctx, req)}
+}
+
+func (_c *MockRepoComponent_DeleteProtectedBranch_Call) Run(run func(ctx context.Context, req types.DeleteProtectedBranchReq)) *MockRepoComponent_DeleteProtectedBranch_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(types.DeleteProtectedBranchReq))
+	})
+	return _c
+}
+
+func (_c *MockRepoComponent_DeleteProtectedBranch_Call) Return(_a0 error) *MockRepoComponent_DeleteProtectedBranch_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MockRepoComponent_DeleteProtectedBranch_Call) RunAndReturn(run func(context.Context, types.DeleteProtectedBranchReq) error) *MockRepoComponent_DeleteProtectedBranch_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -2975,6 +3128,65 @@ func (_c *MockRepoComponent_GenerateEndpoint_Call) RunAndReturn(run func(context
 	return _c
 }
 
+// GetBranchWritePermission provides a mock function with given fields: ctx, req
+func (_m *MockRepoComponent) GetBranchWritePermission(ctx context.Context, req types.GetBranchWritePermissionReq) (*types.BranchWritePermission, error) {
+	ret := _m.Called(ctx, req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetBranchWritePermission")
+	}
+
+	var r0 *types.BranchWritePermission
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, types.GetBranchWritePermissionReq) (*types.BranchWritePermission, error)); ok {
+		return rf(ctx, req)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, types.GetBranchWritePermissionReq) *types.BranchWritePermission); ok {
+		r0 = rf(ctx, req)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*types.BranchWritePermission)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, types.GetBranchWritePermissionReq) error); ok {
+		r1 = rf(ctx, req)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockRepoComponent_GetBranchWritePermission_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetBranchWritePermission'
+type MockRepoComponent_GetBranchWritePermission_Call struct {
+	*mock.Call
+}
+
+// GetBranchWritePermission is a helper method to define mock.On call
+//   - ctx context.Context
+//   - req types.GetBranchWritePermissionReq
+func (_e *MockRepoComponent_Expecter) GetBranchWritePermission(ctx interface{}, req interface{}) *MockRepoComponent_GetBranchWritePermission_Call {
+	return &MockRepoComponent_GetBranchWritePermission_Call{Call: _e.mock.On("GetBranchWritePermission", ctx, req)}
+}
+
+func (_c *MockRepoComponent_GetBranchWritePermission_Call) Run(run func(ctx context.Context, req types.GetBranchWritePermissionReq)) *MockRepoComponent_GetBranchWritePermission_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(types.GetBranchWritePermissionReq))
+	})
+	return _c
+}
+
+func (_c *MockRepoComponent_GetBranchWritePermission_Call) Return(_a0 *types.BranchWritePermission, _a1 error) *MockRepoComponent_GetBranchWritePermission_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockRepoComponent_GetBranchWritePermission_Call) RunAndReturn(run func(context.Context, types.GetBranchWritePermissionReq) (*types.BranchWritePermission, error)) *MockRepoComponent_GetBranchWritePermission_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // GetCommitWithDiff provides a mock function with given fields: ctx, req
 func (_m *MockRepoComponent) GetCommitWithDiff(ctx context.Context, req *types.GetCommitsReq) (*types.CommitResponse, error) {
 	ret := _m.Called(ctx, req)
@@ -3931,6 +4143,65 @@ func (_c *MockRepoComponent_ListDeploy_Call) RunAndReturn(run func(context.Conte
 	return _c
 }
 
+// ListProtectedBranches provides a mock function with given fields: ctx, req
+func (_m *MockRepoComponent) ListProtectedBranches(ctx context.Context, req types.ListProtectedBranchesReq) ([]types.ProtectedBranch, error) {
+	ret := _m.Called(ctx, req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListProtectedBranches")
+	}
+
+	var r0 []types.ProtectedBranch
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, types.ListProtectedBranchesReq) ([]types.ProtectedBranch, error)); ok {
+		return rf(ctx, req)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, types.ListProtectedBranchesReq) []types.ProtectedBranch); ok {
+		r0 = rf(ctx, req)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]types.ProtectedBranch)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, types.ListProtectedBranchesReq) error); ok {
+		r1 = rf(ctx, req)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockRepoComponent_ListProtectedBranches_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ListProtectedBranches'
+type MockRepoComponent_ListProtectedBranches_Call struct {
+	*mock.Call
+}
+
+// ListProtectedBranches is a helper method to define mock.On call
+//   - ctx context.Context
+//   - req types.ListProtectedBranchesReq
+func (_e *MockRepoComponent_Expecter) ListProtectedBranches(ctx interface{}, req interface{}) *MockRepoComponent_ListProtectedBranches_Call {
+	return &MockRepoComponent_ListProtectedBranches_Call{Call: _e.mock.On("ListProtectedBranches", ctx, req)}
+}
+
+func (_c *MockRepoComponent_ListProtectedBranches_Call) Run(run func(ctx context.Context, req types.ListProtectedBranchesReq)) *MockRepoComponent_ListProtectedBranches_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(types.ListProtectedBranchesReq))
+	})
+	return _c
+}
+
+func (_c *MockRepoComponent_ListProtectedBranches_Call) Return(_a0 []types.ProtectedBranch, _a1 error) *MockRepoComponent_ListProtectedBranches_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockRepoComponent_ListProtectedBranches_Call) RunAndReturn(run func(context.Context, types.ListProtectedBranchesReq) ([]types.ProtectedBranch, error)) *MockRepoComponent_ListProtectedBranches_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // ListRuntimeFramework provides a mock function with given fields: ctx, repoType, namespace, name, deployType
 func (_m *MockRepoComponent) ListRuntimeFramework(ctx context.Context, repoType types.RepositoryType, namespace string, name string, deployType int) ([]types.RuntimeFramework, error) {
 	ret := _m.Called(ctx, repoType, namespace, name, deployType)
@@ -4417,6 +4688,78 @@ func (_c *MockRepoComponent_PublicToUser_Call) Return(repos []*database.Reposito
 }
 
 func (_c *MockRepoComponent_PublicToUser_Call) RunAndReturn(run func(context.Context, types.RepositoryType, string, *types.RepoFilter, int, int) ([]*database.Repository, int, error)) *MockRepoComponent_PublicToUser_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// PublicToUserPage provides a mock function with given fields: ctx, repoType, userName, filter, per, page
+func (_m *MockRepoComponent) PublicToUserPage(ctx context.Context, repoType types.RepositoryType, userName string, filter *types.RepoFilter, per int, page int) ([]*database.Repository, *types.RepoPageMeta, error) {
+	ret := _m.Called(ctx, repoType, userName, filter, per, page)
+
+	if len(ret) == 0 {
+		panic("no return value specified for PublicToUserPage")
+	}
+
+	var r0 []*database.Repository
+	var r1 *types.RepoPageMeta
+	var r2 error
+	if rf, ok := ret.Get(0).(func(context.Context, types.RepositoryType, string, *types.RepoFilter, int, int) ([]*database.Repository, *types.RepoPageMeta, error)); ok {
+		return rf(ctx, repoType, userName, filter, per, page)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, types.RepositoryType, string, *types.RepoFilter, int, int) []*database.Repository); ok {
+		r0 = rf(ctx, repoType, userName, filter, per, page)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]*database.Repository)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, types.RepositoryType, string, *types.RepoFilter, int, int) *types.RepoPageMeta); ok {
+		r1 = rf(ctx, repoType, userName, filter, per, page)
+	} else {
+		if ret.Get(1) != nil {
+			r1 = ret.Get(1).(*types.RepoPageMeta)
+		}
+	}
+
+	if rf, ok := ret.Get(2).(func(context.Context, types.RepositoryType, string, *types.RepoFilter, int, int) error); ok {
+		r2 = rf(ctx, repoType, userName, filter, per, page)
+	} else {
+		r2 = ret.Error(2)
+	}
+
+	return r0, r1, r2
+}
+
+// MockRepoComponent_PublicToUserPage_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'PublicToUserPage'
+type MockRepoComponent_PublicToUserPage_Call struct {
+	*mock.Call
+}
+
+// PublicToUserPage is a helper method to define mock.On call
+//   - ctx context.Context
+//   - repoType types.RepositoryType
+//   - userName string
+//   - filter *types.RepoFilter
+//   - per int
+//   - page int
+func (_e *MockRepoComponent_Expecter) PublicToUserPage(ctx interface{}, repoType interface{}, userName interface{}, filter interface{}, per interface{}, page interface{}) *MockRepoComponent_PublicToUserPage_Call {
+	return &MockRepoComponent_PublicToUserPage_Call{Call: _e.mock.On("PublicToUserPage", ctx, repoType, userName, filter, per, page)}
+}
+
+func (_c *MockRepoComponent_PublicToUserPage_Call) Run(run func(ctx context.Context, repoType types.RepositoryType, userName string, filter *types.RepoFilter, per int, page int)) *MockRepoComponent_PublicToUserPage_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(types.RepositoryType), args[2].(string), args[3].(*types.RepoFilter), args[4].(int), args[5].(int))
+	})
+	return _c
+}
+
+func (_c *MockRepoComponent_PublicToUserPage_Call) Return(repos []*database.Repository, meta *types.RepoPageMeta, err error) *MockRepoComponent_PublicToUserPage_Call {
+	_c.Call.Return(repos, meta, err)
+	return _c
+}
+
+func (_c *MockRepoComponent_PublicToUserPage_Call) RunAndReturn(run func(context.Context, types.RepositoryType, string, *types.RepoFilter, int, int) ([]*database.Repository, *types.RepoPageMeta, error)) *MockRepoComponent_PublicToUserPage_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -5288,6 +5631,65 @@ func (_c *MockRepoComponent_UpdateFile_Call) Return(_a0 *types.UpdateFileResp, _
 }
 
 func (_c *MockRepoComponent_UpdateFile_Call) RunAndReturn(run func(context.Context, *types.UpdateFileReq) (*types.UpdateFileResp, error)) *MockRepoComponent_UpdateFile_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// UpdateProtectedBranch provides a mock function with given fields: ctx, req
+func (_m *MockRepoComponent) UpdateProtectedBranch(ctx context.Context, req types.UpdateProtectedBranchReq) (*types.ProtectedBranch, error) {
+	ret := _m.Called(ctx, req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for UpdateProtectedBranch")
+	}
+
+	var r0 *types.ProtectedBranch
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, types.UpdateProtectedBranchReq) (*types.ProtectedBranch, error)); ok {
+		return rf(ctx, req)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, types.UpdateProtectedBranchReq) *types.ProtectedBranch); ok {
+		r0 = rf(ctx, req)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*types.ProtectedBranch)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, types.UpdateProtectedBranchReq) error); ok {
+		r1 = rf(ctx, req)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockRepoComponent_UpdateProtectedBranch_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'UpdateProtectedBranch'
+type MockRepoComponent_UpdateProtectedBranch_Call struct {
+	*mock.Call
+}
+
+// UpdateProtectedBranch is a helper method to define mock.On call
+//   - ctx context.Context
+//   - req types.UpdateProtectedBranchReq
+func (_e *MockRepoComponent_Expecter) UpdateProtectedBranch(ctx interface{}, req interface{}) *MockRepoComponent_UpdateProtectedBranch_Call {
+	return &MockRepoComponent_UpdateProtectedBranch_Call{Call: _e.mock.On("UpdateProtectedBranch", ctx, req)}
+}
+
+func (_c *MockRepoComponent_UpdateProtectedBranch_Call) Run(run func(ctx context.Context, req types.UpdateProtectedBranchReq)) *MockRepoComponent_UpdateProtectedBranch_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(types.UpdateProtectedBranchReq))
+	})
+	return _c
+}
+
+func (_c *MockRepoComponent_UpdateProtectedBranch_Call) Return(_a0 *types.ProtectedBranch, _a1 error) *MockRepoComponent_UpdateProtectedBranch_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockRepoComponent_UpdateProtectedBranch_Call) RunAndReturn(run func(context.Context, types.UpdateProtectedBranchReq) (*types.ProtectedBranch, error)) *MockRepoComponent_UpdateProtectedBranch_Call {
 	_c.Call.Return(run)
 	return _c
 }

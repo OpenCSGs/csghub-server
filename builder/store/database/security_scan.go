@@ -13,16 +13,17 @@ import (
 
 type SecurityScanRun struct {
 	bun.BaseModel `bun:"table:security_scan_runs"`
-	ID            string `bun:",pk" json:"id"`
-	RunKey        string `bun:",notnull,unique" json:"-"`
-	RepositoryID  int64  `bun:",notnull" json:"repository_id"`
-	AssetType     string `bun:",notnull" json:"asset_type"`
-	CommitSHA     string `bun:",notnull" json:"commit_sha"`
-	Branch        string `bun:",notnull" json:"branch"`
-	Trigger       string `bun:",notnull" json:"trigger"`
-	Status        string `bun:",notnull" json:"status"`
-	Risk          string `bun:",notnull" json:"risk"`
-	Error         string `bun:",nullzero" json:"error,omitempty"`
+	SpacePolicy   *SecurityScanRunPolicy `bun:"-" json:"-"`
+	ID            string                 `bun:",pk" json:"id"`
+	RunKey        string                 `bun:",notnull,unique" json:"-"`
+	RepositoryID  int64                  `bun:",notnull" json:"repository_id"`
+	AssetType     string                 `bun:",notnull" json:"asset_type"`
+	CommitSHA     string                 `bun:",notnull" json:"commit_sha"`
+	Branch        string                 `bun:",notnull" json:"branch"`
+	Trigger       string                 `bun:",notnull" json:"trigger"`
+	Status        string                 `bun:",notnull" json:"status"`
+	Risk          string                 `bun:",notnull" json:"risk"`
+	Error         string                 `bun:",nullzero" json:"error,omitempty"`
 	times
 }
 
@@ -124,6 +125,11 @@ func (s *SecurityScanStore) CreateSnapshot(ctx context.Context, run *SecuritySca
 			return nil
 		}
 		created = true
+		if run.SpacePolicy != nil {
+			if err := saveSpacePolicy(ctx, tx, run, files); err != nil {
+				return err
+			}
+		}
 		if len(files) > 0 {
 			if _, err := tx.NewInsert().Model(&files).Exec(ctx); err != nil {
 				return err

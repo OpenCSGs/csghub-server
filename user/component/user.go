@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math/rand"
 	"sync"
 	"time"
 
@@ -69,9 +68,14 @@ type userComponentImpl struct {
 	// rebac synchronizes the user's personal namespace ownership tuple.
 	rebac                    rebac.Authorizer
 	repositoryAuthorizations database.RepositoryAuthorizationStore
+	oauthStore               database.OAuthStore
 }
 
 type UserComponent interface {
+	// RevokeTokens invalidates the account's credentials without suspending it.
+	RevokeTokens(context.Context, types.UserTokenRevocationRequest) (*types.UserTokenRevocation, error)
+	// SyncCasdoorFreeze applies a verified remote freeze through the normal ban operation.
+	SyncCasdoorFreeze(context.Context, types.UserTokenRevocationRequest) (*types.CasdoorFreezeResult, error)
 	// ChangeAccountStatus performs an authorized administrator account transition.
 	ChangeAccountStatus(context.Context, types.ChangeUserAccountStatusReq) (*types.UserAccountStatusResult, error)
 	// ChangeUserName(ctx context.Context, oldUserName, newUserName, opUser string) error
@@ -89,6 +93,8 @@ type UserComponent interface {
 	CheckIfUserHasRunningOrBuildingDeployments(ctx context.Context, userName string) (bool, error)
 	CheckIfUserHasBills(ctx context.Context, userName string) (bool, error)
 	Index(ctx context.Context, req types.UserListReq) ([]*types.User, int, error)
+	// IndexAll returns all retained users, including soft-deleted users. Admin authorization is required.
+	IndexAll(ctx context.Context, req types.UserListReq) ([]*types.User, int, error)
 	// SearchAdminCandidates matches administrator role recipients by username or nickname.
 	SearchAdminCandidates(ctx context.Context, req types.AdminCandidateSearch) ([]types.UserChoice, int, error)
 	// UserChoices returns minimal user candidates after route-level submodule authorization.
@@ -161,9 +167,9 @@ func NewUserComponent(config *config.Config) (UserComponent, error) {
 	c.asqs = database.NewAccountSyncQuotaStore()
 	c.aus = database.NewAccountUserStore()
 	c.audit = database.NewAuditLogStore()
+	c.oauthStore = database.NewOAuthStore()
 	c.agentInstanceStore = database.NewAgentInstanceStore()
 	c.latestDeployBySvcName = database.NewLatestDeployBySvcNameStore()
-	c.jwtc = NewJwtComponent(config.JWT.SigningKey, config.JWT.ValidHour)
 	c.tokenc, err = NewAccessTokenComponent(config)
 	if err != nil {
 		return nil, fmt.Errorf("fail to create access token component, error: %w", err)
@@ -190,6 +196,7 @@ func NewUserComponent(config *config.Config) (UserComponent, error) {
 		return nil, fmt.Errorf("failed to create redis cache, error: %w", err)
 	}
 	c.cache = cache
+	c.jwtc = NewJwtComponentWithConfig(config, c.cache)
 
 	c.notificationSvc = rpc.NewNotificationSvcHttpClientBuilder(fmt.Sprintf("%s:%d", config.Notification.Host, config.Notification.Port),
 		rpc.AuthWithApiKey(config.APIToken)).WithRetry(3).WithDelay(time.Millisecond * 200).Build()
@@ -382,22 +389,7 @@ func (c *userComponentImpl) UpdateByUUID(ctx context.Context, req *types.UpdateU
 
 	changeEmail := req.Email != nil && user.Email != *req.Email
 	if changeEmail {
-		if can, reason := c.canChangeEmail(ctx, *user, opUser, *req.Email); !can {
-			return errors.New(reason)
-		}
-
-		if req.EmailVerificationCode == nil {
-			return errors.New("email verification code is required")
-		}
-		// Contact risk rules apply to profile updates too: the user could
-		// register with a clean contact and rebind to a blocked one here.
-		// Run before consuming the verification code so a failed risk check
-		// (rule list or policy unavailable) leaves the code retryable.
-		if err := c.checkContactUpdateRisk(ctx, *req.Email, "", ""); err != nil {
-			return err
-		}
-		err = c.VerifyVerificationCode(ctx, user.UUID, *req.Email, *req.EmailVerificationCode)
-		if err != nil {
+		if err := c.verifyEmailChange(ctx, user, &opUser, req); err != nil {
 			return err
 		}
 	}
@@ -527,34 +519,25 @@ func (c *userComponentImpl) canChangeUserName(ctx context.Context, user, opuser 
 	return true, ""
 }
 
-func (c *userComponentImpl) canChangeEmail(ctx context.Context, user, opuser database.User, newEmail string) (can bool, reason string) {
-	if opuser.ID != user.ID {
-		return false, "email can only be changed by the user itself"
-	}
-	// check email existence in db and casdoor
-	u, err := c.userStore.FindByEmail(ctx, newEmail)
-	if err != nil {
-		if !errors.Is(err, sql.ErrNoRows) {
-			return false, "failed to check new email existence in db"
-		}
+func (c *userComponentImpl) checkEmailAvailability(ctx context.Context, user *database.User, email string) error {
+	u, err := c.userStore.FindByEmail(ctx, email)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return errors.New("failed to check new email existence in db")
 	}
 	if u.ID > 0 {
-		return false, fmt.Sprintf("email '%s' already exists", newEmail)
+		return errors.New("email already exists")
 	}
-
 	if !c.IsSSOUser(user.RegProvider) {
-		return true, ""
+		return nil
 	}
-
-	exist, err := c.sso.IsExistByEmail(ctx, newEmail)
+	exists, err := c.sso.IsExistByEmail(ctx, email)
 	if err != nil {
-		return false, "failed to check new email existence in casdoor"
+		return errors.New("failed to check new email existence in casdoor")
 	}
-	if exist {
-		return false, "email already exists in casdoor"
+	if exists {
+		return errors.New("email already exists in casdoor")
 	}
-
-	return true, ""
+	return nil
 }
 
 // Deprecated: will be removed in the future
@@ -689,6 +672,7 @@ func (c *userComponentImpl) Delete(ctx context.Context, operator, username strin
 	if err != nil {
 		return fmt.Errorf("failed to delete user and user relations: %w", err)
 	}
+	c.revokeDeletedUserOAuthSessions(ctx, user.UUID, "account_deleted")
 
 	// create audit log after delete user
 	err = c.audit.Create(ctx, audit)
@@ -729,6 +713,7 @@ func (c *userComponentImpl) GetInternal(ctx context.Context, userNameOrUUID stri
 		return nil, err
 	}
 	user.AccountStatus = dbuser.AccountStatus
+	user.LoginFrozen = dbuser.LoginFrozen
 	return user, nil
 }
 
@@ -1005,50 +990,90 @@ func (c *userComponentImpl) Index(ctx context.Context, req types.UserListReq) ([
 	}
 
 	for _, dbuser := range dbusers {
-		var tags []types.RepoTag
-
-		for _, utag := range dbuser.Tags {
-			tags = append(tags, types.RepoTag{
-				ID:       utag.ID,
-				Name:     utag.Tag.Name,
-				Category: utag.Tag.Category,
-				Group:    utag.Tag.Group,
-				BuiltIn:  utag.Tag.BuiltIn,
-				Scope:    utag.Tag.Scope,
-				I18nKey:  utag.Tag.I18nKey,
-			})
+		if fullProfile {
+			respUsers = append(respUsers, newUserFullProfile(dbuser))
+			continue
 		}
 
-		user := &types.User{
+		respUsers = append(respUsers, &types.User{
 			Username: dbuser.Username,
 			Nickname: dbuser.NickName,
 			Avatar:   dbuser.Avatar,
-			Tags:     tags,
-		}
-
-		if fullProfile {
-			// Administrator selectors need the numeric ID accepted by role-assignment APIs.
-			user.ID = dbuser.ID
-			user.Email = dbuser.Email
-			user.UUID = dbuser.UUID
-			user.Bio = dbuser.Bio
-			user.Homepage = dbuser.Homepage
-			user.Phone = dbuser.Phone
-			user.PhoneArea = dbuser.PhoneArea
-			user.Roles = dbuser.Roles()
-			user.Admin = dbuser.HasAdminRole()
-			user.SuperAdmin = dbuser.HasSuperAdminPermission()
-			user.VerifyStatus = string(dbuser.VerifyStatus)
-			user.AccountStatus = dbuser.AccountStatus
-			user.Labels = dbuser.Labels
-			user.LastLoginAt = dbuser.LastLoginAt
-			user.CreatedAt = dbuser.CreatedAt
-		}
-
-		respUsers = append(respUsers, user)
+			Tags:     newUserTags(dbuser),
+		})
 	}
 
 	return respUsers, count, nil
+}
+
+// IndexAll returns all retained users, including soft-deleted users.
+// Admin authorization is required.
+func (c *userComponentImpl) IndexAll(ctx context.Context, req types.UserListReq) ([]*types.User, int, error) {
+	if !types.IsAdminAuthorized(ctx) {
+		return nil, 0, errorx.ErrForbidden
+	}
+
+	dbusers, count, err := c.userStore.IndexAllWithSearch(ctx, req, types.UserWithAdminPermissions)
+	if err != nil {
+		return nil, count, fmt.Errorf("failed to find all users in db, error: %w", err)
+	}
+
+	respUsers := make([]*types.User, 0, len(dbusers))
+	for _, dbuser := range dbusers {
+		respUsers = append(respUsers, newUserFullProfile(dbuser))
+	}
+
+	return respUsers, count, nil
+}
+
+// newUserTags projects the preloaded user tags shared by every user-list response.
+func newUserTags(dbuser database.User) []types.RepoTag {
+	var tags []types.RepoTag
+	for _, utag := range dbuser.Tags {
+		tags = append(tags, types.RepoTag{
+			ID:       utag.ID,
+			Name:     utag.Tag.Name,
+			Category: utag.Tag.Category,
+			Group:    utag.Tag.Group,
+			BuiltIn:  utag.Tag.BuiltIn,
+			Scope:    utag.Tag.Scope,
+			I18nKey:  utag.Tag.I18nKey,
+		})
+	}
+	return tags
+}
+
+// newUserFullProfile maps a database user with preloaded roles and grants to the full
+// administrator profile. Index and IndexAll share it so both list projections stay
+// identical; DeletedAt is only populated by IndexAll's soft-delete-aware scope.
+func newUserFullProfile(dbuser database.User) *types.User {
+	// Administrator selectors need the numeric ID accepted by role-assignment APIs.
+	user := &types.User{
+		ID:            dbuser.ID,
+		Username:      dbuser.Username,
+		Nickname:      dbuser.NickName,
+		Avatar:        dbuser.Avatar,
+		Email:         dbuser.Email,
+		UUID:          dbuser.UUID,
+		Bio:           dbuser.Bio,
+		Homepage:      dbuser.Homepage,
+		Phone:         dbuser.Phone,
+		PhoneArea:     dbuser.PhoneArea,
+		Roles:         dbuser.Roles(),
+		Admin:         dbuser.HasAdminRole(),
+		SuperAdmin:    dbuser.HasSuperAdminPermission(),
+		VerifyStatus:  string(dbuser.VerifyStatus),
+		AccountStatus: dbuser.AccountStatus,
+		Labels:        dbuser.Labels,
+		LastLoginAt:   dbuser.LastLoginAt,
+		CreatedAt:     dbuser.CreatedAt,
+		Tags:          newUserTags(dbuser),
+	}
+	if !dbuser.DeletedAt.IsZero() {
+		deletedAt := dbuser.DeletedAt
+		user.DeletedAt = &deletedAt
+	}
+	return user
 }
 
 // Signin exchanges the OAuth callback code for a Casdoor access token and then
@@ -1133,6 +1158,7 @@ func (c *userComponentImpl) ensureLocalUserFromSSO(ctx context.Context, cu *rpc.
 			return nil, fmt.Errorf("user uuid '%s' is already bound to provider '%s', refusing cross-source bind from provider '%s'", cu.UUID, dbu.RegProvider, cu.RegProvider)
 		}
 		c.updateUserLastLoginAsync(ctx, dbu)
+		c.afterSSOUserLogin(dbu)
 	}
 
 	return dbu, nil
@@ -1153,6 +1179,9 @@ func (c *userComponentImpl) generateLocalJWT(ctx context.Context, dbu *database.
 // createDefaultGitTokenAsync creates the default git access token for a newly
 // created SSO user in a background goroutine.
 func (c *userComponentImpl) createDefaultGitTokenAsync(username string) {
+	if c.config.IsMultiSyncReadOnlyAccount(username) {
+		return
+	}
 	go func(userName string) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second*5)
 		defer cancel()
@@ -1268,6 +1297,7 @@ func (c *userComponentImpl) SoftDelete(ctx context.Context, operator, username s
 	if err != nil {
 		return fmt.Errorf("failed to delete user in db,error:%w", err)
 	}
+	c.revokeDeletedUserOAuthSessions(ctx, user.UUID, "account_deleted")
 
 	after, err := c.userStore.FindByUsernameWithDeleted(ctx, username)
 	if err != nil {
@@ -1320,91 +1350,6 @@ func (c *userComponentImpl) GetAdminEmails(ctx context.Context) ([]string, error
 		return nil, fmt.Errorf("failed to get admin emails,error:%w", err)
 	}
 	return adminEmails, nil
-}
-
-func (c *userComponentImpl) GenerateVerificationCodeAndSendEmail(ctx context.Context, uid, email string) error {
-	user, err := c.userStore.FindByUUID(ctx, uid)
-	if err != nil {
-		return err
-	}
-	if user == nil {
-		return errorx.ErrUserNotFound
-	}
-
-	// Contact risk rules apply before the email verification code is
-	// generated and the message is sent: a disposable email domain is
-	// rejected for every verification code request, matching the casdoor
-	// verification code gate. Running first also avoids wasting a send on
-	// a blocked domain.
-	if err := c.checkContactCodeRequestRisk(ctx, email, "", ""); err != nil {
-		return err
-	}
-
-	verificationCode, err := c.generateVerificationCode(ctx, uid, email)
-	if err != nil {
-		return err
-	}
-
-	err = c.sendVerificationCodeEmail(ctx, uid, email, verificationCode)
-	if err != nil {
-		return err
-	}
-
-	return nil
-}
-
-func (c *userComponentImpl) generateVerificationCode(ctx context.Context, uid, email string) (string, error) {
-	code := fmt.Sprintf("%06d", rand.Intn(1000000))
-	key := fmt.Sprintf("email_verification_code:%s:%s", uid, email)
-	if err := c.cache.SetEx(ctx, key, code, time.Minute*5); err != nil {
-		return "", err
-	}
-
-	return code, nil
-}
-
-func (c *userComponentImpl) sendVerificationCodeEmail(ctx context.Context, _, email, verificationCode string) error {
-	parameters := types.EmailVerifyCodeNotificationReq{
-		Email: email,
-		Code:  verificationCode,
-		TTL:   5,
-	}
-	parametersBytes, err := json.Marshal(parameters)
-	if err != nil {
-		return err
-	}
-	return c.notificationSvc.Send(
-		ctx,
-		&types.MessageRequest{
-			Scenario:   "email-verify-code",
-			Parameters: string(parametersBytes),
-			Priority:   "high",
-		},
-	)
-
-}
-
-func (c *userComponentImpl) VerifyVerificationCode(ctx context.Context, uid, email string, verificationCode string) error {
-	exists, err := c.cache.Exists(ctx, fmt.Sprintf("email_verification_code:%s:%s", uid, email))
-	if err != nil {
-		return err
-	}
-	if exists == 0 {
-		return errors.New("verification code expired or not available")
-	}
-	code, err := c.cache.Get(ctx, fmt.Sprintf("email_verification_code:%s:%s", uid, email))
-	if err != nil {
-		return err
-	}
-	if code != verificationCode {
-		return errors.New("email verification code is invalid")
-	}
-	err = c.cache.Del(ctx, fmt.Sprintf("email_verification_code:%s:%s", uid, email))
-	if err != nil {
-		return err
-	}
-
-	return nil
 }
 
 func (c *userComponentImpl) IsSSOUser(regProvider string) bool {
@@ -1509,6 +1454,10 @@ func (c *userComponentImpl) AdminResetUserTags(ctx context.Context, identifier s
 		slog.String("target_username", user.Username),
 		slog.Any("before_tag_names", beforeNames),
 		slog.Any("requested_tag_ids", ids))
+	publishAuthCacheInvalidation(ctx, c.cache, types.AuthCacheInvalidationEvent{
+		Kind:     types.AuthCacheInvalidateUserTags,
+		UserUUID: user.UUID,
+	})
 	return nil
 }
 
@@ -1633,7 +1582,13 @@ func (c *userComponentImpl) VerifyFederationToken(ctx context.Context, token str
 		slog.WarnContext(ctx, "failed to get user info from sso",
 			slog.Any("error", err),
 		)
+		if errors.Is(err, errorx.ErrInvalidJWT) {
+			return nil, "", err
+		}
 		return nil, "", errorx.UserNotFound(err, errorx.Ctx().Set("operation", "verify federation token"))
+	}
+	if cu == nil || cu.UUID == "" {
+		return nil, "", errorx.InvalidJWT(errors.New("federation user identity is missing"), nil)
 	}
 
 	user, err := c.userStore.FindByUUID(ctx, cu.UUID)
@@ -1649,6 +1604,17 @@ func (c *userComponentImpl) VerifyFederationToken(ctx context.Context, token str
 			slog.Any("uuid", cu.UUID),
 		)
 		return nil, "", errorx.UserNotFound(err, errorx.Ctx().Set("uuid", cu.UUID))
+	}
+	if cu.RegProvider == "" || user.RegProvider != cu.RegProvider {
+		slog.WarnContext(ctx, "user reg_provider mismatch in federation token verification",
+			slog.String("uuid", cu.UUID),
+			slog.String("expected_provider", cu.RegProvider),
+			slog.String("actual_provider", user.RegProvider),
+		)
+		return nil, "", errorx.Forbidden(
+			fmt.Errorf("user uuid '%s' is already bound to provider '%s', refusing cross-source bind from provider '%s'", cu.UUID, user.RegProvider, cu.RegProvider),
+			errorx.Ctx().Set("uuid", cu.UUID),
+		)
 	}
 
 	return c.generateLocalJWT(ctx, user)

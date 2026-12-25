@@ -3,7 +3,9 @@ package component
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"testing"
+	"time"
 
 	v1alpha1 "github.com/argoproj/argo-workflows/v3/pkg/apis/workflow/v1alpha1"
 	"github.com/stretchr/testify/mock"
@@ -239,6 +241,52 @@ func TestCreateSecurityEvaluation_JudgeModelNotConfigured(t *testing.T) {
 	require.Error(t, err)
 	require.ErrorIs(t, err, errorx.ErrBadRequest)
 	require.Contains(t, err.Error(), `judge model "judge-x" is not configured`)
+}
+
+func TestCredentialRevisionEvaluationBuiltin(t *testing.T) {
+	for _, flow := range []string{"security", "claw"} {
+		for _, scenario := range []string{"valid", "expired", "denied", "empty", "lookup failure"} {
+			t.Run(flow+"/"+scenario, func(t *testing.T) {
+				ctx := t.Context()
+				c, m := newSecurityEvalCreateComponent(t)
+				lookup := m.tokens.EXPECT().FindBuiltinByNsUUID(ctx, "billing", string(types.AccessTokenAppAIGateway)).Once()
+				var want string
+				switch scenario {
+				case "lookup failure":
+					lookup.Return(nil, errors.New("store unavailable"))
+				case "valid":
+					want = "current"
+					lookup.Return(&database.AccessToken{Token: want, ExpiredAt: time.Now().Add(time.Hour)}, nil)
+				default:
+					lookup.Return(&database.AccessToken{Token: "expired", ExpiredAt: time.Now().Add(-time.Minute)}, nil)
+					rotate := m.userSvc.EXPECT().GetOrCreateBuiltinAPIKey(ctx, "operator", "billing").Once()
+					switch scenario {
+					case "expired":
+						want = "rotated"
+						rotate.Return(want, nil)
+					case "denied":
+						rotate.Return("", errorx.ErrForbidden)
+					case "empty":
+						rotate.Return("", nil)
+					}
+				}
+				var got string
+				var err error
+				if flow == "security" {
+					got, err = c.resolveEvaluationAIGatewayAPIKey(ctx, "billing", "operator")
+				} else {
+					got, err = c.resolveClawEvalAIGatewayAPIKey(ctx, "billing", "owner", "operator")
+				}
+				require.Equal(t, want, got)
+				if want == "" {
+					require.Error(t, err)
+				} else {
+					require.NoError(t, err)
+				}
+				m.userSvc.AssertNumberOfCalls(t, "GetOrCreateFirstAvaiTokens", 0)
+			})
+		}
+	}
 }
 
 func TestCreateSecurityEvaluation_UsesBuiltinKeyAndBackfills(t *testing.T) {

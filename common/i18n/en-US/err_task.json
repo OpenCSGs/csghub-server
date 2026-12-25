@@ -19,5 +19,8 @@
     },
     "error.TASK-ERR-6": {
         "other": "Resource status uncertain, cannot verify availability"
+    },
+    "error.TASK-ERR-7": {
+        "other": "The selected image does not support the NPU of the selected resource"
     }
 }

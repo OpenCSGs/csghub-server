@@ -13,6 +13,7 @@ import (
 
 // TestModelServingStatsStore checks model Serving Stats Store with isolated SQL expectations.
 func TestModelServingStatsStore(t *testing.T) {
+	t.Parallel()
 	db := tests.InitSQLMockDB(t, sqlFixturesModelServingStats)
 	ctx := context.TODO()
 	store := database.NewModelServingStatsStoreWithDB(db)

@@ -16,6 +16,7 @@ import (
 	"opencsg.com/csghub-server/builder/store/database"
 
 	"opencsg.com/csghub-server/common/types"
+	commonutils "opencsg.com/csghub-server/common/utils/common"
 )
 
 type LLMSvcClient interface {
@@ -32,6 +33,14 @@ type Client struct {
 }
 
 func NewClient() *Client { return NewClientWithTransport(nil) }
+
+// NewModerationClient builds a client for administrator-managed moderation
+// endpoints. It rejects redirects and, unless the deployment explicitly allows
+// private endpoints, restricts dialing to public addresses.
+func NewModerationClient(allowPrivate bool) *Client {
+	httpClient := rpc.NewHttpClient("").WithRetry(2).WithCheckRedirect(commonutils.RejectHTTPRedirect).WithPublicHTTPPolicy(allowPrivate, nil)
+	return &Client{client: httpClient}
+}
 
 // NewClientWithTransport lets a caller observe only its own LLM traffic.
 func NewClientWithTransport(wrap func(http.RoundTripper) http.RoundTripper) *Client {

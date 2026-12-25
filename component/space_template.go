@@ -14,7 +14,7 @@ type SpaceTemplateComponent interface {
 	Create(ctx context.Context, req *types.SpaceTemplateReq) (*database.SpaceTemplate, error)
 	Update(ctx context.Context, req *types.UpdateSpaceTemplateReq) (*database.SpaceTemplate, error)
 	Delete(ctx context.Context, id int64) error
-	FindAllByType(ctx context.Context, templateType string) ([]database.SpaceTemplate, error)
+	FindAllByType(ctx context.Context, templateType string) ([]types.SpaceTemplateResp, error)
 	FindByName(ctx context.Context, templateType, templateName string) (*database.SpaceTemplate, error)
 }
 
@@ -110,12 +110,29 @@ func (c *spaceTemplateComponentImpl) Delete(ctx context.Context, id int64) error
 	return nil
 }
 
-func (c *spaceTemplateComponentImpl) FindAllByType(ctx context.Context, templateType string) ([]database.SpaceTemplate, error) {
+func (c *spaceTemplateComponentImpl) FindAllByType(ctx context.Context, templateType string) ([]types.SpaceTemplateResp, error) {
 	res, err := c.spaceTemplateStore.FindAllByType(ctx, templateType)
 	if err != nil {
 		return nil, fmt.Errorf("fail to find templates by type %s error: %w", templateType, err)
 	}
-	return res, nil
+	templates := make([]types.SpaceTemplateResp, 0, len(res))
+	for _, st := range res {
+		templates = append(templates, types.SpaceTemplateResp{
+			ID:          st.ID,
+			Type:        st.Type,
+			Name:        st.Name,
+			ShowName:    st.ShowName,
+			Enable:      st.Enable,
+			Path:        st.Path,
+			DevMode:     st.DevMode,
+			Port:        st.Port,
+			Variables:   st.Variables,
+			Description: st.Description,
+			CreatedAt:   st.CreatedAt,
+			UpdatedAt:   st.UpdatedAt,
+		})
+	}
+	return templates, nil
 }
 
 func (c *spaceTemplateComponentImpl) FindByName(ctx context.Context, templateType, templateName string) (*database.SpaceTemplate, error) {

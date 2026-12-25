@@ -124,3 +124,39 @@ func TestResponsesContentPartOmitsEmptyRefusal(t *testing.T) {
 	require.Equal(t, "hello", out["text"])
 	require.NotContains(t, out, "refusal")
 }
+
+func TestResponsesNativeBodyRetainsUnknownBytesAndRewritesOnlyRoutingFields(t *testing.T) {
+	data := []byte(`{"previous_response_id":"public", "\u006dodel":"m", "input":[{"role":"user","content":"hi"}], "unknown": { "value": 9007199254740993 }}`)
+	req := ResponsesRequest{RetainNativeBody: true}
+	require.NoError(t, json.Unmarshal(data, &req))
+	require.Equal(t, "m", req.Model)
+	require.JSONEq(t, `[{"role":"user","content":"hi"}]`, string(req.Input))
+	require.Equal(t, "hi\n", req.PromptText())
+	req.PreviousResponseID = "upstream"
+	got, err := req.MarshalNativeBody("private")
+	require.NoError(t, err)
+	require.Equal(t, `{"previous_response_id":"upstream", "\u006dodel":"private", "input":[{"role":"user","content":"hi"}], "unknown": { "value": 9007199254740993 }}`, string(got))
+	require.Contains(t, string(req.RawBody), `"previous_response_id":"public"`)
+}
+
+func TestResponsesLegacyDuplicatePreservesLastModel(t *testing.T) {
+	req := ResponsesRequest{RetainNativeBody: true}
+	require.NoError(t, json.Unmarshal([]byte(`{"model":"first","MODEL":"second","model":"last","input":"ok"}`), &req))
+	require.Equal(t, "last", req.Model)
+	body, err := req.MarshalNativeBody("target")
+	require.NoError(t, err)
+	var got map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(body, &got))
+	require.Equal(t, `"target"`, string(got["model"]))
+}
+
+func TestPlainResponsesTextDeltaRejectsFieldsThatNeedFurtherProcessing(t *testing.T) {
+	prefix := `{"type":"response.output_text.delta","delta":"escaped \n text"`
+	delta, ok := PlainResponsesTextDelta([]byte(prefix + `,"item_id":"msg_1","output_index":0,"content_index":0}`))
+	require.True(t, ok)
+	require.Equal(t, "escaped \n text", delta)
+	for _, suffix := range []string{`,"usage":{}}`, `,"response_id":"resp_raw"}`, `,"delta":"duplicate"}`, `,"output_index":1.5}`, `,"content_index":"x"}`, `,"response":{}}`, ` }{}`} {
+		_, ok := PlainResponsesTextDelta([]byte(prefix + suffix))
+		require.False(t, ok, suffix)
+	}
+}

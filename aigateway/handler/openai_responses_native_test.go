@@ -2,12 +2,19 @@ package handler
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
+	otelcodes "go.opentelemetry.io/otel/codes"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	oteltrace "go.opentelemetry.io/otel/trace"
 	responsespkg "opencsg.com/csghub-server/aigateway/handler/responses"
 	"opencsg.com/csghub-server/aigateway/types"
 	commontypes "opencsg.com/csghub-server/common/types"
@@ -132,4 +139,121 @@ func TestExecuteNativeResponses_BackendURL404Passthrough(t *testing.T) {
 
 	require.Equal(t, http.StatusNotFound, w.Code)
 	require.Contains(t, w.Body.String(), "not found")
+}
+
+func TestExecuteNativeResponses_PrepareSpanTimingAndStableErrorCode(t *testing.T) {
+	setupExporter := func(t *testing.T) *tracetest.InMemoryExporter {
+		t.Helper()
+		exporter := tracetest.NewInMemoryExporter()
+		provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+		oldProvider := otel.GetTracerProvider()
+		otel.SetTracerProvider(provider)
+		t.Cleanup(func() {
+			otel.SetTracerProvider(oldProvider)
+			_ = provider.Shutdown(context.Background())
+		})
+		return exporter
+	}
+
+	t.Run("ends right before upstream IO and restores parent span", func(t *testing.T) {
+		exporter := setupExporter(t)
+		tester, c, w := setupTest(t)
+		tester.mocks.openAIComp.ExpectedCalls = nil
+		tester.handler.config.AIGateway.ResponsesIDSecret = "unit-test-responses-id-secret"
+
+		var spanDuringRewrite string
+		upstream := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+			rw.Header().Set("Content-Type", "application/json")
+			rw.WriteHeader(http.StatusOK)
+			_, err := rw.Write([]byte(`{"id":"resp_upstream_1","object":"response","created_at":1700000000,"status":"completed","output":[]}`))
+			require.NoError(t, err)
+		}))
+		defer upstream.Close()
+
+		parentCtx, parentSpan := otel.Tracer(requestPreflightTracerName).Start(context.Background(), "gen_ai.responses")
+		reqCtx := types.WithAutoRouteDecision(parentCtx, &types.AutoRouteDecision{
+			RewriteReasoning: func(upstreamID int64, protocol string, body []byte) ([]byte, error) {
+				if cur := oteltrace.SpanFromContext(c.Request.Context()); cur != nil {
+					if ro, ok := cur.(sdktrace.ReadOnlySpan); ok {
+						spanDuringRewrite = ro.Name()
+					}
+				}
+				return body, nil
+			},
+		})
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader([]byte(`{"model":"test-model","input":"hi"}`))).WithContext(reqCtx)
+		c.Request.Header.Set("Content-Type", "application/json")
+
+		modelTarget := &resolvedModelTarget{
+			Model:     &types.Model{BaseModel: types.BaseModel{ID: "test-model"}, Endpoint: upstream.URL},
+			Upstream:  commontypes.UpstreamConfig{ID: 1, URL: upstream.URL, Enabled: true},
+			ModelName: "provider-model",
+			Target:    upstream.URL,
+		}
+		decision := responsespkg.RoutingDecision{Mode: responsespkg.ResponsesModeNative, BackendURL: upstream.URL}
+		tester.mocks.openAIComp.EXPECT().RecordUsageFromTokenUsage(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Maybe().Return(nil)
+
+		startExecutePrepare(c, "/v1/responses", "native")
+		defer endExecutePrepare(c, "")
+		tester.handler.executeNativeResponses(c, &types.ResponsesRequest{Model: "provider-model", Input: []byte(`"hi"`)}, modelTarget, decision, "testuuid", "testuuid", "test-model", "", nil, nil, nil, nil)
+		restoredSpanID := oteltrace.SpanFromContext(c.Request.Context()).SpanContext().SpanID()
+		parentSpan.End()
+
+		require.Equal(t, http.StatusOK, w.Code)
+		require.Equal(t, "aigateway.execute.prepare", spanDuringRewrite)
+		require.Equal(t, parentSpan.SpanContext().SpanID(), restoredSpanID)
+
+		var prepareSpan *tracetest.SpanStub
+		for _, sp := range exporter.GetSpans() {
+			if sp.Name == "aigateway.execute.prepare" {
+				spCopy := sp
+				prepareSpan = &spCopy
+			}
+		}
+		require.NotNil(t, prepareSpan)
+		require.Equal(t, otelcodes.Unset, prepareSpan.Status.Code)
+	})
+
+	t.Run("marks prepare span error with stable code when preparation fails", func(t *testing.T) {
+		exporter := setupExporter(t)
+		tester, c, _ := setupTest(t)
+		tester.mocks.openAIComp.ExpectedCalls = nil
+		tester.handler.config.AIGateway.ResponsesIDSecret = "unit-test-responses-id-secret"
+
+		parentCtx, parentSpan := otel.Tracer(requestPreflightTracerName).Start(context.Background(), "gen_ai.responses")
+		reqCtx := types.WithAutoRouteDecision(parentCtx, &types.AutoRouteDecision{
+			RewriteReasoning: func(upstreamID int64, protocol string, body []byte) ([]byte, error) {
+				return nil, errors.New("raw-secret-native-rewrite-failure")
+			},
+		})
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader([]byte(`{"model":"test-model","input":"hi"}`))).WithContext(reqCtx)
+		c.Request.Header.Set("Content-Type", "application/json")
+
+		modelTarget := &resolvedModelTarget{
+			Model:     &types.Model{BaseModel: types.BaseModel{ID: "test-model"}, Endpoint: "http://127.0.0.1:1"},
+			Upstream:  commontypes.UpstreamConfig{ID: 1, URL: "http://127.0.0.1:1", Enabled: true},
+			ModelName: "provider-model",
+			Target:    "http://127.0.0.1:1",
+		}
+		decision := responsespkg.RoutingDecision{Mode: responsespkg.ResponsesModeNative, BackendURL: "http://127.0.0.1:1"}
+
+		startExecutePrepare(c, "/v1/responses", "native")
+		defer endExecutePrepare(c, "")
+		tester.handler.executeNativeResponses(c, &types.ResponsesRequest{Model: "provider-model", Input: []byte(`"hi"`)}, modelTarget, decision, "testuuid", "testuuid", "test-model", "", nil, nil, nil, nil)
+		parentSpan.End()
+
+		var prepareSpan *tracetest.SpanStub
+		for _, sp := range exporter.GetSpans() {
+			if sp.Name == "aigateway.execute.prepare" {
+				spCopy := sp
+				prepareSpan = &spCopy
+			}
+		}
+		require.NotNil(t, prepareSpan)
+		require.Equal(t, otelcodes.Error, prepareSpan.Status.Code)
+		require.Equal(t, "reasoning_rewrite_error", prepareSpan.Status.Description)
+		require.NotContains(t, prepareSpan.Status.Description, "raw-secret-native-rewrite-failure")
+		require.Empty(t, prepareSpan.Events)
+		requireSpanAttrValue(t, prepareSpan.Attributes, "error.type", "reasoning_rewrite_error")
+	})
 }

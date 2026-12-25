@@ -2,12 +2,16 @@ package rpc
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/casdoor/casdoor-go-sdk/casdoorsdk"
@@ -17,9 +21,15 @@ import (
 	"opencsg.com/csghub-server/common/utils/common"
 )
 
+const (
+	casdoorSigninStatePrefix = "csg_v1."
+	casdoorSigninNonceLen    = 32
+)
+
 type casdoorClientImpl struct {
 	casClient       *casdoorsdk.Client
 	invitationQuota int
+	redirectURI     string
 	// httpClient sends the requests this client issues itself instead of
 	// through the SDK, so they can carry the caller's context.
 	httpClient *http.Client
@@ -36,10 +46,15 @@ var (
 )
 
 func NewCasdoorClient(c *casdoorsdk.AuthConfig, invitationQuota int) SSOInterface {
+	return NewCasdoorClientWithRedirectURI(c, invitationQuota, "")
+}
+
+func NewCasdoorClientWithRedirectURI(c *casdoorsdk.AuthConfig, invitationQuota int, redirectURI string) SSOInterface {
 	client := casdoorsdk.NewClientWithConf(c)
 	return &casdoorClientImpl{
 		casClient:       client,
 		invitationQuota: invitationQuota,
+		redirectURI:     strings.TrimSpace(redirectURI),
 		httpClient:      http.DefaultClient,
 	}
 }
@@ -114,6 +129,29 @@ func (c *casdoorClientImpl) GetUserInfo(ctx context.Context, accessToken string)
 	if claims == nil || claims.IsRefreshToken() || claims.ExpiresAt == nil {
 		return nil, errorx.InvalidJWT(fmt.Errorf("Casdoor access token with an expiration is required"), nil)
 	}
+	expectedOrg := strings.TrimSpace(c.casClient.OrganizationName)
+	if expectedOrg == "" || claims.User.Owner != expectedOrg {
+		slog.WarnContext(ctx, "casdoor jwt owner mismatch",
+			slog.String("expected_owner", expectedOrg),
+			slog.String("actual_owner", claims.User.Owner),
+		)
+		return nil, errorx.InvalidJWT(fmt.Errorf("Casdoor token owner does not match configured organization"), nil)
+	}
+	expectedClientID := strings.TrimSpace(c.casClient.ClientId)
+	if expectedClientID == "" || !slices.Contains([]string(claims.Audience), expectedClientID) {
+		slog.WarnContext(ctx, "casdoor jwt audience mismatch",
+			slog.String("expected_audience", expectedClientID),
+		)
+		return nil, errorx.InvalidJWT(fmt.Errorf("Casdoor token audience does not include configured client"), nil)
+	}
+	endpoint := strings.TrimSpace(c.casClient.Endpoint)
+	if endpoint == "" || !matchesCasdoorIssuer(claims.Issuer, endpoint) {
+		slog.WarnContext(ctx, "casdoor jwt issuer mismatch",
+			slog.String("expected_endpoint", endpoint),
+			slog.String("actual_issuer", claims.Issuer),
+		)
+		return nil, errorx.InvalidJWT(fmt.Errorf("Casdoor token issuer does not match configured endpoint"), nil)
+	}
 
 	var phoneArea string
 	if claims.User.Phone != "" && claims.User.CountryCode != "" {
@@ -155,10 +193,82 @@ func (c *casdoorClientImpl) GetOAuthToken(ctx context.Context, code, state strin
 	return token, nil
 }
 
-// BuildAuthorizationURL is not supported for casdoor, whose sign-in flow is
-// built by the frontend with the casdoor SDK and does not mandate PKCE.
-func (c *casdoorClientImpl) BuildAuthorizationURL(ctx context.Context, state string) (string, string, error) {
-	return "", "", fmt.Errorf("BuildAuthorizationURL is not supported by casdoor sso client")
+// BuildAuthorizationURL starts the backend-initiated Casdoor sign-in flow and
+// returns the Casdoor authorization URL together with a versioned nonce-bound
+// OAuth state ("csg_v1.<32-hex-nonce>:<routingState>"). The caller must bind
+// the returned state to the initiating browser (e.g. via an HttpOnly __Host-
+// cookie) and verify it on callback.
+func (c *casdoorClientImpl) BuildAuthorizationURL(ctx context.Context, routingState string) (string, string, error) {
+	if routingState == "" {
+		return "", "", errors.New("casdoor signin routing state is required")
+	}
+	endpoint := strings.TrimRight(strings.TrimSpace(c.casClient.Endpoint), "/")
+	clientID := strings.TrimSpace(c.casClient.ClientId)
+	redirectURI := strings.TrimSpace(c.redirectURI)
+	if endpoint == "" || clientID == "" || redirectURI == "" {
+		return "", "", errors.New("casdoor authorization endpoint is not configured")
+	}
+	authURL, err := url.Parse(endpoint + "/login/oauth/authorize")
+	if err != nil || (authURL.Scheme != "http" && authURL.Scheme != "https") || authURL.Host == "" || authURL.User != nil {
+		return "", "", errors.New("invalid casdoor authorization endpoint")
+	}
+	parsedRedirect, err := url.Parse(redirectURI)
+	if err != nil || (parsedRedirect.Scheme != "http" && parsedRedirect.Scheme != "https") || parsedRedirect.Host == "" || parsedRedirect.User != nil {
+		return "", "", errors.New("invalid casdoor redirect URI")
+	}
+
+	nonce, err := generateCasdoorNonce()
+	if err != nil {
+		return "", "", fmt.Errorf("failed to generate casdoor signin nonce,error:%w", err)
+	}
+	oauthState := FormatCasdoorSigninState(nonce, routingState)
+
+	query := authURL.Query()
+	query.Set("client_id", clientID)
+	query.Set("response_type", "code")
+	query.Set("redirect_uri", redirectURI)
+	query.Set("scope", "read")
+	query.Set("state", oauthState)
+	authURL.RawQuery = query.Encode()
+	return authURL.String(), oauthState, nil
+}
+
+// FormatCasdoorSigninState encodes a backend-initiated Casdoor OAuth state
+// using an explicit versioned prefix ("csg_v1.<nonce>:<routingState>") so it
+// cannot collide with legacy static routing states or registered FlowRedirects
+// flow names.
+func FormatCasdoorSigninState(nonce, routingState string) string {
+	return casdoorSigninStatePrefix + nonce + ":" + routingState
+}
+
+// SplitCasdoorSigninState splits a versioned backend-initiated Casdoor OAuth
+// state ("csg_v1.<32-lowercase-hex-nonce>:<routingState>") into its nonce and
+// original routing state.
+func SplitCasdoorSigninState(state string) (nonce, routingState string, ok bool) {
+	rest, hasPrefix := strings.CutPrefix(state, casdoorSigninStatePrefix)
+	if !hasPrefix || len(rest) < casdoorSigninNonceLen+1 || rest[casdoorSigninNonceLen] != ':' {
+		return "", "", false
+	}
+	nonce = rest[:casdoorSigninNonceLen]
+	for i := 0; i < len(nonce); i++ {
+		ch := nonce[i]
+		if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')) {
+			return "", "", false
+		}
+	}
+	routingState = rest[casdoorSigninNonceLen+1:]
+	if routingState == "" {
+		return "", "", false
+	}
+	return nonce, routingState, true
+}
+
+func generateCasdoorNonce() (string, error) {
+	b := make([]byte, casdoorSigninNonceLen/2)
+	if _, err := io.ReadFull(rand.Reader, b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
 }
 
 func (c *casdoorClientImpl) DeleteUser(ctx context.Context, uuid string) error {
@@ -321,4 +431,31 @@ func (c *casdoorClientImpl) getUserByUserID(ctx context.Context, userID string) 
 		return nil, fmt.Errorf("decode casdoor user: %w", err)
 	}
 	return &user, nil
+}
+
+func matchesCasdoorIssuer(issuer, endpoint string) bool {
+	endpointRaw := strings.TrimRight(strings.TrimSpace(endpoint), "/")
+	issuerRaw := strings.TrimRight(strings.TrimSpace(issuer), "/")
+	if endpointRaw == "" || issuerRaw == "" {
+		return false
+	}
+	endpointOrigin, ok := common.ParseNormalizedOrigin(endpointRaw, common.OriginParseOptions{})
+	if !ok {
+		return false
+	}
+	issuerOrigin, ok := common.ParseNormalizedOrigin(issuerRaw, common.OriginParseOptions{})
+	if !ok {
+		return false
+	}
+	if issuerOrigin.Scheme != endpointOrigin.Scheme ||
+		issuerOrigin.Host != endpointOrigin.Host ||
+		issuerOrigin.EffectivePort != endpointOrigin.EffectivePort {
+		return false
+	}
+	endpointPath := strings.TrimRight(endpointOrigin.URL.EscapedPath(), "/")
+	issuerPath := strings.TrimRight(issuerOrigin.URL.EscapedPath(), "/")
+	if endpointPath == "" {
+		return true
+	}
+	return issuerPath == endpointPath || strings.HasPrefix(issuerPath, endpointPath+"/")
 }

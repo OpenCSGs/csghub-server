@@ -16,6 +16,9 @@ import (
 	"opencsg.com/csghub-server/moderation/workflow/common"
 )
 
+// mediaPollSubmitter attributes background moderation result polls in audit logs.
+const mediaPollSubmitter = "internal:comment-media-poll"
+
 // Package-level factories so tests can substitute mock stores/RPC clients
 // without a live moderation service or database. Production code uses the
 // defaults, which build real stores and RPC clients from config.
@@ -25,7 +28,7 @@ var (
 		return database.NewMediaModerationStore()
 	}
 	newModerationRPCClient = func(cfg *config.Config) rpc.ModerationSvcClient {
-		return rpc.NewModerationSvcHttpClient(fmt.Sprintf("%s:%d", cfg.Moderation.Host, cfg.Moderation.Port))
+		return rpc.NewModerationSvcHttpClient(fmt.Sprintf("%s:%d", cfg.Moderation.Host, cfg.Moderation.Port), cfg.APIToken)
 	}
 	newDiscussionStore = func() database.DiscussionStore {
 		return database.NewDiscussionStore()
@@ -108,6 +111,7 @@ func PollCommentMediaModerationResultActivity(ctx context.Context, item common.P
 
 	result, err := client.QueryMediaModerationResult(ctx, types.MediaModerationRequest{
 		Type: item.MediaType, DataID: item.DataID, TaskID: item.TaskID,
+		Submitter: mediaPollSubmitter,
 	})
 	if err != nil {
 		return "", fmt.Errorf("query media moderation result for task %q: %w", item.TaskID, err)

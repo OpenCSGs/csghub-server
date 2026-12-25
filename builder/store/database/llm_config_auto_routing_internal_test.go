@@ -109,3 +109,45 @@ func TestAutoRoutingConfigCallerVisibility(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, found)
 }
+
+func TestGetByModelNameForCaller_ProjectsRepoColumnsWithoutReadme(t *testing.T) {
+	ctx := context.Background()
+	sqlDB, err := sql.Open("sqliteshim", ":memory:")
+	require.NoError(t, err)
+	core := bun.NewDB(sqlDB, sqlitedialect.New())
+	defer core.Close()
+	core.RegisterModel((*RepositoryTag)(nil), (*CollectionRepository)(nil), (*RepositoryStatistics)(nil))
+	for _, model := range []any{(*LLMConfig)(nil), (*Repository)(nil), (*Upstream)(nil), (*AIGatewayUpstreamHealthState)(nil), (*AIGatewayUpstreamCircuitState)(nil)} {
+		_, err := core.NewCreateTable().Model(model).Exec(ctx)
+		require.NoError(t, err)
+	}
+	store := &lLMConfigStoreImpl{db: &DB{Operator: Operator{Core: core}, BunDB: core}, dbDriver: "sqlite"}
+
+	repo := &Repository{
+		Name:           "model-a",
+		Path:           "org/model-a",
+		Description:    "large description",
+		Readme:         "# Huge README that must not be fetched on inference",
+		RepositoryType: types.ModelRepo,
+	}
+	_, err = core.NewInsert().Model(repo).Exec(ctx)
+	require.NoError(t, err)
+
+	cfg := &LLMConfig{
+		ModelName:    "model-a",
+		RepoID:       repo.ID,
+		Enabled:      true,
+		AccessPolicy: "public",
+	}
+	_, err = core.NewInsert().Model(cfg).Exec(ctx)
+	require.NoError(t, err)
+
+	found, err := store.GetByModelNameForCaller(ctx, "model-a", &types.GatewayWhitelistCaller{Bypass: true})
+	require.NoError(t, err)
+	require.NotNil(t, found)
+	require.NotNil(t, found.Repo)
+	require.Equal(t, repo.ID, found.Repo.ID)
+	require.Equal(t, "org/model-a", found.Repo.Path)
+	require.Empty(t, found.Repo.Readme, "repositories.readme must not be selected on the inference path")
+	require.Empty(t, found.Repo.Description, "non-essential repository columns must not be selected on the inference path")
+}

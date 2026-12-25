@@ -23,12 +23,18 @@ import (
 // UserStore persists users and loads active roles in user queries.
 // Pass UserWithAdminPermissions when the caller needs administrator membership or grants.
 type UserStore interface {
-	// ChangeAccountStatus atomically records account transitions and revokes bound organization API keys on ban.
+	// RevokeUserTokens cuts off existing JWTs and retires all personal credentials.
+	RevokeUserTokens(ctx context.Context, req types.UserTokenRevocationRequest) (*types.UserTokenRevocation, error)
+	// CheckTokenIdentity verifies account state and a signed issuance time against the latest cutoff.
+	CheckTokenIdentity(ctx context.Context, uuid string, issuedAt int64) error
+	// ChangeAccountStatus atomically records account transitions and revokes credentials on ban.
 	ChangeAccountStatus(ctx context.Context, req types.ChangeUserAccountStatusReq) (*types.UserAccountStatusResult, error)
 	Index(ctx context.Context, options ...types.UserQueryOption) ([]User, error)
 	// SearchAdminCandidates matches administrator role recipients by username or nickname.
 	SearchAdminCandidates(ctx context.Context, req types.AdminCandidateSearch) ([]types.UserChoice, int, error)
 	IndexWithSearch(ctx context.Context, req types.UserListReq, options ...types.UserQueryOption) ([]User, int, error)
+	// IndexAllWithSearch widens IndexWithSearch to retained soft-deleted users for administrator queries.
+	IndexAllWithSearch(ctx context.Context, req types.UserListReq, options ...types.UserQueryOption) ([]User, int, error)
 	// SearchByKeywordExcludingIDs searches users by name, username, or email while excluding the supplied user IDs.
 	SearchByKeywordExcludingIDs(ctx context.Context, search string, excludedIDs []int64, limit int, options ...types.UserQueryOption) ([]User, error)
 	FindByUsername(ctx context.Context, username string, options ...types.UserQueryOption) (User, error)
@@ -48,6 +54,9 @@ type UserStore interface {
 	FindByNamespaceID(ctx context.Context, namespaceID int64) (*User, error)
 	// CheckAccountIdentity checks current account state using this Store's database.
 	CheckAccountIdentity(ctx context.Context, uuid string) error
+	// FindActiveSessionAccount resolves the active (non-frozen) username and administrator tier
+	// flags for a session subject UUID in a single query.
+	FindActiveSessionAccount(ctx context.Context, uuid string) (*SessionAccount, error)
 	DeleteUserAndRelations(ctx context.Context, input User, req types.CloseAccountReq) error
 	CountUsers(ctx context.Context) (int, error)
 	UpdateVerifyStatus(ctx context.Context, uuid string, status types.VerifyStatus) error
@@ -345,6 +354,8 @@ type User struct {
 	LoginFrozen  bool               `bun:",notnull,default:false,skipupdate" json:"-"`
 	RetainData   string             `bun:",nullzero" json:"retain_data"`
 	Tags         []UserTag          `bun:"rel:has-many,join:id=user_id" json:"tags"`
+	// MatchedTokenPermission carries the matched access_tokens.permission from FindByGitAccessToken.
+	MatchedTokenPermission string `bun:"matched_token_permission,scanonly" json:"-"`
 
 	times
 }
@@ -388,10 +399,57 @@ func (s *UserStoreImpl) CheckAccountIdentity(ctx context.Context, uuid string) e
 		return errorx.ErrUserNotFound
 	}
 	u := &User{}
-	if err := s.db.Core.NewSelect().Model(u).Column("account_status").Where("uuid = ?", uuid).Scan(ctx); err != nil {
+	if err := s.db.Core.NewSelect().Model(u).Column("account_status", "login_frozen").Where("uuid = ?", uuid).Scan(ctx); err != nil {
 		return fmt.Errorf("load account status: %w", errorx.HandleDBError(err, nil))
 	}
+	if u.LoginFrozen {
+		return errorx.ErrInvalidAuthHeader
+	}
 	return u.CheckAccountStatus()
+}
+
+const (
+	sessionIsAdminExpr = `EXISTS (` +
+		`SELECT 1 FROM user_roles AS ur ` +
+		`JOIN roles AS ar ON ar.role_code = ur.role_code ` +
+		`WHERE ur.user_id = "user".id AND ur.deleted_at IS NULL AND ar.is_admin = TRUE` +
+		`) AS is_admin`
+	sessionIsSuperAdminExpr = `EXISTS (` +
+		`SELECT 1 FROM user_roles AS ur ` +
+		`JOIN roles AS ar ON ar.role_code = ur.role_code ` +
+		`JOIN admin_role_permissions AS arp ON arp.role_code = ar.role_code ` +
+		`WHERE ur.user_id = "user".id AND ur.deleted_at IS NULL AND ar.is_admin = TRUE AND arp.permission_code = ?` +
+		`) AS is_super_admin`
+)
+
+// SessionAccount holds the active username and administrator tier flags for a session subject.
+type SessionAccount struct {
+	Username     string `bun:"username"`
+	IsAdmin      bool   `bun:"is_admin"`
+	IsSuperAdmin bool   `bun:"is_super_admin"`
+}
+
+// FindActiveSessionAccount resolves the active (non-frozen) username and administrator tier
+// flags for a session subject UUID in a single query.
+func (s *UserStoreImpl) FindActiveSessionAccount(ctx context.Context, uuid string) (*SessionAccount, error) {
+	if s.db == nil {
+		return nil, fmt.Errorf("user database is unavailable")
+	}
+	if uuid == "" {
+		return nil, errorx.ErrDatabaseNoRows
+	}
+	var account SessionAccount
+	err := s.db.Core.NewSelect().
+		Model((*User)(nil)).
+		Column("username").
+		ColumnExpr(sessionIsAdminExpr).
+		ColumnExpr(sessionIsSuperAdminExpr, string(types.AdminPermissionAll)).
+		Where("uuid = ? AND NOT login_frozen", uuid).
+		Scan(ctx, &account)
+	if err != nil {
+		return nil, errorx.HandleDBError(err, nil)
+	}
+	return &account, nil
 }
 
 // ChangeAccountStatus locks the user before reading history so concurrent transitions serialize.
@@ -430,10 +488,21 @@ func (s *UserStoreImpl) ChangeAccountStatus(ctx context.Context, req types.Chang
 				return fmt.Errorf("insert account ban: %w", err)
 			}
 			user.StatusID = &record.ID
+			rev, err := revokePersonalCredentials(ctx, tx, user, req.OperatorUUID, "ban")
+			if err != nil {
+				return err
+			}
+			result.RevokedOAuthSessionIDs = rev.RevokedOAuthSessionIDs
 			if err := revokeBoundOrganizationAPIKeys(ctx, tx, user.ID, 0); err != nil {
 				return err
 			}
 		} else {
+			// Reconcile accounts banned before the cutoff migration on unban.
+			rev, err := revokePersonalCredentials(ctx, tx, user, req.OperatorUUID, "unban")
+			if err != nil {
+				return err
+			}
+			result.RevokedOAuthSessionIDs = rev.RevokedOAuthSessionIDs
 			now := time.Now().UTC()
 			if err := assertAffectedOneRow(tx.NewUpdate().Model((*UserStatus)(nil)).
 				Set("status = false").Set("revoked_at = ?", now).Set("revoke_reason = ?", req.Reason).Set("revoked_by_uuid = ?", req.OperatorUUID).
@@ -592,14 +661,38 @@ func (s *UserStoreImpl) SearchAdminCandidates(ctx context.Context, req types.Adm
 // IndexWithSearch filters and paginates active users, batch-loading role relationships for the page.
 // Sorting is validated before Count or Scan, including for callers that bypass HTTP validation.
 func (s *UserStoreImpl) IndexWithSearch(ctx context.Context, req types.UserListReq, options ...types.UserQueryOption) (users []User, count int, err error) {
+	return s.indexUsersWithSearch(ctx, req, false, options...)
+}
+
+// IndexAllWithSearch filters and paginates all retained users, including soft-deleted users.
+// It shares the list contract with IndexWithSearch and only widens the soft-delete scope.
+func (s *UserStoreImpl) IndexAllWithSearch(ctx context.Context, req types.UserListReq, options ...types.UserQueryOption) (users []User, count int, err error) {
+	return s.indexUsersWithSearch(ctx, req, true, options...)
+}
+
+// indexUsersWithSearch owns the shared user-list query; includeDeleted selects the soft-delete scope.
+// Filters and sorting are validated before Count or Scan, including for callers that bypass HTTP validation.
+func (s *UserStoreImpl) indexUsersWithSearch(ctx context.Context, req types.UserListReq, includeDeleted bool, options ...types.UserQueryOption) (users []User, count int, err error) {
+	if err := req.ValidateVerifyStatus(); err != nil {
+		return nil, 0, errorx.ReqParamInvalid(err, nil)
+	}
 	if err := req.NormalizeSort(); err != nil {
 		return nil, 0, errorx.ReqParamInvalid(err, nil)
 	}
 	search := strings.ToLower(req.Search)
 	query := s.db.Operator.Core.NewSelect().
 		Model(&users).Apply(userQueryRelations(options...))
+	if includeDeleted {
+		query = query.WhereAllWithDeleted()
+	}
 	if search != "" {
-		if req.ExactMatch {
+		if !types.IsAdminAuthorized(ctx) {
+			if req.ExactMatch {
+				query.Where("LOWER(username) = ?", search)
+			} else {
+				query.Where("LOWER(username) LIKE ?", "%"+escapeLikePattern(search)+"%")
+			}
+		} else if req.ExactMatch {
 			query.Where("LOWER(username) = ? OR LOWER(email) = ? OR phone = ?", strings.ToLower(search), strings.ToLower(search), search)
 		} else {
 			query.Where("LOWER(username) like ? OR LOWER(email) like ? OR phone like ?", fmt.Sprintf("%%%s%%", strings.ToLower(search)), fmt.Sprintf("%%%s%%", strings.ToLower(search)), fmt.Sprintf("%%%s%%", search))
@@ -620,7 +713,18 @@ func (s *UserStoreImpl) IndexWithSearch(ctx context.Context, req types.UserListR
 	if err != nil {
 		return users, count, errorx.HandleDBError(err, nil)
 	}
-	query.Order(fmt.Sprintf("%s %s", req.SortBy, req.SortOrder)).Limit(req.Per).Offset((req.Page - 1) * req.Per)
+	if req.Per <= 0 {
+		req.Per = 20
+	}
+	if req.Page <= 0 {
+		req.Page = 1
+	}
+	query.Order(fmt.Sprintf("%s %s", req.SortBy, req.SortOrder))
+	if req.SortBy != "id" {
+		// The id tiebreaker keeps LIMIT/OFFSET pages stable for rows sharing one sort value.
+		query.Order(fmt.Sprintf("id %s", req.SortOrder))
+	}
+	query.Limit(req.Per).Offset((req.Page - 1) * req.Per)
 	err = query.Scan(ctx)
 	return users, count, errorx.HandleDBError(err, nil)
 }
@@ -631,9 +735,12 @@ func (s *UserStoreImpl) SearchByKeywordExcludingIDs(ctx context.Context, search 
 		limit = 20
 	}
 	pattern := fmt.Sprintf("%%%s%%", strings.ToLower(search))
-	query := s.db.Operator.Core.NewSelect().Model(&users).Apply(userQueryRelations(options...)).Where(
-		"LOWER(name) LIKE ? OR LOWER(username) LIKE ? OR LOWER(email) LIKE ?", pattern, pattern, pattern,
-	)
+	query := s.db.Operator.Core.NewSelect().Model(&users).Apply(userQueryRelations(options...))
+	if types.IsAdminAuthorized(ctx) {
+		query.Where("LOWER(name) LIKE ? OR LOWER(username) LIKE ? OR LOWER(email) LIKE ?", pattern, pattern, pattern)
+	} else {
+		query.Where("LOWER(name) LIKE ? OR LOWER(username) LIKE ?", pattern, pattern)
+	}
 	if len(excludedIDs) > 0 {
 		query = query.Where("id NOT IN (?)", bun.In(excludedIDs))
 	}
@@ -898,21 +1005,36 @@ func (s *UserStoreImpl) IsExistByUUID(ctx context.Context, uuid string) (exists 
 	return exists, errorx.HandleDBError(err, nil)
 }
 
-// FindByGitAccessToken retrieves an active user and roles through a current, non-deleted Git token.
+// FindByGitAccessToken retrieves an active user, roles, and matched token permission through a current, non-deleted Git token.
 func (s *UserStoreImpl) FindByGitAccessToken(ctx context.Context, token string, options ...types.UserQueryOption) (*User, error) {
-	digest, err := CredentialLookupHash(token)
+	digests, err := CredentialLookupHashes(token)
 	if err != nil {
 		return nil, err
 	}
+	predicate, predicateArgs := credentialLookupPredicate("t.", digests)
 	var user User
 	err = s.db.Operator.Core.NewSelect().
-		Model(&user).Apply(userQueryRelations(options...)).
+		Model(&user).
+		ColumnExpr(`"user".*`).
+		ColumnExpr(`COALESCE(t.permission, '') AS matched_token_permission`).
+		Apply(userQueryRelations(options...)).
 		Join(`JOIN access_tokens AS t ON t.user_id = "user".id`).
 		Where(`NOT "user".login_frozen`).
 		Where("t.deleted_at IS NULL").
-		Where("(t.token_lookup_hash = ? OR (t.credential_version = 0 AND t.token = ?)) and t.is_active = true and (t.expired_at is null or t.expired_at > CURRENT_TIMESTAMP) and t.app = 'git'", digest, token).
+		Where(predicate+" and t.is_active = true and (t.expired_at is null or t.expired_at > CURRENT_TIMESTAMP) and t.app = 'git'", predicateArgs...).
 		Scan(ctx)
-
+	// Distinguish an invalidated local Git credential from a mirror or remote
+	// token. Only the latter may continue to the separate provider gate.
+	if errors.Is(err, sql.ErrNoRows) {
+		known, lookupErr := s.db.Core.NewSelect().TableExpr("access_tokens AS t").
+			Where(predicate, predicateArgs...).Where("t.app = 'git'").Exists(ctx)
+		if lookupErr != nil {
+			return nil, errorx.HandleDBError(lookupErr, nil)
+		}
+		if known {
+			return nil, errorx.ErrInvalidAuthHeader
+		}
+	}
 	if err != nil {
 		return nil, errorx.HandleDBError(err, nil)
 	}

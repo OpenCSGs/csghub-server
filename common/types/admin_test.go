@@ -22,6 +22,8 @@ func TestAdminRoleDefinitionValidation(t *testing.T) {
 		{"commercial_reader", []AdminPermission{AdminAPIGatewayCommercialAPIRead}, true},
 		{"commercial_logs", []AdminPermission{AdminAPIGatewayCommercialLogs}, true},
 		{"risk", []AdminPermission{AdminAccountUserRiskControl}, true},
+		{"pricing", []AdminPermission{AdminAccountingResourcePrice}, true},
+		{"legacy_pricing", []AdminPermission{"asset/resource_price"}, false},
 		{"1reader", []AdminPermission{}, false},
 		{"personal_user", []AdminPermission{AdminPermissionAll}, false},
 		{"users", []AdminPermission{AdminAccountUserRead, AdminAccountUserBan, AdminAccountUserDelete}, true},

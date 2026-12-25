@@ -23,6 +23,7 @@ func (h *OpenAIHandlerImpl) startResponsesTrace(ctx context.Context, headers htt
 	if req.Stream {
 		mode = types.GenerationModeStream
 	}
+	tools, toolCount := responsesTraceToolSummary(req)
 	return h.startLLMTrace(ctx, types.GenerationStart{
 		RequestID:      requestID,
 		ConversationID: extractChatSessionID(headers),
@@ -31,8 +32,8 @@ func (h *OpenAIHandlerImpl) startResponsesTrace(ctx context.Context, headers htt
 		RequestModel:   modelID,
 		ResolvedModel:  modelTarget.ModelName,
 		Mode:           mode,
-		Tools:          responsesTraceTools(req),
-		ToolCount:      responsesTraceToolCount(req),
+		Tools:          tools,
+		ToolCount:      toolCount,
 		MaxTokens:      responsesTraceMaxOutputTokens(req),
 		Temperature:    req.Temperature,
 		TopP:           req.TopP,
@@ -57,13 +58,13 @@ type responsesTraceToolDefinition struct {
 	} `json:"function"`
 }
 
-func responsesTraceTools(req *types.ResponsesRequest) []types.GenerationToolDefinition {
+func responsesTraceToolSummary(req *types.ResponsesRequest) ([]types.GenerationToolDefinition, int) {
 	if req == nil || len(req.Tools) == 0 {
-		return nil
+		return nil, 0
 	}
 	var rawTools []json.RawMessage
 	if err := json.Unmarshal(req.Tools, &rawTools); err != nil {
-		return nil
+		return nil, 0
 	}
 	tools := make([]types.GenerationToolDefinition, 0, len(rawTools))
 	for _, rawTool := range rawTools {
@@ -97,18 +98,7 @@ func responsesTraceTools(req *types.ResponsesRequest) []types.GenerationToolDefi
 			InputSchema: params,
 		})
 	}
-	return tools
-}
-
-func responsesTraceToolCount(req *types.ResponsesRequest) int {
-	if req == nil || len(req.Tools) == 0 {
-		return 0
-	}
-	var tools []json.RawMessage
-	if err := json.Unmarshal(req.Tools, &tools); err != nil {
-		return 0
-	}
-	return len(tools)
+	return tools, len(rawTools)
 }
 
 func responsesTraceToolChoice(req *types.ResponsesRequest) *string {

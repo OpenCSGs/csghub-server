@@ -9,6 +9,13 @@ import (
 	"github.com/uptrace/bun"
 )
 
+const (
+	// FederationOAuthCipherSaltHex is the fixed 32-byte HKDF salt for FedAP OAuth token encryption.
+	FederationOAuthCipherSaltHex = "90c949d42f0ce37ca156e21672e6c2a49a57708c44809ca81cf4d4bad31070b2"
+	// FederationOAuthCipherInfoPrefix namespaces cryptox key derivation for FedAP OAuth token encryption.
+	FederationOAuthCipherInfoPrefix = "fedap/oauth/token/"
+)
+
 // FederationAdapterOAuthToken represents a persisted OAuth2 token obtained from a remote federation site's
 // Casdoor authorization server. The (UserUUID, SiteID) pair uniquely identifies a token record,
 // allowing different users to independently authorize against the same site.

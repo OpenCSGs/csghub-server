@@ -11,6 +11,7 @@ import (
 )
 
 func TestCodeStore_CRUD(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesCode)
@@ -84,6 +85,7 @@ func TestCodeStore_CRUD(t *testing.T) {
 }
 
 func TestCodeStore_UserLikesCodes(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesCode)
@@ -141,6 +143,7 @@ func TestCodeStore_UserLikesCodes(t *testing.T) {
 }
 
 func TestCodeStore_CreateAndUpdateRepoPath(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesCode)
 
 	ctx := context.TODO()
