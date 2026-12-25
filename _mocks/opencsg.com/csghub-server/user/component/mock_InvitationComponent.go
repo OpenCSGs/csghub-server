@@ -587,6 +587,53 @@ func (_c *MockInvitationComponent_RequestInviteeAward_Call) RunAndReturn(run fun
 	return _c
 }
 
+// RequestInviteeAwardOnLogin provides a mock function with given fields: ctx, inviteeUUID
+func (_m *MockInvitationComponent) RequestInviteeAwardOnLogin(ctx context.Context, inviteeUUID string) error {
+	ret := _m.Called(ctx, inviteeUUID)
+
+	if len(ret) == 0 {
+		panic("no return value specified for RequestInviteeAwardOnLogin")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(context.Context, string) error); ok {
+		r0 = rf(ctx, inviteeUUID)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// MockInvitationComponent_RequestInviteeAwardOnLogin_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'RequestInviteeAwardOnLogin'
+type MockInvitationComponent_RequestInviteeAwardOnLogin_Call struct {
+	*mock.Call
+}
+
+// RequestInviteeAwardOnLogin is a helper method to define mock.On call
+//   - ctx context.Context
+//   - inviteeUUID string
+func (_e *MockInvitationComponent_Expecter) RequestInviteeAwardOnLogin(ctx interface{}, inviteeUUID interface{}) *MockInvitationComponent_RequestInviteeAwardOnLogin_Call {
+	return &MockInvitationComponent_RequestInviteeAwardOnLogin_Call{Call: _e.mock.On("RequestInviteeAwardOnLogin", ctx, inviteeUUID)}
+}
+
+func (_c *MockInvitationComponent_RequestInviteeAwardOnLogin_Call) Run(run func(ctx context.Context, inviteeUUID string)) *MockInvitationComponent_RequestInviteeAwardOnLogin_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(string))
+	})
+	return _c
+}
+
+func (_c *MockInvitationComponent_RequestInviteeAwardOnLogin_Call) Return(_a0 error) *MockInvitationComponent_RequestInviteeAwardOnLogin_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MockInvitationComponent_RequestInviteeAwardOnLogin_Call) RunAndReturn(run func(context.Context, string) error) *MockInvitationComponent_RequestInviteeAwardOnLogin_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // RetryDueInviteeAwards provides a mock function with given fields: ctx, req
 func (_m *MockInvitationComponent) RetryDueInviteeAwards(ctx context.Context, req types.RetryInviteeAwardsReq) (types.RetryInviteeAwardsResult, error) {
 	ret := _m.Called(ctx, req)

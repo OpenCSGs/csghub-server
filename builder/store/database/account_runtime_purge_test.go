@@ -15,6 +15,7 @@ import (
 )
 
 func TestPurgeExpiredRuntimes(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"not due", "runner failure", "success"} {
 		t.Run(scenario, func(t *testing.T) {
 			core, mock := testutil.NewMockBunDB(t)
@@ -88,6 +89,7 @@ func TestPurgeExpiredRuntimes(t *testing.T) {
 }
 
 func TestPurgeExpiredRuntimes_StopsBeforeDeploys(t *testing.T) {
+	t.Parallel()
 	t.Run("nil remover", func(t *testing.T) {
 		core, mock := testutil.NewMockBunDB(t)
 		store := database.NewUserStoreWithDB(&database.DB{Operator: database.Operator{Core: core}, BunDB: core}).(*database.UserStoreImpl)
@@ -145,6 +147,7 @@ func TestPurgeExpiredRuntimes_StopsBeforeDeploys(t *testing.T) {
 }
 
 func TestResourceStopOperatorSelfClosure(t *testing.T) {
+	t.Parallel()
 	store := database.NewResourceStopStore(nil)
 	operator, err := store.StopOperator(t.Context(), &database.ResourceStopRequest{
 		StatusID: 0,

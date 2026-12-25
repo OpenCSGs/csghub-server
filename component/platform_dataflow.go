@@ -3,6 +3,7 @@ package component
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/argoproj/argo-workflows/v3/pkg/apis/workflow/v1alpha1"
 	"github.com/bwmarrin/snowflake"
+	"github.com/google/uuid"
 	"opencsg.com/csghub-server/builder/deploy"
 	"opencsg.com/csghub-server/builder/loki"
 	"opencsg.com/csghub-server/builder/rebac"
@@ -17,6 +19,7 @@ import (
 	"opencsg.com/csghub-server/builder/rpc"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/config"
+	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 )
 
@@ -39,6 +42,7 @@ type platformDataflowComponentImpl struct {
 	rebac              rebac.Authorizer
 	snowflakeNode      *snowflake.Node
 	config             *config.Config
+	priorityStore      database.ClusterWorkflowPriorityStore
 }
 
 func NewPlatformDataflowComponent(cfg *config.Config) (PlatformDataflowComponent, error) {
@@ -53,6 +57,7 @@ func NewPlatformDataflowComponent(cfg *config.Config) (PlatformDataflowComponent
 	)
 	c.clusterStore = database.NewClusterInfoStore()
 	c.spaceResourceStore = database.NewSpaceResourceStore()
+	c.priorityStore = database.NewClusterWorkflowPriorityStore()
 	c.repoComponent, err = NewRepoComponent(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create repo component, error: %w", err)
@@ -76,19 +81,9 @@ func (c *platformDataflowComponentImpl) CreateJob(ctx context.Context, req *type
 		return nil, err
 	}
 
-	// Get or create user's access token for dataflow job
-	token, err := c.userSvcClient.GetOrCreateFirstAvaiTokens(ctx, req.Username, req.Username, string(types.AccessTokenAppGit), "dataflow")
-	if err != nil {
-		return nil, fmt.Errorf("failed to get user access token: %w", err)
-	}
-	if len(token) == 0 {
-		return nil, fmt.Errorf("no available access token for user %s", req.Username)
-	}
-	req.AccessToken = token
-
 	var hardware types.HardWare
 
-	resource, err := c.spaceResourceStore.FindByID(ctx, req.ResourceId)
+	resource, err := lookupKubernetesResource(ctx, c.spaceResourceStore, req.ResourceId)
 	if err != nil {
 		return nil, fmt.Errorf("cannot find resource %d error: %w", req.ResourceId, err)
 	}
@@ -113,6 +108,16 @@ func (c *platformDataflowComponentImpl) CreateJob(ctx context.Context, req *type
 
 	req.ClusterID = resource.ClusterID
 	req.ResourceName = resource.Name
+	priority, err := resolveJobPriority(ctx, c.priorityStore, req.ClusterID, req.PriorityTierID)
+	// creationOutcome is set when a priority reservation is created; it marks
+	// the creation outcome as unknown, which leaves the reservation counted in
+	// the delete guard instead of releasing it.
+	creationOutcome := func(bool) {}
+	if err != nil {
+		return nil, err
+	}
+	req.Priority = priority
+
 	req.NodeAffinity = exclusiveResp.NodeAffinity
 	req.Tolerations = exclusiveResp.Tolerations
 
@@ -150,23 +155,83 @@ func (c *platformDataflowComponentImpl) CreateJob(ctx context.Context, req *type
 	if err != nil {
 		return nil, fmt.Errorf("failed to create ArgoWorkflow record, error: %w", err)
 	}
+	if priority > 0 {
+		// The tier must still exist while the value is assigned, so a tier
+		// delete cannot slip in between validating it and using it. The id is
+		// passed as well: a tier removed and recreated with the same value must
+		// not serve a request that picked the old one. A reservation keeps the
+		// value protected until the runner has created the Argo object: while
+		// creation is in flight a priority change can move the stored value,
+		// and the reservation is then the only record that this job will be
+		// created with the original value.
+		changeID := uuid.NewString()
+		if err := c.workflowStore.UpdatePriorityForTier(ctx, createdWorkflow.ID, req.PriorityTierID, req.ClusterID, priority, changeID); err != nil {
+			if errors.Is(err, errorx.ErrDatabaseNoRows) {
+				err = errorx.InvalidJobPriority(errors.New("priority tier no longer exists"), nil)
+			}
+			// The record is kept, like every other creation failure: a soft
+			// delete would orphan a job that may exist and would reserve the
+			// task id, and the kept row is reconciled by task id.
+			return nil, fmt.Errorf("failed to record dataflow job priority, error: %w", err)
+		}
+		outcomeUnknown := false
+		defer func() {
+			if outcomeUnknown {
+				c.unsettlePriorityReservation(ctx, changeID)
+				return
+			}
+			c.releasePriorityReservation(ctx, changeID)
+		}()
+		creationOutcome = func(unknown bool) { outcomeUnknown = unknown }
+	}
 
 	req.ID = createdWorkflow.ID
 	req.ArgoTaskID = createdWorkflow.TaskId
 
+	// The token is fetched last: a rejected or invalid tier must fail before a
+	// token is created, because the token service is an external side effect.
+	token, err := c.userSvcClient.GetOrCreateFirstAvaiTokens(ctx, req.Username, req.Username, string(types.AccessTokenAppGit), "dataflow")
+	if err != nil {
+		return nil, fmt.Errorf("failed to get user access token: %w", err)
+	}
+	if len(token) == 0 {
+		return nil, fmt.Errorf("no available access token for user %s", req.Username)
+	}
+	req.AccessToken = token
+
 	resp, err := c.deployer.CreateDataflowJob(ctx, req)
 	if err != nil {
-		// Delete ArgoWorkflow record
-		delErr := c.workflowStore.DeleteWorkFlow(ctx, createdWorkflow.ID)
-		if delErr != nil {
-			slog.ErrorContext(ctx, "failed to delete ArgoWorkflow record due to create dataflow workflow failed",
-				slog.Any("error", delErr))
-		}
+		// The runner may have created the Argo object and only lost the reply,
+		// so the record is kept and reconciled by task id. Deleting it would
+		// orphan a running job, hide it from the tier delete guard, and reserve
+		// the task id against later attempts. The creation reservation is
+		// dropped only when the failure proves the object was not created.
+		creationOutcome(!deploy.IsDefiniteDataflowCreateFailure(err))
 		return nil, fmt.Errorf("failed to create dataflow workflow, error: %w", err)
 	}
 
 	resp.ID = createdWorkflow.ID
 	return resp, nil
+}
+
+// releasePriorityReservation drops a creation reservation once the runner has
+// answered. A failed release only keeps a delete blocked.
+func (c *platformDataflowComponentImpl) releasePriorityReservation(ctx context.Context, changeID string) {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := c.workflowStore.ReleasePriorityReservation(cleanupCtx, changeID); err != nil {
+		slog.ErrorContext(cleanupCtx, "failed to release priority reservation", slog.String("change_id", changeID), slog.Any("error", err))
+	}
+}
+
+// unsettlePriorityReservation records an unknown creation outcome. The
+// reservation stays counted until a terminal transition removes it.
+func (c *platformDataflowComponentImpl) unsettlePriorityReservation(ctx context.Context, changeID string) {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := c.workflowStore.UnsettlePriorityReservation(cleanupCtx, changeID); err != nil {
+		slog.ErrorContext(cleanupCtx, "failed to unsettle priority reservation", slog.String("change_id", changeID), slog.Any("error", err))
+	}
 }
 
 func (c *platformDataflowComponentImpl) DeleteJob(ctx context.Context, req *types.DataflowDeleteReq) error {
@@ -213,16 +278,37 @@ func (c *platformDataflowComponentImpl) GetJob(ctx context.Context, req *types.D
 		return nil, err
 	}
 
+	priorities, err := c.workflowStore.PrioritiesByIDs(ctx, []int64{wf.ID})
+	if err != nil {
+		return nil, fmt.Errorf("failed to get dataflow job priority: %w", err)
+	}
+	priority := priorities[wf.ID]
+	var priorityTierID int64
+	if priority > 0 {
+		tiers, err := c.priorityStore.ListByCluster(ctx, wf.ClusterID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get dataflow job priority tier: %w", err)
+		}
+		for _, tier := range tiers {
+			if tier.PriorityValue == priority {
+				priorityTierID = tier.ID
+				break
+			}
+		}
+	}
+
 	resp := &types.DataflowArgoJobResp{
-		ID:         wf.ID,
-		ArgoTaskID: wf.TaskId,
-		JobID:      wf.TaskId,
-		JobName:    wf.TaskName,
-		Status:     string(wf.Status),
-		Message:    wf.Reason,
-		CreatedAt:  wf.SubmitTime.Unix(),
-		DagTasks:   wf.DagTasks,
-		DeleteAt:   wf.DeletedAt.Unix(),
+		ID:             wf.ID,
+		ArgoTaskID:     wf.TaskId,
+		JobID:          wf.TaskId,
+		JobName:        wf.TaskName,
+		Status:         string(wf.Status),
+		Message:        wf.Reason,
+		CreatedAt:      wf.SubmitTime.Unix(),
+		DagTasks:       wf.DagTasks,
+		DeleteAt:       wf.DeletedAt.Unix(),
+		Priority:       priority,
+		PriorityTierID: priorityTierID,
 	}
 	return resp, nil
 }

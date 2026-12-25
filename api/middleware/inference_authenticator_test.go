@@ -3,6 +3,7 @@ package middleware
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -28,7 +29,11 @@ import (
 func TestNewAuthenticatorOptionsAndInitialization(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	userService := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !assert.Equal(t, "/api/v1/token/key", r.URL.Path) ||
+		var req types.CheckAccessTokenReq
+		if !assert.Equal(t, http.MethodPost, r.Method) ||
+			!assert.Equal(t, "/api/v1/internal/token/verify", r.URL.Path) ||
+			!assert.NoError(t, json.NewDecoder(r.Body).Decode(&req)) ||
+			!assert.Equal(t, "key", req.Token) ||
 			!assert.Equal(t, "Bearer system-key", r.Header.Get("Authorization")) {
 			http.Error(w, "unexpected verification request", http.StatusInternalServerError)
 			return
@@ -98,11 +103,18 @@ func TestNewAuthenticatorOptionsAndInitialization(t *testing.T) {
 }
 
 func TestAuthenticationReturns503WhenAPIKeyLookupTimesOut(t *testing.T) {
+	done := make(chan struct{})
 	userService := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/api/v1/token/key", r.URL.Path)
-		<-r.Context().Done()
+		assert.Equal(t, http.MethodPost, r.Method)
+		assert.Equal(t, "/api/v1/internal/token/verify", r.URL.Path)
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+		case <-done:
+		}
 	}))
 	t.Cleanup(userService.Close)
+	t.Cleanup(func() { close(done) })
 	address, err := url.Parse(userService.URL)
 	require.NoError(t, err)
 	port, err := strconv.Atoi(address.Port())

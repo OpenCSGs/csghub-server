@@ -10,6 +10,7 @@ import (
 )
 
 func TestSSHKeyStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesSshKey)
 	ctx := context.TODO()
 

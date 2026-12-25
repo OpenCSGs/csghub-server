@@ -17,6 +17,8 @@ import (
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"github.com/riverqueue/river/rivertype"
 	"github.com/uptrace/bun"
+
+	"opencsg.com/csghub-server/builder/store/database"
 )
 
 // workClientRescueStuckJobsAfter is the shared rescue threshold for unleased jobs.
@@ -158,7 +160,17 @@ func NewJobClient(_ context.Context, db *bun.DB) (JobClient, error) {
 // intended for worker Start and Stop operations and does not support Insert or
 // InsertTx; use NewJobClient when a caller needs to enqueue jobs.
 func NewWorkClient(ctx context.Context, dsn string, config *river.Config) (WorkClient, error) {
-	dbPool, err := pgxpool.New(ctx, dsn)
+	poolConfig, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("create workhub database pool: %w", err)
+	}
+	// The worker pool is separate from the application pool but must follow the
+	// same session convention: River keeps TIMESTAMPTZ columns, yet any future
+	// query through this pool must not depend on the server time zone.
+	if err := database.ConfigureUTCPostgresSession(poolConfig); err != nil {
+		return nil, fmt.Errorf("create workhub database pool: %w", err)
+	}
+	dbPool, err := pgxpool.NewWithConfig(ctx, poolConfig)
 	if err != nil {
 		return nil, fmt.Errorf("create workhub database pool: %w", err)
 	}

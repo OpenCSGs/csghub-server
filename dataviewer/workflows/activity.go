@@ -18,6 +18,7 @@ import (
 
 	"github.com/minio/minio-go/v7"
 	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/temporal"
 	"gopkg.in/yaml.v2"
 	"opencsg.com/csghub-server/builder/git/gitserver"
 	gitaly "opencsg.com/csghub-server/builder/git/gitserver/gitaly"
@@ -49,11 +50,12 @@ type DataViewerActivity interface {
 }
 
 type dataViewerActivityImpl struct {
-	gitServer    gitserver.GitServer
-	s3Client     s3.Client
-	cfg          *config.Config
-	viewerStore  database.DataviewerStore
-	lfsMetaStore database.LfsMetaObjectStore
+	gitServer        gitserver.GitServer
+	s3Client         s3.Client
+	cfg              *config.Config
+	viewerStore      database.DataviewerStore
+	lfsMetaStore     database.LfsMetaObjectStore
+	newParquetWriter func(context.Context, *config.Config) (parquet.Writer, error)
 }
 
 func NewDataViewerActivity(cfg *config.Config, gs gitserver.GitServer) (DataViewerActivity, error) {
@@ -62,12 +64,18 @@ func NewDataViewerActivity(cfg *config.Config, gs gitserver.GitServer) (DataView
 		return nil, fmt.Errorf("fail to init s3 client for data viewer, error: %w", err)
 	}
 	return &dataViewerActivityImpl{
-		gitServer:    gs,
-		s3Client:     s3Client,
-		cfg:          cfg,
-		viewerStore:  database.NewDataviewerStore(),
-		lfsMetaStore: database.NewLfsMetaObjectStore(),
+		gitServer:        gs,
+		s3Client:         s3Client,
+		cfg:              cfg,
+		viewerStore:      database.NewDataviewerStore(),
+		lfsMetaStore:     database.NewLfsMetaObjectStore(),
+		newParquetWriter: parquet.NewS3Writer,
 	}, nil
+}
+
+func invalidDatasetCardError(format string, args ...any) error {
+	err := fmt.Errorf(format, args...)
+	return temporal.NewNonRetryableApplicationError(err.Error(), "InvalidDatasetCardPath", err)
 }
 
 func (dva *dataViewerActivityImpl) BeginViewerJob(ctx context.Context) error {
@@ -124,6 +132,10 @@ func (dva *dataViewerActivityImpl) GetCardFromReadme(ctx context.Context, req ty
 	err = yaml.Unmarshal([]byte(yamlString), &card)
 	if err != nil {
 		slog.Warn("unmarshal repo branch yaml error", slog.Any("fileReq", fileReq), slog.Any("err", err), slog.Any("yamlString", yamlString))
+	}
+	if err := validateCardConfigPathSegments(&card); err != nil {
+		slog.Error("invalid dataset card path segment", slog.Any("fileReq", fileReq), slog.Any("error", err))
+		return nil, invalidDatasetCardError("invalid dataset card for repo %s/%s: %v", req.Namespace, req.Name, err)
 	}
 	return &card, nil
 }
@@ -293,6 +305,10 @@ func (dva *dataViewerActivityImpl) DetermineCardData(ctx context.Context, determ
 	sort.Strings(keys)
 
 	if determineParam.Card.Configs == nil {
+		// Drop README supplied dataset_info entries. Their origins are not
+		// verified against the scanned repository files, so the workflow must
+		// only download the file list it builds itself.
+		determineParam.Card.DatasetInfos = nil
 		dva.autoBuildCardData(&determineParam.Card, keys, scopeFiles)
 		return &determineParam.Card, nil
 	} else {
@@ -442,6 +458,9 @@ func (dva *dataViewerActivityImpl) CreateParquetBranch(ctx context.Context, req 
 }
 
 func (dva *dataViewerActivityImpl) CopyParquetFiles(ctx context.Context, copyReq dvCom.CopyParquetReq) (*dvCom.CardData, error) {
+	if err := validateCardPathSegments(&copyReq.ComputedCardData); err != nil {
+		return nil, invalidDatasetCardError("invalid dataset card for repo %s/%s: %v", copyReq.Req.Namespace, copyReq.Req.Name, err)
+	}
 	r, err := parquet.NewS3Reader(ctx, dva.cfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create duckdb reader, cause: %w", err)
@@ -591,14 +610,20 @@ func (dva *dataViewerActivityImpl) getExistingRepoFiles(ctx context.Context, req
 }
 
 func (dva *dataViewerActivityImpl) DownloadSplitFiles(ctx context.Context, downloadReq dvCom.DownloadFileReq) (*dvCom.DownloadCard, error) {
+	if err := validateCardPathSegments(&downloadReq.Card); err != nil {
+		return nil, invalidDatasetCardError("invalid dataset card for repo %s/%s: %v", downloadReq.Req.Namespace, downloadReq.Req.Name, err)
+	}
 	var subsets []dvCom.DownloadSubset
-	cacheRepoPath := GetCacheRepoPath(ctx, dva.cfg.DataViewer.CacheDir, downloadReq.Req)
-	_, err := os.Stat(cacheRepoPath)
+	cacheRepoPath, err := getWorkflowCacheRoot(ctx, dva.cfg.DataViewer.CacheDir, downloadReq.Req)
+	if err != nil {
+		return nil, err
+	}
+	_, err = os.Stat(cacheRepoPath)
 	if err != nil && !os.IsNotExist(err) {
 		slog.Warn("check cach repo path error for download split file", slog.Any("cacheRepoPath", cacheRepoPath), slog.Any("error", err))
 	}
 	if os.IsNotExist(err) {
-		err = os.MkdirAll(cacheRepoPath, os.ModePerm)
+		err = os.MkdirAll(cacheRepoPath, cacheDirPermission)
 		if err != nil {
 			slog.Error("create cache repo path error for download split file", slog.Any("cacheRepoPath", cacheRepoPath), slog.Any("error", err))
 			return nil, fmt.Errorf("failed to create cache repo path %s for download split file, cause: %w", cacheRepoPath, err)
@@ -609,7 +634,7 @@ func (dva *dataViewerActivityImpl) DownloadSplitFiles(ctx context.Context, downl
 			slog.Error("remove cache repo path error for download split file", slog.Any("cacheRepoPath", cacheRepoPath), slog.Any("error", err))
 			return nil, fmt.Errorf("failed to remove cache repo path %s for download split file, cause: %w", cacheRepoPath, err)
 		}
-		err = os.MkdirAll(cacheRepoPath, os.ModePerm)
+		err = os.MkdirAll(cacheRepoPath, cacheDirPermission)
 		if err != nil {
 			slog.Error("create cache repo path error for download split file", slog.Any("cacheRepoPath", cacheRepoPath), slog.Any("error", err))
 			return nil, fmt.Errorf("failed to create cache repo path %s for download split file, cause: %w", cacheRepoPath, err)
@@ -619,10 +644,14 @@ func (dva *dataViewerActivityImpl) DownloadSplitFiles(ctx context.Context, downl
 	for _, info := range downloadReq.Card.DatasetInfos {
 		newSplits := []dvCom.DownloadSplit{}
 		for _, split := range info.Splits {
+			splitPath, exportPath, err := cacheSplitPaths(cacheRepoPath, info.ConfigName, split.Name)
+			if err != nil {
+				return nil, fmt.Errorf("invalid download path for config %q split %q: %w", info.ConfigName, split.Name, err)
+			}
 			newFiles := []dvCom.FileObject{}
 			for idx, file := range split.Origins {
 				extName := filepath.Ext(file.RepoFile)
-				localFileName := fmt.Sprintf("%05d%s", idx, extName)
+				localFileName := fmt.Sprintf("%05d%s", idx, cacheFileExtension(extName))
 				downloadObj, err := dva.downloadFile(ctx, downloadReq.Req, file, &dvCom.FileObject{
 					RepoFile:      file.RepoFile,
 					LastCommit:    file.LastCommit,
@@ -641,8 +670,6 @@ func (dva *dataViewerActivityImpl) DownloadSplitFiles(ctx context.Context, downl
 				}
 				newFiles = append(newFiles, *downloadObj)
 			}
-			splitPath := fmt.Sprintf("%s/%s/%s", cacheRepoPath, info.ConfigName, split.Name)
-			exportPath := fmt.Sprintf("%s_export", splitPath)
 			newSplit := dvCom.DownloadSplit{Name: split.Name, LocalPath: splitPath, ExportPath: exportPath, Files: newFiles}
 			newSplits = append(newSplits, newSplit)
 		}
@@ -653,19 +680,25 @@ func (dva *dataViewerActivityImpl) DownloadSplitFiles(ctx context.Context, downl
 }
 
 func (dva *dataViewerActivityImpl) downloadFile(ctx context.Context, req types.UpdateViewerReq, orginFile dvCom.FileObject, loadFile *dvCom.FileObject, fileExtName string) (*dvCom.FileObject, error) {
-	cacheFilePath := fmt.Sprintf("%s/%s/%s", loadFile.LocalRepoPath, loadFile.SubsetName, loadFile.SplitName)
-	_, err := os.Stat(cacheFilePath)
+	cacheFilePath, err := cacheSplitPath(loadFile.LocalRepoPath, loadFile.SubsetName, loadFile.SplitName)
+	if err != nil {
+		return nil, fmt.Errorf("invalid download path for repo %s/%s: %w", req.Namespace, req.Name, err)
+	}
+	_, err = os.Stat(cacheFilePath)
 	if err != nil && !os.IsNotExist(err) {
 		slog.Warn("check cache file path error", slog.Any("cacheFilePath", cacheFilePath), slog.Any("error", err))
 	}
 	if os.IsNotExist(err) {
-		err = os.MkdirAll(cacheFilePath, os.ModePerm)
+		err = os.MkdirAll(cacheFilePath, cacheDirPermission)
 		if err != nil {
 			slog.Error("create cache file path error for download file", slog.Any("cacheFilePath", cacheFilePath), slog.Any("error", err))
 			return nil, fmt.Errorf("failed to create cache file path %s for download file, cause: %w", cacheFilePath, err)
 		}
 	}
-	localFileFullPath := fmt.Sprintf("%s/%s", cacheFilePath, loadFile.LocalFileName)
+	localFileFullPath, err := joinPathWithinRoot(cacheFilePath, loadFile.LocalFileName)
+	if err != nil {
+		return nil, fmt.Errorf("invalid local file path for repo %s/%s: %w", req.Namespace, req.Name, err)
+	}
 	if orginFile.Lfs {
 		err := dva.downloadLfsFile(ctx, req, localFileFullPath, orginFile, loadFile, fileExtName)
 		if err != nil {
@@ -701,7 +734,7 @@ func (dva *dataViewerActivityImpl) downloadLfsFile(ctx context.Context, req type
 	}
 	defer resp.Body.Close()
 
-	writeFile, err := os.Create(localFileFullPath)
+	writeFile, err := os.OpenFile(localFileFullPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, cacheFilePermission)
 	if err != nil {
 		return fmt.Errorf("failed to create local file %s, error: %w", localFileFullPath, err)
 	}
@@ -730,7 +763,7 @@ func (dva *dataViewerActivityImpl) downloadNormalFile(ctx context.Context, local
 	loadFile.Size = size
 	defer reader.Close()
 
-	writeFile, err := os.Create(localFileFullPath)
+	writeFile, err := os.OpenFile(localFileFullPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, cacheFilePermission)
 	if err != nil {
 		return fmt.Errorf("failed to create local file %s for repo %s/%s file %s, error: %w", localFileFullPath, req.Namespace, req.Name, orginFile.RepoFile, err)
 	}
@@ -773,8 +806,14 @@ func (dva *dataViewerActivityImpl) copyFileContent(writeFile *os.File, reader io
 }
 
 func (dva *dataViewerActivityImpl) ConvertToParquetFiles(ctx context.Context, convertReq dvCom.ConvertReq) error {
-	var err error
-	writer, err := parquet.NewS3Writer(ctx, dva.cfg)
+	if err := validateDownloadCardPathSegments(&convertReq.DownloadCard); err != nil {
+		return invalidDatasetCardError("invalid download card for repo %s/%s: %v", convertReq.Req.Namespace, convertReq.Req.Name, err)
+	}
+	roots, err := getWorkflowCacheRoots(ctx, dva.cfg.DataViewer.CacheDir, convertReq.Req)
+	if err != nil {
+		return err
+	}
+	writer, err := dva.newParquetWriter(ctx, dva.cfg)
 	if err != nil {
 		return fmt.Errorf("failed to create duckdb reader, cause: %w", err)
 	}
@@ -783,25 +822,33 @@ func (dva *dataViewerActivityImpl) ConvertToParquetFiles(ctx context.Context, co
 			if len(split.Files) < 1 {
 				continue
 			}
+			splitPath, exportPath, err := downloadSplitPaths(roots, subset.ConfigName, split)
+			if err != nil {
+				return fmt.Errorf("invalid export path for config %q split %q: %w", subset.ConfigName, split.Name, err)
+			}
 			objectNames := []string{}
 			totalDataSize := int64(0)
 			for _, file := range split.Files {
 				if file.Lfs && !dva.cfg.DataViewer.DownloadLfsFile {
-					objectNames = append(objectNames, fmt.Sprintf("'s3://%s/%s'", dva.cfg.S3.Bucket, file.ObjectKey))
+					objectNames = append(objectNames, fmt.Sprintf("s3://%s/%s", dva.cfg.S3.Bucket, file.ObjectKey))
 				} else {
-					objectNames = append(objectNames, fmt.Sprintf("'%s/%s/%s/%s'", file.LocalRepoPath, file.SubsetName, file.SplitName, file.LocalFileName))
+					localFilePath, err := joinPathWithinRoot(splitPath, file.LocalFileName)
+					if err != nil {
+						return fmt.Errorf("invalid local file path for config %q split %q: %w", subset.ConfigName, split.Name, err)
+					}
+					objectNames = append(objectNames, localFilePath)
 				}
 				totalDataSize += file.DownloadSize
 			}
 			slog.Debug("ConvertToParquetFiles", slog.Any("objectNames", objectNames))
-			_, err = os.Stat(split.ExportPath)
+			_, err = os.Stat(exportPath)
 			if err != nil && !os.IsNotExist(err) {
-				slog.Warn("check export file path error", slog.Any("ExportPath", split.ExportPath), slog.Any("error", err))
+				slog.Warn("check export file path error", slog.Any("ExportPath", exportPath), slog.Any("error", err))
 			}
 			if os.IsNotExist(err) {
-				err = os.MkdirAll(split.ExportPath, os.ModePerm)
+				err = os.MkdirAll(exportPath, cacheDirPermission)
 				if err != nil {
-					return fmt.Errorf("failed to create export path %s for convert, error: %w", split.ExportPath, err)
+					return fmt.Errorf("failed to create export path %s for convert, error: %w", exportPath, err)
 				}
 			}
 			method := ""
@@ -811,7 +858,7 @@ func (dva *dataViewerActivityImpl) ConvertToParquetFiles(ctx context.Context, co
 			case RepoCsvData:
 				method = "read_csv_auto"
 			}
-			splitExportPath := fmt.Sprintf("%s/", strings.TrimSuffix(split.ExportPath, "/"))
+			splitExportPath := fmt.Sprintf("%s%c", exportPath, filepath.Separator)
 			threadNum := GetThreadNum(totalDataSize, dva.cfg.DataViewer.MaxThreadNumOfExport)
 			err = writer.ConvertToParquet(ctx, method, objectNames, threadNum, splitExportPath)
 			if err != nil {
@@ -823,7 +870,7 @@ func (dva *dataViewerActivityImpl) ConvertToParquetFiles(ctx context.Context, co
 			}
 			slog.Debug("convert parquet success", slog.Any("req", convertReq.Req),
 				slog.Any("subset", subset.ConfigName), slog.Any("split", split.Name),
-				slog.Any("exportPath", split.ExportPath))
+				slog.Any("exportPath", exportPath))
 		}
 	}
 	return nil
@@ -861,6 +908,13 @@ func collectUploadParquetPaths(uploadReq dvCom.UploadParquetReq) ([]string, erro
 }
 
 func (dva *dataViewerActivityImpl) UploadParquetFiles(ctx context.Context, uploadReq dvCom.UploadParquetReq) (*dvCom.CardData, error) {
+	if err := validateDownloadCardPathSegments(&uploadReq.DownloadCard); err != nil {
+		return nil, invalidDatasetCardError("invalid download card for repo %s/%s: %v", uploadReq.Req.Namespace, uploadReq.Req.Name, err)
+	}
+	roots, err := getWorkflowCacheRoots(ctx, dva.cfg.DataViewer.CacheDir, uploadReq.Req)
+	if err != nil {
+		return nil, err
+	}
 	r, err := parquet.NewS3Reader(ctx, dva.cfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create duckdb reader, cause: %w", err)
@@ -884,15 +938,19 @@ func (dva *dataViewerActivityImpl) UploadParquetFiles(ctx context.Context, uploa
 		newInfo := dvCom.DatasetInfo{}
 		newSplits := []dvCom.Split{}
 		for _, split := range subset.Splits {
-			newSplit := dvCom.Split{}
-			newFiles := []dvCom.FileObject{}
-			if split.ExportPath == "" {
+			if len(split.Files) < 1 {
 				continue
 			}
-			entries, err := os.ReadDir(split.ExportPath)
+			_, exportPath, err := downloadSplitPaths(roots, subset.ConfigName, split)
 			if err != nil {
-				slog.Error("read export dir error", slog.Any("exportPath", split.ExportPath), slog.Any("error", err))
-				return nil, fmt.Errorf("failed to read dir %s, cause: %w", split.ExportPath, err)
+				return nil, fmt.Errorf("invalid export path for config %q split %q: %w", subset.ConfigName, split.Name, err)
+			}
+			newSplit := dvCom.Split{}
+			newFiles := []dvCom.FileObject{}
+			entries, err := os.ReadDir(exportPath)
+			if err != nil {
+				slog.Error("read export dir error", slog.Any("exportPath", exportPath), slog.Any("error", err))
+				return nil, fmt.Errorf("failed to read dir %s, cause: %w", exportPath, err)
 			}
 			sort.Slice(entries, func(i, j int) bool {
 				nameI := entries[i].Name()
@@ -909,15 +967,18 @@ func (dva *dataViewerActivityImpl) UploadParquetFiles(ctx context.Context, uploa
 					fileNameSeq := fileName[:len(fileName)-len(extName)]
 					fileNameSeqInt, err := strconv.Atoi(fileNameSeq)
 					if err != nil {
-						slog.Warn("invalid file name to int error", slog.Any("fileName", fileName), slog.Any("ExportPath", split.ExportPath), slog.Any("error", err))
+						slog.Warn("invalid file name to int error", slog.Any("fileName", fileName), slog.Any("ExportPath", exportPath), slog.Any("error", err))
 						continue
 					}
 					fileInfo, err := entry.Info()
 					if err != nil {
 						slog.Error("get file info error", slog.Any("filePath", fileName), slog.Any("error", err))
-						return nil, fmt.Errorf("failed to get file info %s under path %s, cause: %w", fileName, split.ExportPath, err)
+						return nil, fmt.Errorf("failed to get file info %s under path %s, cause: %w", fileName, exportPath, err)
 					}
-					realFile := fmt.Sprintf("%s/%s", split.ExportPath, fileName)
+					realFile, err := joinPathWithinRoot(exportPath, fileName)
+					if err != nil {
+						return nil, fmt.Errorf("invalid export file path for config %q split %q: %w", subset.ConfigName, split.Name, err)
+					}
 					newFileName := fmt.Sprintf("%05d%s", fileNameSeqInt, extName)
 					uploadFile := &dvCom.FileObject{
 						ConvertPath: realFile,
@@ -1094,11 +1155,18 @@ func (dva *dataViewerActivityImpl) CalcStatistics(cardReq *dvCom.UpdateCardReq) 
 }
 
 func (dva *dataViewerActivityImpl) CleanUp(ctx context.Context, req types.UpdateViewerReq) error {
-	cacheRepoPath := GetCacheRepoPath(ctx, dva.cfg.DataViewer.CacheDir, req)
+	cacheRepoPath, err := getWorkflowCacheRoot(ctx, dva.cfg.DataViewer.CacheDir, req)
+	if err != nil {
+		// CleanUp is a best-effort final step that runs after the workflow has
+		// already published its results. Failing here would mark a successful
+		// workflow as failed and skip the viewer update while still leaving the
+		// cache directory behind, so log and continue.
+		slog.Error("resolve cache repo path for cleanup", slog.Any("req", req), slog.Any("error", err))
+		return nil
+	}
 	if _, err := os.Stat(cacheRepoPath); !os.IsNotExist(err) {
-		err := os.RemoveAll(cacheRepoPath)
-		if err != nil {
-			slog.Warn("clean up cache repo path %s, error: %w", cacheRepoPath, err)
+		if err := os.RemoveAll(cacheRepoPath); err != nil {
+			slog.Warn("clean up cache repo path error", slog.Any("cacheRepoPath", cacheRepoPath), slog.Any("error", err))
 		}
 	}
 	return nil

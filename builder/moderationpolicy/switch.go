@@ -2,8 +2,9 @@ package moderationpolicy
 
 import (
 	"context"
-	"opencsg.com/csghub-server/common/config"
 	"sync/atomic"
+
+	"opencsg.com/csghub-server/common/config"
 )
 
 // Callers in processes that don't load the admin-managed policy retain their
@@ -20,4 +21,17 @@ func Enabled(cfg *config.Config) bool {
 		return s.Enable
 	}
 	return cfg == nil || cfg.SensitiveCheck.Enable
+}
+
+// Settings returns the live policy snapshot for processes that load it. API
+// handlers use it so image/media switches, reference limits and poll timings
+// follow an administrator's save without a restart.
+func Settings(cfg *config.Config) config.SensitiveCheckConfig {
+	if s := clientSettings.Load(); s != nil {
+		return *s
+	}
+	if cfg == nil {
+		return config.SensitiveCheckConfig{}
+	}
+	return cfg.SensitiveCheck
 }

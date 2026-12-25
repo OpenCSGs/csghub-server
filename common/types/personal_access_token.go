@@ -7,10 +7,10 @@ import (
 )
 
 // PersonalAccessTokenSettings describes the metadata for a new personal access token.
-// A null expiration means the token never expires.
+// Omitting expired_at or passing null creates a permanent token.
 type PersonalAccessTokenSettings struct {
 	Name      string     `json:"name"`
-	ExpiredAt *time.Time `json:"expired_at"`
+	ExpiredAt *time.Time `json:"expired_at,omitempty"`
 }
 
 // GetSensitiveFields identifies the token name for the existing text moderation policy.
@@ -19,7 +19,7 @@ func (s *PersonalAccessTokenSettings) GetSensitiveFields() []SensitiveField {
 }
 
 // PersonalAccessTokenEdit updates only fields present in the request.
-// A provided null expiration clears the current expiration.
+// An explicit null removes the expiration of a live token.
 type PersonalAccessTokenEdit struct {
 	Name               *string    `json:"name,omitempty"`
 	ExpiredAt          *time.Time `json:"expired_at,omitempty"`
@@ -49,7 +49,7 @@ func (e *PersonalAccessTokenEdit) UnmarshalJSON(data []byte) error {
 			return err
 		}
 		if edit.ExpiredAt != nil && edit.ExpiredAt.IsZero() {
-			return errors.New("expiration cannot be the zero time; use null to clear it")
+			return errors.New("expiration must be a valid timestamp")
 		}
 	}
 	*e = edit

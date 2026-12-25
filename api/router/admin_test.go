@@ -382,6 +382,7 @@ func TestAdminAccountSharedRoutesRequirePlatformAdmin(t *testing.T) {
 		permission   string
 	}{
 		{http.MethodGet, "/api/v1/admin/account/user/users", string(types.AdminAccountUserRead)},
+		{http.MethodGet, "/api/v1/admin/account/user/users/all", string(types.AdminAccountUserRead)},
 		{http.MethodGet, "/api/v1/admin/account/admin/users/search", string(types.AdminAccountAdminSetUser)},
 		{http.MethodGet, "/api/v1/admin/account/user/user/alice", string(types.AdminAccountUserRead)},
 		{http.MethodPut, "/api/v1/admin/account/user/user/uuid-1", string(types.AdminAccountUser)},
@@ -442,6 +443,66 @@ func TestAdminAccountExclusiveRoutesRequirePlatformAdmin(t *testing.T) {
 			engine.ServeHTTP(response, httptest.NewRequest(route.method, route.path, nil))
 			require.Equal(t, http.StatusForbidden, response.Code)
 			require.Equal(t, string(route.permission), response.Header().Get("X-Test-Admin-Permission"))
+		})
+	}
+}
+
+// TestAdminAccountUsersAllRouteAuthorization verifies the retained-user list is gated by the
+// same route requirement as the active-user list (account/user:read) and that the grant is
+// resolved through the edition's PlatformAdmin mapping: CE requires the global wildcard, so
+// a read-only grant is denied there, while EE and SaaS accept account/user:read. Store-level
+// grant expansion and the real middleware policy are covered by their own tests.
+func TestAdminAccountUsersAllRouteAuthorization(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	proxy, err := handler.NewInternalServiceProxyHandler("http://example.invalid")
+	require.NoError(t, err)
+	lookup := config.PlatformAdminPermissions([]types.AdminPermission{types.AdminAccountUserRead})
+	readGrantAllowed := slices.Contains(lookup, types.AdminAccountUserRead)
+	for _, principal := range []struct {
+		name, username, authType, grant string
+		allowed                         bool
+	}{
+		{name: "anonymous"},
+		{name: "account/user:read follows edition policy", username: "auditor", authType: string(httpbase.AuthTypeJwt), grant: string(types.AdminAccountUserRead), allowed: readGrantAllowed},
+		{name: "unrelated module grant denied", username: "member", authType: string(httpbase.AuthTypeUserOrgApiKey), grant: string(types.AdminSystemBroadcast)},
+	} {
+		t.Run(principal.name, func(t *testing.T) {
+			engine := gin.New()
+			engine.Use(func(ctx *gin.Context) {
+				httpbase.SetCurrentUser(ctx, principal.username)
+				httpbase.SetAuthType(ctx, httpbase.AuthType(principal.authType))
+			})
+			permissionCalls := 0
+			var mc middleware.MiddlewareCollection
+			mc.Auth.PlatformAdmin = func(permissions ...types.AdminPermission) gin.HandlerFunc {
+				return func(ctx *gin.Context) {
+					permissionCalls++
+					require.Equal(t, []types.AdminPermission{types.AdminAccountUserRead}, permissions)
+					if httpbase.GetCurrentUser(ctx) == "" {
+						ctx.AbortWithStatus(http.StatusUnauthorized)
+						return
+					}
+					if !slices.Contains(lookup, types.AdminPermission(ctx.GetHeader("X-Test-Grant"))) {
+						ctx.AbortWithStatus(http.StatusForbidden)
+						return
+					}
+					// Stop after authorization; proxy behavior is covered by proxy tests.
+					ctx.AbortWithStatus(http.StatusNoContent)
+				}
+			}
+			createAdminAccountUserRoutes(engine.Group("/api/v1"), mc, proxy, true)
+			request := httptest.NewRequest(http.MethodGet, "/api/v1/admin/account/user/users/all", nil)
+			request.Header.Set("X-Test-Grant", principal.grant)
+			response := httptest.NewRecorder()
+			engine.ServeHTTP(response, request)
+			require.Equal(t, 1, permissionCalls)
+			wantStatus := http.StatusForbidden
+			if principal.username == "" {
+				wantStatus = http.StatusUnauthorized
+			} else if principal.allowed {
+				wantStatus = http.StatusNoContent
+			}
+			require.Equal(t, wantStatus, response.Code)
 		})
 	}
 }
@@ -547,6 +608,7 @@ func adminRouteTestMiddleware() middleware.MiddlewareCollection {
 	var collection middleware.MiddlewareCollection
 	next := func(ctx *gin.Context) { ctx.Next() }
 	collection.Auth.NeedLogin = next
+	collection.Auth.OptionalPlatformAdmin = func(...types.AdminPermission) gin.HandlerFunc { return next }
 	collection.Auth.NeedPhoneVerified = next
 	collection.Auth.NeedAPIKey = next
 	collection.Auth.NeedAccessToken = next
@@ -784,6 +846,17 @@ func TestAdminRemainingSharedRoutesRequirePlatformAdmin(t *testing.T) {
 		{http.MethodGet, "/api/v1/admin/academy/user_permission/users"},
 		{http.MethodGet, "/api/v1/admin/marketing/eai_article/codes"},
 		{http.MethodPost, "/api/v1/admin/marketing/email_sending/notifications"},
+		{http.MethodGet, "/api/v1/admin/apigateway/public_inference/models"},
+		{http.MethodGet, "/api/v1/admin/asset/dataset/datasets/:namespace/:name/mirror"},
+		{http.MethodPost, "/api/v1/admin/asset/dataset/datasets/:namespace/:name/mirror/sync"},
+		{http.MethodGet, "/api/v1/admin/asset/code/codes/:namespace/:name/mirror"},
+		{http.MethodPost, "/api/v1/admin/asset/code/codes/:namespace/:name/mirror/sync"},
+		{http.MethodGet, "/api/v1/admin/asset/space/spaces/:namespace/:name/mirror"},
+		{http.MethodPost, "/api/v1/admin/asset/space/spaces/:namespace/:name/mirror/sync"},
+		{http.MethodGet, "/api/v1/admin/asset/mcp/mcps/:namespace/:name/mirror"},
+		{http.MethodPost, "/api/v1/admin/asset/mcp/mcps/:namespace/:name/mirror/sync"},
+		{http.MethodGet, "/api/v1/admin/asset/skill/skills/:namespace/:name/mirror"},
+		{http.MethodPost, "/api/v1/admin/asset/skill/skills/:namespace/:name/mirror/sync"},
 	} {
 		requireRoute(t, engine.Routes(), route.method, route.path)
 	}
@@ -793,6 +866,10 @@ func TestAdminRemainingSharedRoutesRequirePlatformAdmin(t *testing.T) {
 		}
 		parts := strings.Split(strings.TrimPrefix(route.Path, "/api/v1/admin/"), "/")
 		permission := types.AdminPermission(parts[0] + "/" + parts[1])
+		// Legacy /admin/asset/resource_price/* aliases are authorized under accounting/resource_price.
+		if permission == "asset/resource_price" {
+			permission = types.AdminAccountingResourcePrice
+		}
 		permissions := []types.AdminPermission{permission}
 		if permission == types.AdminAPIGatewayCommercialAPI {
 			permissions[0] = types.AdminAPIGatewayCommercialAPIRead
@@ -820,12 +897,12 @@ func TestAdminRemainingExclusiveRoutesRequirePlatformAdmin(t *testing.T) {
 	model := &handler.ModelHandler{}
 	createTagsRoutes(group, mc, &handler.TagsHandler{})
 	createRuntimeFrameworkRoutes(group, mc, model, &handler.RuntimeArchitectureHandler{}, repo)
-	createModelRoutes(cfg, group, mc, model, repo, &handler.MonitorHandler{})
-	createDatasetRoutes(group, mc, &handler.DatasetHandler{}, repo)
-	createCodeRoutes(cfg, group, mc, &handler.CodeHandler{}, repo)
-	createSpaceRoutes(cfg, group, mc, &handler.SpaceHandler{}, repo, &handler.MonitorHandler{})
-	createSkillRoutes(cfg, group, mc, &handler.SkillHandler{}, repo)
-	CreateMCPServerRoutes(group, mc, &handler.MCPServerHandler{}, repo)
+	createModelRoutes(cfg, group, mc, model, repo, nil, &handler.MonitorHandler{})
+	createDatasetRoutes(group, mc, &handler.DatasetHandler{}, repo, nil)
+	createCodeRoutes(cfg, group, mc, &handler.CodeHandler{}, repo, nil)
+	createSpaceRoutes(cfg, group, mc, &handler.SpaceHandler{}, repo, nil, &handler.MonitorHandler{})
+	createSkillRoutes(cfg, group, mc, &handler.SkillHandler{}, repo, nil)
+	CreateMCPServerRoutes(group, mc, &handler.MCPServerHandler{}, repo, nil)
 	proxy, err := handler.NewInternalServiceProxyHandler("http://example.invalid")
 	require.NoError(t, err)
 	createLfsSyncRoutes(group, mc, proxy)
@@ -907,13 +984,13 @@ func requireMirrorRouteHandler(t *testing.T, routes gin.RoutesInfo, method, path
 func registerOrdinaryMirrorRouteTestResources(group *gin.RouterGroup, mc middleware.MiddlewareCollection) {
 	cfg := &config.Config{}
 	repo := &handler.RepoHandler{}
-	createModelRoutes(cfg, group, mc, &handler.ModelHandler{}, repo, &handler.MonitorHandler{})
-	createDatasetRoutes(group, mc, &handler.DatasetHandler{}, repo)
-	createCodeRoutes(cfg, group, mc, &handler.CodeHandler{}, repo)
-	createSpaceRoutes(cfg, group, mc, &handler.SpaceHandler{}, repo, &handler.MonitorHandler{})
-	createSkillRoutes(cfg, group, mc, &handler.SkillHandler{}, repo)
-	createPromptRoutes(group, mc, &handler.PromptHandler{}, repo)
-	CreateMCPServerRoutes(group, mc, &handler.MCPServerHandler{}, repo)
+	createModelRoutes(cfg, group, mc, &handler.ModelHandler{}, repo, nil, &handler.MonitorHandler{})
+	createDatasetRoutes(group, mc, &handler.DatasetHandler{}, repo, nil)
+	createCodeRoutes(cfg, group, mc, &handler.CodeHandler{}, repo, nil)
+	createSpaceRoutes(cfg, group, mc, &handler.SpaceHandler{}, repo, nil, &handler.MonitorHandler{})
+	createSkillRoutes(cfg, group, mc, &handler.SkillHandler{}, repo, nil)
+	createPromptRoutes(group, mc, &handler.PromptHandler{}, repo, nil)
+	CreateMCPServerRoutes(group, mc, &handler.MCPServerHandler{}, repo, nil)
 }
 
 // TestRepositoryMirrorRoutesPreserveOrdinaryAuthorization verifies legacy operations retain login and business handlers without an admin marker.
@@ -1297,6 +1374,8 @@ func TestAdminAcademyRoutesAuthorization(t *testing.T) {
 		{http.MethodGet, "/hackathon/hackathons/hackathon-1/submissions", "/api/v1/academy/admin/hackathons/hackathon-1/submissions", types.AdminAcademyHackathon},
 		{http.MethodGet, "/hackathon/hackathons/hackathon-1/invitations", "/api/v1/academy/admin/hackathons/hackathon-1/invitations", types.AdminAcademyHackathon},
 		{http.MethodGet, "/hackathon/hackathons/hackathon-1/invitations/statistics", "/api/v1/academy/admin/hackathons/hackathon-1/invitations/statistics", types.AdminAcademyHackathon},
+		{http.MethodGet, "/hackathon/hackathons/hackathon-1/invitations/redemptions", "/api/v1/academy/admin/hackathons/hackathon-1/invitations/redemptions", types.AdminAcademyHackathon},
+		{http.MethodGet, "/hackathon/hackathons/hackathon-1/invitations/daily", "/api/v1/academy/admin/hackathons/hackathon-1/invitations/daily", types.AdminAcademyHackathon},
 		{http.MethodGet, "/hackathon/hackathons/hackathon-1/registrations", "/api/v1/academy/admin/hackathons/hackathon-1/registrations", types.AdminAcademyHackathon},
 		{http.MethodPost, "/hackathon/hackathons/hackathon-1/submissions/submission-1/judge", "/api/v1/academy/admin/hackathons/hackathon-1/submissions/submission-1/judge", types.AdminAcademyHackathon},
 		{http.MethodGet, "/hackathon/hackathons/hackathon-1/registrations/export", "/api/v1/academy/admin/hackathons/hackathon-1/registrations/export", types.AdminAcademyHackathon},
@@ -1838,4 +1917,270 @@ func TestMirrorMetricsRouteAuthorization(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAdminPerAssetMirrorRoutesEnforceContextAndDispatch verifies the 10 per-asset mirror/sync
+// routes enforce their owning permission, RepoType, RepoExists 404 gate, and dispatch to GetMirror vs SyncMirror.
+func TestAdminPerAssetMirrorRoutesEnforceContextAndDispatch(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	engine.Use(setTestUser)
+
+	var expectedType types.RepositoryType
+	var expectedPermission types.AdminPermission
+	var observedType types.RepositoryType
+	var observedAdmin bool
+	var repoExistsCalls int
+
+	mc := adminRouteTestMiddleware()
+	mc.Auth.PlatformAdmin = func(required ...types.AdminPermission) gin.HandlerFunc {
+		return func(ctx *gin.Context) {
+			if httpbase.GetCurrentUser(ctx) == "" {
+				ctx.AbortWithStatus(http.StatusUnauthorized)
+				return
+			}
+			grant := types.AdminPermission(ctx.GetHeader("X-Test-Grant"))
+			if !slices.Contains(required, grant) {
+				ctx.AbortWithStatus(http.StatusForbidden)
+				return
+			}
+			require.Equal(t, []types.AdminPermission{expectedPermission}, required)
+			ctx.Request = ctx.Request.WithContext(types.WithAdminAuthorization(ctx.Request.Context()))
+			ctx.Next()
+		}
+	}
+	mc.Repo.RepoExists = func(ctx *gin.Context) {
+		repoExistsCalls++
+		require.Equal(t, expectedType, common.RepoTypeFromContext(ctx))
+		require.Equal(t, "ns", ctx.Param("namespace"))
+		require.Equal(t, "repo", ctx.Param("name"))
+		require.True(t, types.IsAdminAuthorized(ctx.Request.Context()))
+		observedType = common.RepoTypeFromContext(ctx)
+		observedAdmin = types.IsAdminAuthorized(ctx.Request.Context())
+		if ctx.GetHeader("X-Test-Repo-Missing") == "true" {
+			ctx.AbortWithStatus(http.StatusNotFound)
+			return
+		}
+		if ctx.GetHeader("X-Test-Clear-Namespace") == "true" {
+			// Validation-only terminal fixture lets real RepoHandler.GetMirror return 400 before touching h.mirror.
+			for i := range ctx.Params {
+				if ctx.Params[i].Key == "namespace" {
+					ctx.Params[i].Value = ""
+				}
+			}
+		}
+		ctx.Next()
+	}
+
+	group := engine.Group("/api/v1")
+	repo := &handler.RepoHandler{}
+	createAdminAssetDatasetRoutes(group, mc, &handler.DatasetHandler{}, repo)
+	createAdminAssetCodeRoutes(group, mc, &handler.CodeHandler{}, repo)
+	createAdminAssetSpaceRoutes(group, mc, &handler.SpaceHandler{}, repo)
+	createAdminAssetMCPRoutes(group, mc, &handler.MCPServerHandler{}, repo)
+	createAdminAssetSkillRoutes(group, mc, &handler.SkillHandler{}, repo)
+
+	assets := []struct {
+		prefix     string
+		permission types.AdminPermission
+		repoType   types.RepositoryType
+		mirrorName string
+		syncName   string
+		callMirror func(*adminAssetResourceAliasHandler, *gin.Context)
+		callSync   func(*adminAssetResourceAliasHandler, *gin.Context)
+	}{
+		{
+			prefix: "/api/v1/admin/asset/dataset/datasets", permission: types.AdminAssetDataset, repoType: types.DatasetRepo,
+			mirrorName: "MirrorDataset", syncName: "MirrorSyncDataset",
+			callMirror: (*adminAssetResourceAliasHandler).MirrorDataset, callSync: (*adminAssetResourceAliasHandler).MirrorSyncDataset,
+		},
+		{
+			prefix: "/api/v1/admin/asset/code/codes", permission: types.AdminAssetCode, repoType: types.CodeRepo,
+			mirrorName: "MirrorCode", syncName: "MirrorSyncCode",
+			callMirror: (*adminAssetResourceAliasHandler).MirrorCode, callSync: (*adminAssetResourceAliasHandler).MirrorSyncCode,
+		},
+		{
+			prefix: "/api/v1/admin/asset/space/spaces", permission: types.AdminAssetSpace, repoType: types.SpaceRepo,
+			mirrorName: "MirrorSpace", syncName: "MirrorSyncSpace",
+			callMirror: (*adminAssetResourceAliasHandler).MirrorSpace, callSync: (*adminAssetResourceAliasHandler).MirrorSyncSpace,
+		},
+		{
+			prefix: "/api/v1/admin/asset/mcp/mcps", permission: types.AdminAssetMCP, repoType: types.MCPServerRepo,
+			mirrorName: "MirrorMCP", syncName: "MirrorSyncMCP",
+			callMirror: (*adminAssetResourceAliasHandler).MirrorMCP, callSync: (*adminAssetResourceAliasHandler).MirrorSyncMCP,
+		},
+		{
+			prefix: "/api/v1/admin/asset/skill/skills", permission: types.AdminAssetSkill, repoType: types.SkillRepo,
+			mirrorName: "MirrorSkill", syncName: "MirrorSyncSkill",
+			callMirror: (*adminAssetResourceAliasHandler).MirrorSkill, callSync: (*adminAssetResourceAliasHandler).MirrorSyncSkill,
+		},
+	}
+
+	for _, asset := range assets {
+		t.Run(string(asset.repoType), func(t *testing.T) {
+			expectedType = asset.repoType
+			expectedPermission = asset.permission
+
+			requireMirrorRouteHandler(t, engine.Routes(), http.MethodGet, asset.prefix+"/:namespace/:name/mirror", asset.mirrorName)
+			requireMirrorRouteHandler(t, engine.Routes(), http.MethodPost, asset.prefix+"/:namespace/:name/mirror/sync", asset.syncName)
+
+			for _, op := range []struct {
+				method, suffix string
+				clearNS        bool
+				wantBodySubstr string
+			}{
+				{http.MethodGet, "/mirror", true, "invalid namespace or name"},
+				{http.MethodPost, "/mirror/sync", false, "invalid character"},
+			} {
+				path := asset.prefix + "/ns/repo" + op.suffix + "?repo_type=model"
+
+				// Unauthenticated -> 401
+				req := httptest.NewRequest(op.method, path, nil)
+				rec := httptest.NewRecorder()
+				engine.ServeHTTP(rec, req)
+				require.Equal(t, http.StatusUnauthorized, rec.Code)
+
+				// Wrong permission (asset/mirror must not grant per-asset detail mirror route) -> 403
+				req = httptest.NewRequest(op.method, path, nil)
+				req.Header.Set("X-Test-User", "operator")
+				req.Header.Set("X-Test-Grant", string(types.AdminAssetMirror))
+				rec = httptest.NewRecorder()
+				engine.ServeHTTP(rec, req)
+				require.Equal(t, http.StatusForbidden, rec.Code)
+
+				// Missing repo -> RepoExists aborts 404
+				repoExistsCalls = 0
+				req = httptest.NewRequest(op.method, path, nil)
+				req.Header.Set("X-Test-User", "operator")
+				req.Header.Set("X-Test-Grant", string(asset.permission))
+				req.Header.Set("X-Test-Repo-Missing", "true")
+				rec = httptest.NewRecorder()
+				engine.ServeHTTP(rec, req)
+				require.Equal(t, http.StatusNotFound, rec.Code)
+				require.Equal(t, 1, repoExistsCalls)
+
+				// Valid grant passes PlatformAdmin -> RepoType -> RepoExists -> real GetMirror / SyncMirror handler
+				repoExistsCalls = 0
+				observedType, observedAdmin = types.UnknownRepo, false
+				req = httptest.NewRequest(op.method, path, strings.NewReader("{invalid"))
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("X-Test-User", "operator")
+				req.Header.Set("X-Test-Grant", string(asset.permission))
+				if op.clearNS {
+					req.Header.Set("X-Test-Clear-Namespace", "true")
+				}
+				rec = httptest.NewRecorder()
+				engine.ServeHTTP(rec, req)
+				require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+				require.Contains(t, rec.Body.String(), op.wantBodySubstr)
+				require.Equal(t, 1, repoExistsCalls)
+				require.Equal(t, asset.repoType, observedType)
+				require.True(t, observedAdmin)
+			}
+
+			// Verify wrapper methods strictly delegate to mirror vs mirrorSync without swapping.
+			mirrorCalls, syncCalls := 0, 0
+			h := &adminAssetResourceAliasHandler{
+				mirror: func(ctx *gin.Context) {
+					mirrorCalls++
+					require.Equal(t, asset.repoType, common.RepoTypeFromContext(ctx))
+					require.True(t, types.IsAdminAuthorized(ctx.Request.Context()))
+				},
+				mirrorSync: func(ctx *gin.Context) {
+					syncCalls++
+					require.Equal(t, asset.repoType, common.RepoTypeFromContext(ctx))
+					require.True(t, types.IsAdminAuthorized(ctx.Request.Context()))
+				},
+			}
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest(http.MethodGet, asset.prefix+"/ns/repo/mirror", nil)
+			ctx.Request = ctx.Request.WithContext(types.WithAdminAuthorization(ctx.Request.Context()))
+			common.SetRepoTypeContext(ctx, asset.repoType)
+			asset.callMirror(h, ctx)
+			require.Equal(t, 1, mirrorCalls)
+			require.Equal(t, 0, syncCalls)
+
+			asset.callSync(h, ctx)
+			require.Equal(t, 1, mirrorCalls)
+			require.Equal(t, 1, syncCalls)
+		})
+	}
+}
+
+// TestAdminPublicInferenceModelsRouteEnforcesContextAndDispatch verifies GET /admin/apigateway/public_inference/models
+// enforces apigateway/public_inference, injects ModelRepo context, and dispatches to ModelHandler.Index.
+func TestAdminPublicInferenceModelsRouteEnforcesContextAndDispatch(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	engine.Use(setTestUser)
+
+	var observedType types.RepositoryType
+	var observedAdmin bool
+	engine.Use(func(ctx *gin.Context) {
+		ctx.Next()
+		observedType = common.RepoTypeFromContext(ctx)
+		observedAdmin = types.IsAdminAuthorized(ctx.Request.Context())
+	})
+
+	mc := adminRouteTestMiddleware()
+	mc.Auth.PlatformAdmin = func(required ...types.AdminPermission) gin.HandlerFunc {
+		return func(ctx *gin.Context) {
+			if httpbase.GetCurrentUser(ctx) == "" {
+				ctx.AbortWithStatus(http.StatusUnauthorized)
+				return
+			}
+			grant := types.AdminPermission(ctx.GetHeader("X-Test-Grant"))
+			if !slices.Contains(required, grant) {
+				ctx.AbortWithStatus(http.StatusForbidden)
+				return
+			}
+			ctx.Request = ctx.Request.WithContext(types.WithAdminAuthorization(ctx.Request.Context()))
+			ctx.Next()
+		}
+	}
+
+	createAdminModelCrossRoutes(engine.Group("/api/v1"), mc, &handler.ModelHandler{}, &handler.RepoHandler{})
+	requireMirrorRouteHandler(t, engine.Routes(), http.MethodGet, "/api/v1/admin/apigateway/public_inference/models", "PublicInferenceModels")
+
+	const targetURL = "/api/v1/admin/apigateway/public_inference/models?search=llama&sort=invalid_sort&per=20&page=1"
+
+	// Unauthenticated -> 401
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, targetURL, nil))
+	require.Equal(t, http.StatusUnauthorized, rec.Code)
+
+	// Asset model permission must not satisfy public_inference route -> 403
+	req := httptest.NewRequest(http.MethodGet, targetURL, nil)
+	req.Header.Set("X-Test-User", "operator")
+	req.Header.Set("X-Test-Grant", string(types.AdminAssetModel))
+	rec = httptest.NewRecorder()
+	engine.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusForbidden, rec.Code)
+
+	// Valid public_inference grant injects ModelRepo + admin marker and reaches ModelHandler.Index validation.
+	observedType, observedAdmin = types.UnknownRepo, false
+	req = httptest.NewRequest(http.MethodGet, targetURL, nil)
+	req.Header.Set("X-Test-User", "operator")
+	req.Header.Set("X-Test-Grant", string(types.AdminAPIGatewayPublicInference))
+	rec = httptest.NewRecorder()
+	engine.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "sort parameter must be one of")
+	require.Equal(t, types.ModelRepo, observedType)
+	require.True(t, observedAdmin)
+
+	// Wrapper preserves request, query, ModelRepo, and admin authorization.
+	called := 0
+	wrapped := &adminSharedRouteHandler{target: func(ctx *gin.Context) {
+		called++
+		require.Equal(t, types.ModelRepo, common.RepoTypeFromContext(ctx))
+		require.True(t, types.IsAdminAuthorized(ctx.Request.Context()))
+		require.Equal(t, "llama", ctx.Query("search"))
+	}}
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodGet, targetURL, nil)
+	ctx.Request = ctx.Request.WithContext(types.WithAdminAuthorization(ctx.Request.Context()))
+	common.SetRepoTypeContext(ctx, types.ModelRepo)
+	wrapped.PublicInferenceModels(ctx)
+	require.Equal(t, 1, called)
 }

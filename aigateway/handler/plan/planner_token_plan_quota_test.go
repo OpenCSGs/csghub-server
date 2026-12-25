@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -133,4 +134,94 @@ func TestPlan_TokenPlanQuotaSkippedWithoutTenant(t *testing.T) {
 	require.NotNil(t, plan)
 	assert.False(t, checker.called, "a request without a namespace cannot be attributed to a subscription")
 	assert.True(t, plan.BalanceOK)
+}
+
+type balanceCheckerFunc func(context.Context, string, *types.Model) error
+
+func (f balanceCheckerFunc) CheckBalance(ctx context.Context, tenant string, model *types.Model) error {
+	return f(ctx, tenant, model)
+}
+
+type tokenPlanQuotaCheckerFunc func(context.Context, commontypes.TokenPlanQuotaReq) error
+
+func (f tokenPlanQuotaCheckerFunc) CheckTokenPlanQuota(ctx context.Context, req commontypes.TokenPlanQuotaReq) error {
+	return f(ctx, req)
+}
+
+func TestCheckBillingOverlapsChecksAndPreservesPriority(t *testing.T) {
+	balanceErr := errors.New("balance unavailable")
+	quotaErr := &types.TokenPlanQuotaExceededError{}
+	for _, tc := range []struct {
+		name    string
+		balance error
+		quota   error
+		want    error
+		code    types.PlanErrorCategory
+	}{
+		{name: "success"},
+		{name: "balance fails", balance: balanceErr, want: balanceErr, code: categorizePlanError(balanceErr)},
+		{name: "quota fails", quota: quotaErr, want: quotaErr, code: types.PlanErrQuotaExceeded},
+		{name: "both fail", balance: balanceErr, quota: quotaErr, want: quotaErr, code: types.PlanErrQuotaExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			balanceStarted, quotaStarted := make(chan struct{}), make(chan struct{})
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			p := &plannerImpl{
+				balanceChecker: balanceCheckerFunc(func(ctx context.Context, _ string, _ *types.Model) error {
+					close(balanceStarted)
+					select {
+					case <-quotaStarted:
+						return tc.balance
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}),
+				tokenPlanQuotaChecker: tokenPlanQuotaCheckerFunc(func(ctx context.Context, _ commontypes.TokenPlanQuotaReq) error {
+					select {
+					case <-balanceStarted:
+						close(quotaStarted)
+						return tc.quota
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}),
+			}
+			pl := &types.RequestPlan{ModelTarget: &types.ModelTarget{Model: &types.Model{}}}
+			err := p.checkBilling(ctx, pl, &types.RequestMetadata{TenantID: "tenant"})
+			require.ErrorIs(t, err, tc.want)
+			require.Equal(t, tc.code, pl.ErrorCode)
+			require.Equal(t, tc.want == nil, pl.BalanceOK)
+		})
+	}
+}
+
+func TestCheckBillingQuotaFailureCancelsBalanceRead(t *testing.T) {
+	started, cancelled := make(chan struct{}), make(chan struct{})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	quotaErr := &types.TokenPlanQuotaExceededError{}
+	p := &plannerImpl{
+		balanceChecker: balanceCheckerFunc(func(ctx context.Context, _ string, _ *types.Model) error {
+			close(started)
+			<-ctx.Done()
+			close(cancelled)
+			return ctx.Err()
+		}),
+		tokenPlanQuotaChecker: tokenPlanQuotaCheckerFunc(func(ctx context.Context, _ commontypes.TokenPlanQuotaReq) error {
+			select {
+			case <-started:
+				return quotaErr
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}),
+	}
+	pl := &types.RequestPlan{ModelTarget: &types.ModelTarget{Model: &types.Model{}}}
+	require.ErrorIs(t, p.checkBilling(ctx, pl, &types.RequestMetadata{TenantID: "tenant"}), quotaErr)
+	select {
+	case <-cancelled:
+	case <-ctx.Done():
+		t.Fatal("quota failure did not cancel the balance read")
+	}
 }

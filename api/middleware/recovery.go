@@ -17,6 +17,12 @@ func Recovery() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		defer func() {
 			if err := recover(); err != nil {
+				// net/http uses ErrAbortHandler to abort a response whose
+				// headers are already written. Swallowing it would let a
+				// truncated response end cleanly, so let it propagate.
+				if err == http.ErrAbortHandler {
+					panic(err)
+				}
 				// Increment the panic counter
 				if bld.HttpPanicsTotal != nil {
 					bld.HttpPanicsTotal.Inc()

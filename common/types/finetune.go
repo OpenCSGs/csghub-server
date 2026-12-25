@@ -62,6 +62,8 @@ type FinetuneReq struct {
 	SwiftCommand       string  `json:"swift_command,omitempty"`
 	Agent              string  `json:"agent,omitempty"`
 	KeepWorkDir        bool    `json:"keep_work_dir,omitempty"`
+	PriorityTierID     int64   `json:"priority_tier_id,omitempty"`
+	Priority           int32   `json:"-"`
 	Nodes              []Node  `json:"-"`
 
 	DeployExtend

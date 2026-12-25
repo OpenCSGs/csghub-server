@@ -2,7 +2,6 @@ package component
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -12,6 +11,7 @@ import (
 	"opencsg.com/csghub-server/builder/workhub"
 	"opencsg.com/csghub-server/common/types"
 	sharedcomponent "opencsg.com/csghub-server/component"
+	"opencsg.com/csghub-server/mirror/admission"
 	"opencsg.com/csghub-server/mirror/reposyncer"
 )
 
@@ -122,13 +122,7 @@ func (w *repoWorker) work(ctx context.Context, args workhub.RepoArgs, retryCount
 			return task, err
 		}
 		slog.ErrorContext(ctx, "failed to sync mirror repo task", mirrorTaskSlogArgs(args.MirrorArgs, task, slog.String("error", err.Error()))...)
-		task.ErrorMessage = err.Error()
-		if _, updateErr := w.mirrorTaskStore.UpdateStatusAndRepoSyncStatus(ctx, *task, database.MirrorFail); updateErr != nil {
-			slog.ErrorContext(ctx, "failed to update status of mirror repo task", mirrorTaskSlogArgs(args.MirrorArgs, task, slog.String("error", updateErr.Error()))...)
-			// Preserve the sync failure so a canceled status update cannot turn it into a pure pause.
-			return task, errors.Join(err, fmt.Errorf("mark repo sync failed: %w", updateErr))
-		}
-		return task, err
+		return recordMirrorSyncFailure(ctx, w.mirrorTaskStore, "repo", task, err)
 	}
 	if err := ctx.Err(); err != nil {
 		return task, err
@@ -145,7 +139,7 @@ func (w *repoWorker) work(ctx context.Context, args workhub.RepoArgs, retryCount
 		syncedTask.Progress = 100
 	}
 
-	if _, err := w.mirrorTaskStore.CompleteRepoSyncAndInsertLFSJob(ctx, database.CompleteRepoSyncInput{
+	input := database.CompleteRepoSyncInput{
 		Task:          *syncedTask,
 		DefaultBranch: syncedTask.Mirror.Repository.DefaultBranch,
 		JobClient:     w.lfsJobClient,
@@ -158,7 +152,15 @@ func (w *repoWorker) work(ctx context.Context, args workhub.RepoArgs, retryCount
 			Urgent:       args.Urgent,
 		},
 		SkipLFSJob: synced.NoLFS,
-	}); err != nil {
+	}
+	if synced.Receipt != "" {
+		input.DefaultBranch = ""
+		input.Receipt = synced.Receipt
+		if synced.NoLFS {
+			input.ExpectedPayload = admission.NoLFSCheckpoint(synced.Receipt)
+		}
+	}
+	if _, err := w.mirrorTaskStore.CompleteRepoSyncAndInsertLFSJob(ctx, input); err != nil {
 		return syncedTask, fmt.Errorf("enqueue mirror LFS job: %w", err)
 	}
 	return syncedTask, nil

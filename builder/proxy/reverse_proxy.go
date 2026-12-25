@@ -25,15 +25,70 @@ type ErrorReportingReverseProxy interface {
 }
 
 type reverseProxyImpl struct {
-	target                 *url.URL
-	transport              http.RoundTripper
-	acceptEncoding         *string
-	requestHeadersToRemove []string
-	responseModifiers      []func(*http.Response) error
-	flushInterval          time.Duration
+	target                     *url.URL
+	transport                  http.RoundTripper
+	acceptEncoding             *string
+	requestHeadersToRemove     []string
+	requestQueryParamsToRemove []string
+	responseModifiers          []func(*http.Response) error
+	flushInterval              time.Duration
+	preserveResponseHeaders    bool
+	rewrite                    func(*httputil.ProxyRequest)
+	proxyErrorHandler          func(http.ResponseWriter, *http.Request, error)
 }
 
 var DefaultResponseStreamContentType openai.ChatCompletionChunk
+
+type trustedUpstreamHeadersKey struct{}
+
+// WithTrustedUpstreamHeaders stores server-configured upstream headers on ctx
+// so ReverseProxy injects them in its transport layer AFTER httputil.ReverseProxy
+// strips RFC 9110 hop-by-hop headers (both Proxy-Authorization and any headers
+// nominated in an inbound Connection header). Passing nil or an empty header map
+// explicitly clears any prior trusted headers.
+func WithTrustedUpstreamHeaders(ctx context.Context, headers http.Header) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if len(headers) == 0 {
+		return context.WithValue(ctx, trustedUpstreamHeadersKey{}, http.Header(nil))
+	}
+	return context.WithValue(ctx, trustedUpstreamHeadersKey{}, headers.Clone())
+}
+
+// TrustedUpstreamHeaders returns a defensive clone of the server-configured
+// upstream headers stored on ctx, or nil if none are set.
+func TrustedUpstreamHeaders(ctx context.Context) http.Header {
+	if ctx == nil {
+		return nil
+	}
+	headers, _ := ctx.Value(trustedUpstreamHeadersKey{}).(http.Header)
+	if len(headers) == 0 {
+		return nil
+	}
+	return headers.Clone()
+}
+
+type trustedHeadersTransport struct {
+	base http.RoundTripper
+}
+
+func (t trustedHeadersTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if trusted := TrustedUpstreamHeaders(req.Context()); len(trusted) > 0 {
+		req = req.Clone(req.Context())
+		for key, vals := range trusted {
+			req.Header.Del(key)
+			for _, val := range vals {
+				req.Header.Add(key, val)
+			}
+		}
+	}
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(req)
+}
 
 type ReverseProxyOption func(*reverseProxyImpl)
 
@@ -58,6 +113,27 @@ func WithoutRequestHeaders(headers ...string) ReverseProxyOption {
 	}
 }
 
+func WithoutRequestQueryParams(params ...string) ReverseProxyOption {
+	return func(rp *reverseProxyImpl) {
+		rp.requestQueryParamsToRemove = append(rp.requestQueryParamsToRemove, params...)
+	}
+}
+
+// WithoutAuthCredentials strips inbound caller credentials and JWT query params
+// before forwarding to user spaces, MCP servers, or third-party backends.
+func WithoutAuthCredentials() ReverseProxyOption {
+	return func(rp *reverseProxyImpl) {
+		rp.requestHeadersToRemove = append(rp.requestHeadersToRemove,
+			"Authorization",
+			"Proxy-Authorization",
+			"Cookie",
+			"X-Api-Key",
+			"Api-Key",
+		)
+		rp.requestQueryParamsToRemove = append(rp.requestQueryParamsToRemove, "jwt", "jwt_token")
+	}
+}
+
 // WithFlushInterval sets how often the proxy flushes buffered response data.
 // -1 flushes immediately after each write, which is required for SSE and
 // other long-lived streaming responses (the stdlib default is 0: flush only
@@ -75,6 +151,20 @@ func WithResponseModifier(modifier func(*http.Response) error) ReverseProxyOptio
 			rp.responseModifiers = append(rp.responseModifiers, modifier)
 		}
 	}
+}
+
+// WithPreservedResponseHeaders leaves upstream policies and metadata intact.
+func WithPreservedResponseHeaders() ReverseProxyOption {
+	return func(rp *reverseProxyImpl) { rp.preserveResponseHeaders = true }
+}
+
+// WithRequestRewrite replaces the legacy director with the supplied rewrite.
+func WithRequestRewrite(rewrite func(*httputil.ProxyRequest)) ReverseProxyOption {
+	return func(rp *reverseProxyImpl) { rp.rewrite = rewrite }
+}
+
+func WithProxyErrorHandler(handler func(http.ResponseWriter, *http.Request, error)) ReverseProxyOption {
+	return func(rp *reverseProxyImpl) { rp.proxyErrorHandler = handler }
 }
 
 func NewReverseProxy(target string, opts ...ReverseProxyOption) (ReverseProxy, error) {
@@ -104,7 +194,7 @@ func (rp *reverseProxyImpl) ServeHTTPWithError(w http.ResponseWriter, r *http.Re
 	}()
 	proxy := httputil.NewSingleHostReverseProxy(rp.target)
 	proxy.FlushInterval = rp.flushInterval
-	proxy.Transport = rp.transport
+	proxy.Transport = trustedHeadersTransport{base: rp.transport}
 	proxy.ErrorHandler = func(rw http.ResponseWriter, req *http.Request, err error) {
 		proxyErr = err
 		if errors.Is(err, context.Canceled) {
@@ -113,6 +203,10 @@ func (rp *reverseProxyImpl) ServeHTTPWithError(w http.ResponseWriter, r *http.Re
 			return
 		}
 		slog.ErrorContext(req.Context(), "http: proxy error", slog.Any("error", err))
+		if rp.proxyErrorHandler != nil {
+			rp.proxyErrorHandler(rw, req, err)
+			return
+		}
 		rw.WriteHeader(http.StatusBadGateway)
 	}
 	//nolint:staticcheck // Director is deprecated since Go 1.26; migration to Rewrite pending validation
@@ -133,11 +227,15 @@ func (rp *reverseProxyImpl) ServeHTTPWithError(w http.ResponseWriter, r *http.Re
 			req.URL.Path = api
 		}
 
+		callerQuery := req.URL.RawQuery
+		if len(rp.requestQueryParamsToRemove) > 0 {
+			callerQuery = commonutils.StripQueryParams(callerQuery, rp.requestQueryParamsToRemove...)
+		}
 		targetQuery := rp.target.RawQuery
-		if targetQuery == "" || req.URL.RawQuery == "" {
-			req.URL.RawQuery = targetQuery + req.URL.RawQuery
+		if targetQuery == "" || callerQuery == "" {
+			req.URL.RawQuery = targetQuery + callerQuery
 		} else {
-			req.URL.RawQuery = targetQuery + "&" + req.URL.RawQuery
+			req.URL.RawQuery = targetQuery + "&" + callerQuery
 		}
 		// dont support br comporession
 		if rp.acceptEncoding == nil {
@@ -155,20 +253,26 @@ func (rp *reverseProxyImpl) ServeHTTPWithError(w http.ResponseWriter, r *http.Re
 		// 	fmt.Println(string(data))
 		// }
 	}
+	if rp.rewrite != nil {
+		proxy.Director = nil //nolint:staticcheck // Rewrite and the legacy Director are mutually exclusive.
+		proxy.Rewrite = rp.rewrite
+	}
 	proxy.ModifyResponse = func(resp *http.Response) error {
 		// data, err := httputil.DumpResponse(r, true)
 		// fmt.Println(string(data))
-		// remove duplicated header
-		resp.Header.Del("Access-Control-Allow-Credentials")
-		resp.Header.Del("Access-Control-Allow-Headers")
-		resp.Header.Del("Access-Control-Allow-Methods")
-		resp.Header.Del("Access-Control-Allow-Origin")
-		// remove duplicate X-Request-Id header from downstream response
-		// because it is already set by the gateway middleware
-		resp.Header.Del(trace.HeaderRequestID)
-		// allow upstream pages to be embedded in iframes by the parent app
-		resp.Header.Del("X-Frame-Options")
-		resp.Header.Del("Content-Security-Policy")
+		if !rp.preserveResponseHeaders {
+			// remove duplicated header
+			resp.Header.Del("Access-Control-Allow-Credentials")
+			resp.Header.Del("Access-Control-Allow-Headers")
+			resp.Header.Del("Access-Control-Allow-Methods")
+			resp.Header.Del("Access-Control-Allow-Origin")
+			// remove duplicate X-Request-Id header from downstream response
+			// because it is already set by the gateway middleware
+			resp.Header.Del(trace.HeaderRequestID)
+			// allow upstream pages to be embedded in iframes by the parent app
+			resp.Header.Del("X-Frame-Options")
+			resp.Header.Del("Content-Security-Policy")
+		}
 
 		for _, modifier := range rp.responseModifiers {
 			if err := modifier(resp); err != nil {

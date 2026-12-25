@@ -10,7 +10,10 @@ import (
 	"gitlab.com/gitlab-org/gitaly/v16/proto/go/gitalypb"
 	"opencsg.com/csghub-server/builder/git/gitserver"
 	"opencsg.com/csghub-server/common/errorx"
+	"opencsg.com/csghub-server/common/types"
 )
+
+const mirrorStagingRefPrefix = "refs/staging"
 
 func (c *Client) CreateMirrorRepo(ctx context.Context, req gitserver.CreateMirrorRepoReq) (int64, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
@@ -101,7 +104,6 @@ func (c *Client) CreateMirrorForExistsRepo(ctx context.Context, req gitserver.Cr
 
 // MirrorSync fetches remote refs into staging before publishing them to the local repository.
 func (c *Client) MirrorSync(ctx context.Context, req gitserver.MirrorSyncReq) error {
-	stagingPrefix := "refs/staging"
 	ctx, cancel := context.WithTimeout(ctx, c.gitFetchTimeout)
 	defer cancel()
 	resolvedAddresses, err := c.sourcePolicy.ResolveURLAddresses(ctx, req.CloneUrl)
@@ -124,7 +126,7 @@ func (c *Client) MirrorSync(ctx context.Context, req gitserver.MirrorSyncReq) er
 		RemoteParams: &gitalypb.Remote{
 			Url: req.CloneUrl,
 			MirrorRefmaps: []string{
-				"+refs/*:" + stagingPrefix + "/*",
+				"+refs/*:" + mirrorStagingRefPrefix + "/*",
 			},
 		},
 		CheckTagsChanged: true,
@@ -140,16 +142,28 @@ func (c *Client) MirrorSync(ctx context.Context, req gitserver.MirrorSyncReq) er
 		fetchRemoteReq.RemoteParams.HttpAuthorizationHeader = ""
 	}
 
+	if quarantineModels && req.RepoType == types.ModelRepo {
+		return c.syncQuarantinedModelMirror(ctx, fetchRemoteReq, resolvedAddresses, req)
+	}
 	err = c.fetchMirrorRemote(ctx, fetchRemoteReq, resolvedAddresses)
 	if err != nil {
 		return errorx.ErrGitMirrorSyncFailed(err, errorx.Ctx())
 	}
-	refsClient, err := c.refClient.ListRefs(ctx, &gitalypb.ListRefsRequest{
-		Repository: gitalyRepo,
-		Patterns:   [][]byte{[]byte(stagingPrefix + "/")},
-	})
+	refs, err := c.listMirrorRefs(ctx, gitalyRepo, mirrorStagingRefPrefix+"/", false)
 	if err != nil {
 		return errorx.ErrGitMirrorSyncFailed(err, errorx.Ctx())
+	}
+	return c.publishStagedMirrorRefs(ctx, gitalyRepo, refs)
+}
+
+func (c *Client) listMirrorRefs(ctx context.Context, repo *gitalypb.Repository, prefix string, peelTags bool) ([]*gitalypb.ListRefsResponse_Reference, error) {
+	refsClient, err := c.refClient.ListRefs(ctx, &gitalypb.ListRefsRequest{
+		Repository: repo,
+		Patterns:   [][]byte{[]byte(prefix)},
+		PeelTags:   peelTags,
+	})
+	if err != nil {
+		return nil, err
 	}
 	var refs []*gitalypb.ListRefsResponse_Reference
 	for {
@@ -158,14 +172,17 @@ func (c *Client) MirrorSync(ctx context.Context, req gitserver.MirrorSyncReq) er
 			if err == io.EOF {
 				break
 			}
-			return errorx.ErrGitMirrorSyncFailed(err, errorx.Ctx())
+			return nil, err
 		}
 		if resp == nil {
 			break
 		}
 		refs = append(refs, resp.References...)
 	}
+	return refs, nil
+}
 
+func (c *Client) publishStagedMirrorRefs(ctx context.Context, repo *gitalypb.Repository, refs []*gitalypb.ListRefsResponse_Reference) error {
 	updateRefClient, err := c.refClient.UpdateReferences(ctx)
 	if err != nil {
 		return errorx.ErrGitMirrorSyncFailed(err, errorx.Ctx())
@@ -174,14 +191,14 @@ func (c *Client) MirrorSync(ctx context.Context, req gitserver.MirrorSyncReq) er
 	updates := []*gitalypb.UpdateReferencesRequest_Update{}
 
 	for _, r := range refs {
-		localRef := strings.Replace(string(r.Name), stagingPrefix, "refs", 1)
+		localRef := strings.Replace(string(r.Name), mirrorStagingRefPrefix, "refs", 1)
 		updates = append(updates, &gitalypb.UpdateReferencesRequest_Update{
 			Reference:   []byte(localRef),
 			NewObjectId: []byte(r.Target),
 		})
 	}
 	err = updateRefClient.Send(&gitalypb.UpdateReferencesRequest{
-		Repository: gitalyRepo,
+		Repository: repo,
 		Updates:    updates,
 	})
 	if err != nil {

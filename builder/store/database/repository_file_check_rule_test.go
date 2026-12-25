@@ -13,6 +13,7 @@ import (
 
 // TestRepositoryFileCheckRuleStore_Create checks lowercasing and generated IDs.
 func TestRepositoryFileCheckRuleStore_Create(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewRepositoryFileCheckRuleStoreWithDB(db)
 	mock.ExpectQuery(mockSQLPattern(
@@ -29,6 +30,7 @@ func TestRepositoryFileCheckRuleStore_Create(t *testing.T) {
 
 // TestRepositoryFileCheckRuleStore_List checks query scope and returned rule fields.
 func TestRepositoryFileCheckRuleStore_List(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewRepositoryFileCheckRuleStoreWithDB(db)
 	mock.ExpectQuery(mockSQLPattern(
@@ -45,6 +47,7 @@ func TestRepositoryFileCheckRuleStore_List(t *testing.T) {
 
 // TestRepositoryFileCheckRuleStore_ListByRuleType checks query scope and returned rule fields.
 func TestRepositoryFileCheckRuleStore_ListByRuleType(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewRepositoryFileCheckRuleStoreWithDB(db)
 	mock.ExpectQuery(mockSQLPattern(
@@ -61,6 +64,7 @@ func TestRepositoryFileCheckRuleStore_ListByRuleType(t *testing.T) {
 
 // TestRepositoryFileCheckRuleStore_Delete checks normalized pattern and rule type in deletion.
 func TestRepositoryFileCheckRuleStore_Delete(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewRepositoryFileCheckRuleStoreWithDB(db)
 	mock.ExpectExec(mockSQLPattern(`DELETE FROM "repository_file_check_rules" AS "repository_file_check_rule" WHERE (rule_type = 'namespace') AND (pattern = 'admin')`)).
@@ -70,6 +74,7 @@ func TestRepositoryFileCheckRuleStore_Delete(t *testing.T) {
 
 // TestRepositoryFileCheckRuleStore_Exists checks both existence outcomes and normalized predicates.
 func TestRepositoryFileCheckRuleStore_Exists(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewRepositoryFileCheckRuleStoreWithDB(db)
 	for _, exists := range []bool{true, false} {
@@ -86,6 +91,7 @@ func TestRepositoryFileCheckRuleStore_Exists(t *testing.T) {
 
 // TestRepositoryFileCheckRuleStore_ListBySensitiveCheckTargets checks normalized target filters and namespace/model alternatives.
 func TestRepositoryFileCheckRuleStore_ListBySensitiveCheckTargets(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewRepositoryFileCheckRuleStoreWithDB(db)
 	mock.ExpectQuery(mockSQLPattern(
@@ -102,6 +108,7 @@ func TestRepositoryFileCheckRuleStore_ListBySensitiveCheckTargets(t *testing.T) 
 
 // TestRepositoryFileCheckRuleStore_DeleteByID checks repository File Check Rule Store Delete By ID with isolated SQL expectations.
 func TestRepositoryFileCheckRuleStore_DeleteByID(t *testing.T) {
+	t.Parallel()
 	db := tests.InitSQLMockDB(t, sqlFixturesRepositoryFileCheckRule)
 	store := database.NewRepositoryFileCheckRuleStoreWithDB(db)
 	ctx := context.Background()

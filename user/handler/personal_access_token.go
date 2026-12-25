@@ -60,7 +60,7 @@ func (h *AccessTokenHandler) CreatePersonalAccessToken(ctx *gin.Context) {
 // @Accept json
 // @Param username path string true "Username"
 // @Param token_id path int true "Token ID"
-// @Param body body types.PersonalAccessTokenEdit true "Fields to update, use null to clear expiration"
+// @Param body body types.PersonalAccessTokenEdit true "Fields to update, expired_at accepts a future timestamp or null for no expiry"
 // @Success 200 {object} types.Response
 // @Failure 400 {object} types.APIBadRequest
 // @Failure 404 {object} types.Response
@@ -191,6 +191,8 @@ func writePersonalTokenMutation(ctx *gin.Context, err error) {
 // writePersonalTokenError maps owner-scoped and validation failures to their HTTP statuses.
 func writePersonalTokenError(ctx *gin.Context, err error) {
 	switch {
+	case errors.Is(err, errorx.ErrForbidden):
+		httpbase.ForbiddenError(ctx, err)
 	case errors.Is(err, errorx.ErrNotFound):
 		httpbase.NotFoundError(ctx, err)
 	case errors.Is(err, errorx.ErrReqParamInvalid), errors.Is(err, errorx.ErrAccessTokenLimitReached), errors.Is(err, errorx.ErrAccessTokenNameExists):

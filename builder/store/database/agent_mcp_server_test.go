@@ -14,6 +14,7 @@ import (
 )
 
 func TestAgentMCPServerStore_Create(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentMcpServer)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -50,6 +51,7 @@ func TestAgentMCPServerStore_Create(t *testing.T) {
 }
 
 func TestAgentMCPServerStore_FindByID_UserServer(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentMcpServer)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -93,6 +95,7 @@ func TestAgentMCPServerStore_FindByID_UserServer(t *testing.T) {
 }
 
 func TestAgentMCPServerStore_FindByID_BuiltInServer(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentMcpServer)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -132,6 +135,7 @@ func TestAgentMCPServerStore_FindByID_BuiltInServer(t *testing.T) {
 }
 
 func TestAgentMCPServerCapabilitiesStore_CreateOrUpdateAndFind(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentMcpServer)
 	ctx := context.TODO()
 
@@ -175,6 +179,7 @@ func TestAgentMCPServerCapabilitiesStore_CreateOrUpdateAndFind(t *testing.T) {
 }
 
 func TestAgentMCPServerStore_FindByID_BuiltInServer_WithOverride(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentMcpServer)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -233,6 +238,7 @@ func TestAgentMCPServerStore_FindByID_BuiltInServer_WithOverride(t *testing.T) {
 }
 
 func TestAgentMCPServerStore_Update(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentMcpServer)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -285,6 +291,7 @@ func TestAgentMCPServerStore_Update(t *testing.T) {
 }
 
 func TestAgentMCPServerStore_Delete(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentMcpServer)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -313,6 +320,7 @@ func TestAgentMCPServerStore_Delete(t *testing.T) {
 }
 
 func TestAgentMCPServerStore_List(t *testing.T) {
+	t.Parallel()
 	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAgentMcpServer)
 
@@ -420,6 +428,7 @@ func TestAgentMCPServerStore_List(t *testing.T) {
 }
 
 func TestAgentMCPServerStore_ListAll(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentMcpServer)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -512,6 +521,7 @@ func TestAgentMCPServerStore_ListAll(t *testing.T) {
 }
 
 func TestAgentMCPServerConfigStore_Create(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentMcpServer)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -558,6 +568,7 @@ func TestAgentMCPServerConfigStore_Create(t *testing.T) {
 }
 
 func TestAgentMCPServerConfigStore_FindByUserUUIDAndResourceID(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentMcpServer)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -611,6 +622,7 @@ func TestAgentMCPServerConfigStore_FindByUserUUIDAndResourceID(t *testing.T) {
 }
 
 func TestAgentMCPServerConfigStore_Update(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentMcpServer)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -668,6 +680,7 @@ func TestAgentMCPServerConfigStore_Update(t *testing.T) {
 }
 
 func TestAgentMCPServerStore_FindByID_InvalidID(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentMcpServer)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -694,6 +707,7 @@ func TestAgentMCPServerStore_FindByID_InvalidID(t *testing.T) {
 }
 
 func TestAgentMCPServerConfigStore_Delete(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentMcpServer)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -748,6 +762,7 @@ func TestAgentMCPServerConfigStore_Delete(t *testing.T) {
 }
 
 func TestAgentMCPServerStore_List_WithTransaction(t *testing.T) {
+	t.Parallel()
 	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAgentMcpServer)
 
@@ -803,6 +818,7 @@ func TestAgentMCPServerStore_List_WithTransaction(t *testing.T) {
 
 // TestAgentMCPServerStore_IsServerNameExists owns setup and SQL expectations for each selected scenario.
 func TestAgentMCPServerStore_IsServerNameExists(t *testing.T) {
+	t.Parallel()
 	sqlFixturesAgentMcpServer.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -920,6 +936,7 @@ func TestAgentMCPServerStore_IsServerNameExists(t *testing.T) {
 }
 
 func TestAgentMCPServerStore_List_WithPinned(t *testing.T) {
+	t.Parallel()
 	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAgentMcpServer)
 
@@ -1004,6 +1021,7 @@ func TestAgentMCPServerStore_List_WithPinned(t *testing.T) {
 }
 
 func TestAgentMCPServerStore_Find(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentMcpServer)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -1050,6 +1068,7 @@ func TestAgentMCPServerStore_Find(t *testing.T) {
 }
 
 func TestAgentMCPServerStore_FindByID_BuiltInServer_WithOverride_EdgeCases(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentMcpServer)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -1102,6 +1121,7 @@ func TestAgentMCPServerStore_FindByID_BuiltInServer_WithOverride_EdgeCases(t *te
 }
 
 func TestAgentMCPServerStore_FindByID_BuiltInServer_WithOverride_EnvOnly(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentMcpServer)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()

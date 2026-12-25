@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 
+	"opencsg.com/csghub-server/common/modelmirror"
 	"opencsg.com/csghub-server/common/types"
 )
 
@@ -13,6 +14,7 @@ const (
 )
 
 type GitServer interface {
+	WalkModelREADMEs(ctx context.Context, req GetRepoInfoByPathReq, visit modelmirror.AdmitCommit) error
 	RepositoryExists(ctx context.Context, req CheckRepoReq) (bool, error)
 	GetRepo(ctx context.Context, req GetRepoReq) (*CreateRepoResp, error)
 	CreateRepo(ctx context.Context, req CreateRepoReq) (*CreateRepoResp, error)
@@ -77,4 +79,16 @@ type GitServer interface {
 	GetLastCommitSize(ctx context.Context, req GetRepoInfoByPathReq) (int64, error)
 	// CreateFork creates a fork of a repository
 	CreateFork(ctx context.Context, req CreateForkReq) error
+
+	// FindMergeBase returns the best common ancestor of two commits.
+	FindMergeBase(ctx context.Context, req GetMergeBaseReq) (string, error)
+	// GetDiffStatsBetweenTwoCommits returns per-path additions/deletions.
+	GetDiffStatsBetweenTwoCommits(ctx context.Context, req GetDiffStatsReq) ([]DiffStat, error)
+	GetFilePatches(ctx context.Context, req GetFilePatchesReq) (map[string]FilePatch, error)
+	// MergeBranch creates a merge commit for SourceCommitID on TargetBranch.
+	MergeBranch(ctx context.Context, req MergeBranchReq) (string, error)
+	// FastForwardBranch moves TargetBranch to SourceCommitID when possible.
+	FastForwardBranch(ctx context.Context, req FastForwardBranchReq) error
+	// SquashCommits collapses a commit range into one commit.
+	SquashCommits(ctx context.Context, req SquashCommitsReq) (string, error)
 }

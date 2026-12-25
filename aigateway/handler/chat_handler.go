@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"opencsg.com/csghub-server/aigateway/types"
 	"opencsg.com/csghub-server/api/httpbase"
 	"opencsg.com/csghub-server/builder/rpc"
+	commontypes "opencsg.com/csghub-server/common/types"
 )
 
 // ChatHandlerImpl extends OpenAIHandlerImpl to serve the
@@ -114,6 +116,12 @@ func (b *chatParsedBody) AutoRouteContext() types.AutoRouteInput {
 
 // --- Phase 1: Extract ---
 
+func (b *chatParsedBody) UpstreamCandidateFilter() types.UpstreamCandidateFilter {
+	// Plan supplies the shared wire-protocol compatibility check. The Chat
+	// path needs no additional adapter validation.
+	return func(context.Context, types.Model, commontypes.UpstreamConfig) error { return nil }
+}
+
 func (h *chatPipelineHandler) Extract(c *gin.Context) (*types.RequestMetadata, error) {
 	ctx := c.Request.Context()
 	username := httpbase.GetCurrentUser(c)
@@ -188,7 +196,6 @@ func (h *chatPipelineHandler) Extract(c *gin.Context) (*types.RequestMetadata, e
 
 func (h *chatPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetadata, p *types.RequestPlan) error {
 	captureChatRouteMetadata(c)
-	ctx := c.Request.Context()
 	pb := meta.ParsedBody.(*chatParsedBody)
 	chatReq := pb.Req
 	username := meta.UserID
@@ -206,11 +213,7 @@ func (h *chatPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetadat
 	mt = withBackendURL(mt, p.BackendURL)
 
 	// End the preflight span that was started by the entry handler.
-	if pt := plan.GetPreflightTracer(c); pt != nil {
-		pt.SetTargetModel(modelID, p.ModelTarget)
-		pt.End()
-		plan.SetPreflightTracer(c, nil)
-	}
+	ctx := plan.FinishPreflight(c, modelID, p.ModelTarget)
 
 	applyChatCompletionsEndpointCompatibility(ctx, mt)
 	chatReq.Model = mt.ModelName
@@ -256,11 +259,12 @@ func (h *chatPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetadat
 		nsUUID,
 		h.handler.newSecurityEventMeta(plan.ResolveSecurityEvalState(c), nsUUID, username, modelID),
 	)
+	chatCtx.baseHeaders = c.Request.Header.Clone()
 	defer chatCtx.responseWriter.ClearBuffer()
 
 	chatCtx.tokenCounter.AppendPrompts(chatReq.Messages)
 
-	if err := applyModelAuthHeaders(c.Request.Header, mt.Model); err != nil {
+	if err := applyModelAuthHeadersToRequest(c.Request, mt.Model); err != nil {
 		slog.WarnContext(ctx, "invalid auth head",
 			slog.String("model", mt.ModelName),
 			slog.Any("error", err))
@@ -282,15 +286,26 @@ func (h *chatPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetadat
 	}
 	log := chatLog("target")
 	primaryWriter, proxyErr := h.handler.executeChatProxyAttempt(c, chatCtx.responseWriter, mt, chatReq, p)
+	var (
+		finalWriter *chatRetryResponseWriter
+		err         error
+	)
 	if proxyErr != nil {
-		finishLLMTraceWithError(generationRecorder, proxyErr, types.TraceErrUpstreamUnavailable)
-		h.handler.handleProxyError(c, chatReq.Stream, proxyErr)
-		log.ErrorContext(ctx, "failed to execute chat proxy", slog.Int("status", retryWriterStatusCode(primaryWriter)), slog.Any("error", proxyErr))
-		return nil
+		canFallback := !types.IsAdmissionDenied(proxyErr) && !isReasoningRewriteError(proxyErr) && !isBoundRequest(meta, p) &&
+			!clientCanceledAttempt(ctx, 0) &&
+			(len(mt.AttemptTargets) > 0 || p.AutoRouteAlternatesRemaining() > 0)
+		if !canFallback {
+			finishLLMTraceWithError(generationRecorder, proxyErr, types.TraceErrUpstreamUnavailable)
+			h.handler.handleProxyError(c, chatReq.Stream, proxyErr)
+			log.ErrorContext(ctx, "failed to execute chat proxy", slog.Int("status", retryWriterStatusCode(primaryWriter)), slog.Any("error", proxyErr))
+			return nil
+		}
+		log.WarnContext(ctx, "primary chat proxy attempt failed, trying fallback", slog.Any("error", proxyErr))
+		finalWriter, err = h.handler.executeChatFallbackAfterPrimaryError(c, chatCtx, mt, chatReq, proxyErr, username, modelID, p, types.Protocol(meta.Protocol))
+	} else {
+		log.InfoContext(ctx, "proxy chat request to model target", slog.Int("status", primaryWriter.statusCode), slog.Int64("proxy_latency(ms)", time.Since(proxyStartTime).Milliseconds()), slog.Int64("ttft(ms)", retryWriterTTFTMs(primaryWriter, proxyStartTime, chatReq.Stream)))
+		finalWriter, err = h.handler.executeChatWithFallback(c, chatCtx, mt, chatReq, primaryWriter, username, modelID, p, types.Protocol(meta.Protocol))
 	}
-	log.InfoContext(ctx, "proxy chat request to model target", slog.Int("status", primaryWriter.statusCode), slog.Int64("proxy_latency(ms)", time.Since(proxyStartTime).Milliseconds()), slog.Int64("ttft(ms)", retryWriterTTFTMs(primaryWriter, proxyStartTime, chatReq.Stream)))
-
-	finalWriter, err := h.handler.executeChatWithFallback(c, chatCtx, mt, chatReq, primaryWriter, username, modelID, p, types.Protocol(meta.Protocol))
 	fallbackLog := chatLog("fallback_target")
 	if err != nil {
 		finishLLMTraceWithError(generationRecorder, err, types.TraceErrUpstreamUnavailable)
@@ -325,6 +340,7 @@ func (h *chatPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetadat
 	})
 
 	ctx = types.WithChatInputMedia(ctx, mt.Upstream, chatReq.RawBody)
+	status := retryWriterStatusCode(finalWriter)
 	h.handler.runChatPostProcessAsync(ctx, chatPostProcessInput{
 		NSUUID:          nsUUID,
 		TokenID:         tokenID,
@@ -334,8 +350,8 @@ func (h *chatPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetadat
 		Usage:           chatUsage,
 		LogCapture:      chatCtx.logCapture,
 		Trace:           newChatTracePostProcessInput(generationRecorder, chatReq, finalWriter),
-		StatusCode:      retryWriterStatusCode(finalWriter),
-		AdmissionLease:  admissionLeaseFromPlan(p),
+		StatusCode:      status,
+		AdmissionLease:  p.TakeSuccessfulAdmissionLease(ctx, status),
 	})
 
 	return nil

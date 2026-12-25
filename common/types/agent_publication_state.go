@@ -18,3 +18,9 @@ const (
 func (s AgentPublicationState) Deployed() bool {
 	return s == "" || s == AgentPublicationStateDeployed
 }
+
+// Unpublished reports whether the agent has no live publication: a draft that
+// was never deployed, or one being deleted.
+func (s AgentPublicationState) Unpublished() bool {
+	return s == AgentPublicationStateUndeployed || s == AgentPublicationStateDeleting
+}

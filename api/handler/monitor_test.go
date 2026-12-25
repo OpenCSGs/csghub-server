@@ -1,11 +1,15 @@
 package handler
 
 import (
+	"encoding/json"
+	"net/http"
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
 	mockcomponent "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/component"
 	"opencsg.com/csghub-server/builder/testutil"
+	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 )
 
@@ -127,4 +131,40 @@ func TestMonitorHandler_RequestLatency(t *testing.T) {
 	tester.mocks.component.EXPECT().RequestLatency(tester.Ctx(), req).Return(&types.MonitorRequestLatencyResp{}, nil)
 	tester.Execute()
 	tester.ResponseEq(t, 200, tester.OKText, &types.MonitorRequestLatencyResp{})
+}
+
+func TestMonitorHandler_ForbiddenErrors(t *testing.T) {
+	req := &types.MonitorReq{
+		CurrentUser:  "",
+		Namespace:    "u",
+		Name:         "r",
+		RepoType:     "",
+		DeployID:     1,
+		Instance:     "test-instance",
+		LastDuration: "30m",
+		TimeRange:    "1m",
+	}
+
+	t.Run("expired or revoked share returns 403 SHARE-ERR-1", func(t *testing.T) {
+		tester := NewMonitorHandlerTester(t)
+		tester.WithHandleFunc(func(h *MonitorHandler) gin.HandlerFunc { return h.CPUUsage })
+		tester.mocks.component.EXPECT().CPUUsage(tester.Ctx(), req).Return(nil, errorx.ErrInstanceShareExpiredOrRevoked)
+		tester.Execute()
+
+		require.Equal(t, http.StatusForbidden, tester.Response().Code)
+		var body struct {
+			Code string `json:"code"`
+		}
+		require.NoError(t, json.Unmarshal(tester.Response().Body.Bytes(), &body))
+		require.Equal(t, "SHARE-ERR-1", body.Code)
+	})
+
+	t.Run("forbidden returns 403", func(t *testing.T) {
+		tester := NewMonitorHandlerTester(t)
+		tester.WithHandleFunc(func(h *MonitorHandler) gin.HandlerFunc { return h.MemoryUsage })
+		tester.mocks.component.EXPECT().MemoryUsage(tester.Ctx(), req).Return(nil, errorx.ErrForbidden)
+		tester.Execute()
+
+		require.Equal(t, http.StatusForbidden, tester.Response().Code)
+	})
 }

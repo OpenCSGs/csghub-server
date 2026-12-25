@@ -169,6 +169,25 @@ func buildCreateVideoProviderRequest(c *gin.Context, ctx context.Context, input 
 		writeVideoAPIError(c, http.StatusInternalServerError, types.ErrCodeInternal, err.Error(), types.ErrTypeServer)
 		return nil, false
 	}
+	// Standard MiniMax encodes aliases such as 720x1280 as 768P. Use the
+	// actual outgoing resolution without changing the payload. CTyun already
+	// supplies its own billed spec.
+	if _, miniMax := adapter.(*text2video.MiniMaxAdapter); miniMax && providerReq.BilledSize == "" && req.Size != "" {
+		var payload struct {
+			Resolution string `json:"resolution"`
+		}
+		if err := json.Unmarshal(providerReq.Body, &payload); err != nil {
+			finishModalGenerationTraceWithError(recorder, err, types.TraceErrUpstreamUnavailable)
+			writeVideoAPIError(c, http.StatusInternalServerError, types.ErrCodeInternal, "invalid MiniMax request body", types.ErrTypeServer)
+			return nil, false
+		}
+		if guardErr := checkVideoRequestAllowed(modelTarget.Model, payload.Resolution); guardErr != nil {
+			finishModalGenerationTraceWithError(recorder, guardErr, types.TraceErrUpstreamUnavailable)
+			handleModelTargetError(c, ctx, input.modelID, "modal price guard rejected provider resolution", guardErr)
+			return nil, false
+		}
+		providerReq.BilledSize = payload.Resolution
+	}
 	applyBilledVideoSpec(input, providerReq)
 	input.providerInputMedia = providerReq.InputMedia
 	return providerReq, true
@@ -186,7 +205,7 @@ func applyBilledVideoSpec(input *createVideoInput, providerReq *text2video.Provi
 }
 
 func proxyCreateVideoRequest(c *gin.Context, ctx context.Context, providerReq *text2video.ProviderRequest, modelTarget *resolvedModelTarget, recorder llmtrace.GenerationRecorder) (*videoProxyCapture, bool) {
-	if err := applyModelAuthHeaders(c.Request.Header, modelTarget.Model); err != nil {
+	if err := applyModelAuthHeadersToRequest(c.Request, modelTarget.Model); err != nil {
 		slog.WarnContext(ctx, "invalid auth head", slog.String("model", modelTarget.ModelName), slog.Any("error", err))
 	}
 
@@ -396,6 +415,7 @@ func videoObjectFromGeneration(generation *database.AIGeneration) types.VideoObj
 	if generation.FailReason != "" {
 		resp.Error = &types.VideoError{Message: generation.FailReason}
 	}
+	resp.ApplySeedanceMetadata(generation.ProviderMetadata)
 	return resp
 }
 
@@ -512,7 +532,7 @@ func (h *OpenAIHandlerImpl) videoAdapterForGeneration(c *gin.Context, target *vi
 }
 
 func newVideoReverseProxy(c *gin.Context, ctx context.Context, modelTarget *resolvedModelTarget, opts ...proxy.ReverseProxyOption) (proxy.ReverseProxy, bool) {
-	if err := applyModelAuthHeaders(c.Request.Header, modelTarget.Model); err != nil {
+	if err := applyModelAuthHeadersToRequest(c.Request, modelTarget.Model); err != nil {
 		slog.WarnContext(ctx, "invalid auth head", slog.String("model", modelTarget.ModelName), slog.Any("error", err))
 	}
 
@@ -903,6 +923,12 @@ func streamVideoDownloadURL(c *gin.Context, downloadURL string) {
 		return
 	}
 	target := parsed.Scheme + "://" + parsed.Host
+	if parsed.RawQuery != "" {
+		// Pass provider-generated signed query parameters on the proxy target
+		// so ReverseProxy strips caller auth query params without stripping
+		// provider download credentials (which may include jwt / jwt_token).
+		target += "?" + parsed.RawQuery
+	}
 	rp, err := newArchiveProxy(target)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": types.Error{
@@ -913,9 +939,14 @@ func streamVideoDownloadURL(c *gin.Context, downloadURL string) {
 		return
 	}
 
-	req := c.Request.Clone(c.Request.Context())
+	// Clear any upstream auth headers carried on c.Request.Context() from an
+	// earlier provider API call so signed download URLs never receive model
+	// upstream credentials.
+	req := c.Request.Clone(types.WithUpstreamAuthHeaders(c.Request.Context(), nil))
 	req.Method = http.MethodGet
-	req.URL.RawQuery = parsed.RawQuery
+	req.URL.Path = parsed.Path
+	req.URL.RawPath = parsed.RawPath
+	req.URL.RawQuery = ""
 	req.Body = nil
 	req.ContentLength = 0
 	downloadHeaders := make(http.Header)

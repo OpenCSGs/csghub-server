@@ -2,7 +2,10 @@ package handler
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -336,4 +339,79 @@ func TestSpeechTraceMetadata(t *testing.T) {
 
 	req.Voice = json.RawMessage(`{"id":"custom-voice-id"}`)
 	require.NotContains(t, speechTraceMetadata(req), "aigateway.audio.voice")
+}
+
+func testTTSWAV(pcm []byte) []byte {
+	const sampleRate = 24000
+	wav := make([]byte, 44+len(pcm))
+	copy(wav[0:4], "RIFF")
+	binary.LittleEndian.PutUint32(wav[4:8], uint32(36+len(pcm)))
+	copy(wav[8:12], "WAVE")
+	copy(wav[12:16], "fmt ")
+	binary.LittleEndian.PutUint32(wav[16:20], 16)
+	binary.LittleEndian.PutUint16(wav[20:22], 1)
+	binary.LittleEndian.PutUint16(wav[22:24], 1)
+	binary.LittleEndian.PutUint32(wav[24:28], sampleRate)
+	binary.LittleEndian.PutUint32(wav[28:32], sampleRate*2)
+	binary.LittleEndian.PutUint16(wav[32:34], 2)
+	binary.LittleEndian.PutUint16(wav[34:36], 16)
+	copy(wav[36:40], "data")
+	binary.LittleEndian.PutUint32(wav[40:44], uint32(len(pcm)))
+	copy(wav[44:], pcm)
+	return wav
+}
+
+func TestSpeechPipelineHandler_ExecuteDashScopeAdapter(t *testing.T) {
+	wav := testTTSWAV([]byte{1, 2, 3, 4})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, types.DashScopeTTSNativePath, r.URL.Path)
+		var body map[string]any
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		require.Equal(t, "qwen3-tts-flash", body["model"])
+		input := body["input"].(map[string]any)
+		require.Equal(t, "你好", input["text"])
+		require.Equal(t, "Cherry", input["voice"])
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"output":{"audio":{"data":%q}},"usage":{"characters":7}}`, base64.StdEncoding.EncodeToString(wav))
+	}))
+	defer upstream.Close()
+
+	tester, c, w := setupTest(t)
+	tester.mocks.whitelistRule.ExpectedCalls = nil
+	usageCh := make(chan *token.Usage, 1)
+	tester.mocks.openAIComp.EXPECT().
+		RecordUsageFromTokenUsage(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+		Run(func(_ context.Context, _ string, _ *types.Model, _ string, usage *token.Usage, _ int64) {
+			usageCh <- usage
+		}).Return(nil).Maybe()
+
+	c.Request = &http.Request{Method: http.MethodPost, URL: &url.URL{Path: "/v1/audio/speech"}, Header: http.Header{}, Body: http.NoBody}
+	meta := &types.RequestMetadata{
+		Model: "qwen3-tts-flash", Task: "speech", TenantID: "testuuid",
+		ParsedBody: &speechParsedBody{Req: &types.SpeechRequest{
+			Model: "qwen3-tts-flash", Input: "你好", Voice: json.RawMessage(`"Cherry"`),
+		}},
+	}
+	p := &types.RequestPlan{ModelTarget: &types.ModelTarget{
+		Model: &types.Model{
+			BaseModel: types.BaseModel{ID: "qwen3-tts-flash", Task: string(commontypes.TextToSpeech)},
+		},
+		Upstream:  commontypes.UpstreamConfig{Provider: "dashscope"},
+		Target:    upstream.URL + types.DashScopeTTSNativePath,
+		ModelName: "qwen3-tts-flash",
+	}}
+
+	err := (&speechPipelineHandler{handler: tester.handler}).Execute(c, meta, p)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, "audio/wav", w.Header().Get("Content-Type"))
+	require.Equal(t, wav, w.Body.Bytes())
+
+	select {
+	case usage := <-usageCh:
+		require.Equal(t, int64(7), usage.TotalTokens)
+		require.Equal(t, int64(7), usage.CompletionTokens)
+	case <-time.After(2 * time.Second):
+		t.Fatal("dashscope speech usage was not recorded")
+	}
 }

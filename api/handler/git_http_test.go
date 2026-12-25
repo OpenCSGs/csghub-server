@@ -6,13 +6,16 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	mockcomponent "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/component"
+	"opencsg.com/csghub-server/api/middleware"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/builder/testutil"
 	"opencsg.com/csghub-server/common/errorx"
@@ -268,6 +271,36 @@ func TestGitHTTPHandler_LfsDownloadMissingAssociation(t *testing.T) {
 	tester.Execute()
 	tester.ResponseEqCode(t, http.StatusNotFound)
 	require.Empty(t, tester.Response().Header().Get("Location"))
+}
+
+func TestGitHTTPHandler_LfsDownloadOIDRoute(t *testing.T) {
+	oid := strings.Repeat("f", 64)
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+	}{
+		{"download", nil, http.StatusFound},
+		{"no association", errorx.ErrNotFound, http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tester := NewGitHTTPTester(t)
+			tester.mocks.gitHttp.EXPECT().LfsDownload(mock.Anything, types.DownloadRequest{
+				Namespace: "u", Name: "r", RepoType: types.ModelRepo, Oid: oid,
+			}).Return(&url.URL{Path: "/object"}, tc.err).Once()
+			r := gin.New()
+			r.GET("/:repo_type/:namespace/:name/info/lfs/:oid", middleware.GitHTTPParamMiddleware(), tester.handler.LfsDownload)
+			req := httptest.NewRequest(http.MethodGet, "/models/u/r.git/info/lfs/"+oid, nil)
+			res := httptest.NewRecorder()
+			r.ServeHTTP(res, req)
+			require.Equal(t, tc.status, res.Code)
+			if tc.err != nil {
+				require.Empty(t, res.Header().Get("Location"))
+			} else {
+				require.Equal(t, "/object", res.Header().Get("Location"))
+			}
+		})
+	}
 }
 
 func TestGitHTTPHandler_LfsDownload(t *testing.T) {

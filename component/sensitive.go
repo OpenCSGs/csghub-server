@@ -30,7 +30,7 @@ func NewSensitiveComponent(cfg *config.Config) (SensitiveComponent, error) {
 	}
 
 	c := &sensitiveComponentImpl{cfg: cfg}
-	c.checker = rpc.NewModerationSvcHttpClient(fmt.Sprintf("%s:%d", cfg.Moderation.Host, cfg.Moderation.Port))
+	c.checker = rpc.NewModerationSvcHttpClient(fmt.Sprintf("%s:%d", cfg.Moderation.Host, cfg.Moderation.Port), cfg.APIToken)
 	return c, nil
 }
 

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -27,9 +26,10 @@ const (
 
 // MirrorMetricsStore provides ordinary Redis commands for ephemeral snapshots.
 type MirrorMetricsStore struct {
-	client RedisClient
-	prefix string
-	close  func() error
+	client  RedisClient
+	prefix  string
+	close   func() error
+	initErr error
 }
 
 // MirrorMetricsReadSnapshot contains only current worker and queue snapshots.
@@ -51,14 +51,9 @@ func NewMirrorMetricsStore(client RedisClient, scope string) *MirrorMetricsStore
 
 // NewMirrorMetricsStoreFromConfig creates a bounded, reconnecting client without a blocking startup Ping.
 func NewMirrorMetricsStoreFromConfig(cfg *config.Config) *MirrorMetricsStore {
-	opts := &redis.Options{Addr: cfg.Redis.Endpoint, Username: cfg.Redis.User, Password: cfg.Redis.Password,
-		MaxRetries: -1, DialTimeout: 200 * time.Millisecond, ReadTimeout: 200 * time.Millisecond, WriteTimeout: 200 * time.Millisecond, ContextTimeoutEnabled: true}
-	client := redis.NewClient(opts)
-	if cfg.Redis.SentinelMode {
-		_ = client.Close()
-		client = redis.NewFailoverClient(&redis.FailoverOptions{MasterName: cfg.Redis.SentinelMaster,
-			SentinelAddrs: strings.Split(cfg.Redis.SentinelEndpoint, ","), Username: cfg.Redis.User, Password: cfg.Redis.Password,
-			MaxRetries: -1, DialTimeout: 200 * time.Millisecond, ReadTimeout: 200 * time.Millisecond, WriteTimeout: 200 * time.Millisecond, ContextTimeoutEnabled: true})
+	client, err := newBoundedRedisClient(cfg, 200*time.Millisecond)
+	if err != nil {
+		return &MirrorMetricsStore{initErr: err}
 	}
 	store := NewMirrorMetricsStore(NewCacheWithClient(context.Background(), client), cfg.Mirror.Metrics.Scope)
 	store.close = client.Close
@@ -76,6 +71,9 @@ func (s *MirrorMetricsStore) Close() error {
 // PublishSnapshot overwrites the current instance value and refreshes its TTL.
 // Index maintenance is best effort; the next tick repairs partial pipeline writes.
 func (s *MirrorMetricsStore) PublishSnapshot(ctx context.Context, snapshot types.MirrorMetricsSnapshot) error {
+	if s.initErr != nil {
+		return s.initErr
+	}
 	encoded, err := json.Marshal(snapshot)
 	if err != nil {
 		return err
@@ -93,6 +91,9 @@ func (s *MirrorMetricsStore) PublishSnapshot(ctx context.Context, snapshot types
 
 // PublishControl caches queue counts without coordination between API replicas.
 func (s *MirrorMetricsStore) PublishControl(ctx context.Context, control *types.MirrorMetricsControl) error {
+	if s.initErr != nil {
+		return s.initErr
+	}
 	encoded, err := json.Marshal(control)
 	if err != nil {
 		return err
@@ -103,6 +104,9 @@ func (s *MirrorMetricsStore) PublishControl(ctx context.Context, control *types.
 // Read loads the current queue value and the fixed instance index, then batches GETs.
 // Reads never extend TTLs. Missing or malformed snapshots are skipped.
 func (s *MirrorMetricsStore) Read(ctx context.Context) (*MirrorMetricsReadSnapshot, error) {
+	if s.initErr != nil {
+		return nil, s.initErr
+	}
 	result := &MirrorMetricsReadSnapshot{NowMS: time.Now().UnixMilli()}
 	var control *redis.StringCmd
 	var index *redis.StringSliceCmd

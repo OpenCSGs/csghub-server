@@ -10,6 +10,7 @@ import (
 )
 
 func TestAccountSyncQuotaStore_CURD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountSyncQuota)
 	ctx := context.TODO()
 
@@ -66,6 +67,7 @@ func TestAccountSyncQuotaStore_CURD(t *testing.T) {
 }
 
 func TestAccountSyncQuotaStore_IncreaseRepoLimit(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountSyncQuota)
 	ctx := context.TODO()
 

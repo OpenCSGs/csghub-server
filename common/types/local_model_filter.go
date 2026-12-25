@@ -174,7 +174,9 @@ type LocalModelFilterTagIDs struct {
 }
 
 type LocalModelFilterResponse struct {
-	Data                []*Model                    `json:"data"`
+	Data []*Model `json:"data"`
+	// TotalConfirmed is exact only when TotalExact is true; otherwise it is a
+	// lower bound for the confirmed page.
 	TotalConfirmed      int                         `json:"total_confirmed"`
 	TotalExact          bool                        `json:"total_exact"`
 	HasMore             bool                        `json:"has_more"`

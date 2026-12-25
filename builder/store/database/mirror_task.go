@@ -80,6 +80,9 @@ type MirrorLFSJobInput struct {
 
 // CompleteRepoSyncInput carries the database updates that make repo sync completion atomic with LFS job creation.
 type CompleteRepoSyncInput struct {
+	// ExpectedPayload binds finalization to the checkpoint that published Git.
+	ExpectedPayload string
+	Receipt         string // Optional repository-stage payload to persist with the transition.
 	// Task is the mirror task that just finished repository sync.
 	Task MirrorTask
 	// DefaultBranch is the synchronized default branch reported by Git server.
@@ -649,7 +652,7 @@ func cancelMirrorTaskJobsTx(ctx context.Context, tx *sql.Tx, task MirrorTask, jo
 func (m *mirrorTaskStoreImpl) UpdateStatusAndRepoSyncStatus(ctx context.Context, task MirrorTask, statusAction string) (MirrorTask, error) {
 	err := m.db.Operator.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		var err error
-		task, err = updateMirrorTaskStateTx(ctx, tx, task, statusAction)
+		task, err = updateMirrorTaskStateTx(ctx, tx, task, statusAction, "", "")
 		if err != nil {
 			return err
 		}
@@ -667,20 +670,13 @@ func (m *mirrorTaskStoreImpl) CompleteRepoSyncAndInsertLFSJob(ctx context.Contex
 		if input.SkipLFSJob {
 			action = MirrorNoLfsToSync
 		}
-		task, err = updateMirrorTaskStateTx(ctx, tx, task, action)
+		task, err = updateMirrorTaskStateTx(ctx, tx, task, action, input.Receipt, input.ExpectedPayload)
 		if err != nil {
 			return err
 		}
 		if input.DefaultBranch != "" {
-			if _, err := tx.NewUpdate().
-				Model((*Repository)(nil)).
-				Set("default_branch = ?", input.DefaultBranch).
-				Where("id = ?", task.Mirror.RepositoryID).
-				Exec(ctx); err != nil {
+			if err := updateMirrorDefaultBranchTx(ctx, tx, task.Mirror, input.DefaultBranch); err != nil {
 				return err
-			}
-			if task.Mirror.Repository != nil {
-				task.Mirror.Repository.DefaultBranch = input.DefaultBranch
 			}
 		}
 		if _, err := tx.NewUpdate().
@@ -808,18 +804,135 @@ func lockMirrorTaskAggregateTx(ctx context.Context, tx bun.Tx, taskID int64) (Mi
 	return task, nil
 }
 
+// MirrorPublication identifies the exact task state to commit with a Git update.
+type MirrorPublication struct {
+	Path, SourceURL string
+	RepositoryID    int64
+	Description     string
+	TaskID          int64
+	Status          types.MirrorTaskStatus
+	Commit, Branch  string
+	Payload         string
+	// RefreshedPayload replaces the exact checkpoint in the locked transaction.
+	RefreshedPayload string
+	// PreviousPayload requests a durable compare-and-swap before the Git update.
+	PreviousPayload *string
+}
+
+// WithMirrorTaskPublication serializes a bounded Git ref update with task replacement and cancellation.
+// Acquiring the connection and row locks is cancellable. Once the update starts, the transaction
+// holds the locks until Git returns, even if River cancels the worker in the meantime.
+func (db *DB) WithMirrorTaskPublication(ctx context.Context, publication MirrorPublication, publish func(context.Context, bool) error) error {
+	if publication.PreviousPayload != nil {
+		result, err := db.BunDB.NewUpdate().Model((*MirrorTask)(nil)).
+			Set("payload = ?", publication.Payload).
+			Where("id = ? AND status = ? AND after_last_commit_id = ?", publication.TaskID, publication.Status, publication.Commit).
+			Where("(COALESCE(payload, '') = ? OR payload = ?)", *publication.PreviousPayload, publication.Payload).Exec(ctx)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return fmt.Errorf("mirror task %d publication checkpoint changed", publication.TaskID)
+		}
+	}
+	conn, err := db.BunDB.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	// Only a change to a previously reviewed upload needs a committed
+	// private gate before Git. In that case reacquire all locks and verify
+	// ownership again; ordinary mirrors still publish in one transaction.
+	var prepared string
+	for {
+		var next string
+		err := conn.RunInTx(context.WithoutCancel(ctx), nil, func(lockedCtx context.Context, tx bun.Tx) error {
+			current, err := lockMirrorTaskAggregateTx(ctx, tx, publication.TaskID)
+			if err != nil {
+				return err
+			}
+			if err := publication.validate(current); err != nil {
+				return err
+			}
+			next, err = publication.prepareUpload(ctx, tx, current.Mirror.Repository, prepared)
+			if err != nil || next != "" {
+				return err
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := publish(lockedCtx, current.Mirror.Repository.Private); err != nil {
+				return err
+			}
+			if prepared != "" {
+				// Rotate once more to invalidate any old-head check that started
+				// between preparation and publication.
+				if _, err := resetMirroredUpload(lockedCtx, tx, current.Mirror.Repository, publication.Commit); err != nil {
+					return err
+				}
+			}
+			return publication.finish(lockedCtx, tx, &current)
+		})
+		if err != nil || next == "" {
+			return err
+		}
+		prepared = next
+	}
+}
+
+func (p MirrorPublication) validate(current MirrorTask) error {
+	if current.Mirror.CurrentTaskID != p.TaskID || current.Status != p.Status ||
+		(current.Status != types.MirrorRepoSyncStart && current.Status != types.MirrorLfsSyncStart) {
+		return fmt.Errorf("mirror task %d no longer owns publication (current task %d, status %s)", p.TaskID, current.Mirror.CurrentTaskID, current.Status)
+	}
+	repo := current.Mirror.Repository
+	if !repo.DeletedAt.IsZero() || repo.ID != p.RepositoryID {
+		return fmt.Errorf("mirror task %d repository changed", p.TaskID)
+	}
+	if repo.Path != p.Path || current.Mirror.SourceUrl != p.SourceURL {
+		return fmt.Errorf("mirror task %d path or source changed since moderation", p.TaskID)
+	}
+	if repo.Description != p.Description {
+		return fmt.Errorf("mirror task %d description changed since moderation", p.TaskID)
+	}
+	if current.AfterLastCommitID != p.Commit || current.Payload != p.Payload {
+		return fmt.Errorf("mirror task %d publication checkpoint changed", p.TaskID)
+	}
+	return nil
+}
+
+func (p MirrorPublication) finish(ctx context.Context, tx bun.Tx, current *MirrorTask) error {
+	if p.RefreshedPayload != "" {
+		result, err := tx.NewUpdate().Model(current).Set("payload = ?", p.RefreshedPayload).WherePK().Exec(ctx)
+		if err := assertAffectedOneRow(result, err); err != nil {
+			return err
+		}
+	}
+	if p.Branch != current.Mirror.Repository.DefaultBranch {
+		return updateMirrorDefaultBranchTx(ctx, tx, current.Mirror, p.Branch)
+	}
+	return nil
+}
+
 // updateMirrorTaskStateTx applies one FSM transition and keeps task, mirror, and repository status consistent.
-func updateMirrorTaskStateTx(ctx context.Context, tx bun.Tx, task MirrorTask, statusAction string) (MirrorTask, error) {
+func updateMirrorTaskStateTx(ctx context.Context, tx bun.Tx, task MirrorTask, statusAction, receipt, expectedPayload string) (MirrorTask, error) {
 	current, err := lockMirrorTaskAggregateTx(ctx, tx, task.ID)
 	if err != nil {
 		return task, err
 	}
 
-	return applyLockedMirrorTaskStateTx(ctx, tx, current, task, statusAction, updateMirrorAndRepoStateTx)
+	if expectedPayload != "" && (current.Payload != expectedPayload || current.AfterLastCommitID != task.AfterLastCommitID) {
+		return task, fmt.Errorf("mirror task %d publication checkpoint changed before completion", task.ID)
+	}
+	return applyLockedMirrorTaskStateTx(ctx, tx, current, task, statusAction, receipt, updateMirrorAndRepoStateTx)
 }
 
 // applyLockedMirrorTaskStateTx persists the requested transition against the locked aggregate.
-func applyLockedMirrorTaskStateTx(ctx context.Context, tx bun.Tx, current, task MirrorTask, statusAction string, persistState func(context.Context, bun.Tx, Mirror, int64, types.MirrorTaskStatus) error) (MirrorTask, error) {
+func applyLockedMirrorTaskStateTx(ctx context.Context, tx bun.Tx, current, task MirrorTask, statusAction, receipt string, persistState func(context.Context, bun.Tx, Mirror, int64, types.MirrorTaskStatus) error) (MirrorTask, error) {
 	mirror := current.Mirror
 	if mirror.CurrentTaskID != 0 && mirror.CurrentTaskID != current.ID {
 		return task, fmt.Errorf("mirror current task changed, current_task_id: %d, task_id: %d", mirror.CurrentTaskID, current.ID)
@@ -853,11 +966,14 @@ func applyLockedMirrorTaskStateTx(ctx context.Context, tx bun.Tx, current, task 
 	}
 
 	// Only update fields owned by task execution so concurrent priority changes are preserved.
-	if _, err := tx.NewUpdate().
+	update := tx.NewUpdate().
 		Model(&current).
-		Column("status", "error_message", "progress", "updated_at", "retry_count", "before_last_commit_id", "after_last_commit_id", "started_at", "finished_at").
-		WherePK().
-		Exec(ctx); err != nil {
+		Column("status", "error_message", "progress", "updated_at", "retry_count", "before_last_commit_id", "after_last_commit_id", "started_at", "finished_at")
+	if receipt != "" {
+		current.Payload = receipt
+		update.Column("payload")
+	}
+	if _, err := update.WherePK().Exec(ctx); err != nil {
 		return task, err
 	}
 
@@ -868,6 +984,15 @@ func applyLockedMirrorTaskStateTx(ctx context.Context, tx bun.Tx, current, task 
 	current.Mirror.CurrentTaskID = current.ID
 	current.Mirror.Status = current.Status
 	return current, nil
+}
+
+func updateMirrorDefaultBranchTx(ctx context.Context, tx bun.Tx, mirror *Mirror, branch string) error {
+	if _, err := tx.NewUpdate().Model((*Repository)(nil)).
+		Set("default_branch = ?", branch).Where("id = ?", mirror.RepositoryID).Exec(ctx); err != nil {
+		return err
+	}
+	mirror.Repository.DefaultBranch = branch
+	return nil
 }
 
 // shouldClearMirrorTaskError reports whether a non-error transition should drop stale errors.

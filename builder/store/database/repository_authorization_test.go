@@ -121,6 +121,7 @@ func TestRepositoryAuthorizationStore_CRUD(t *testing.T) {
 
 // TestRepositoryAuthorizationStore_RejectsUnsupportedRole verifies the store role allowlist.
 func TestRepositoryAuthorizationStore_RejectsUnsupportedRole(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepositoryAuthorization)
@@ -141,6 +142,7 @@ func TestRepositoryAuthorizationStore_RejectsUnsupportedRole(t *testing.T) {
 
 // TestRepositoryAuthorizationStore_InvalidSubjectSkipsSQL verifies business decisions and ordered SQL calls without PostgreSQL.
 func TestRepositoryAuthorizationStore_InvalidSubjectSkipsSQL(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesRepositoryAuthorization)
 
 	ctx := context.Background()

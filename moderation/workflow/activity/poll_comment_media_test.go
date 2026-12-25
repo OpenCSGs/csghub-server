@@ -46,7 +46,7 @@ func TestPollCommentMediaModerationResultActivity_Pass(t *testing.T) {
 
 	item := common.PollCommentMediaItem{DataID: "d1", TaskID: "t1", MediaType: types.MediaTypeAudio}
 	rpcClient.EXPECT().QueryMediaModerationResult(mock.Anything, types.MediaModerationRequest{
-		Type: types.MediaTypeAudio, DataID: "d1", TaskID: "t1",
+		Type: types.MediaTypeAudio, DataID: "d1", TaskID: "t1", Submitter: mediaPollSubmitter,
 	}).Return(&types.MediaModerationResult{DataID: "d1", Status: common.MediaModerationStatusPass}, nil)
 	mediaStore.EXPECT().UpdateResult(mock.Anything, "d1", "t1", common.MediaModerationStatusPass, "").Return(nil)
 

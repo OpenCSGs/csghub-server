@@ -13,6 +13,7 @@ import (
 )
 
 func TestSkillStore_CRUD(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesSkill)
@@ -93,6 +94,7 @@ func TestSkillStore_CRUD(t *testing.T) {
 }
 
 func TestSkillStore_UserLikesSkills(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesSkill)
@@ -150,6 +152,7 @@ func TestSkillStore_UserLikesSkills(t *testing.T) {
 }
 
 func TestSkillStore_CreateAndUpdateRepoPath(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesSkill)
 
 	ctx := context.TODO()
@@ -172,6 +175,7 @@ func TestSkillStore_CreateAndUpdateRepoPath(t *testing.T) {
 }
 
 func TestSkillStore_BySkillID_NotFound(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesSkill)
 	ctx := context.TODO()
 
@@ -183,6 +187,7 @@ func TestSkillStore_BySkillID_NotFound(t *testing.T) {
 }
 
 func TestSkillStore_ByRepoIDs_OnlyPublished(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesSkill)

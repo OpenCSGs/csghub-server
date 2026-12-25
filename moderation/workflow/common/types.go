@@ -9,6 +9,7 @@ import (
 )
 
 const (
+	RepoRevisionWorkflowName  = "RepoRevisionWorkflow"
 	RepoFullCheckQueue        = "moderation_repo_full_check_queue"
 	RepoFullCheckWorkflowName = "RepoFullCheckWorkflow"
 )
@@ -36,10 +37,11 @@ const (
 )
 
 type Repo struct {
-	Namespace string
-	Name      string
-	RepoType  types.RepositoryType
-	Branch    string
+	UploadCheck *types.UploadReview
+	Namespace   string
+	Name        string
+	RepoType    types.RepositoryType
+	Branch      string
 }
 
 // PollCommentMediaItem describes one provider task whose result must be polled
@@ -78,3 +80,12 @@ var (
 	RepoFullCheckWorkflow              RepoFullCheckWorkflowFn
 	PollCommentMediaModerationWorkflow PollCommentMediaWorkflowFn
 )
+
+// RepoRevision carries the baseline reserved before submitting the workflow.
+type RepoRevision struct {
+	Request      types.RepoModerationRequest
+	RepoID       int64
+	Generation   int64
+	BaseBranch   string
+	BaseRevision string
+}

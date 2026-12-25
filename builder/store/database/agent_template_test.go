@@ -15,6 +15,7 @@ import (
 )
 
 func TestAgentTemplateStore_CRUD(t *testing.T) {
+	t.Parallel()
 	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAgentTemplate)
 
@@ -96,6 +97,7 @@ func TestAgentTemplateStore_CRUD(t *testing.T) {
 }
 
 func TestAgentTemplateStore_ListByUserUUID_WithPublicTemplates(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentTemplate)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -164,6 +166,7 @@ func TestAgentTemplateStore_ListByUserUUID_WithPublicTemplates(t *testing.T) {
 }
 
 func TestAgentTemplateStore_NotFound(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentTemplate)
 	ctx := context.TODO()
 
@@ -181,6 +184,7 @@ func TestAgentTemplateStore_NotFound(t *testing.T) {
 }
 
 func TestAgentTemplateStore_Update_NonExistent(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentTemplate)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -203,6 +207,7 @@ func TestAgentTemplateStore_Update_NonExistent(t *testing.T) {
 }
 
 func TestAgentTemplateStore_Delete_NonExistent(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentTemplate)
 
 	ctx := context.TODO()
@@ -215,6 +220,7 @@ func TestAgentTemplateStore_Delete_NonExistent(t *testing.T) {
 }
 
 func TestAgentTemplateStore_ListByUserUUID_WithFilters(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentTemplate)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -289,6 +295,7 @@ func TestAgentTemplateStore_ListByUserUUID_WithFilters(t *testing.T) {
 }
 
 func TestAgentTemplateStore_ListByUserUUID_WithEditableFilter(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentTemplate)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()
@@ -383,6 +390,7 @@ func TestAgentTemplateStore_ListByUserUUID_WithEditableFilter(t *testing.T) {
 }
 
 func TestAgentTemplateStore_Curation(t *testing.T) {
+	t.Parallel()
 	phase4UUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAgentTemplate)
 
@@ -599,6 +607,7 @@ var sqlFixturesAgentTemplate = testutil.NewSharedSQLFixtures(testutil.SQLFixture
 // TestAgentTemplateRepositoryLinkMigrationRollbackAndForward checks that the down migration
 // reverses every schema object created by the up migration, in reverse dependency order.
 func TestAgentTemplateRepositoryLinkMigrationRollbackAndForward(t *testing.T) {
+	t.Parallel()
 	statements := func(direction string) []string {
 		content, err := os.ReadFile("migrations/20261115084518_add_agent_template_repository_id." + direction + ".sql")
 		require.NoError(t, err)
@@ -627,6 +636,7 @@ func TestAgentTemplateRepositoryLinkMigrationRollbackAndForward(t *testing.T) {
 // TestAgentTemplateStore_ListAccessibleRepositoryScope checks the repository access predicates
 // applied to both the count and page queries for readable, editable and administered scopes.
 func TestAgentTemplateStore_ListAccessibleRepositoryScope(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	columns := []string{"id", "type", "user_uuid", "repository_id", "name", "is_pinned", "recommended", "repository_private", "repository_path"}
 	const joinAndBase = "LEFT JOIN repositories AS r ON r.id = at.repository_id AND r.deleted_at IS NULL AND r.repository_type = 'code'"

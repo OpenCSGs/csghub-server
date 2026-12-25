@@ -20,16 +20,15 @@ type ResponsesTokenCounter interface {
 }
 
 type responsesTokenCounterImpl struct {
-	request        *types.ResponsesRequest
-	response       *types.ResponsesResponse
-	usage          *types.ResponsesUsage
-	outputText     strings.Builder
-	refusalText    strings.Builder
-	reasoningText  strings.Builder
-	toolCallText   strings.Builder
-	tokenizer      Tokenizer
-	promptFallback strings.Builder
-	computedUsage  *Usage
+	request       *types.ResponsesRequest
+	response      *types.ResponsesResponse
+	usage         *types.ResponsesUsage
+	outputText    strings.Builder
+	refusalText   strings.Builder
+	reasoningText strings.Builder
+	toolCallText  strings.Builder
+	tokenizer     Tokenizer
+	computedUsage *Usage
 }
 
 func NewResponsesTokenCounter(tokenizer Tokenizer) ResponsesTokenCounter {
@@ -43,8 +42,6 @@ func (c *responsesTokenCounterImpl) Request(req *types.ResponsesRequest) {
 	cp := *req
 	c.request = &cp
 	c.computedUsage = nil
-	c.promptFallback.Reset()
-	c.promptFallback.WriteString(types.ResponsesPromptText(req))
 }
 
 func (c *responsesTokenCounterImpl) Response(resp *types.ResponsesResponse) {
@@ -110,7 +107,7 @@ func (c *responsesTokenCounterImpl) Usage(ctx context.Context) (*Usage, error) {
 		return usage, nil
 	}
 
-	promptText := c.promptFallback.String()
+	promptText := types.ResponsesPromptText(c.request)
 	outputText := c.outputText.String() + c.refusalText.String() + c.reasoningText.String() + c.toolCallText.String()
 	if strings.TrimSpace(promptText) == "" && strings.TrimSpace(outputText) == "" {
 		return nil, errors.New("no responses usage found and no text available for fallback estimate")

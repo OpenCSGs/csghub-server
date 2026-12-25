@@ -49,6 +49,9 @@ func TestMirrorSyncAuthorization(t *testing.T) {
 			tt.request.Namespace = "ns"
 			tt.request.Name = "repo"
 			tt.request.RepoType = types.ModelRepo
+			if quarantineModels {
+				tt.request.RepoType = types.CodeRepo
+			}
 			tt.request.CloneUrl = "https://8.8.8.8/ns/repo.git"
 			tt.request.RelativePath = "models_ns/repo.git"
 
@@ -60,8 +63,16 @@ func TestMirrorSyncAuthorization(t *testing.T) {
 						req.RemoteParams.ResolvedAddress == "8.8.8.8"
 				}),
 			).Return(&gitalypb.FetchRemoteResponse{}, nil)
-			tester.mocks.refClient.EXPECT().ListRefs(mock.Anything, mock.Anything).
-				Return(&MockGrpcStreamClient[*gitalypb.ListRefsResponse]{}, nil)
+			refs := &MockGrpcStreamClient[*gitalypb.ListRefsResponse]{}
+			if !quarantineModels {
+				// An ordinary staged model ref still publishes without a README lookup.
+				refs.data = []*gitalypb.ListRefsResponse{{References: []*gitalypb.ListRefsResponse_Reference{{
+					Name: []byte(mirrorStagingRefPrefix + "/heads/main"), Target: "abc",
+				}}}}
+			}
+			tester.mocks.refClient.EXPECT().ListRefs(mock.Anything, mock.MatchedBy(func(req *gitalypb.ListRefsRequest) bool {
+				return !req.PeelTags
+			})).Return(refs, nil)
 			updateStream := &MockGrpcStreamClientFull[
 				*gitalypb.UpdateReferencesRequest,
 				*gitalypb.UpdateReferencesResponse,

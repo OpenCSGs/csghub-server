@@ -22,3 +22,17 @@ func TestRecovery(t *testing.T) {
 
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 }
+
+func TestRecoveryPropagatesAbortHandler(t *testing.T) {
+	r := gin.New()
+	r.Use(Recovery())
+	r.GET("/abort", func(c *gin.Context) {
+		panic(http.ErrAbortHandler)
+	})
+
+	req, _ := http.NewRequest("GET", "/abort", nil)
+	w := httptest.NewRecorder()
+	assert.PanicsWithValue(t, http.ErrAbortHandler, func() {
+		r.ServeHTTP(w, req)
+	})
+}

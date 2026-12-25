@@ -6,22 +6,45 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	mockdb "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/store/database"
+	"opencsg.com/csghub-server/builder/store/cache"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 )
 
+func newTestMiniRedis(t *testing.T) (*miniredis.Miniredis, cache.RedisClient) {
+	t.Helper()
+	mr := miniredis.RunT(t)
+	rc, err := cache.NewCache(context.Background(), cache.RedisConfig{Addr: mr.Addr()})
+	require.NoError(t, err)
+	return mr, rc
+}
+
+func jwtTestRedis(t *testing.T) cache.RedisClient {
+	t.Helper()
+	_, rc := newTestMiniRedis(t)
+	return rc
+}
+
+func jwtTestUserStore(t *testing.T) *mockdb.MockUserStore {
+	t.Helper()
+	users := mockdb.NewMockUserStore(t)
+	users.EXPECT().CheckTokenIdentity(mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+	return users
+}
+
 func TestJwtComponent_GenerateToken(t *testing.T) {
-	mockus := mockdb.NewMockUserStore(t)
+	mockus := jwtTestUserStore(t)
 	jwt := &jwtComponentImpl{
 		SigningKey: []byte("test-signing-key"),
-		us:         mockus,
-		ValidTime:  time.Hour,
+		us:         mockus, rc: jwtTestRedis(t),
+		ValidTime: time.Hour,
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -50,11 +73,11 @@ func TestJwtComponent_GenerateToken(t *testing.T) {
 }
 
 func TestJwtComponent_NonAdminRefreshKeepsSlidingExpiration(t *testing.T) {
-	mockus := mockdb.NewMockUserStore(t)
+	mockus := jwtTestUserStore(t)
 	jwtc := &jwtComponentImpl{
 		SigningKey: []byte("test-signing-key"),
-		us:         mockus,
-		ValidTime:  24 * time.Hour,
+		us:         mockus, rc: jwtTestRedis(t),
+		ValidTime: 24 * time.Hour,
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -66,9 +89,11 @@ func TestJwtComponent_NonAdminRefreshKeepsSlidingExpiration(t *testing.T) {
 	}
 	mockus.EXPECT().FindByUUID(ctx, user.UUID, types.UserWithAdminPermissions).Return(user, nil).Once()
 
+	old, err := jwtc.signClaims(jwtc.buildClaims(user, time.Now().Add(time.Minute)))
+	require.NoError(t, err)
 	claims, token, err := jwtc.RefreshToken(ctx, types.RefreshJWTReq{
 		UUID:     user.UUID,
-		OldToken: "old-refresh-token",
+		OldToken: old,
 	})
 	require.NoError(t, err)
 	require.NotEmpty(t, token)
@@ -80,10 +105,15 @@ func TestJwtComponent_ParseToken_RoleAssignments(t *testing.T) {
 	for _, tt := range userRoleOutputCases() {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
-			us := mockdb.NewMockUserStore(t)
+			us := jwtTestUserStore(t)
 			us.EXPECT().FindByUUID(ctx, tt.user.UUID, types.UserWithAdminPermissions).Return(&tt.user, nil).Once()
-			jwtc := &jwtComponentImpl{SigningKey: []byte("test-signing-key"), us: us}
-			token, err := jwtc.signClaims(jwtc.buildClaims(&tt.user, time.Now().Add(time.Hour)))
+			const sessionID = "role-assignment-test-session"
+			jwtc := &jwtComponentImpl{SigningKey: []byte("test-signing-key"), us: us, rc: newTestAdminIdleRedis(t, &tt.user, sessionID)}
+			claims := jwtc.buildClaims(&tt.user, time.Now().Add(time.Hour))
+			if tt.user.HasAdminRole() {
+				claims.ID = sessionID
+			}
+			token, err := jwtc.signClaims(claims)
 			require.NoError(t, err)
 
 			user, err := jwtc.ParseToken(ctx, token)
@@ -99,7 +129,7 @@ func TestJwtComponent_ParseToken_RoleAssignments(t *testing.T) {
 
 // TestJwtComponentRejectsMissingUUID prevents username reuse from selecting another account.
 func TestJwtComponentRejectsMissingUUID(t *testing.T) {
-	users := mockdb.NewMockUserStore(t)
+	users := jwtTestUserStore(t)
 	component := &jwtComponentImpl{us: users, SigningKey: []byte("signing-key")}
 	token, err := component.signClaims(component.buildClaims(&database.User{Username: "reused-name"}, time.Now().Add(time.Hour)))
 	require.NoError(t, err)
@@ -112,17 +142,17 @@ func TestJwtComponentRejectsMissingUUID(t *testing.T) {
 func TestJwtComponentFrozenAccount(t *testing.T) {
 	ctx := context.Background()
 	user := &database.User{UUID: "frozen-user", Username: "owner", LoginFrozen: true}
-	users := mockdb.NewMockUserStore(t)
-	users.EXPECT().FindByUUID(ctx, user.UUID, types.UserWithAdminPermissions).Return(user, nil).Times(4)
-	component := &jwtComponentImpl{us: users, SigningKey: []byte("signing-key"), ValidTime: time.Hour}
+	users := jwtTestUserStore(t)
+	users.EXPECT().FindByUUID(ctx, user.UUID, types.UserWithAdminPermissions).Return(user, nil).Times(3)
+	component := &jwtComponentImpl{us: users, rc: jwtTestRedis(t), SigningKey: []byte("signing-key"), ValidTime: time.Hour}
 	token, err := component.signClaims(component.buildClaims(user, time.Now().Add(time.Hour)))
 	require.NoError(t, err)
 	_, _, err = component.GenerateLoginToken(ctx, types.CreateJWTReq{UUID: user.UUID})
 	require.ErrorIs(t, err, errorx.ErrForbidden)
 	_, _, err = component.GenerateToken(ctx, types.CreateJWTReq{UUID: user.UUID})
-	require.ErrorIs(t, err, errorx.ErrForbidden)
+	require.ErrorIs(t, err, errorx.ErrNeedOldToken)
 	_, _, err = component.RefreshToken(ctx, types.RefreshJWTReq{UUID: user.UUID, OldToken: token})
-	require.ErrorIs(t, err, errorx.ErrForbidden)
+	require.ErrorIs(t, err, errorx.ErrInvalidJWT)
 	_, err = component.ParseToken(ctx, token)
 	require.ErrorIs(t, err, errorx.ErrInvalidJWT)
 }
@@ -130,10 +160,10 @@ func TestJwtComponentFrozenAccount(t *testing.T) {
 // TestJwtComponent_ParseToken_RenamedIdentity keeps old signed sessions bound to the same UUID after name reuse.
 func TestJwtComponent_ParseToken_RenamedIdentity(t *testing.T) {
 	ctx := context.Background()
-	us := mockdb.NewMockUserStore(t)
+	us := jwtTestUserStore(t)
 	current := &database.User{UUID: "original-uuid", Username: "APPLE_abcd"}
 	us.EXPECT().FindByUUID(ctx, current.UUID, types.UserWithAdminPermissions).Return(current, nil).Once()
-	jwtc := &jwtComponentImpl{SigningKey: []byte("test-signing-key"), us: us}
+	jwtc := &jwtComponentImpl{SigningKey: []byte("test-signing-key"), us: us, rc: jwtTestRedis(t)}
 	old := &database.User{UUID: current.UUID, Username: "APPLE"}
 	token, err := jwtc.signClaims(jwtc.buildClaims(old, time.Now().Add(time.Hour)))
 	require.NoError(t, err)
@@ -159,11 +189,11 @@ func TestJwtComponent_ParseToken_RejectsUnboundIdentity(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			us := mockdb.NewMockUserStore(t)
+			us := jwtTestUserStore(t)
 			if tc.uuid != "" {
 				us.EXPECT().FindByUUID(ctx, tc.uuid, types.UserWithAdminPermissions).Return(tc.result, tc.failure).Once()
 			}
-			jwtc := &jwtComponentImpl{SigningKey: []byte("test-signing-key"), us: us}
+			jwtc := &jwtComponentImpl{SigningKey: []byte("test-signing-key"), us: us, rc: jwtTestRedis(t)}
 			token, err := jwtc.signClaims(jwtc.buildClaims(&database.User{UUID: tc.uuid, Username: "APPLE"}, time.Now().Add(time.Hour)))
 			require.NoError(t, err)
 			_, err = jwtc.ParseToken(ctx, token)
@@ -193,7 +223,7 @@ func TestJwtComponent_GenerateGitReadToken(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := NewJwtComponent(tc.key, tc.hours).(*jwtComponentImpl)
-			users := mockdb.NewMockUserStore(t)
+			users := jwtTestUserStore(t)
 			c.us = users
 			if !tc.invalid {
 				u := &database.User{UUID: tc.uuid, Username: "remote-user", LoginFrozen: tc.frozen}

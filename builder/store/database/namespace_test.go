@@ -13,6 +13,7 @@ import (
 )
 
 func TestNamespaceStore_All(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesNamespace)
 	ctx := context.TODO()
 
@@ -53,6 +54,7 @@ func TestNamespaceStore_All(t *testing.T) {
 }
 
 func TestNamespaceStore_FindByUUIDsLoadsUser(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesNamespace)
@@ -79,6 +81,7 @@ func TestNamespaceStore_FindByUUIDsLoadsUser(t *testing.T) {
 }
 
 func TestNamespaceStoreFindByPathCaseConflicts(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesNamespace)
 	ctx := context.TODO()
 
@@ -101,6 +104,7 @@ func TestNamespaceStoreFindByPathCaseConflicts(t *testing.T) {
 
 // TestNamespaceStore_FindByPathWithDeleted verifies soft-deleted namespaces remain available for tuple cleanup.
 func TestNamespaceStore_FindByPathWithDeleted(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesNamespace)
 	ctx := context.TODO()
 	store := database.NewNamespaceStoreWithDB(db)

@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -46,6 +47,23 @@ type AccountStatisticsStore interface {
 	ListByUserIDAndDate(ctx context.Context, req types.AcctBillsReq) (AccountStatisticsRes, error)
 	ListStatisticsDetailByUserID(ctx context.Context, req types.AcctBillsDetailReq) (AccountStatisticsDetailRes, error)
 	SummaryByUserIDAndDate(ctx context.Context, req types.AcctBillsReq) (AccountStatisticsSummaryRes, error)
+	// ListConsumptionReport aggregates account_statistics into per-(user,
+	// scene, instance) rows over a day range for the administrator consumption
+	// report. account_statistics only holds metering (consumption) rows, so no
+	// recharge filtering is needed here.
+	ListConsumptionReport(ctx context.Context, req types.ActStatementsReq) ([]ConsumptionReportRow, int, error)
+}
+
+// ConsumptionReportRow is one grouped row of the administrator consumption
+// report. The pagination total is counted separately so it stays the
+// pre-pagination grouped-row count even when the requested page overflows.
+type ConsumptionReportRow struct {
+	ID               int64     `bun:"id"`
+	UserUUID         string    `bun:"user_uuid"`
+	Scene            int       `bun:"scene"`
+	CustomerID       string    `bun:"customer_id"`
+	CreatedAt        time.Time `bun:"created_at"`
+	TotalConsumption float64   `bun:"total_consumption"`
 }
 
 func NewAccountStatisticsStore() AccountStatisticsStore {
@@ -229,4 +247,58 @@ func (s *accountStatisticsStoreImpl) SummaryByUserIDAndDate(ctx context.Context,
 	return AccountStatisticsSummaryRes{
 		Data: summaries,
 	}, nil
+}
+
+// ListConsumptionReport groups account_statistics by user, scene, and
+// instance over the [req.StartTime, req.EndTime) day range, mirroring the
+// daily-summary report's two-stage grouped query (windowed row count for
+// pagination). The request's StartTime/EndTime are an exclusive [start, end)
+// range (ValidateQueryDate shifts end_date +24h).
+func (s *accountStatisticsStoreImpl) ListConsumptionReport(ctx context.Context, req types.ActStatementsReq) ([]ConsumptionReportRow, int, error) {
+	var results []ConsumptionReportRow
+	baseQuery := s.db.Operator.Core.NewSelect().
+		Model((*AccountStatistics)(nil)).
+		Column("user_uuid", "scene", "customer_id").
+		ColumnExpr("MIN(id) AS id").
+		ColumnExpr("MIN(created_at) AS created_at").
+		ColumnExpr("SUM(consumption) AS total_consumption")
+
+	if req.UserUUID != "" {
+		baseQuery = baseQuery.Where("user_uuid = ?", req.UserUUID)
+	}
+	if req.Scene != 0 {
+		baseQuery = baseQuery.Where("scene = ?", req.Scene)
+	}
+	if req.InstanceName != "" {
+		baseQuery = baseQuery.Where("customer_id = ?", req.InstanceName)
+	}
+	if req.StartTime != "" && req.EndTime != "" {
+		baseQuery = baseQuery.Where("event_date >= ? AND event_date < ?", req.StartTime, req.EndTime)
+	}
+	baseQuery = baseQuery.Group("user_uuid", "scene", "customer_id")
+
+	// Count the grouped rows separately from the page scan so the total stays
+	// the pre-pagination count even when the requested page overflows.
+	totalCount, err := baseQuery.Count(ctx)
+	if err != nil {
+		return results, 0, fmt.Errorf("count consumption report rows error: %w", err)
+	}
+
+	selectQuery := s.db.Operator.Core.NewSelect().
+		TableExpr("(?) AS grouped", baseQuery).
+		Column("id", "user_uuid", "scene", "customer_id", "created_at", "total_consumption").
+		OrderExpr("id")
+
+	if req.Per > 0 {
+		selectQuery = selectQuery.
+			Limit(req.Per).
+			Offset((req.Page - 1) * req.Per)
+	}
+
+	err = selectQuery.Scan(ctx, &results)
+	if err != nil {
+		return results, 0, fmt.Errorf("list consumption report rows error: %w", err)
+	}
+
+	return results, totalCount, nil
 }

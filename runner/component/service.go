@@ -159,6 +159,9 @@ func (s *serviceComponentImpl) generateService(ctx context.Context, cluster *clu
 	if request.Env != nil {
 		// generate env
 		for key, value := range request.Env {
+			if spaceAdmissionEnabled && request.RepoType == string(types.SpaceRepo) && strings.EqualFold(key, "PIP_INDEX_URL") {
+				continue
+			}
 			environments = append(environments, corev1.EnvVar{Name: key, Value: value})
 			if key == "REVISION" {
 				revision = value
@@ -175,6 +178,12 @@ func (s *serviceComponentImpl) generateService(ctx context.Context, cluster *clu
 		if err != nil {
 			return nil, fmt.Errorf("port is not valid number, error: %w", err)
 		}
+	}
+
+	// SHA-256 revisions exceed the 63-byte Kubernetes label limit. The full
+	// commit remains in REVISION and the Space release annotation.
+	if request.RepoType == string(types.SpaceRepo) && len(revision) > 63 {
+		revision = revision[:63]
 	}
 
 	// fix no gpu request case
@@ -352,8 +361,18 @@ func (s *serviceComponentImpl) getNimSecret(ctx context.Context, cluster *cluste
 	return string(secret.Data["NGC_API_KEY"]), nil
 }
 
-func (s *serviceComponentImpl) getServicePodsWithStatus(ctx context.Context, cluster *cluster.Cluster, svcName string, namespace string) (*types.InstanceInfo, []types.Revision, error) {
-	labelSelector := fmt.Sprintf("%s=%s", KeyServiceLabel, svcName)
+func serviceSelector(svc *v1.Service) string {
+	selector := labels.Set{KeyServiceLabel: svc.Name}
+	if isSpaceService(svc) {
+		selector[types.StreamKeyDeployID] = svc.Annotations[KeyDeployID]
+		selector[types.StreamKeyDeployTaskID] = svc.Annotations[KeyTaskID]
+	}
+	return selector.String()
+}
+
+func (s *serviceComponentImpl) getServicePodsWithStatus(ctx context.Context, cluster *cluster.Cluster, svc *v1.Service) (*types.InstanceInfo, []types.Revision, error) {
+	labelSelector := serviceSelector(svc)
+	svcName, namespace := svc.Name, svc.Namespace
 	// Get the list of Pods based on the label selector
 	pods, err := cluster.Client.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{
 		LabelSelector: labelSelector,
@@ -617,6 +636,17 @@ func (s *serviceComponentImpl) runInformer() {
 	wg.Wait()
 }
 
+func isSpaceService(svc *v1.Service) bool {
+	return spaceAdmissionEnabled && svc.Annotations[KeyDeployType] == strconv.Itoa(types.SpaceType)
+}
+
+func serviceStatusChanged(old, next *v1.Service) bool {
+	return getReadyCondition(old) != getReadyCondition(next) || isSpaceService(next) &&
+		(old.Annotations[KeyTaskID] != next.Annotations[KeyTaskID] ||
+			old.Annotations[KeyDeployID] != next.Annotations[KeyDeployID] ||
+			old.Status.ObservedGeneration != next.Status.ObservedGeneration)
+}
+
 // Run service informer, main handle the service changes
 func (s *serviceComponentImpl) runServiceInformer(stopCh <-chan struct{}, cluster *cluster.Cluster) {
 	informerFactory := externalversions.NewSharedInformerFactoryWithOptions(
@@ -637,9 +667,7 @@ func (s *serviceComponentImpl) runServiceInformer(stopCh <-chan struct{}, cluste
 		UpdateFunc: func(oldObj, newObj any) {
 			new := newObj.(*v1.Service)
 			old := oldObj.(*v1.Service)
-			newStatus := getReadyCondition(new)
-			oldStatus := getReadyCondition(old)
-			if newStatus != oldStatus {
+			if serviceStatusChanged(old, new) {
 				err := s.updateServiceInDB(*new, cluster.ID, nil)
 				if err != nil {
 					slog.Error("failed to update service status by informer update callback", slog.Any("service", new.Name), slog.Any("error", err))
@@ -775,6 +803,7 @@ func (s *serviceComponentImpl) runPodInformer(stopCh <-chan struct{}, cluster *c
 					Get(ctx, serviceName, metav1.GetOptions{})
 				if err != nil {
 					slog.Error("failed to get service", slog.Any("service", serviceName), slog.Any("error", err))
+					return
 				}
 				err = s.updateServiceInDB(*svc, cluster.ID, new)
 				if err != nil {
@@ -792,6 +821,7 @@ func (s *serviceComponentImpl) runPodInformer(stopCh <-chan struct{}, cluster *c
 					Get(ctx, serviceName, metav1.GetOptions{})
 				if err != nil {
 					slog.Error("failed to get service ", slog.Any("service", serviceName), slog.Any("error", err))
+					return
 				}
 				err = s.updateServiceInDB(*svc, cluster.ID, new)
 				if err != nil {
@@ -828,12 +858,14 @@ func (s *serviceComponentImpl) addServiceInDB(svc v1.Service, clusterID string) 
 	deployIDStr := svc.Annotations[KeyDeployID]
 	deployID, err := strconv.ParseInt(deployIDStr, 10, 64)
 	if err != nil {
+		deployID = 0
 		slog.Warn("failed to convert deploy id", slog.Any("service", svc.Name),
 			slog.Any("deploy_id", deployIDStr), slog.Any("error", err))
 	}
 	taskIDStr := svc.Annotations[KeyTaskID]
 	taskID, err := strconv.ParseInt(taskIDStr, 10, 64)
 	if err != nil {
+		taskID = 0
 		slog.Warn("failed to convert deploy task id", slog.Any("service", svc.Name),
 			slog.Any("deploy_task_id", taskIDStr), slog.Any("error", err))
 	}
@@ -841,6 +873,9 @@ func (s *serviceComponentImpl) addServiceInDB(svc v1.Service, clusterID string) 
 	deployType, err := strconv.Atoi(deployTypeStr)
 	if err != nil {
 		deployType = 0
+	}
+	if isSpaceService(&svc) && (deployID <= 0 || taskID <= 0) {
+		return errors.New("invalid Space service identity")
 	}
 	userID := svc.Annotations[KeyUserID]
 	deploySku := svc.Annotations[KeyDeploySKU]
@@ -875,23 +910,59 @@ func (s *serviceComponentImpl) addServiceInDB(svc v1.Service, clusterID string) 
 		service.DesiredReplica = desiredReplicas
 		service.ActualReplica = int(deployment.Status.Replicas)
 	}
-	err = s.addKServiceWithEvent(ctx, service)
+	saved, err := s.storeNewService(ctx, service, false)
 	if err != nil {
 		return fmt.Errorf("failed to add kservice for informer callback error: %w", err)
+	}
+	if !saved {
+		return nil
 	}
 
 	s.reportServiceLog(types.KsvcCreated.String(), service, nil, &status)
 	return nil
 }
 
+// A late pod event may carry the name of a service already reused by the
+// next task. Only the service annotations can advance the stored binding.
+func bindServiceTask(svc *v1.Service, pod *corev1.Pod, current *database.KnativeService) (changed, accept bool) {
+	if !isSpaceService(svc) {
+		return false, !isSpaceTask(current)
+	}
+	deployID, err := strconv.ParseInt(svc.Annotations[KeyDeployID], 10, 64)
+	if err != nil || deployID <= 0 || (current.DeployID != 0 && current.DeployID != deployID) {
+		return false, false
+	}
+	taskID, err := strconv.ParseInt(svc.Annotations[KeyTaskID], 10, 64)
+	if err != nil || taskID <= 0 || taskID < current.TaskID {
+		return false, false
+	}
+	if pod != nil && (pod.Labels[types.StreamKeyDeployTaskID] != svc.Annotations[KeyTaskID] ||
+		pod.Labels[types.StreamKeyDeployID] != svc.Annotations[KeyDeployID]) {
+		return false, false
+	}
+	changed = current.TaskID != taskID
+	if changed {
+		current.ClusterNode = ""
+	}
+	current.DeployID, current.TaskID, current.DeployType = deployID, taskID, types.SpaceType
+	return changed, true
+}
+
 func (s *serviceComponentImpl) updateServiceInDB(svc v1.Service, clusterID string, pod *corev1.Pod) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	status, err := s.getServiceStatus(ctx, svc, clusterID)
+	oldService, err := s.serviceStore.Get(ctx, svc.Name, clusterID)
+	if errors.Is(err, sql.ErrNoRows) && isSpaceService(&svc) {
+		return s.addServiceInDB(svc, clusterID)
+	}
 	if err != nil {
 		return err
 	}
-	oldService, err := s.serviceStore.Get(ctx, svc.Name, clusterID)
+	taskChanged, accept := bindServiceTask(&svc, pod, oldService)
+	if !accept {
+		return nil
+	}
+	status, err := s.getServiceStatus(ctx, svc, clusterID)
 	if err != nil {
 		return err
 	}
@@ -915,9 +986,12 @@ func (s *serviceComponentImpl) updateServiceInDB(svc v1.Service, clusterID strin
 		oldService.ClusterNode = pod.Spec.NodeName
 	}
 
-	err = s.updateKServiceWithEvent(ctx, oldService, status)
+	saved, err := s.updateKServiceWithEvent(ctx, oldService, status, taskChanged)
 	if err != nil {
 		return fmt.Errorf("failed to update kservice for informer callback error: %w", err)
+	}
+	if !saved {
+		return nil
 	}
 
 	s.reportServiceLog(types.KsvcUpdated.String(), oldService, pod, &status)
@@ -927,13 +1001,11 @@ func (s *serviceComponentImpl) updateServiceInDB(svc v1.Service, clusterID strin
 // Get Revision by Service name
 func (s *serviceComponentImpl) getDeploymentByServiceName(ctx context.Context, service v1.Service, clusterID string) (*appsv1.Deployment, error) {
 
-	// Extract the latest ready Revision name
-	svcName := service.Name
 	cluster, err := s.clusterPool.GetClusterByID(ctx, clusterID)
 	if err != nil {
 		return nil, fmt.Errorf("fail to get cluster, error: %w", err)
 	}
-	labelSelector := fmt.Sprintf("serving.knative.dev/service=%s", svcName)
+	labelSelector := serviceSelector(&service)
 	deployments, err := cluster.Client.AppsV1().Deployments(s.k8sNameSpace).List(ctx, metav1.ListOptions{
 		LabelSelector: labelSelector,
 	})
@@ -944,6 +1016,10 @@ func (s *serviceComponentImpl) getDeploymentByServiceName(ctx context.Context, s
 }
 
 func (s *serviceComponentImpl) getServiceStatus(ctx context.Context, ks v1.Service, clusterID string) (resp types.StatusResponse, err error) {
+	if isSpaceService(&ks) && ks.Status.ObservedGeneration < ks.Generation {
+		// The previous generation can still be healthy during the rollout.
+		return types.StatusResponse{Code: common.Deploying}, nil
+	}
 	serviceCondition := ks.Status.GetCondition(v1.ServiceConditionReady)
 	cluster, err := s.clusterPool.GetClusterByID(ctx, clusterID)
 	serviceMsg, serviceReason := "", ""
@@ -954,18 +1030,23 @@ func (s *serviceComponentImpl) getServiceStatus(ctx context.Context, ks v1.Servi
 	slog.InfoContext(ctx, "get service condition in getServiceStatus",
 		slog.Any("ksvc_name", ks.Name), slog.Any("condition", serviceCondition))
 	if serviceCondition != nil {
-		status, _, err := GetServiceExternalStatus(ctx, cluster, &ks, ks.Namespace)
+		status := serviceCondition.Status
+		if !isSpaceService(&ks) {
+			status, _, err = GetServiceExternalStatus(ctx, cluster, &ks, ks.Namespace)
+		}
 		if err != nil {
 			return resp, fmt.Errorf("fail to get service external status, error: %w", err)
 		}
 		slog.InfoContext(ctx, "get service external status in getServiceStatus",
 			slog.Any("ksvc_name", ks.Name), slog.Any("status", status))
-		serviceCondition.Status = status
+		condition := *serviceCondition
+		condition.Status = status
+		serviceCondition = &condition
 		serviceMsg = serviceCondition.Message
 		serviceReason = serviceCondition.Reason
 	}
 
-	instInfo, revsions, err := s.getServicePodsWithStatus(ctx, cluster, ks.Name, ks.Namespace)
+	instInfo, revsions, err := s.getServicePodsWithStatus(ctx, cluster, &ks)
 	if err != nil {
 		return resp, fmt.Errorf("fail to get service pod name list,error: %v ", err)
 	}
@@ -1103,36 +1184,60 @@ func (s *serviceComponentImpl) GetServiceByName(ctx context.Context, svcName, cl
 }
 
 func (s *serviceComponentImpl) RunService(ctx context.Context, req types.SVCRequest) error {
+	if err := prepareSpaceRun(&req); err != nil {
+		return err
+	}
 	if req.PD != nil && req.PD.Enabled {
 		return s.runServicePD(ctx, req)
 	}
 	if req.Hardware.Replicas > 1 {
 		return s.runServiceMultiHost(ctx, req)
-	} else {
-		return s.runServiceSingleHost(ctx, req)
 	}
+	return s.runServiceSingleHost(ctx, req)
 }
 
-// RunService
 func (s *serviceComponentImpl) runServiceSingleHost(ctx context.Context, req types.SVCRequest) error {
 	cluster, err := s.clusterPool.GetClusterByID(ctx, req.ClusterID)
 	if err != nil {
 		return fmt.Errorf("fail to get cluster, error %v ", err)
 	}
-	slog.Info("get cluster for run service", slog.Any("cluster", cluster))
-	// check if the ksvc exists
-	_, err = cluster.KnativeClient.ServingV1().Services(s.k8sNameSpace).Get(ctx, req.SvcName, metav1.GetOptions{})
-	if err == nil {
-		err = s.removeServiceForcely(ctx, cluster, req.SvcName)
-		if err != nil {
-			slog.Error("fail to remove service", slog.Any("error", err), slog.Any("req", req))
-		}
-		slog.Info("service already exists,delete it first", slog.String("svc_name", req.SvcName), slog.Any("image_id", req.ImageID))
-	}
 	service, err := s.generateService(ctx, cluster, req)
 	if err != nil {
 		return fmt.Errorf("fail to generate service, %v ", err)
 	}
+	if err := s.mountServiceStorage(ctx, cluster, req, service); err != nil {
+		return err
+	}
+	s.applyModelCache(ctx, cluster, req, service)
+
+	created, err := s.publishService(ctx, cluster, service)
+	if err != nil {
+		return err
+	}
+	slog.DebugContext(ctx, "published ksvc", "service", service.Name, "task_id", req.TaskId, "changed", created)
+	// A retry after Kubernetes accepted the task must still repair a missing
+	// or older row. The conditional placeholder cannot regress a live task.
+	req.ClusterID = cluster.ID
+
+	newKS := &database.KnativeService{
+		Code:       common.Deploying,
+		Name:       req.SvcName,
+		ClusterID:  req.ClusterID,
+		Status:     corev1.ConditionUnknown,
+		DeployID:   req.DeployID,
+		UserUUID:   req.UserID,
+		DeployType: req.DeployType,
+		TaskID:     req.TaskId,
+	}
+
+	_, err = s.storeNewService(ctx, newKS, true)
+	if err != nil {
+		return fmt.Errorf("failed to add knative service for run single host error: %w", err)
+	}
+	return nil
+}
+
+func (s *serviceComponentImpl) mountServiceStorage(ctx context.Context, cluster *cluster.Cluster, req types.SVCRequest, service *v1.Service) error {
 	volumes := []corev1.Volume{}
 	volumeMounts := []corev1.VolumeMount{}
 	if req.DeployType != types.SpaceType {
@@ -1159,7 +1264,7 @@ func (s *serviceComponentImpl) runServiceSingleHost(ctx context.Context, req typ
 		slog.Any("storageclass", cluster.StorageClass), slog.Any("svc_name", req.SvcName))
 	if len(cluster.StorageClass) > 0 {
 		slog.Info("using storageclass for cache", slog.Any("cluster_id", cluster.ID), slog.Any("svc_name", req.SvcName))
-		err = s.newPersistentVolumeClaim(pvcName, ctx, cluster, req.Hardware)
+		err := s.newPersistentVolumeClaim(pvcName, ctx, cluster, req.Hardware)
 		if err != nil {
 			return fmt.Errorf("failed to create persist volume, %v", err)
 		}
@@ -1179,33 +1284,24 @@ func (s *serviceComponentImpl) runServiceSingleHost(ctx context.Context, req typ
 	}
 	service.Spec.Template.Spec.Volumes = volumes
 	service.Spec.Template.Spec.Containers[0].VolumeMounts = volumeMounts
-	s.applyModelCache(ctx, cluster, req, service)
-
-	// create ksvc
-	_, err = cluster.KnativeClient.ServingV1().Services(s.k8sNameSpace).Create(ctx, service, metav1.CreateOptions{})
-	if err != nil {
-		return fmt.Errorf("failed to create service, error: %v, req: %v", err, req)
-	}
-	slog.DebugContext(ctx, "created ksvc", slog.Any("knative service", service))
-	// add a placeholder service
-	req.ClusterID = cluster.ID
-
-	newKS := &database.KnativeService{
-		Code:       common.Deploying,
-		Name:       req.SvcName,
-		ClusterID:  req.ClusterID,
-		Status:     corev1.ConditionUnknown,
-		DeployID:   req.DeployID,
-		UserUUID:   req.UserID,
-		DeployType: req.DeployType,
-		TaskID:     req.TaskId,
-	}
-
-	err = s.addKServiceWithEvent(ctx, newKS)
-	if err != nil {
-		return fmt.Errorf("failed to add knative service for run single host error: %v", err)
-	}
 	return nil
+}
+
+// replaceService preserves the existing delete-and-create path for models and CE.
+func (s *serviceComponentImpl) replaceService(ctx context.Context, cluster *cluster.Cluster, service *v1.Service) (bool, error) {
+	services := cluster.KnativeClient.ServingV1().Services(s.k8sNameSpace)
+	if previous, err := services.Get(ctx, service.Name, metav1.GetOptions{}); err == nil {
+		if err = checkModelUpdate(previous); err != nil {
+			return false, err
+		}
+		if err = s.removeServiceForcely(ctx, cluster, service.Name); err != nil {
+			slog.ErrorContext(ctx, "fail to remove service", "error", err, "service", service.Name)
+		}
+	}
+	if _, err := services.Create(ctx, service, metav1.CreateOptions{}); err != nil {
+		return false, fmt.Errorf("failed to create service: %w", err)
+	}
+	return true, nil
 }
 
 func (s *serviceComponentImpl) removeServiceForcely(ctx context.Context, cluster *cluster.Cluster, svcName string) error {
@@ -1333,6 +1429,9 @@ func (s *serviceComponentImpl) UpdateService(ctx context.Context, req types.Mode
 		resp.Message = "service not exist"
 		return &resp, nil
 	}
+	if err := checkModelUpdate(svc); err != nil {
+		return nil, err
+	}
 	// Update Image
 	containerImg := path.Join(s.modelDockerRegBase, req.ImageID)
 	svc.Spec.Template.Spec.Containers[0].Image = containerImg
@@ -1450,9 +1549,21 @@ func (s *serviceComponentImpl) GetServiceInfo(ctx context.Context, req types.Ser
 	return &resp, nil
 }
 
-// add place holder service, the status will be updated by the informer
-// push event for inside mode
-func (s *serviceComponentImpl) addKServiceWithEvent(ctx context.Context, ksvc *database.KnativeService) error {
+func isSpaceTask(ksvc *database.KnativeService) bool {
+	return spaceAdmissionEnabled && ksvc.DeployType == types.SpaceType && ksvc.TaskID > 0 && ksvc.DeployID > 0
+}
+
+// A task-bound Space can be written concurrently by the request, service
+// informer and pod informer. Emit events only for accepted writes.
+func (s *serviceComponentImpl) storeNewService(ctx context.Context, ksvc *database.KnativeService, placeholder bool) (bool, error) {
+	if isSpaceTask(ksvc) {
+		saved, err := s.serviceStore.UpsertForTask(ctx, ksvc, placeholder)
+		if err != nil || !saved {
+			return false, err
+		}
+	} else if err := s.serviceStore.Add(ctx, ksvc); err != nil {
+		return false, err
+	}
 	createEvent := types.ServiceEvent{
 		ServiceName: ksvc.Name,
 		Status:      ksvc.Code,
@@ -1463,16 +1574,21 @@ func (s *serviceComponentImpl) addKServiceWithEvent(ctx context.Context, ksvc *d
 		QueueName:   ksvc.QueueName,
 	}
 	s.pushEvent(types.RunnerServiceCreate, createEvent, ksvc.ClusterID)
-	slog.Debug("pushed create event in addKServiceWithEvent", slog.Any("createEvent", createEvent))
-	err := s.serviceStore.Add(ctx, ksvc)
-	if err != nil {
-		return fmt.Errorf("failed to add kservice error: %w", err)
-	}
-	return nil
+	return true, nil
 }
 
-func (s *serviceComponentImpl) updateKServiceWithEvent(ctx context.Context, ksvc *database.KnativeService, status types.StatusResponse) error {
-	if ksvc.Code != status.Code || status.Message != "" {
+func (s *serviceComponentImpl) updateKServiceWithEvent(ctx context.Context, ksvc *database.KnativeService, status types.StatusResponse, taskChanged bool) (bool, error) {
+	notify := taskChanged || ksvc.Code != status.Code || status.Message != ""
+	ksvc.Code = status.Code
+	if isSpaceTask(ksvc) {
+		saved, err := s.serviceStore.UpsertForTask(ctx, ksvc, false)
+		if err != nil || !saved {
+			return false, err
+		}
+	} else if err := s.serviceStore.Update(ctx, ksvc); err != nil {
+		return false, err
+	}
+	if notify {
 		updateEvent := types.ServiceEvent{
 			ServiceName: ksvc.Name,
 			Status:      status.Code,
@@ -1487,12 +1603,7 @@ func (s *serviceComponentImpl) updateKServiceWithEvent(ctx context.Context, ksvc
 		s.pushEvent(types.RunnerServiceChange, updateEvent, ksvc.ClusterID)
 	}
 
-	ksvc.Code = status.Code
-	err := s.serviceStore.Update(ctx, ksvc)
-	if err != nil {
-		return fmt.Errorf("failed to update kservice error: %w", err)
-	}
-	return nil
+	return true, nil
 }
 
 // Delete service, just mark the service as stopped and push event for inside mode
@@ -1618,6 +1729,9 @@ func (s *serviceComponentImpl) CreateRevisions(ctx context.Context, req types.Cr
 		return err
 	}
 
+	if err := checkModelUpdate(ksvc); err != nil {
+		return err
+	}
 	maxScale, ok := ksvc.Spec.Template.Annotations[KeyMaxScale]
 	if !ok {
 		return errorx.ErrRunnerGetMaxScaleFailed
@@ -1727,6 +1841,9 @@ func (s *serviceComponentImpl) SetVersionsTraffic(ctx context.Context, clusterId
 		return fmt.Errorf("fail to get service %s, error %v ", svcName, err)
 	}
 
+	if err := checkModelUpdate(ksvc); err != nil {
+		return err
+	}
 	revisionList, err := getRevisionList(ctx, cluster, s.k8sNameSpace, svcName)
 	if err != nil {
 		slog.ErrorContext(ctx, "fail to get revisions", slog.String("svcName", svcName), slog.String("clusterID", clusterId), slog.Any("error", err))
@@ -1799,6 +1916,9 @@ func (s *serviceComponentImpl) DeleteKsvcVersion(ctx context.Context, clusterId 
 		return errorx.ErrDeployNotFoundErr
 	}
 
+	if err := checkModelUpdate(ksvc); err != nil {
+		return err
+	}
 	hasOtherRevision := false
 	for _, item := range ksvc.Spec.Traffic {
 		if item.RevisionName != rev.RevisionName {

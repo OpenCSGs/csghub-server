@@ -373,15 +373,21 @@ func TestEvaluationComponent_GetEvaluation(t *testing.T) {
 		ID:       1,
 	}
 	c.mocks.stores.WorkflowMock().EXPECT().FindByID(ctx, int64(1)).Return(database.ArgoWorkflow{
-		ID:       1,
-		RepoIds:  []string{"Rowan/hellaswag"},
-		Datasets: []string{"Rowan/hellaswag"},
-		RepoType: "model",
-		Username: "test",
-		TaskName: "test",
-		TaskId:   "test",
-		TaskType: "evaluation",
-		Status:   "Succeed",
+		ID:        1,
+		RepoIds:   []string{"Rowan/hellaswag"},
+		Datasets:  []string{"Rowan/hellaswag"},
+		RepoType:  "model",
+		ClusterID: "c1",
+		Username:  "test",
+		TaskName:  "test",
+		TaskId:    "test",
+		TaskType:  "evaluation",
+		Status:    "Succeed",
+	}, nil)
+	c.mocks.stores.WorkflowMock().EXPECT().PrioritiesByIDs(ctx, []int64{1}).Return(map[int64]int32{1: 30}, nil)
+	c.mocks.stores.ClusterInfoMock().EXPECT().ByClusterID(ctx, "c1").Return(database.ClusterInfo{
+		ClusterID: "c1",
+		Region:    "cn-beijing",
 	}, nil)
 	c.mocks.stores.DatasetMock().EXPECT().FindByOriginPath(ctx, "Rowan/hellaswag").Return(&database.Dataset{
 		Repository: &database.Repository{
@@ -400,6 +406,9 @@ func TestEvaluationComponent_GetEvaluation(t *testing.T) {
 	e, err := c.GetEvaluation(ctx, req)
 	require.NotNil(t, e)
 	require.Equal(t, "test", e.TaskName)
+	require.Equal(t, "c1", e.ClusterID)
+	require.Equal(t, "cn-beijing", e.ClusterRegion)
+	require.Equal(t, int32(30), e.Priority)
 	require.Nil(t, err)
 }
 
@@ -425,6 +434,7 @@ func TestEvaluationComponent_GetEvaluation_AccessControl(t *testing.T) {
 			Status:   "Succeed",
 		}, nil)
 		c.mocks.stores.DatasetMock().EXPECT().FindByOriginPath(ctx, "deleted/dataset").Return(nil, sql.ErrNoRows)
+		c.mocks.stores.WorkflowMock().EXPECT().PrioritiesByIDs(ctx, []int64{1}).Return(map[int64]int32{}, nil)
 		e, err := c.GetEvaluation(ctx, req)
 		require.NotNil(t, e)
 		require.Equal(t, "test", e.TaskName)
@@ -491,6 +501,7 @@ func TestEvaluationComponent_GetEvaluation_AccessControl(t *testing.T) {
 				},
 			},
 		}, nil)
+		c.mocks.stores.WorkflowMock().EXPECT().PrioritiesByIDs(ctx, []int64{1}).Return(map[int64]int32{}, nil)
 		e, err := c.GetEvaluation(ctx, req)
 		require.NotNil(t, e)
 		require.Equal(t, "test", e.TaskName)
@@ -550,6 +561,7 @@ func TestEvaluationComponent_GetEvaluation_AccessControl(t *testing.T) {
 				Tags: []database.Tag{},
 			},
 		}, nil)
+		c.mocks.stores.WorkflowMock().EXPECT().PrioritiesByIDs(ctx, []int64{1}).Return(map[int64]int32{}, nil)
 		e, err := c.GetEvaluation(ctx, req)
 		require.NotNil(t, e)
 		require.Equal(t, "org-eval", e.TaskName)
@@ -696,14 +708,21 @@ func TestEvaluationComponent_OrgEvaluations(t *testing.T) {
 		}
 		c.mocks.components.repo.EXPECT().CheckCurrentUserPermission(ctx, "user1", "org1", rebac.NamespaceCanRead).Return(true, nil)
 		c.mocks.stores.WorkflowMock().EXPECT().FindByUsernameWithTaskTypes(ctx, "org1", evaluationTaskTypes, 10, 1).Return([]database.ArgoWorkflow{
-			{ID: 1, TaskName: "ev1", Username: "org1", TaskType: "evaluation", Status: "Succeed"},
+			{ID: 1, TaskName: "ev1", Username: "org1", TaskType: "evaluation", Status: "Succeed", ClusterID: "c1"},
 		}, 1, nil)
+		c.mocks.stores.WorkflowMock().EXPECT().PrioritiesByIDs(ctx, []int64{1}).Return(map[int64]int32{1: 30}, nil)
+		c.mocks.stores.ClusterInfoMock().EXPECT().List(ctx).Return([]database.ClusterInfo{
+			{ClusterID: "c1", Region: "cn-beijing"},
+		}, nil)
 		res, total, err := c.OrgEvaluations(ctx, req)
 		require.Nil(t, err)
 		require.Equal(t, 1, total)
 		require.Len(t, res, 1)
 		require.Equal(t, "ev1", res[0].TaskName)
 		require.Equal(t, "org1", res[0].Username)
+		require.Equal(t, "c1", res[0].ClusterID)
+		require.Equal(t, "cn-beijing", res[0].ClusterRegion)
+		require.Equal(t, int32(30), res[0].Priority)
 	})
 
 	t.Run("without current user skips permission check", func(t *testing.T) {

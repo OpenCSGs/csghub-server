@@ -2,8 +2,6 @@ package trigger
 
 import (
 	"context"
-	"log/slog"
-	"os"
 
 	"github.com/spf13/cobra"
 	"opencsg.com/csghub-server/common/config"
@@ -14,12 +12,7 @@ var fixRepoSourceCmd = &cobra.Command{
 	Use:   "fix-repo-source",
 	Short: "Generate ms_path hf_path csgpath for all mirror repositories",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		lh := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
-			AddSource: false,
-			Level:     slog.LevelInfo,
-		})
-		l := slog.New(lh)
-		slog.SetDefault(l)
+		setDefaultRedactingJSONLogger()
 
 		var err error
 		var cfg *config.Config

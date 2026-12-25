@@ -23,6 +23,7 @@ func createTestLLMConfigForUpstream(ctx context.Context, t *testing.T, db *datab
 }
 
 func TestUpstreamStore_GetBySourceID(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesUpstream)
 	ctx := context.TODO()
 	store := database.NewUpstreamStoreWithDB(db, nil)
@@ -71,6 +72,7 @@ func TestUpstreamStore_GetBySourceID(t *testing.T) {
 }
 
 func TestUpstreamStore_GetLLMConfigIDBySourceID(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesUpstream)
 	ctx := context.TODO()
 	store := database.NewUpstreamStoreWithDB(db, nil)
@@ -113,6 +115,7 @@ func TestUpstreamStore_GetLLMConfigIDBySourceID(t *testing.T) {
 }
 
 func TestUpstreamStore_UpsertInternalDeployTarget_Create(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesUpstream)
 	ctx := context.TODO()
 	store := database.NewUpstreamStoreWithDB(db, nil)
@@ -147,6 +150,7 @@ func TestUpstreamStore_UpsertInternalDeployTarget_Create(t *testing.T) {
 }
 
 func TestUpstreamStore_UpsertInternalDeployTarget_Update(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesUpstream)
 	ctx := context.TODO()
 	store := database.NewUpstreamStoreWithDB(db, nil)
@@ -207,6 +211,7 @@ func TestUpstreamStore_UpsertInternalDeployTarget_Update(t *testing.T) {
 }
 
 func TestUpstreamStore_UpsertInternalDeployTarget_UpdatePreservesAuthHeader(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesUpstream)
 
 	ctx := context.TODO()
@@ -286,6 +291,7 @@ func TestUpstreamStore_UpsertInternalDeployTarget_UpdatePreservesAuthHeader(t *t
 }
 
 func TestUpstreamStore_ListEnabledBySource(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesUpstream)
 	ctx := context.TODO()
 	store := database.NewUpstreamStoreWithDB(db, nil)
@@ -331,6 +337,7 @@ func TestUpstreamStore_ListEnabledBySource(t *testing.T) {
 }
 
 func TestUpstreamStore_ListEnabledByLogicalModelIDs(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesUpstream)
 	ctx := context.TODO()
 	store := database.NewUpstreamStoreWithDB(db, nil)
@@ -371,6 +378,7 @@ func TestUpstreamStore_ListEnabledByLogicalModelIDs(t *testing.T) {
 }
 
 func TestDeployTaskStore_GetDeployByIDWithRelations(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesUpstream)
@@ -437,6 +445,7 @@ func TestDeployTaskStore_GetDeployByIDWithRelations(t *testing.T) {
 }
 
 func TestUpstreamStore_CapacityPolicyRoundTrip(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesUpstream)
 	ctx := context.TODO()
 	store := database.NewUpstreamStoreWithDB(db, nil)
@@ -477,6 +486,7 @@ func TestUpstreamStore_CapacityPolicyRoundTrip(t *testing.T) {
 }
 
 func TestUpstreamStore_ListHealthCheckEnabled(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesUpstream)
 	ctx := context.TODO()
 	store := database.NewUpstreamStoreWithDB(db, nil)
@@ -545,6 +555,7 @@ func TestUpstreamStore_ListHealthCheckEnabled(t *testing.T) {
 // TestCredentialExplicitUpstreamReads verifies direct reads still decrypt after
 // removing automatic model read hooks, and corrupt ciphertext fails closed.
 func TestCredentialExplicitUpstreamReads(t *testing.T) {
+	t.Parallel()
 	sqlFixturesUpstream.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -624,7 +635,7 @@ func assertStoredUpstreamCredential(t *testing.T, ctx context.Context, db *datab
 	if up.AuthHeader == "" {
 		require.Empty(t, raw.EncryptedAuthHeader)
 	} else {
-		require.Contains(t, raw.EncryptedAuthHeader, "v1:")
+		require.Regexp(t, "^(v1:|v2:)", raw.EncryptedAuthHeader)
 		require.NotEqual(t, up.AuthHeader, raw.EncryptedAuthHeader)
 	}
 	read, err := database.NewUpstreamStoreWithDB(db, nil).GetByID(ctx, up.ID)
@@ -635,6 +646,7 @@ func assertStoredUpstreamCredential(t *testing.T, ctx context.Context, db *datab
 // TestCredentialExplicitUpstreamWrites verifies create, key replacement and
 // explicit clearing preserve the existing in-memory and read contracts.
 func TestCredentialExplicitUpstreamWrites(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesUpstream)
 
 	ctx := context.Background()

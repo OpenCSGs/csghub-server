@@ -315,6 +315,10 @@ type AgentInstance struct {
 	StoragePolicy         *AgentStoragePolicy                `json:"storage_policy,omitempty"`
 	CreatedAt             time.Time                          `json:"created_at"` // When the instance was created
 	UpdatedAt             time.Time                          `json:"updated_at"` // When the instance was last updated
+	// SandboxProvider chooses the backend on create. If omitted, the type's
+	// creation policy selects an eligible provider. Responses carry the stored
+	// provider, which cannot change after deployment.
+	SandboxProvider *AgentSandboxProviderKind `json:"sandbox_provider,omitempty"`
 }
 
 // CreateAgentInstanceRequest represents a request to create an agent instance.
@@ -337,6 +341,7 @@ type CreateAgentInstanceRequest struct {
 	Mode                    *AgentServingMode               `json:"mode,omitempty"`
 	Source                  AgentInstanceSource             `json:"source,omitempty"`
 	Relay                   *AgentInstanceRelayRegistration `json:"relay,omitempty"`
+	SandboxProvider         *AgentSandboxProviderKind       `json:"sandbox_provider,omitempty"`
 	clientBlueprintProvided bool
 }
 
@@ -381,6 +386,18 @@ type AgentRuntimeBlueprint struct {
 	MaxReplica           int                    `json:"max_replica,omitempty"`
 	IntegrationVersion   string                 `json:"integration_version"`
 	RequiredCapabilities []string               `json:"required_capabilities,omitempty"`
+	MCPSpaceBindings     []AgentMCPSpaceBinding `json:"mcp_space_bindings,omitempty"`
+	// MCPSpaceTargets is retained only to detect and fail closed on legacy
+	// blueprints that stored bare Space URLs without verified catalog resource IDs.
+	MCPSpaceTargets []string `json:"mcp_space_targets,omitempty"`
+}
+
+// AgentMCPSpaceBinding identifies a catalog-verified Space-hosted MCP target
+// authorized for egress credential injection on Agent Substrate.
+type AgentMCPSpaceBinding struct {
+	ResourceID string `json:"resource_id"`
+	SvcName    string `json:"svc_name"`
+	TargetURL  string `json:"target_url"`
 }
 
 type UseAgentInstanceRequest struct {
@@ -586,6 +603,13 @@ func (t AgentType) String() string {
 }
 
 type AgentInstanceFilter struct {
+	// MergeByUpdated applies only to the ordered owner catalog.
+	ExcludeImportedIDs []int64 `json:"-"`
+	MergeByUpdated     bool    `json:"-"`
+	// Internal owner-catalog reads: first fetch only ordering keys at
+	// an absolute offset, then fetch details for the IDs on the page.
+	CatalogKeysOffset *int    `json:"-" form:"-"`
+	CatalogPageIDs    []int64 `json:"-" form:"-"`
 	Search            string
 	Type              string
 	IncludeUndeployed bool
@@ -664,6 +688,10 @@ type AgentInstanceCreationResult struct {
 	// SandboxProvider is the provider the adapter created the sandbox on.
 	// Empty means the adapter's default provider.
 	SandboxProvider AgentSandboxProviderKind
+	// RecordID is the deploying instance row the provider recorded before it
+	// created the sandbox (Agent Substrate). The caller saves the instance
+	// onto that row instead of inserting one. Zero means no row was recorded.
+	RecordID int64
 }
 
 // DeleteAgentInstanceResult carries the outcome of an agent instance deletion.

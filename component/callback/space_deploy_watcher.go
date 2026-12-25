@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"opencsg.com/csghub-server/builder/store/database"
+	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 	"opencsg.com/csghub-server/component"
 )
@@ -30,8 +31,10 @@ func WatchSpaceChange(req *types.GiteaCallbackPushReq, ss database.SpaceStore, s
 	watcher.ss = ss
 	watcher.sc = sc
 	// split req.Repository.FullName by '/' for example: <repotype>_<namespace>/<reponame>
-	splits := strings.Split(req.Repository.FullName, "/")
-	fullNamespace, repoName := splits[0], splits[1]
+	fullNamespace, repoName, ok := strings.Cut(req.Repository.FullName, "/")
+	if !ok || repoName == "" || strings.Contains(repoName, "/") {
+		return watcher
+	}
 	repoType, namespace, _ := strings.Cut(fullNamespace, "_")
 
 	if repoType != "spaces" {
@@ -76,11 +79,12 @@ func (w *spaceDeployWatcher) deploy(namespace string, repoName string) *spaceDep
 			}
 			// trigger space deployment by git callback as the repository creator
 			_, err = w.sc.Deploy(ctx, namespace, repoName, space.Repository.User.Username)
-			if err != nil {
-				return fmt.Errorf("[git_callback] failed to trigger space %s/%s deploy error: %w", namespace, repoName, err)
-			} else {
+			// A denied release must not prevent the remaining push activities,
+			// in particular the automatic scan for this commit.
+			if err == nil || errors.Is(err, errorx.ErrSpaceSecurityAdmissionBlocked) {
 				return nil
 			}
+			return fmt.Errorf("[git_callback] failed to trigger space %s/%s deploy error: %w", namespace, repoName, err)
 		})
 
 	return w

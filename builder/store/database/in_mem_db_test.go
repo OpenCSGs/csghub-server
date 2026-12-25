@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/argoproj/argo-workflows/v3/pkg/apis/workflow/v1alpha1"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"opencsg.com/csghub-server/common/types"
@@ -278,4 +280,218 @@ func TestCreateTablesIdempotent(t *testing.T) {
 		assert.Contains(t, err.Error(), "already exists",
 			"error should be about table already existing")
 	}
+}
+
+// TestInMemoryDBRunnerStores exercises the store methods the in-cluster runner
+// calls against the SQLite in-memory schema, so SQL that only works on
+// PostgreSQL (for example now() or FOR UPDATE) fails here before deployment.
+func TestInMemoryDBRunnerStores(t *testing.T) {
+	ctx := context.Background()
+	db, err := NewDB(ctx, DBConfig{
+		Dialect:          DialectSQLite,
+		DSN:              "file:" + uuid.NewString() + "?mode=memory&cache=shared",
+		DisableAuditHook: true,
+	})
+	require.NoError(t, err)
+	defer db.Close()
+	require.NoError(t, createTables(ctx, db.BunDB))
+
+	t.Run("cluster info", func(t *testing.T) {
+		store := NewClusterInfoStoreWithDB(db)
+		created, err := store.AddByClusterID(ctx, "cluster-1", "region-1")
+		require.NoError(t, err)
+		require.Equal(t, "cluster-1", created.ClusterID)
+
+		// A second lookup returns the existing row instead of inserting.
+		found, err := store.AddByClusterID(ctx, "cluster-1", "region-1")
+		require.NoError(t, err)
+		require.Equal(t, "region-1", found.Region)
+
+		err = store.UpdateByClusterID(ctx, types.ClusterEvent{
+			ClusterID:     "cluster-1",
+			ClusterConfig: types.DefaultClusterCongfig,
+			Region:        "region-2",
+			Mode:          types.ConnectModeInCluster,
+		})
+		require.NoError(t, err)
+		updated, err := store.ByClusterID(ctx, "cluster-1")
+		require.NoError(t, err)
+		require.Equal(t, "region-2", updated.Region)
+		require.Equal(t, types.ConnectModeInCluster, updated.Mode)
+
+		// UpdateByClusterID also inserts a cluster that does not exist yet.
+		err = store.UpdateByClusterID(ctx, types.ClusterEvent{
+			ClusterID: "cluster-2",
+			Region:    "region-3",
+		})
+		require.NoError(t, err)
+		inserted, err := store.ByClusterID(ctx, "cluster-2")
+		require.NoError(t, err)
+		require.Equal(t, "region-3", inserted.Region)
+
+		// ConnectModeKubeConfig uses Add and matches a missing mode.
+		added, err := store.Add(ctx, "kubeconfig", "region-4", types.ConnectModeKubeConfig)
+		require.NoError(t, err)
+		require.NotEmpty(t, added.ClusterID)
+		again, err := store.Add(ctx, "kubeconfig", "region-4", types.ConnectModeKubeConfig)
+		require.NoError(t, err)
+		require.Equal(t, added.ClusterID, again.ClusterID)
+
+		// Cluster manager persists configmap updates through Update.
+		added.StorageClass = "local-path"
+		require.NoError(t, store.Update(ctx, *added))
+		updatedCluster, err := store.ByClusterID(ctx, added.ClusterID)
+		require.NoError(t, err)
+		require.Equal(t, "local-path", updatedCluster.StorageClass)
+	})
+
+	t.Run("argo workflow", func(t *testing.T) {
+		store := NewArgoWorkFlowStoreWithDB(db)
+		created, err := store.CreateWorkFlow(ctx, ArgoWorkflow{
+			Username:  "user",
+			UserUUID:  "uuid",
+			TaskName:  "task",
+			TaskId:    "wf-task-1",
+			TaskType:  types.TaskTypeEvaluation,
+			ClusterID: "cluster-1",
+			RepoType:  "model",
+			Status:    v1alpha1.WorkflowPending,
+		})
+		require.NoError(t, err)
+		require.Equal(t, int64(1), created.ID)
+
+		// Re-inserting the same task id returns the existing row.
+		existing, err := store.CreateWorkFlow(ctx, ArgoWorkflow{
+			TaskId:   "wf-task-1",
+			TaskType: types.TaskTypeEvaluation,
+			Status:   v1alpha1.WorkflowRunning,
+		})
+		require.NoError(t, err)
+		require.Equal(t, created.ID, existing.ID)
+		require.Equal(t, v1alpha1.WorkflowPending, existing.Status)
+
+		byTaskID, err := store.FindByTaskID(ctx, "wf-task-1")
+		require.NoError(t, err)
+		require.Equal(t, created.ID, byTaskID.ID)
+
+		byID, err := store.FindByID(ctx, created.ID)
+		require.NoError(t, err)
+		require.Equal(t, "wf-task-1", byID.TaskId)
+
+		byUsername, total, err := store.FindByUsername(ctx, "user", types.TaskTypeEvaluation, 10, 1)
+		require.NoError(t, err)
+		require.Equal(t, 1, total)
+		require.Len(t, byUsername, 1)
+
+		byTypes, total, err := store.FindByUsernameWithTaskTypes(ctx, "user", []types.TaskType{types.TaskTypeEvaluation}, 10, 1)
+		require.NoError(t, err)
+		require.Equal(t, 1, total)
+		require.Len(t, byTypes, 1)
+
+		existing.Status = v1alpha1.WorkflowRunning
+		existing.StatusUpdateAt = time.Now().UTC()
+		_, err = store.UpdateWorkFlow(ctx, *existing)
+		require.NoError(t, err)
+
+		existing.Status = v1alpha1.WorkflowSucceeded
+		existing.StatusUpdateAt = time.Now().UTC()
+		_, err = store.UpdateWorkFlow(ctx, *existing)
+		require.NoError(t, err)
+
+		require.NoError(t, store.DeleteWorkFlow(ctx, existing.ID))
+		deleted, err := store.FindByID(ctx, existing.ID)
+		require.NoError(t, err)
+		require.False(t, deleted.DeletedAt.IsZero())
+	})
+
+	t.Run("knative service", func(t *testing.T) {
+		store := NewKnativeServiceWithDB(db)
+		service := &KnativeService{
+			Name:      "svc-1",
+			ClusterID: "cluster-1",
+			Status:    "True",
+			Code:      200,
+			DeployID:  1,
+			TaskID:    1,
+		}
+		require.NoError(t, store.Add(ctx, service))
+
+		got, err := store.Get(ctx, "svc-1", "cluster-1")
+		require.NoError(t, err)
+		require.Equal(t, "svc-1", got.Name)
+
+		got.Code = 500
+		require.NoError(t, store.Update(ctx, got))
+
+		list, err := store.GetByCluster(ctx, "cluster-1")
+		require.NoError(t, err)
+		require.Len(t, list, 1)
+
+		// UpsertForTask covers the task-bound Space write path.
+		next := &KnativeService{
+			Name:      "svc-1",
+			ClusterID: "cluster-1",
+			Status:    "True",
+			Code:      200,
+			DeployID:  1,
+			TaskID:    2,
+		}
+		saved, err := store.UpsertForTask(ctx, next, false)
+		require.NoError(t, err)
+		require.True(t, saved)
+
+		require.NoError(t, store.Delete(ctx, "cluster-1", "svc-1"))
+		_, err = store.Get(ctx, "svc-1", "cluster-1")
+		require.Error(t, err)
+	})
+
+	t.Run("knative service revision", func(t *testing.T) {
+		store := NewKnativeServiceRevisionStoreWithDB(db)
+		require.NoError(t, store.AddRevision(ctx, KnativeServiceRevision{
+			CommitID:     "commit-1",
+			SvcName:      "svc-1",
+			RevisionName: "rev-1",
+		}))
+		// The conflict target (svc_name, commit_id) must match the unique index
+		// created as (commit_id, svc_name) on both SQLite and PostgreSQL.
+		require.NoError(t, store.AddRevision(ctx, KnativeServiceRevision{
+			CommitID:     "commit-1",
+			SvcName:      "svc-1",
+			RevisionName: "rev-2",
+		}))
+
+		rev, err := store.QueryRevision(ctx, "svc-1", "commit-1")
+		require.NoError(t, err)
+		require.NotNil(t, rev)
+		require.Equal(t, "rev-2", rev.RevisionName)
+
+		list, err := store.ListRevisions(ctx, "svc-1")
+		require.NoError(t, err)
+		require.Len(t, list, 1)
+
+		require.NoError(t, store.DeleteRevision(ctx, "svc-1", "commit-1"))
+		rev, err = store.QueryRevision(ctx, "svc-1", "commit-1")
+		require.NoError(t, err)
+		require.Nil(t, rev)
+	})
+
+	t.Run("deploy log", func(t *testing.T) {
+		store := NewDeployTaskLogWithDB(db)
+		_, err := db.BunDB.NewInsert().Model(&DeployLog{
+			DeployID:         1,
+			ClusterID:        "cluster-1",
+			SvcName:          "svc-1",
+			PodName:          "pod-1",
+			UserContainerLog: "log line",
+		}).Exec(ctx)
+		require.NoError(t, err)
+
+		got, err := store.GetDeployLogs(ctx, DeployLog{
+			ClusterID: "cluster-1",
+			SvcName:   "svc-1",
+			PodName:   "pod-1",
+		})
+		require.NoError(t, err)
+		require.Equal(t, "log line", got.UserContainerLog)
+	})
 }

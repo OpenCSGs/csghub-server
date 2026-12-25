@@ -41,6 +41,7 @@ func createTables(ctx context.Context, db *bun.DB) error {
 		(*DeployLog)(nil),
 		(*KnativeService)(nil),
 		(*KnativeServiceRevision)(nil),
+		(*ArgoWorkflowPriorityReservation)(nil),
 	}
 	for _, table := range tables {
 		_, err := db.NewCreateTable().Model(table).Exec(ctx)

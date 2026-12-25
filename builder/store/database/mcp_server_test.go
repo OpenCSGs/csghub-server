@@ -12,6 +12,7 @@ import (
 )
 
 func TestMCPServerStore_CURD(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesMcpServer)
@@ -112,6 +113,7 @@ func TestMCPServerStore_CURD(t *testing.T) {
 }
 
 func TestMCPServerStore_ListPropertiesUsesRepositoryAccessIDs(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesMcpServer)
@@ -155,6 +157,7 @@ func TestMCPServerStore_ListPropertiesUsesRepositoryAccessIDs(t *testing.T) {
 }
 
 func TestMCPServerStore_ByUsername(t *testing.T) {
+	// Kept serial: bun v1.2.15 SelectQuery.ScanAndCount has a pre-existing internal race under -race.
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesMcpServer)
@@ -196,6 +199,7 @@ func TestMCPServerStore_ByUsername(t *testing.T) {
 }
 
 func TestMCPServerStore_ByOrgPath(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesMcpServer)
@@ -238,6 +242,7 @@ func TestMCPServerStore_ByOrgPath(t *testing.T) {
 }
 
 func TestMCPServerStore_UserLikes(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMcpServer)
 	ctx := context.TODO()
 
@@ -292,6 +297,7 @@ func TestMCPServerStore_UserLikes(t *testing.T) {
 }
 
 func TestMCPServerStore_CreateAndDeleteSpaceAndRepoForDeploy(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesMcpServer)
@@ -318,6 +324,7 @@ func TestMCPServerStore_CreateAndDeleteSpaceAndRepoForDeploy(t *testing.T) {
 }
 
 func TestMCPServerStore_CreateAndUpdateRepoPath(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMcpServer)
 
 	ctx := context.TODO()

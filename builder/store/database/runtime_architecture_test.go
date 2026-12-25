@@ -21,6 +21,7 @@ func newRuntimeArchitectureMock(t *testing.T) (database.RuntimeArchitecturesStor
 
 // TestRuntimeArchitecturesStore_AddAndListByRuntimeFrameworkID checks insert values and framework filtering.
 func TestRuntimeArchitecturesStore_AddAndListByRuntimeFrameworkID(t *testing.T) {
+	t.Parallel()
 	store, mock := newRuntimeArchitectureMock(t)
 	mock.ExpectQuery("^" + regexp.QuoteMeta(`INSERT INTO "runtime_architectures" ("id", "runtime_framework_id", "architecture_name", "model_name") VALUES (DEFAULT, 17, 'Qwen2ForCausalLM', DEFAULT) RETURNING "id", "model_name"`) + "$").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "model_name"}).AddRow(42, nil))
@@ -39,6 +40,7 @@ func TestRuntimeArchitecturesStore_AddAndListByRuntimeFrameworkID(t *testing.T) 
 
 // TestRuntimeArchitecturesStore_DeleteByRuntimeIDAndArchName verifies both delete predicates and errors.
 func TestRuntimeArchitecturesStore_DeleteByRuntimeIDAndArchName(t *testing.T) {
+	t.Parallel()
 	for _, deleteErr := range []error{nil, errors.New("delete failed")} {
 		name := "success"
 		if deleteErr != nil {
@@ -60,6 +62,7 @@ func TestRuntimeArchitecturesStore_DeleteByRuntimeIDAndArchName(t *testing.T) {
 
 // TestRuntimeArchitecturesStore_FindByRuntimeIDAndArchName checks mapped rows, missing rows, and query errors.
 func TestRuntimeArchitecturesStore_FindByRuntimeIDAndArchName(t *testing.T) {
+	t.Parallel()
 	queryErr := errors.New("query failed")
 	for _, tc := range []struct {
 		name string
@@ -94,6 +97,7 @@ func TestRuntimeArchitecturesStore_FindByRuntimeIDAndArchName(t *testing.T) {
 
 // TestRuntimeArchitecturesStore_ListByRArchName verifies architecture filtering and list outcomes.
 func TestRuntimeArchitecturesStore_ListByRArchName(t *testing.T) {
+	t.Parallel()
 	queryErr := errors.New("query failed")
 	for _, tc := range []struct {
 		name  string
@@ -131,6 +135,7 @@ func TestRuntimeArchitecturesStore_ListByRArchName(t *testing.T) {
 
 // TestRuntimeArchitecturesStore_ListByRArchNameAndModel verifies the architecture-set OR model predicate.
 func TestRuntimeArchitecturesStore_ListByRArchNameAndModel(t *testing.T) {
+	t.Parallel()
 	store, mock := newRuntimeArchitectureMock(t)
 	mock.ExpectQuery(`^SELECT .* FROM "runtime_architectures" AS "runtime_architecture" ` + regexp.QuoteMeta(`WHERE (architecture_name in ('Qwen2ForCausalLM', 'LlamaForCausalLM') or model_name='model1')`) + `$`).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "architecture_name", "model_name"}).
@@ -145,6 +150,7 @@ func TestRuntimeArchitecturesStore_ListByRArchNameAndModel(t *testing.T) {
 
 // TestRuntimeArchitecturesStore_ListByRArchFormateAndType verifies relation predicates and existence results.
 func TestRuntimeArchitecturesStore_ListByRArchFormateAndType(t *testing.T) {
+	t.Parallel()
 	queryErr := errors.New("query failed")
 	for _, tc := range []struct {
 		name  string

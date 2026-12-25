@@ -1,5 +1,10 @@
 package errorx
 
+import "errors"
+
+// ErrResourceScenarioMismatch identifies a profile from the wrong runtime.
+var ErrResourceScenarioMismatch = errors.New("Substrate actor resources cannot be used for Kubernetes workloads")
+
 const errResourcePrefix = "RESOURCE-ERR"
 
 const (

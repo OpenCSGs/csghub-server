@@ -10,6 +10,7 @@ import (
 )
 
 func TestAgentResourceCurationStore_UpsertFields(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentResourceCuration)
 	ctx := context.TODO()
 
@@ -51,6 +52,7 @@ func TestAgentResourceCurationStore_UpsertFields(t *testing.T) {
 }
 
 func TestAgentResourceCurationStore_BatchUpsertWeights(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentResourceCuration)
 
 	ctx := context.TODO()
@@ -80,6 +82,7 @@ func TestAgentResourceCurationStore_BatchUpsertWeights(t *testing.T) {
 }
 
 func TestAgentResourceCurationStore_Delete(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentResourceCuration)
 	ctx := context.TODO()
 

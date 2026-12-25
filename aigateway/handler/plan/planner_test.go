@@ -42,12 +42,14 @@ func (m *mockBalanceChecker) CheckBalance(ctx context.Context, nsUUID string, mo
 }
 
 type mockContentSafetyChecker struct {
+	called      bool
 	isSensitive bool
 	message     string
 	err         error
 }
 
 func (m *mockContentSafetyChecker) Check(ctx context.Context, req ContentSafetyCheckRequest) (bool, string, error) {
+	m.called = true
 	// Mirror the real adapter: non-token tasks skip safety entirely.
 	switch req.Task {
 	case "chat", "responses", "messages":
@@ -68,7 +70,8 @@ func (e *codedErrStub) ModelErrorCode() string { return e.code }
 func makeResolvedTarget(targetURL, upstreamProtocol string) *types.ModelTarget {
 	return &types.ModelTarget{
 		Model: &types.Model{
-			BaseModel: types.BaseModel{ID: "test-model"},
+			BaseModel:         types.BaseModel{ID: "test-model"},
+			ExternalModelInfo: types.ExternalModelInfo{NeedSensitiveCheck: true},
 		},
 		Upstream: commonType.UpstreamConfig{
 			URL:      targetURL,
@@ -80,10 +83,14 @@ func makeResolvedTarget(targetURL, upstreamProtocol string) *types.ModelTarget {
 }
 
 type promptTextProvider struct {
-	text string
+	text  string
+	calls int
 }
 
-func (p *promptTextProvider) PromptText() string { return p.text }
+func (p *promptTextProvider) PromptText() string {
+	p.calls++
+	return p.text
+}
 
 // stubMetricsEnricher records the last SetModelTarget call for assertions.
 type stubMetricsEnricher struct {
@@ -219,6 +226,36 @@ func TestPlan_Success_NoPromptText_SkipsSafety(t *testing.T) {
 	assert.Nil(t, plan.Safety)
 }
 
+func TestPlan_NeedSensitiveCheckFalse_SkipsPromptTextExtraction(t *testing.T) {
+	target := makeResolvedTarget("http://upstream/v1/responses", "")
+	target.Model.NeedSensitiveCheck = false
+
+	safety := &mockContentSafetyChecker{isSensitive: true, message: "should not be called"}
+	promptProvider := &promptTextProvider{text: "large sensitive payload"}
+
+	p := NewPlanner(PlannerDeps{
+		ModelResolver:  &mockModelResolver{target: target},
+		BalanceChecker: &mockBalanceChecker{},
+		ContentSafety:  safety,
+	})
+
+	meta := &types.RequestMetadata{
+		Protocol:   string(types.ProtocolResponses),
+		Task:       "responses",
+		UserID:     "user1",
+		Model:      "test-model",
+		TenantID:   "ns-123",
+		ParsedBody: promptProvider,
+	}
+
+	pl, err := p.Plan(newTestGinContext(), meta)
+	require.NoError(t, err)
+	require.NotNil(t, pl)
+	assert.Nil(t, pl.Safety)
+	assert.Zero(t, promptProvider.calls, "PromptText() must not be invoked when NeedSensitiveCheck is false")
+	assert.False(t, safety.called, "ContentSafety.Check must not be invoked when NeedSensitiveCheck is false")
+}
+
 func TestPlan_Sensitive_Flagged(t *testing.T) {
 	p := NewPlanner(PlannerDeps{
 		ModelResolver:    &mockModelResolver{target: makeResolvedTarget("http://upstream/v1/messages", "")},
@@ -245,6 +282,90 @@ func TestPlan_Sensitive_Flagged(t *testing.T) {
 	require.NotNil(t, plan.Safety)
 	assert.True(t, plan.Safety.IsSensitive)
 	assert.Equal(t, "blocked content", plan.Safety.Message)
+	assert.Equal(t, types.InputSafetyVerdictBlock, plan.InputSafetyVerdict)
+}
+
+type mockDetailedContentSafetyChecker struct {
+	verdict types.InputSafetyVerdict
+	message string
+	err     error
+}
+
+func (m *mockDetailedContentSafetyChecker) Check(_ context.Context, _ ContentSafetyCheckRequest) (bool, string, error) {
+	return m.verdict == types.InputSafetyVerdictBlock, m.message, m.err
+}
+
+func (m *mockDetailedContentSafetyChecker) CheckDetailed(_ context.Context, _ ContentSafetyCheckRequest) (types.InputSafetyVerdict, string, error) {
+	return m.verdict, m.message, m.err
+}
+
+func TestPlan_InputSafetyVerdictPropagation(t *testing.T) {
+	cases := []struct {
+		name         string
+		prompt       string
+		checker      ContentSafetyChecker
+		wantVerdict  types.InputSafetyVerdict
+		wantErr      bool
+		wantSafetyOK bool
+	}{
+		{
+			name:        "empty prompt marks not_required",
+			prompt:      "",
+			checker:     &mockDetailedContentSafetyChecker{verdict: types.InputSafetyVerdictAllow},
+			wantVerdict: types.InputSafetyVerdictNotRequired,
+		},
+		{
+			name:        "explicit allow propagates allow",
+			prompt:      "hello",
+			checker:     &mockDetailedContentSafetyChecker{verdict: types.InputSafetyVerdictAllow},
+			wantVerdict: types.InputSafetyVerdictAllow,
+		},
+		{
+			name:        "async pending propagates pending",
+			prompt:      "hello",
+			checker:     &mockDetailedContentSafetyChecker{verdict: types.InputSafetyVerdictPending},
+			wantVerdict: types.InputSafetyVerdictPending,
+		},
+		{
+			name:        "not required from policy propagates not_required",
+			prompt:      "hello",
+			checker:     &mockDetailedContentSafetyChecker{verdict: types.InputSafetyVerdictNotRequired},
+			wantVerdict: types.InputSafetyVerdictNotRequired,
+		},
+		{
+			name:        "sync error propagates unavailable without blocking plan",
+			prompt:      "hello",
+			checker:     &mockDetailedContentSafetyChecker{verdict: types.InputSafetyVerdictUnavailable, err: errors.New("rpc down")},
+			wantVerdict: types.InputSafetyVerdictUnavailable,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := NewPlanner(PlannerDeps{
+				ModelResolver:  &mockModelResolver{target: makeResolvedTarget("http://upstream/v1/messages", "")},
+				BalanceChecker: &mockBalanceChecker{},
+				ContentSafety:  tc.checker,
+			})
+			meta := &types.RequestMetadata{
+				Protocol:   string(types.ProtocolMessages),
+				Task:       "messages",
+				UserID:     "user1",
+				Model:      "test-model",
+				TenantID:   "ns-123",
+				ParsedBody: &promptTextProvider{text: tc.prompt},
+			}
+			pl, err := p.Plan(newTestGinContext(), meta)
+			if tc.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+				assert.Nil(t, pl.Safety)
+			}
+			require.NotNil(t, pl)
+			assert.Equal(t, tc.wantVerdict, pl.InputSafetyVerdict)
+		})
+	}
 }
 
 func TestPlan_SafetyCheckError_DoesNotBlock(t *testing.T) {
@@ -268,6 +389,7 @@ func TestPlan_SafetyCheckError_DoesNotBlock(t *testing.T) {
 	plan, err := p.Plan(newTestGinContext(), meta)
 	require.NoError(t, err)
 	assert.Nil(t, plan.Safety)
+	assert.Equal(t, types.InputSafetyVerdictUnavailable, plan.InputSafetyVerdict)
 	assert.True(t, plan.BalanceOK)
 }
 
@@ -587,4 +709,30 @@ func TestPlan_MetricsEnricher_CalledOnResolveError(t *testing.T) {
 	assert.True(t, enricher.called)
 	assert.Equal(t, "unknown", enricher.modelID)
 	assert.Nil(t, enricher.target)
+}
+
+func TestEdgeProtocolRoutingUsesDeclaredOperation(t *testing.T) {
+	const generation = "http://relay.example/edge/nodes/n1/v1/images/generations"
+	const edit = "http://relay.example/edge/nodes/n1/v1/images/edits"
+	target := &types.ModelTarget{
+		Model:  &types.Model{Endpoint: generation},
+		Target: generation,
+		Upstream: commonType.UpstreamConfig{
+			Source: commonType.UpstreamSourceLite, URL: generation,
+			SupportedEndpoints: map[commonType.ApiFormat]string{
+				commonType.ApiFormatEdgeImageGenerations: generation,
+				commonType.ApiFormatEdgeImageEdits:       edit,
+			},
+		},
+	}
+	result := &types.RequestPlan{}
+	err := applyProtocolRouting(result, &types.RequestMetadata{EdgeFormat: commonType.ApiFormatEdgeImageEdits}, target)
+	require.NoError(t, err)
+	require.Equal(t, edit, result.BackendURL)
+	require.Equal(t, edit, target.Target)
+	require.Equal(t, edit, target.Model.Endpoint)
+
+	err = applyProtocolRouting(result, &types.RequestMetadata{EdgeFormat: commonType.ApiFormatChat}, target)
+	require.Error(t, err)
+	require.Equal(t, types.PlanErrDisabled, result.ErrorCode)
 }

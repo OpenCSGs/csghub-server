@@ -72,7 +72,7 @@ func (h *EvaluationHandler) RunEvaluation(ctx *gin.Context) {
 	evaluation, err := h.evaluation.CreateEvaluation(ctx.Request.Context(), req)
 	if err != nil {
 		slog.ErrorContext(ctx.Request.Context(), "Failed to create evaluation job", slog.Any("error", err))
-		if errors.Is(err, errorx.ErrBadRequest) {
+		if errors.Is(err, errorx.ErrBadRequest) || errors.Is(err, errorx.ErrInvalidJobPriority) {
 			httpbase.BadRequestWithExt(ctx, err)
 			return
 		}

@@ -37,4 +37,8 @@ type Runner interface {
 	CreateDataflowWorkflow(ctx context.Context, req *types.DataflowArgoJobReq) (*types.DataflowArgoJobResp, error)
 	DeleteDataflowWorkflow(ctx context.Context, req *types.DataflowArgoReq) error
 	BatchStatus(ctx context.Context, req *runnerTypes.BatchStatusRequest) (*runnerTypes.BatchStatusResponse, error)
+	GetClusterSemaphore(ctx context.Context, clusterID string) (*types.ClusterSemaphoreRes, error)
+	GetWorkflowPriorities(ctx context.Context, clusterID string) (*types.RunnerWorkflowPrioritiesRes, error)
+	UpdateClusterSemaphore(ctx context.Context, clusterID string, limit int) error
+	UpdateWorkflowPriority(ctx context.Context, clusterID, namespace, taskID string, priority int32) error
 }

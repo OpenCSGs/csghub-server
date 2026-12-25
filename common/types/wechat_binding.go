@@ -10,15 +10,16 @@ type WechatBindingRequest struct {
 }
 
 type WechatBindingResult struct {
-	Enabled     bool   `json:"enabled"`
-	Bound       bool   `json:"bound"`
-	CanUnlink   bool   `json:"can_unlink"`
-	HasPhone    bool   `json:"has_phone"`
-	MaskedPhone string `json:"masked_phone"`
-	AttemptID   string `json:"attempt_id,omitempty"`
-	QRURL       string `json:"qr_url,omitempty"`
-	ExpiresAt   int64  `json:"expires_at,omitempty"`
-	Status      string `json:"status,omitempty"`
+	Enabled          bool   `json:"enabled"`
+	Bound            bool   `json:"bound"`
+	CanUnlink        bool   `json:"can_unlink"`
+	HasPhone         bool   `json:"has_phone"`
+	MaskedPhone      string `json:"masked_phone"`
+	AttemptID        string `json:"attempt_id,omitempty"`
+	AuthorizationURL string `json:"authorization_url,omitempty"`
+	QRURL            string `json:"qr_url,omitempty"`
+	ExpiresAt        int64  `json:"expires_at,omitempty"`
+	Status           string `json:"status,omitempty"`
 }
 
 type WechatBindingError struct {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"testing"
 	"time"
@@ -21,11 +22,21 @@ import (
 	"opencsg.com/csghub-server/builder/rebac"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/builder/workhub"
+	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/tests"
 	"opencsg.com/csghub-server/common/testutil"
 	"opencsg.com/csghub-server/common/types"
 )
+
+func TestMain(m *testing.M) {
+	database.EnableSQLFixtureMasterKeyForTest()
+	testutil.PinSQLFixtureCredentialsForTestMain()
+	if _, err := config.LoadConfig(); err != nil {
+		panic(err)
+	}
+	os.Exit(m.Run())
+}
 
 // TestOrganizationDeletionWorkerReturnsCleanupFailureForRiverRetry verifies the
 // durable path reports failures even though the request fast path only logs them.

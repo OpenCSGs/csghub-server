@@ -3,6 +3,7 @@ package anthropic
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -26,6 +27,10 @@ type Deps struct {
 	RetainRoutingBody func(string) bool
 	// ProxyExecutor executes a reverse proxy request to the upstream.
 	ProxyExecutor ProxyExecutor
+	// FallbackCoordinator optionally orchestrates execution-time fallback across
+	// same-model AttemptTargets and Auto-routed Alternates. When nil, Execute
+	// falls back to single-attempt ProxyExecutor.ServeProxy (tests).
+	FallbackCoordinator FallbackCoordinator
 	// UsageRecorder records token usage for billing/metering.
 	UsageRecorder UsageRecorder
 	// AdmissionFinalizer closes the capacity admission lease lifecycle after
@@ -50,6 +55,58 @@ type Deps struct {
 // the response through the provided writer.
 type ProxyExecutor interface {
 	ServeProxy(c *gin.Context, backendURL, host string, responseWriter types.HTTPResponseWriter)
+}
+
+// AttemptExecuteRequest bundles inputs for one proxied Messages attempt.
+type AttemptExecuteRequest struct {
+	Plan               *types.RequestPlan
+	AttemptPlan        *types.RequestPlan
+	Body               []byte
+	Writer             types.HTTPResponseWriter
+	Streaming          bool
+	Phase              string
+	FallbackAttempt    int
+	RequestModelID     string
+	BufferRetryable    bool
+	BufferClientErrors bool
+}
+
+// AttemptOutcome reports the result of one proxied Messages attempt.
+type AttemptOutcome struct {
+	StatusCode         int
+	Committed          bool
+	StreamStarted      bool
+	Buffered           bool
+	FirstWriteAt       time.Time
+	ResponseBodyForLog string
+	Replay             func() error
+	Err                error
+	AdmissionDenied    bool
+}
+
+// InputSafetyStatus classifies the pre-forward input content-safety verdict
+// for a Messages attempt so unavailable or unfinished checks are never treated
+// as an explicit allow.
+type InputSafetyStatus int
+
+const (
+	InputSafetyAllow InputSafetyStatus = iota
+	InputSafetyBlock
+	InputSafetyUnavailable
+)
+
+// FallbackCoordinator adapts handler-layer model resolution, admission lease
+// rotation, bounded error buffering, metrics attribution, and circuit-breaker
+// reporting for the anthropic package without introducing an import cycle.
+type FallbackCoordinator interface {
+	PrepareSameModelAttempt(ctx context.Context, meta *types.RequestMetadata, basePlan *types.RequestPlan, upstream commontypes.UpstreamConfig) (*types.RequestPlan, error)
+	ResolveAlternateModel(c *gin.Context, meta *types.RequestMetadata, primaryTarget *types.ModelTarget, p *types.RequestPlan, modelID string, headers http.Header) (*types.RequestPlan, error)
+	CheckInputSafety(c *gin.Context, meta *types.RequestMetadata, target *types.ModelTarget) (status InputSafetyStatus, message string, sessionID string, cacheable bool)
+	AwaitPendingInputSafety(c *gin.Context, sessionID string) (status InputSafetyStatus, message string)
+	ExecuteAttempt(c *gin.Context, req AttemptExecuteRequest) AttemptOutcome
+	RecordAutoRouteFallback(ctx context.Context, alternate *types.AutoRouteCandidate)
+	AlignMetricsTarget(c *gin.Context, target *types.ModelTarget, isStream bool)
+	RecordMetricsError(c *gin.Context, statusCode int, body string)
 }
 
 // UsageRecorder records token usage for billing/metering.

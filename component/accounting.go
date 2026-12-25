@@ -24,8 +24,11 @@ type accountingComponentImpl struct {
 	deployTaskStore       database.DeployTaskStore
 	userSvcClient         rpc.UserSvcClient
 	notificationSvcClient rpc.NotificationSvcClient
-	config                *config.Config
-	rebac                 rebac.Authorizer
+	// statisticsStore backs the EE consumption report, which reads the
+	// account_statistics rollup directly instead of the accounting service.
+	statisticsStore database.AccountStatisticsStore
+	config          *config.Config
+	rebac           rebac.Authorizer
 }
 
 type AccountingComponent interface {
@@ -42,6 +45,9 @@ type AccountingComponent interface {
 	RechargeAccountingUser(ctx context.Context, UUID string, req types.RechargeReq) (interface{}, error)
 	// RechargeUserForAdmin confines an authorized account/user recharge to an active personal user.
 	RechargeUserForAdmin(ctx context.Context, UUID string, req types.RechargeReq) (interface{}, error)
+	DeductBonusAccountingUser(ctx context.Context, UUID string, req types.DeductBonusReq) (interface{}, error)
+	// DeductBonusUserForAdmin confines an authorized account/user bonus deduction to an active user or organization account.
+	DeductBonusUserForAdmin(ctx context.Context, UUID string, req types.DeductBonusReq) (interface{}, error)
 	CreateOrUpdateQuota(currentUser string, req types.AcctQuotaReq) (interface{}, error)
 	GetQuotaByID(currentUser string) (interface{}, error)
 	CreateQuotaStatement(currentUser string, req types.AcctQuotaStatementReq) (interface{}, error)
@@ -60,6 +66,11 @@ type AccountingComponent interface {
 	CreatePriceTimeRule(currentUser string, req types.AcctPriceTimeRuleReq) (interface{}, error)
 	UpdatePriceTimeRule(currentUser string, id int64, req types.AcctPriceTimeRuleReq) (interface{}, error)
 	DeletePriceTimeRule(currentUser string, id int64) (interface{}, error)
+	ListHolidayCalendars(region string, year int) (interface{}, error)
+	ImportHolidayCalendar(req types.AcctHolidayImportReq) (interface{}, error)
+	AddHolidayCalendarDay(req types.AcctHolidayDayReq) (interface{}, error)
+	UpdateHolidayCalendarDay(id int64, req types.AcctHolidayDayReq) (interface{}, error)
+	DeleteHolidayCalendarDay(id int64) (interface{}, error)
 	CreateOrder(currentUser string, req types.AcctOrderCreateReq) (*database.AccountOrder, error)
 	ListMeteringsByUserIDAndTime(ctx context.Context, req types.ActStatementsReq) (interface{}, error)
 	ListRecharge(ctx context.Context, req types.AcctRechargeListReq) (interface{}, error)
@@ -94,6 +105,7 @@ func NewAccountingComponent(config *config.Config) (AccountingComponent, error) 
 		memberStore:      database.NewMemberStore(),
 		deployTaskStore:  database.NewDeployTaskStore(),
 		userSvcClient:    userRpcClient,
+		statisticsStore:  database.NewAccountStatisticsStore(),
 		notificationSvcClient: rpc.NewNotificationSvcHttpClient(
 			fmt.Sprintf("%s:%d", config.Notification.Host, config.Notification.Port),
 			rpc.AuthWithApiKey(config.APIToken),
@@ -118,6 +130,17 @@ func (ac *accountingComponentImpl) RechargeUserForAdmin(ctx context.Context, UUI
 		return nil, err
 	}
 	return ac.RechargeAccountingUser(ctx, UUID, req)
+}
+
+// DeductBonusUserForAdmin validates the account administration boundary before
+// forwarding the deduction. The boundary accepts active personal users and
+// organizations; the platform admin permission attached to the route decides
+// which one the operator may adjust.
+func (ac *accountingComponentImpl) DeductBonusUserForAdmin(ctx context.Context, UUID string, req types.DeductBonusReq) (interface{}, error) {
+	if err := ac.requireAdminUserTarget(ctx, UUID); err != nil {
+		return nil, err
+	}
+	return ac.DeductBonusAccountingUser(ctx, UUID, req)
 }
 
 // requireAdminUserTarget accepts only active personal user records for an already authorized administrator request.

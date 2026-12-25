@@ -336,6 +336,10 @@ func TestAdminRoleStoreHasPermission(t *testing.T) {
 		{name: "sensitive word rejects whitelist grant", grant: "asset/moderation_whitelist", required: []types.AdminPermission{types.AdminAssetSensitiveWord}},
 		{name: "whitelist module wildcard", grant: "asset/*", required: []types.AdminPermission{types.AdminAssetModerationWhitelist}, wantAllowed: true},
 		{name: "whitelist global wildcard", grant: "*", required: []types.AdminPermission{types.AdminAssetModerationWhitelist}, wantAllowed: true},
+		{name: "agent config asset admin", grant: "asset/*", required: []types.AdminPermission{types.AdminAssetAgentConfig}, wantAllowed: true},
+		{name: "agent config super admin", grant: "*", required: []types.AdminPermission{types.AdminAssetAgentConfig}, wantAllowed: true},
+		{name: "agent config model", grant: "asset/model", required: []types.AdminPermission{types.AdminAssetAgentConfig}, wantAllowed: false},
+		{name: "agent config marketing", grant: "marketing/agent", required: []types.AdminPermission{types.AdminAssetAgentConfig}, wantAllowed: false},
 		{name: "sync module wildcard", grant: "asset/*", required: []types.AdminPermission{types.AdminAssetSync}, wantAllowed: true},
 		{name: "sync global wildcard", grant: "*", required: []types.AdminPermission{types.AdminAssetSync}, wantAllowed: true},
 		{name: "mirror does not grant sync", grant: "asset/mirror", required: []types.AdminPermission{types.AdminAssetSync}},
@@ -455,6 +459,7 @@ func TestAdminPermissionCandidates(t *testing.T) {
 		{name: "invalid alternative after all", required: []types.AdminPermission{types.AdminPermissionAll, ""}, wantErr: true},
 		{name: "invalid alternative before all", required: []types.AdminPermission{"account/*", types.AdminPermissionAll}, wantErr: true},
 		{name: "multi-source synchronization", required: []types.AdminPermission{types.AdminAssetSync}, want: []string{"asset/sync", "asset/*", "*"}},
+		{name: "resource price accepts exact legacy grant without asset wildcard", required: []types.AdminPermission{types.AdminAccountingResourcePrice}, want: []string{"asset/resource_price", "accounting/resource_price", "accounting/*", "*"}},
 		{name: "agent curation", required: []types.AdminPermission{types.AdminMarketingAgent}, want: []string{"marketing/agent", "marketing/*", "*"}},
 		{name: "any role has no grant candidates", required: []types.AdminPermission{types.AdminPermissionAny}},
 		{name: "any role with concrete permission", required: []types.AdminPermission{types.AdminPermissionAny, types.AdminAccountUser}, want: []string{"account/user", "account/*", "*"}},
@@ -601,4 +606,188 @@ func TestAdminDeleteRoleDefinition(t *testing.T) {
 	} else {
 		require.ErrorIs(t, store.DeleteDefinition(ctx, "actor", "scoped"), errorx.ErrNotFound)
 	}
+}
+
+// TestAdminRoleStoreResourcePriceScope verifies resource price ownership under accounting and infra_admin's scoped grant.
+func TestAdminRoleStoreResourcePriceScope(t *testing.T) {
+	ctx := context.Background()
+	db := newAdminRoleManagementTestDB(t)
+	for _, stmt := range []string{
+		`INSERT INTO users (id, uuid, username, name, deleted_at) VALUES
+		 (1, 'finance-u', 'finance_u', 'Finance', NULL),
+		 (2, 'asset-u', 'asset_u', 'Asset', NULL),
+		 (3, 'infra-u', 'infra_u', 'Infra', NULL),
+		 (4, 'custom-u', 'custom_u', 'Custom', NULL)`,
+		`INSERT INTO roles (role_code, display_name, description, is_admin, is_builtin, can_delete, user_id) VALUES
+		 ('finance_admin', 'Finance Admin', '', TRUE, TRUE, TRUE, 0),
+		 ('asset_admin', 'Asset Admin', '', TRUE, TRUE, TRUE, 0),
+		 ('infra_admin', 'Infra Admin', '', TRUE, TRUE, TRUE, 0),
+		 ('custom_pricer', 'Custom Pricer', '', TRUE, FALSE, TRUE, 1)`,
+		`INSERT INTO admin_role_permissions (role_code, permission_code) VALUES
+		 ('finance_admin', 'accounting/*'),
+		 ('asset_admin', 'asset/*'),
+		 ('infra_admin', 'compute/*'),
+		 ('infra_admin', 'apigateway/*'),
+		 ('infra_admin', 'accounting/resource_price'),
+		 ('custom_pricer', 'asset/resource_price'),
+		 ('custom_pricer', 'accounting/resource_price')`,
+		`INSERT INTO user_roles (user_id, role_code, deleted_at) VALUES
+		 (1, 'finance_admin', NULL),
+		 (2, 'asset_admin', NULL),
+		 (3, 'infra_admin', NULL),
+		 (4, 'custom_pricer', NULL)`,
+	} {
+		_, err := db.Core.ExecContext(ctx, stmt)
+		require.NoError(t, err)
+	}
+	store := NewAdminRoleStoreWithDB(db)
+	for _, tc := range []struct {
+		user       string
+		permission types.AdminPermission
+		want       bool
+	}{
+		{"finance_u", types.AdminAccountingResourcePrice, true},
+		{"asset_u", types.AdminAccountingResourcePrice, false},
+		{"infra_u", types.AdminAccountingResourcePrice, true},
+		{"infra_u", types.AdminAccountingInvoice, false},
+		{"infra_u", types.AdminAccountingRechargeReport, false},
+		{"custom_u", types.AdminAccountingResourcePrice, true},
+		{"custom_u", types.AdminAccountingInvoice, false},
+	} {
+		allowed, err := store.HasPermission(ctx, tc.user, tc.permission)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, allowed, "user=%s permission=%s", tc.user, tc.permission)
+	}
+
+	// Legacy asset/resource_price retained for rolling upgrades must be omitted from role listings.
+	customRoles, err := store.ListByUsername(ctx, "custom_u")
+	require.NoError(t, err)
+	require.Len(t, customRoles, 1)
+	require.Equal(t, []types.AdminPermission{types.AdminAccountingResourcePrice}, customRoles[0].Permissions)
+}
+
+// TestAdminRoleStoreRollingUpgradeResourcePriceSaveConsistency verifies that saving a custom role
+// on either an old or new replica during a mixed-version rolling upgrade produces consistent
+// resource-pricing authorization on both versions without granting asset/* wildcard access.
+func TestAdminRoleStoreRollingUpgradeResourcePriceSaveConsistency(t *testing.T) {
+	ctx := context.Background()
+	db := newAdminRoleManagementTestDB(t)
+	store := NewAdminRoleStoreWithDB(db)
+
+	for _, stmt := range []string{
+		`INSERT INTO users (id, uuid, username, name, deleted_at) VALUES
+		 (1, 'actor-u', 'actor', 'Actor', NULL),
+		 (2, 'holder-u', 'holder', 'Holder', NULL),
+		 (3, 'acct-u', 'acct_holder', 'AcctHolder', NULL),
+		 (4, 'asset-u', 'asset_holder', 'AssetHolder', NULL)`,
+		`INSERT INTO roles (role_code, display_name, description, is_admin, is_builtin, can_delete, user_id) VALUES
+		 ('asset_only', 'Asset Only', '', TRUE, FALSE, TRUE, 1)`,
+		`INSERT INTO admin_role_permissions (role_code, permission_code) VALUES ('asset_only', 'asset/*')`,
+		`INSERT INTO user_roles (user_id, role_code, deleted_at) VALUES (4, 'asset_only', NULL)`,
+	} {
+		_, err := db.Core.ExecContext(ctx, stmt)
+		require.NoError(t, err)
+	}
+
+	oldReplicaAllows := func(username string) bool {
+		t.Helper()
+		allowed, err := db.Core.NewSelect().
+			Model((*AdminRolePermission)(nil)).
+			ColumnExpr("1").
+			Join("JOIN roles AS ar ON ar.role_code = arp.role_code").
+			Join("JOIN user_roles AS ur ON ur.role_code = arp.role_code").
+			Join("JOIN users AS u ON u.id = ur.user_id").
+			Where("u.username = ? AND u.deleted_at IS NULL", username).
+			Where("ur.deleted_at IS NULL").
+			Where("ar.is_admin = ?", true).
+			Where("arp.permission_code IN ('asset/resource_price', 'asset/*', '*')").
+			Exists(ctx)
+		require.NoError(t, err)
+		return allowed
+	}
+	oldReplicaSave := func(roleCode string, perms ...string) {
+		t.Helper()
+		_, err := db.Core.ExecContext(ctx, "DELETE FROM admin_role_permissions WHERE role_code = ?", roleCode)
+		require.NoError(t, err)
+		for _, p := range perms {
+			_, err = db.Core.ExecContext(ctx, "INSERT INTO admin_role_permissions (role_code, permission_code) VALUES (?, ?)", roleCode, p)
+			require.NoError(t, err)
+		}
+	}
+
+	// 1. Saved on NEW replica with accounting/resource_price: dual-writes asset/resource_price so old & new both allow.
+	pricer := types.AdminRoleDefinition{
+		AdminRoleSummary: types.AdminRoleSummary{RoleCode: "custom_pricer", DisplayName: "Custom Pricer"},
+		Permissions:      []types.AdminPermission{types.AdminAccountingResourcePrice, types.AdminAssetModel},
+	}
+	require.NoError(t, store.SaveDefinition(ctx, "actor", pricer, true))
+	_, err := db.Core.ExecContext(ctx, "INSERT INTO user_roles (user_id, role_code) VALUES (2, 'custom_pricer')")
+	require.NoError(t, err)
+
+	newAllowed, err := store.HasPermission(ctx, "holder", types.AdminAccountingResourcePrice)
+	require.NoError(t, err)
+	require.True(t, newAllowed)
+	require.True(t, oldReplicaAllows("holder"))
+
+	listed, err := store.ListByUsername(ctx, "holder")
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	require.Equal(t, []types.AdminPermission{types.AdminAccountingResourcePrice, types.AdminAssetModel}, listed[0].Permissions)
+
+	// 2. Edited on OLD replica (deletes all grants, writes back only asset/resource_price + asset/model):
+	// new replica still authorizes accounting/resource_price and normalizes listing to accounting/resource_price.
+	oldReplicaSave("custom_pricer", "asset/model", "asset/resource_price")
+	newAllowed, err = store.HasPermission(ctx, "holder", types.AdminAccountingResourcePrice)
+	require.NoError(t, err)
+	require.True(t, newAllowed)
+	require.True(t, oldReplicaAllows("holder"))
+	invoiceAllowed, err := store.HasPermission(ctx, "holder", types.AdminAccountingInvoice)
+	require.NoError(t, err)
+	require.False(t, invoiceAllowed)
+
+	listed, err = store.ListByUsername(ctx, "holder")
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	require.Equal(t, []types.AdminPermission{types.AdminAccountingResourcePrice, types.AdminAssetModel}, listed[0].Permissions)
+
+	// 3. Revoked on NEW replica: both new & old replicas deny.
+	pricer.Permissions = []types.AdminPermission{types.AdminAssetModel}
+	require.NoError(t, store.SaveDefinition(ctx, "actor", pricer, false))
+	newAllowed, err = store.HasPermission(ctx, "holder", types.AdminAccountingResourcePrice)
+	require.NoError(t, err)
+	require.False(t, newAllowed)
+	require.False(t, oldReplicaAllows("holder"))
+
+	// 4. Re-granted on NEW replica, then revoked on OLD replica: both new & old replicas deny.
+	pricer.Permissions = []types.AdminPermission{types.AdminAccountingResourcePrice, types.AdminAssetModel}
+	require.NoError(t, store.SaveDefinition(ctx, "actor", pricer, false))
+	oldReplicaSave("custom_pricer", "asset/model")
+	newAllowed, err = store.HasPermission(ctx, "holder", types.AdminAccountingResourcePrice)
+	require.NoError(t, err)
+	require.False(t, newAllowed)
+	require.False(t, oldReplicaAllows("holder"))
+
+	// 5. Saved on NEW replica with accounting/*: dual-writes asset/resource_price so old & new both allow,
+	// while ListByUsername still exposes only accounting/*.
+	acctWildcard := types.AdminRoleDefinition{
+		AdminRoleSummary: types.AdminRoleSummary{RoleCode: "custom_acct", DisplayName: "Custom Accounting"},
+		Permissions:      []types.AdminPermission{"accounting/*"},
+	}
+	require.NoError(t, store.SaveDefinition(ctx, "actor", acctWildcard, true))
+	_, err = db.Core.ExecContext(ctx, "INSERT INTO user_roles (user_id, role_code) VALUES (3, 'custom_acct')")
+	require.NoError(t, err)
+
+	newAllowed, err = store.HasPermission(ctx, "acct_holder", types.AdminAccountingResourcePrice)
+	require.NoError(t, err)
+	require.True(t, newAllowed)
+	require.True(t, oldReplicaAllows("acct_holder"))
+	acctListed, err := store.ListByUsername(ctx, "acct_holder")
+	require.NoError(t, err)
+	require.Len(t, acctListed, 1)
+	require.Equal(t, []types.AdminPermission{"accounting/*"}, acctListed[0].Permissions)
+
+	// 6. asset/* wildcard does NOT gain accounting/resource_price on new replica.
+	assetAllowed, err := store.HasPermission(ctx, "asset_holder", types.AdminAccountingResourcePrice)
+	require.NoError(t, err)
+	require.False(t, assetAllowed)
 }

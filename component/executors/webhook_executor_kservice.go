@@ -37,7 +37,13 @@ type kserviceExecutorImpl struct {
 	orchestratorStore     database.AgentOrchestratorStore
 	notificationSvcClient rpc.NotificationSvcClient
 	sandboxLookup         func(context.Context, string, string) (*runnerTypes.SandboxDetail, error)
+	// sandboxV2Status reads a Sandbox V2 workload's live status; nil skips the
+	// event ordering check (CE has no Sandbox V2).
+	sandboxV2Status sandboxV2StatusLookup
 }
+
+// sandboxV2StatusLookup returns a sandbox's live deploy status and whether it exists.
+type sandboxV2StatusLookup func(ctx context.Context, clusterID, name string) (status int, exists bool, err error)
 
 var _ KServiceExecutor = (*kserviceExecutorImpl)(nil)
 var _ WebHookExecutor = (*kserviceExecutorImpl)(nil)
@@ -56,6 +62,7 @@ func NewKServiceExecutor(config *config.Config) (KServiceExecutor, error) {
 		sandboxLookup: func(ctx context.Context, clusterID, name string) (*runnerTypes.SandboxDetail, error) {
 			return deploybuilder.NewDeployer().GetSandbox(ctx, clusterID, name)
 		},
+		sandboxV2Status: newSandboxV2StatusLookup(),
 	}
 	// register the kservice executor for webhook callback func ProcessEvent
 	err := RegisterWebHookExecutor(types.RunnerServiceCreate, executor)
@@ -132,6 +139,12 @@ func (k *kserviceExecutorImpl) updateDeployStatus(ctx context.Context, event *ty
 		return nil
 	}
 
+	if live, stale := k.staleSandboxV2Event(ctx, deploy, event); stale {
+		slog.Warn("skip stale sandbox v2 webhook event: live sandbox status differs",
+			slog.Any("event", event), slog.Int("read_status", deploy.Status), slog.Int("live_status", live))
+		return nil
+	}
+
 	oldStatus := deploy.Status
 	deploy.Status = event.Status
 	deploy.StatusUpdateAt = time.Now()
@@ -168,7 +181,7 @@ func (k *kserviceExecutorImpl) updateDeployStatus(ctx context.Context, event *ty
 		// retry actionable. Recording is idempotent, so it is safe to repeat if
 		// the subsequent deploy update fails. Non-orchestrated deploys have no
 		// allocation and are ignored by the store.
-		if err := k.orchestratorStore.RecordAllocationSuspended(ctx, deploy.ID); err != nil {
+		if err := k.orchestratorStore.RecordAllocationSuspended(ctx, types.AgentAllocationRuntime{DeployID: deploy.ID}); err != nil {
 			return fmt.Errorf("failed to record allocation suspension for deploy %d in webhook error: %w", deploy.ID, err)
 		}
 	}

@@ -10,6 +10,7 @@ import (
 )
 
 func TestResourceModelStore_All(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesResourcesModels)
 	ctx := context.TODO()
 

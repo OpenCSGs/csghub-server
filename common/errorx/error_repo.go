@@ -14,6 +14,7 @@ const (
 	codeSensitiveCheckNotPassedErr
 	codeRepoZipDownloadFailedErr
 	codeRepoAuthorizationNotFoundErr
+	codePullRequestVersionChangedErr
 )
 
 var (
@@ -172,4 +173,9 @@ func ChangePathBlocked(err error, ctx context) error {
 // SensitiveCheckNotPassed creates a REPO-ERR-7 error with context.
 func SensitiveCheckNotPassed(err error, ctx context) error {
 	return CustomError{prefix: errRepoPrefix, code: codeSensitiveCheckNotPassedErr, err: err, context: ctx}
+}
+
+// PullRequestVersionChanged identifies a stale diff for clients that localize merge errors.
+func PullRequestVersionChanged(err error) error {
+	return CustomError{prefix: errRepoPrefix, code: codePullRequestVersionChangedErr, err: err}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	mockcom "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/runner/component"
 	"opencsg.com/csghub-server/builder/testutil"
 	"opencsg.com/csghub-server/common/types"
+	"opencsg.com/csghub-server/runner/component"
 )
 
 type DataflowTester struct {
@@ -120,6 +122,26 @@ func TestDataflowHandler_CreateDataflowWorkflow(t *testing.T) {
 
 		assert.Equal(t, http.StatusInternalServerError, tester.Response().Code)
 	})
+}
+
+func TestDataflowHandler_CreateDataflowWorkflowDefiniteFailure(t *testing.T) {
+	tester := NewDataflowTester(t).WithHandleFunc(func(h *DataflowHandler) gin.HandlerFunc {
+		return h.CreateDataflowWorkflow
+	})
+	req := types.DataflowArgoJobReq{
+		ClusterID: "test-cluster", ArgoTaskID: "df-task-1", JobID: "df-job-1",
+		JobName: "test-job", ResourceId: 100, StorageSize: "10Gi", Entrypoint: "main",
+		Template: types.ArgoFlowTemplate{Name: "echo", Image: "alpine:latest"},
+		DagTasks: []types.ArgoDagTask{{ID: "task-1", Name: "task1", Template: "echo"}},
+	}
+	tester.mocks.dfComp.EXPECT().CreateWorkflow(mock.Anything, &req).
+		Return(nil, fmt.Errorf("wrapped: %w", component.ErrDataflowWorkflowNotCreated))
+	tester.WithBody(t, req)
+	tester.Execute()
+
+	// A definite non-creation is reported as a 4xx so the server can drop its
+	// creation reservation instead of waiting for reconciliation.
+	assert.Equal(t, http.StatusBadRequest, tester.Response().Code)
 }
 
 func TestDataflowHandler_CreateDataflowWorkflowRedactsSecrets(t *testing.T) {

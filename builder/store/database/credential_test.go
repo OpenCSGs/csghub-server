@@ -14,6 +14,7 @@ import (
 )
 
 func TestCredentialStore_CreateFindListAndDuplicate(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesCredential)
 
 	ctx := context.Background()
@@ -93,6 +94,7 @@ func TestCredentialStore_CreateFindListAndDuplicate(t *testing.T) {
 }
 
 func TestCredentialSecretStore_CreateUpdateDelete(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesCredential)
 	ctx := context.Background()
 	store := database.NewCredentialSecretStoreWithDB(db)
@@ -122,6 +124,7 @@ func TestCredentialSecretStore_CreateUpdateDelete(t *testing.T) {
 }
 
 func TestTaskCredentialGrantStore_CreateBatchListAndRevoke(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesCredential)
 
 	ctx := context.Background()

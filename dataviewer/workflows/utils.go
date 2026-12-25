@@ -10,11 +10,13 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/bmatcuk/doublestar/v4"
 	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/temporal"
 	"opencsg.com/csghub-server/common/types"
 	dvCom "opencsg.com/csghub-server/dataviewer/common"
 )
@@ -105,12 +107,87 @@ func GenerateWorkFlowID(req types.UpdateViewerReq) string {
 	return id
 }
 
-func GetCacheRepoPath(ctx context.Context, cacheDir string, req types.UpdateViewerReq) string {
+func getCacheRepoPath(ctx context.Context, cacheDir string, req types.UpdateViewerReq) string {
 	wfCtx := activity.GetInfo(ctx)
 	workflowID := wfCtx.WorkflowExecution.ID
 	segments := strings.Split(workflowID, "-")
 	timeSeq := segments[len(segments)-1]
-	return fmt.Sprintf("%s/%s/%s/%s/%s", strings.TrimSuffix(cacheDir, "/"), req.RepoType, req.Namespace, req.Name, timeSeq)
+	return filepath.Join(cacheDir, string(req.RepoType), req.Namespace, req.Name, timeSeq)
+}
+
+func nonRetryableCacheRootError(err error) error {
+	return temporal.NewNonRetryableApplicationError(err.Error(), "InvalidDataViewerCacheRoot", err)
+}
+
+// getWorkflowCacheRoots returns the current and pre-resolution workflow cache
+// roots in one call so callers cannot pass the same-typed roots in the wrong
+// order.
+func getWorkflowCacheRoots(ctx context.Context, cacheDir string, req types.UpdateViewerReq) (workflowCacheRoots, error) {
+	current, err := getWorkflowCacheRoot(ctx, cacheDir, req)
+	if err != nil {
+		return workflowCacheRoots{}, err
+	}
+	legacy, err := getLegacyWorkflowCacheRoot(ctx, cacheDir, req)
+	if err != nil {
+		return workflowCacheRoots{}, err
+	}
+	return workflowCacheRoots{current: current, legacy: legacy}, nil
+}
+
+// getWorkflowCacheRoot returns the current workflow cache directory and
+// verifies it stays inside the configured cache root.
+func getWorkflowCacheRoot(ctx context.Context, cacheDir string, req types.UpdateViewerReq) (string, error) {
+	cacheRepoPath, err := resolveWorkflowCacheRoot(ctx, cacheDir, req)
+	if err != nil {
+		return "", nonRetryableCacheRootError(err)
+	}
+	return cacheRepoPath, nil
+}
+
+func resolveWorkflowCacheRoot(ctx context.Context, cacheDir string, req types.UpdateViewerReq) (string, error) {
+	if !activity.IsActivity(ctx) {
+		return "", fmt.Errorf("workflow cache root requires an activity context")
+	}
+	resolvedCacheDir, err := resolveCacheRoot(cacheDir)
+	if err != nil {
+		return "", fmt.Errorf("cache repo path for repo %s/%s: %w", req.Namespace, req.Name, err)
+	}
+	cacheRepoPath := getCacheRepoPath(ctx, resolvedCacheDir, req)
+	if err := ensurePathWithinRoot(resolvedCacheDir, cacheRepoPath); err != nil {
+		return "", fmt.Errorf("cache repo path for repo %s/%s: %w", req.Namespace, req.Name, err)
+	}
+	if err := ensureNoSymlinkEscape(resolvedCacheDir, cacheRepoPath); err != nil {
+		return "", fmt.Errorf("cache repo path for repo %s/%s: %w", req.Namespace, req.Name, err)
+	}
+	if err := validateCachePathLiteral("workflow cache path", cacheRepoPath); err != nil {
+		return "", fmt.Errorf("cache repo path for repo %s/%s: %w", req.Namespace, req.Name, err)
+	}
+	return cacheRepoPath, nil
+}
+
+// getLegacyWorkflowCacheRoot rebuilds the cache directory used before the cache
+// root was resolved. It only recognizes activity results produced by an older
+// worker; filesystem operations must use getWorkflowCacheRoot instead.
+func getLegacyWorkflowCacheRoot(ctx context.Context, cacheDir string, req types.UpdateViewerReq) (string, error) {
+	cacheRepoPath, err := resolveLegacyWorkflowCacheRoot(ctx, cacheDir, req)
+	if err != nil {
+		return "", nonRetryableCacheRootError(err)
+	}
+	return cacheRepoPath, nil
+}
+
+func resolveLegacyWorkflowCacheRoot(ctx context.Context, cacheDir string, req types.UpdateViewerReq) (string, error) {
+	if !activity.IsActivity(ctx) {
+		return "", fmt.Errorf("workflow cache root requires an activity context")
+	}
+	if cacheDir == "" {
+		return "", fmt.Errorf("cache dir must not be empty")
+	}
+	cacheRepoPath := getCacheRepoPath(ctx, cacheDir, req)
+	if err := ensurePathWithinRoot(cacheDir, cacheRepoPath); err != nil {
+		return "", fmt.Errorf("legacy cache repo path for repo %s/%s: %w", req.Namespace, req.Name, err)
+	}
+	return cacheRepoPath, nil
 }
 
 func CopyJsonArray(writeFile *os.File, reader io.ReadCloser, limitSize int64) (int64, error) {

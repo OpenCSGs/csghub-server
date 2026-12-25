@@ -2,6 +2,7 @@ package types
 
 import (
 	"github.com/go-playground/validator/v10"
+	"opencsg.com/csghub-server/common/errorx"
 )
 
 type ResourceType string
@@ -167,6 +168,7 @@ const (
 	ScenarioNameFinetune         = "finetune"
 	ScenarioNameServerless       = "serverless"
 	ScenarioNameNotebook         = "notebook"
+	ScenarioNameSubstrateActor   = "substrate_actor"
 	ScenarioNameSandbox          = "sandbox"
 	ScenarioNameWfEvaluation     = "wf_evaluation"
 	ScenarioNameWfClawEval       = "wf_claw_eval"
@@ -175,6 +177,20 @@ const (
 	ScenarioNameWfDataflow       = "wf_dataflow"
 	ScenarioNameWfDataflowLLMLog = "wf_dataflow_llmlog"
 )
+
+// SubstrateActorType is a resource index filter code, not a Kubernetes DeployType.
+const SubstrateActorType = 9
+
+// IsExclusiveActorScenario requires a dedicated actor profile for placement and pricing.
+func IsExclusiveActorScenario(mask int64) bool {
+	return mask == int64(ScenarioSubstrateActor)
+}
+
+// ContainsActorScenario protects even mixed masks against writes to referenced
+// profiles. Legacy wildcard resources belong to Kubernetes only.
+func ContainsActorScenario(mask int64) bool {
+	return mask != int64(ScenarioAll) && mask&int64(ScenarioSubstrateActor) != 0
+}
 
 // scenarioBit maps each scenario bit constant to its name. These bit numbers
 // are RESERVED position assignments — once a scenario is assigned a bit it must
@@ -202,28 +218,30 @@ var scenarioBit = []struct {
 	name string
 	bit  ScenarioType
 }{
-	{ScenarioNameSpace, 1 << 0},             // bit0  deploy Space
-	{ScenarioNameInference, 1 << 1},         // bit1  deploy Inference
-	{ScenarioNameFinetune, 1 << 2},          // bit2  deploy Finetune
-	{ScenarioNameServerless, 1 << 3},        // bit3  deploy Serverless
-	{ScenarioNameNotebook, 1 << 5},          // bit5  deploy Notebook
-	{ScenarioNameSandbox, 1 << 7},           // bit7  deploy Sandbox
-	{ScenarioNameWfEvaluation, 1 << 32},     // bit32 workflow Evaluation
-	{ScenarioNameWfClawEval, 1 << 33},       // bit33 workflow ClawEval
-	{ScenarioNameWfSecurityEval, 1 << 34},   // bit34 workflow SecurityEval
-	{ScenarioNameWfFinetune, 1 << 37},       // bit37 workflow Finetune
-	{ScenarioNameWfDataflow, 1 << 38},       // bit38 workflow Dataflow
-	{ScenarioNameWfDataflowLLMLog, 1 << 39}, // bit39 workflow LLM Log Dataflow
+	{ScenarioNameSpace, 1 << 0},                          // bit0  deploy Space
+	{ScenarioNameInference, 1 << 1},                      // bit1  deploy Inference
+	{ScenarioNameFinetune, 1 << 2},                       // bit2  deploy Finetune
+	{ScenarioNameServerless, 1 << 3},                     // bit3  deploy Serverless
+	{ScenarioNameNotebook, 1 << 5},                       // bit5  deploy Notebook
+	{ScenarioNameSandbox, 1 << 7},                        // bit7  deploy Sandbox
+	{ScenarioNameSubstrateActor, ScenarioSubstrateActor}, // bit9 Substrate actor
+	{ScenarioNameWfEvaluation, 1 << 32},                  // bit32 workflow Evaluation
+	{ScenarioNameWfClawEval, 1 << 33},                    // bit33 workflow ClawEval
+	{ScenarioNameWfSecurityEval, 1 << 34},                // bit34 workflow SecurityEval
+	{ScenarioNameWfFinetune, 1 << 37},                    // bit37 workflow Finetune
+	{ScenarioNameWfDataflow, 1 << 38},                    // bit38 workflow Dataflow
+	{ScenarioNameWfDataflowLLMLog, 1 << 39},              // bit39 workflow LLM Log Dataflow
 }
 
 const (
 	// deploy scenarios (bits 0-31)
-	ScenarioSpace      ScenarioType = 1 << 0
-	ScenarioInference  ScenarioType = 1 << 1
-	ScenarioFinetune   ScenarioType = 1 << 2
-	ScenarioServerless ScenarioType = 1 << 3
-	ScenarioNotebook   ScenarioType = 1 << 5
-	ScenarioSandbox    ScenarioType = 1 << 7
+	ScenarioSpace          ScenarioType = 1 << 0
+	ScenarioInference      ScenarioType = 1 << 1
+	ScenarioFinetune       ScenarioType = 1 << 2
+	ScenarioServerless     ScenarioType = 1 << 3
+	ScenarioNotebook       ScenarioType = 1 << 5
+	ScenarioSandbox        ScenarioType = 1 << 7
+	ScenarioSubstrateActor ScenarioType = 1 << SubstrateActorType
 	// workflow scenarios (bits 32-63)
 	ScenarioWfEvaluation     ScenarioType = 1 << 32
 	ScenarioWfClawEval       ScenarioType = 1 << 33
@@ -362,4 +380,20 @@ type UpdateScenarioConstraintReq struct {
 	RequiredHardware *int64 `json:"required_hardware"`
 	ExcludeHardware  *int64 `json:"exclude_hardware"`
 	MaxReplica       *int   `json:"max_replica"`
+}
+
+// ValidateKubernetesResource rejects actor pricing and placement outside Substrate.
+func ValidateKubernetesResource(id, mask int64) error {
+	if ContainsActorScenario(mask) {
+		return errorx.BadRequest(errorx.ErrResourceScenarioMismatch, errorx.Ctx().Set("resource_id", id))
+	}
+	return nil
+}
+
+// ActorResourceSnapshot identifies the exact placement inputs checked before binding.
+type ActorResourceSnapshot struct {
+	ID        int64
+	ClusterID string
+	Resources string
+	Scenarios int64
 }

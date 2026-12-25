@@ -357,7 +357,7 @@ func TestAcademyProxyOrdinaryRequests(t *testing.T) {
 			defer response.Body.Close()
 			require.Equal(t, http.StatusNoContent, response.StatusCode)
 			got := <-headers
-			require.Equal(t, "Bearer original-jwt", got.Get("Authorization"))
+			require.Empty(t, got.Get("Authorization"))
 			require.Equal(t, "false", got.Get("isadmin"))
 			if tc.username == "" {
 				for _, key := range []string{"User-Id", "User-Name", "User-Email", "User-Token", "X-Academy-User-Uuid"} {
@@ -462,7 +462,7 @@ func TestAcademyProxyMappedRequests(t *testing.T) {
 			if tc.want == http.StatusNoContent {
 				require.Equal(t, map[string]string{"path": "/api/v1/academy/admin/courses/course-1", "query": "page=2&search=a%2Fb",
 					"body": `{"name":"course"}`, "method": http.MethodPut, "admin": "true", "uuid": "verified-uuid",
-					"user": "module-admin", "authorization": "Bearer original-jwt"}, <-received)
+					"user": "module-admin", "authorization": ""}, <-received)
 			} else {
 				require.Empty(t, received)
 			}
@@ -507,5 +507,92 @@ func TestAcademyProxyModuleIdentity(t *testing.T) {
 				require.Equal(t, 204, resp.StatusCode)
 			})
 		}
+	}
+}
+
+func TestPlatformDataflowHandler_GetLogs_InvalidTaskOrDagTaskID(t *testing.T) {
+	t.Run("invalid task_id", func(t *testing.T) {
+		tester := NewPlatformDataflowTester(t).WithHandleFunc(func(h *PlatformDataflowHandler) gin.HandlerFunc {
+			return h.GetLogs
+		})
+		tester.WithUserAndUUID()
+		tester.WithParam("task_id", `task"} or {app=~".*`)
+		tester.Execute()
+		tester.ResponseEqCode(t, http.StatusBadRequest)
+	})
+
+	t.Run("invalid dag_task_id", func(t *testing.T) {
+		tester := NewPlatformDataflowTester(t).WithHandleFunc(func(h *PlatformDataflowHandler) gin.HandlerFunc {
+			return h.GetLogs
+		})
+		tester.WithUserAndUUID()
+		tester.WithParam("task_id", "argo-task-1")
+		tester.WithQuery("dag_task_id", `dag"} or {app=~".*`)
+		tester.Execute()
+		tester.ResponseEqCode(t, http.StatusBadRequest)
+	})
+}
+
+func TestForwardProxySanitizesCredentialsAndIdentityHeaders(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, service := range []ForwardType{ForwardTypeDataflow, ForwardTypeAcademy, ForwardTypeSupplydemand} {
+		t.Run(string(service)+"_anonymous", func(t *testing.T) {
+			headers := make(chan http.Header, 1)
+			queries := make(chan string, 1)
+			target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				headers <- r.Header.Clone()
+				queries <- r.URL.RawQuery
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer target.Close()
+			rp, err := proxy.NewReverseProxy(target.URL, proxy.WithoutAuthCredentials())
+			require.NoError(t, err)
+			h := &DataflowProxyHandler{rp: rp, forwardType: service}
+			engine := gin.New()
+			engine.Any("/forward/*any", h.Proxy)
+			server := httptest.NewServer(engine)
+			defer server.Close()
+
+			req, err := http.NewRequest(http.MethodGet, server.URL+"/forward/items?jwt=secret&x=%ZZ&jwt_token=secret2&keep=1", nil)
+			require.NoError(t, err)
+			req.Header.Set("Authorization", "Bearer user-jwt")
+			req.Header.Set("Proxy-Authorization", "Basic secret")
+			req.Header.Set("Cookie", "opencsg_jwt_session=secret")
+			req.Header.Set("X-Api-Key", "api-key")
+			req.Header.Set("Api-Key", "api-key-2")
+			req.Header.Set("User-Agent", "forward-client/1.0")
+			for _, key := range []string{
+				"isadmin", "X-Admin", "X-Admin-Authorized", "X-Admin-Role", "X-Admin-User",
+				"User-Id", "User-Name", "User-Email", "User-Token", "User-UUID",
+				"X-Academy-User-Uuid",
+				"X-CSG-User-UUID", "X-CSG-User-Name", "X-CSG-User-Token", "X-CSG-User-Role",
+				"X-CSGHub-Actor-ID", "X-CSGHub-Actor-Name", "X-CSGHub-Role", "X-CSGHub-Agent-Auth-Mode",
+				"X-CSG-Agent-Name", "X-CSG-Agent-Execution-ID", "X-CSG-Session-Id", types.CSGHubGuestIDHeader,
+				"X-Opencsg-User-Uuid", "X-User-Token",
+			} {
+				req.Header.Set(key, "forged")
+			}
+
+			resp, err := server.Client().Do(req)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			require.Equal(t, http.StatusNoContent, resp.StatusCode)
+			got := <-headers
+			for _, key := range []string{
+				"Authorization", "Proxy-Authorization", "Cookie", "X-Api-Key", "Api-Key",
+				"X-Admin", "X-Admin-Authorized", "X-Admin-Role", "X-Admin-User",
+				"User-Id", "User-Name", "User-Email", "User-Token", "User-UUID",
+				"X-Academy-User-Uuid",
+				"X-CSG-User-UUID", "X-CSG-User-Name", "X-CSG-User-Token", "X-CSG-User-Role",
+				"X-CSGHub-Actor-ID", "X-CSGHub-Actor-Name", "X-CSGHub-Role", "X-CSGHub-Agent-Auth-Mode",
+				"X-CSG-Agent-Name", "X-CSG-Agent-Execution-ID", "X-CSG-Session-Id", types.CSGHubGuestIDHeader,
+				"X-Opencsg-User-Uuid", "X-User-Token",
+			} {
+				require.Empty(t, got.Get(key), key)
+			}
+			require.Equal(t, "forward-client/1.0", got.Get("User-Agent"))
+			require.Equal(t, "false", got.Get("isadmin"))
+			require.Equal(t, "keep=1", <-queries)
+		})
 	}
 }

@@ -82,16 +82,17 @@ func TestScene_GetSKUTypeByScene(t *testing.T) {
 }
 
 func TestAccountUsersStore_IsNeedCheckUserSubscription(t *testing.T) {
-	// The subscription check covers hardware compute resource scenes only;
-	// serverless / GuiAgent / Starship usage is not subscription-gated.
+	// The subscription check covers hardware compute resources and the two
+	// aigateway token scenes; GuiAgent / Starship usage is not subscription-gated.
 	scenes := map[types.SceneType]bool{
-		types.SceneModelInference:  true,
-		types.SceneSpace:           true,
-		types.SceneModelFinetune:   true,
-		types.SceneEvaluation:      true,
-		types.SceneModelServerless: false,
-		types.SceneGuiAgent:        false,
-		types.SceneStarship:        false,
+		types.SceneModelInference:       true,
+		types.SceneSpace:                true,
+		types.SceneModelFinetune:        true,
+		types.SceneEvaluation:           true,
+		types.SceneModelServerless:      true,
+		types.SceneMultiModalServerless: true,
+		types.SceneGuiAgent:             false,
+		types.SceneStarship:             false,
 	}
 
 	for scene, skuType := range scenes {
@@ -102,6 +103,15 @@ func TestAccountUsersStore_IsNeedCheckUserSubscription(t *testing.T) {
 
 func TestScene_APIConsumptionSceneValues(t *testing.T) {
 	require.Equal(t, []int{int(types.SceneModelServerless), int(types.SceneMultiModalServerless)}, APIConsumptionSceneValues())
+}
+
+func TestScene_NonConsumptionSceneValues(t *testing.T) {
+	require.Equal(t, []int{
+		int(types.ScenePortalCharge),
+		int(types.SceneCashCharge),
+		int(types.SceneAdminDeductBonus),
+		int(types.SceneExpiredNewUserPresent),
+	}, NonConsumptionSceneValues())
 }
 
 func TestScene_IsUseVoucher(t *testing.T) {

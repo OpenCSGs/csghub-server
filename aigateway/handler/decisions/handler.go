@@ -123,14 +123,13 @@ func (h *Handler) Execute(c *gin.Context, meta *types.RequestMetadata, p *types.
 	if err != nil {
 		writeError(c, http.StatusInternalServerError, ErrTypeInternal, "an internal error occurred while processing the request")
 		finishLLMTraceWithError(recorder, err, types.TraceErrUpstreamError)
-		h.finalizeAdmissionLease(c.Request.Context(), admissionLeaseFromPlan(p), nil)
 		return nil
 	}
 
 	// Apply the upstream credential to the proxied request. No gateway-side
 	// timeout is imposed: the reverse proxy forwards without a deadline and
 	// the client owns its own timeout budget.
-	if err := types.ApplyRequestAuthHeaders(c.Request.Header, p.ModelTarget.Upstream.AuthHeader); err != nil {
+	if err := types.ApplyRequestAuthHeadersToRequest(c.Request, p.ModelTarget.Upstream.AuthHeader); err != nil {
 		slog.WarnContext(c.Request.Context(), "invalid auth header",
 			slog.String("model", p.ModelTarget.ModelName),
 			slog.Any("error", err))
@@ -150,7 +149,6 @@ func (h *Handler) Execute(c *gin.Context, meta *types.RequestMetadata, p *types.
 			h.ErrorRecorder.SetMetricsError(c, writer.ErrorType(), writer.Err().Error())
 		}
 		finishLLMTraceWithError(recorder, writer.Err(), types.TraceErrUpstreamError)
-		h.finalizeAdmissionLease(c.Request.Context(), admissionLeaseFromPlan(p), nil)
 		return nil
 	}
 
@@ -174,7 +172,7 @@ func (h *Handler) Execute(c *gin.Context, meta *types.RequestMetadata, p *types.
 		Output:          traceOutput,
 		ResponseModel:   writer.Response().Model,
 		StatusCode:      writer.StatusCode(),
-		AdmissionLease:  admissionLeaseFromPlan(p),
+		AdmissionLease:  h.takeAdmissionLease(c.Request.Context(), p, writer.StatusCode()),
 	})
 	return nil
 }
@@ -338,6 +336,9 @@ func (h *Handler) runPostProcessAsync(ctx context.Context, input postProcessInpu
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Error("panic in decisions post-process", slog.Any("panic", r))
+				releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), traceDeadline)
+				defer cancel()
+				h.finalizeAdmissionLease(releaseCtx, input.AdmissionLease, nil)
 				if input.Recorder != nil {
 					input.Recorder.End()
 				}
@@ -353,9 +354,10 @@ func (h *Handler) runPostProcessAsync(ctx context.Context, input postProcessInpu
 			input.Recorder.End()
 		}
 
-		// Finalize the capacity admission lease with the real usage
-		// (idempotent with the Orchestrator's safety-net release).
-		h.finalizeAdmissionLease(usageCtx, input.AdmissionLease, admissionUsageOf(input.Usage))
+		// Submit usage for the lease owned by this worker.
+		lease := input.AdmissionLease
+		input.AdmissionLease = nil
+		h.finalizeAdmissionLease(usageCtx, lease, admissionUsageOf(input.Usage))
 
 		// Record usage (only on successful status).
 		if h.UsageRecorder != nil && input.Model != nil && input.Usage != nil && isSuccessfulStatus(input.StatusCode) {
@@ -499,9 +501,9 @@ func targetModelName(p *types.RequestPlan) string {
 	return p.ModelTarget.ModelName
 }
 
-func admissionLeaseFromPlan(p *types.RequestPlan) *types.AdmissionLease {
-	if p == nil || p.Admission == nil {
+func (h *Handler) takeAdmissionLease(ctx context.Context, p *types.RequestPlan, statusCode int) *types.AdmissionLease {
+	if h.AdmissionFinalizer == nil {
 		return nil
 	}
-	return p.Admission.Lease
+	return p.TakeSuccessfulAdmissionLease(ctx, statusCode)
 }

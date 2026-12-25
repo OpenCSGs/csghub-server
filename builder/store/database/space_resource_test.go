@@ -2,16 +2,19 @@ package database_test
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/require"
 	"opencsg.com/csghub-server/builder/store/database"
+	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 )
 
 // TestSpaceResourceStore_CRUD checks resource writes, lookups, and deletion by primary key.
 func TestSpaceResourceStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewSpaceResourceStoreWithDB(db)
 	ctx := context.Background()
@@ -64,6 +67,7 @@ func TestSpaceResourceStore_CRUD(t *testing.T) {
 
 // TestSpaceResourceStore_FindAllResourceTypes checks paginated resource decoding, duplicate types, and malformed/empty data.
 func TestSpaceResourceStore_FindAllResourceTypes(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	scope := `FROM "space_resources" AS "space_resource" WHERE (cluster_id = 'c1')`
 	mock.ExpectQuery(mockSQLPattern(
@@ -83,6 +87,7 @@ func TestSpaceResourceStore_FindAllResourceTypes(t *testing.T) {
 
 // TestSpaceResourceStore_FindAllResourceTypes_Empty checks paginated resource decoding, duplicate types, and malformed/empty data.
 func TestSpaceResourceStore_FindAllResourceTypes_Empty(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	scope := `FROM "space_resources" AS "space_resource" WHERE (cluster_id = 'c1')`
 	mock.ExpectQuery(mockSQLPattern("SELECT", scope+` ORDER BY "name" asc LIMIT 100`)).WillReturnRows(sqlmock.NewRows([]string{"resources"}))
@@ -95,6 +100,7 @@ func TestSpaceResourceStore_FindAllResourceTypes_Empty(t *testing.T) {
 
 // TestSpaceResourceStore_FindAllResourceTypes_InvalidJSON checks paginated resource decoding, duplicate types, and malformed/empty data.
 func TestSpaceResourceStore_FindAllResourceTypes_InvalidJSON(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	scope := `FROM "space_resources" AS "space_resource" WHERE (cluster_id = 'c1')`
 	mock.ExpectQuery(mockSQLPattern(
@@ -114,6 +120,7 @@ func TestSpaceResourceStore_FindAllResourceTypes_InvalidJSON(t *testing.T) {
 
 // TestSpaceResourceStore_FindByGPU checks the JSON hardware-type predicate and maps matching resources.
 func TestSpaceResourceStore_FindByGPU(t *testing.T) {
+	t.Parallel()
 	for _, hardware := range []string{"A10", "A100", "Intel", "missing"} {
 		t.Run(hardware, func(t *testing.T) {
 			db, mock := newMockStoreDB(t)
@@ -140,6 +147,7 @@ func TestSpaceResourceStore_FindByGPU(t *testing.T) {
 
 // TestSpaceResourceStore_Filter checks each optional resource filter and the count/pagination contract.
 func TestSpaceResourceStore_Filter(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		filter types.SpaceResourceFilter
@@ -167,4 +175,112 @@ func TestSpaceResourceStore_Filter(t *testing.T) {
 			require.Equal(t, "r1", got[0].Name)
 		})
 	}
+}
+
+func expectProfileLock(mock sqlmock.Sqlmock, mask types.ScenarioType) {
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT .*space_resources.*FOR UPDATE").WillReturnRows(sqlmock.NewRows([]string{"id", "cluster_id", "resources", "scenarios"}).AddRow(5, "c", "original", int64(mask)))
+}
+
+func TestSpaceResourceReservation(t *testing.T) {
+	db, m := newMockStoreDB(t)
+	ctx := t.Context()
+	store := database.NewSpaceResourceStoreWithDB(db)
+	row := types.ActorResourceSnapshot{ID: 5, ClusterID: "c", Scenarios: int64(types.ScenarioSubstrateActor), Resources: "stale"}
+	expectProfileLock(m, types.ScenarioSubstrateActor)
+	m.ExpectRollback()
+	_, _, err := store.ReserveActorResource(ctx, row)
+	require.ErrorIs(t, err, errorx.ErrBadRequest)
+	row.Resources = "original"
+	expectProfileLock(m, types.ScenarioSubstrateActor)
+	m.ExpectExec("DELETE FROM actor_resource_reservations WHERE resource_id").WillReturnResult(sqlmock.NewResult(0, 0))
+	m.ExpectExec("INSERT INTO actor_resource_reservations").WillReturnResult(sqlmock.NewResult(0, 1))
+	m.ExpectCommit()
+	_, release, err := store.ReserveActorResource(ctx, row)
+	require.NoError(t, err)
+	m.ExpectExec("DELETE FROM actor_resource_reservations WHERE token").WillReturnResult(sqlmock.NewResult(0, 1))
+	release(true)
+	require.NoError(t, m.ExpectationsWereMet())
+}
+
+func TestSpaceResourceActorReferences(t *testing.T) {
+	db, mock := newMockStoreDB(t)
+	store := database.NewSpaceResourceStoreWithDB(db)
+	for _, mask := range []types.ScenarioType{types.ScenarioSubstrateActor, types.ScenarioSubstrateActor | types.ScenarioSandbox} {
+		for _, n := range []int64{0, 1} {
+			row := database.SpaceResource{ID: 5, ClusterID: "c", Scenarios: int64(mask), Resources: "{}"}
+			for _, verb := range []string{"UPDATE", "DELETE"} {
+				expectProfileLock(mock, mask)
+				mock.ExpectExec(verb + " .*NOT EXISTS .*agent_substrate_actors .*NOT EXISTS .*account_prices.*NOT EXISTS .*actor_resource_reservations").WillReturnResult(sqlmock.NewResult(0, n))
+				var want error
+				if n == 0 {
+					mock.ExpectRollback()
+					want = database.ErrActorResourceReferenced
+				} else {
+					mock.ExpectCommit()
+				}
+				var err error
+				if verb == "UPDATE" {
+					_, err = store.Update(t.Context(), row)
+				} else {
+					err = store.Delete(t.Context(), row)
+				}
+				require.ErrorIs(t, err, want)
+			}
+		}
+	}
+	row := database.SpaceResource{ID: 5, Scenarios: int64(types.ScenarioSubstrateActor)}
+	mock.ExpectBegin()
+	mock.ExpectQuery("SELECT .*space_resources.*FOR UPDATE").WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	mock.ExpectRollback()
+	require.ErrorIs(t, store.Delete(t.Context(), row), sql.ErrNoRows)
+	wildcard := database.SpaceResource{ID: 5, Scenarios: int64(types.ScenarioAll)}
+	mock.ExpectExec(mockSQLPattern(`DELETE FROM "space_resources" AS "space_resource" WHERE ("space_resource"."id" = 5)`)).WillReturnResult(sqlmock.NewResult(0, 1))
+	require.NoError(t, store.Delete(context.Background(), wildcard))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestActorResourceRestartLease(t *testing.T) {
+	db, m := newMockStoreDB(t)
+	claim := "INSERT INTO actor_restart_leases .*ON CONFLICT .*DO UPDATE.*WHERE actor_restart_leases.expires_at <= clock_timestamp"
+	m.ExpectExec(claim).WillReturnResult(sqlmock.NewResult(0, 1))
+	work, release, err := database.AcquireActorRestartWithDB(t.Context(), db, 7)
+	require.NoError(t, err)
+	m.ExpectExec(claim).WillReturnResult(sqlmock.NewResult(0, 0))
+	_, _, err = database.AcquireActorRestartWithDB(t.Context(), db, 7)
+	require.ErrorIs(t, err, errorx.ErrAgentAllocationLifecycleConflict)
+	m.ExpectExec("DELETE FROM actor_restart_leases WHERE instance_id = 7 AND token = '[0-9a-f-]+'").WillReturnResult(sqlmock.NewResult(0, 0))
+	release()
+	require.ErrorIs(t, work.Err(), context.Canceled)
+	require.NoError(t, m.ExpectationsWereMet())
+}
+
+func TestActorResourceQueuedRestart(t *testing.T) {
+	db, m := newMockStoreDB(t)
+	store := database.NewSpaceResourceStoreWithDB(db)
+	row := database.SpaceResource{ID: 5, ClusterID: "c", Resources: "changed", Scenarios: int64(types.ScenarioSubstrateActor)}
+	// While dispatch is paused only the committed operation protects the target.
+	for _, affected := range []int64{0, 1} {
+		for _, verb := range []string{"UPDATE", "DELETE"} {
+			expectProfileLock(m, types.ScenarioSubstrateActor)
+			m.ExpectExec(verb + " .*NOT EXISTS .*agent_allocation_operations.*operation_type = 'restart'.*status IN .*'pending'.*'dispatching'.*'dispatched'.*'running'.*payload->>'resource_id' = '5'").WillReturnResult(sqlmock.NewResult(0, affected))
+			if affected == 0 {
+				m.ExpectRollback()
+			} else {
+				m.ExpectCommit()
+			}
+			var err error
+			if verb == "UPDATE" {
+				_, err = store.Update(t.Context(), row)
+			} else {
+				err = store.Delete(t.Context(), row)
+			}
+			if affected == 0 {
+				require.ErrorIs(t, err, database.ErrActorResourceReferenced)
+			} else {
+				require.NoError(t, err)
+			}
+		}
+	}
+	require.NoError(t, m.ExpectationsWereMet())
 }

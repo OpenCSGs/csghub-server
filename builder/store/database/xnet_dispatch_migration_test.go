@@ -25,6 +25,7 @@ func xnetDispatchMigration(t *testing.T) migrate.Migration {
 
 // TestXnetDispatchMigration_ValidIndexSQLContract verifies business decisions and ordered SQL calls without PostgreSQL.
 func TestXnetDispatchMigration_ValidIndexSQLContract(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesXnetDispatchMigrationTestContracts)
 	ctx := context.Background()
 	migration := xnetDispatchMigration(t)
@@ -48,6 +49,7 @@ func (*cancelXnetIndexBuild) AfterQuery(context.Context, *bun.QueryEvent) {}
 
 // TestXnetDispatchMigration_RetryPreservesValidIndexSnapshot verifies business decisions and ordered SQL calls without PostgreSQL.
 func TestXnetDispatchMigration_RetryPreservesValidIndexSnapshot(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesXnetDispatchMigrationTestContracts)
 	ctx := context.Background()
 	migration := xnetDispatchMigration(t)
@@ -61,6 +63,7 @@ func TestXnetDispatchMigration_RetryPreservesValidIndexSnapshot(t *testing.T) {
 
 // TestXnetDispatchMigration_RebuildsInvalidIndexSnapshot verifies business decisions and ordered SQL calls without PostgreSQL.
 func TestXnetDispatchMigration_RebuildsInvalidIndexSnapshot(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesXnetDispatchMigrationTestContracts)
 	ctx := context.Background()
 	migration := xnetDispatchMigration(t)

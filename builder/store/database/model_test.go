@@ -12,6 +12,7 @@ import (
 )
 
 func TestModelStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesModel)
 	ctx := context.TODO()
 
@@ -95,6 +96,7 @@ func TestModelStore_CRUD(t *testing.T) {
 
 // TestModelStore_ListByPath verifies input path grouping without ordering models that share a path.
 func TestModelStore_ListByPath(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesModel)
 	ctx := context.TODO()
 
@@ -186,6 +188,7 @@ func TestModelStore_ListByPath(t *testing.T) {
 }
 
 func TestModelStore_UserLikes(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesModel)
 	ctx := context.TODO()
 
@@ -231,6 +234,7 @@ func TestModelStore_UserLikes(t *testing.T) {
 }
 
 func TestModelStore_UserLikes_WithSoftDeleted(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesModel)
 	ctx := context.TODO()
 
@@ -277,6 +281,7 @@ func TestModelStore_UserLikes_WithSoftDeleted(t *testing.T) {
 }
 
 func TestModelStore_CreateAndUpdateRepoPath(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesModel)
 
 	ctx := context.TODO()

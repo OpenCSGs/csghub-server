@@ -10,6 +10,7 @@ import (
 )
 
 func TestImagebuilderStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesImageBuilder) // Initialize test database                               // Close database after test
 	ctx := context.TODO()                               // Create context
 	imd := database.NewImageBuilderStoreWithDB(db)      // Create store instance with test database

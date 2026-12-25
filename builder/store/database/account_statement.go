@@ -33,6 +33,11 @@ type AccountStatementStore interface {
 	// the backfill origin when no checkpoint exists yet. Returns zero time if the
 	// table is empty.
 	MinCreatedAt(ctx context.Context) (time.Time, error)
+	// DeductBonusBalance deducts a non-cash (bonus) balance through an
+	// administrator adjustment: it locks the account row, rejects a deduction
+	// larger than the bonus balance, inserts the negative statement and updates
+	// the balance in one transaction.
+	DeductBonusBalance(ctx context.Context, input AccountStatement) error
 }
 
 func NewAccountStatementStore() AccountStatementStore {
@@ -105,6 +110,15 @@ type AccountStatement struct {
 	TokenPlanPeriodID int64   `bun:",nullzero" json:"token_plan_period_id"`
 	RecordedAtUnix    int64   `bun:",nullzero" json:"recorded_at_unix"`
 	DiscountNo        string  `bun:",nullzero" json:"discount_no"`
+	// NamespaceDiscount is the account-level (namespace) discount rate applied
+	// to this statement, while Discount records the subscription price discount
+	// rate. The namespace rate is applied to the regular price first, then the
+	// subscription rate to that discounted amount. Rows written before the
+	// split (discount_no <> '') also keep the legacy account rate in Discount
+	// for readers that have not migrated; NamespaceDiscount is authoritative
+	// for the account-level share. Kept last so the history archive triggers,
+	// which copy rows positionally, append it in every table.
+	NamespaceDiscount float64 `bun:",notnull,default:0" json:"namespace_discount"`
 }
 
 type AccountStatementRes struct {

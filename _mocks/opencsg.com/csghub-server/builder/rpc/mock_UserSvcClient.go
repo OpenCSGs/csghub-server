@@ -1119,6 +1119,183 @@ func (_c *MockUserSvcClient_VerifyByAccessToken_Call) RunAndReturn(run func(cont
 	return _c
 }
 
+// VerifyByAccessTokenWithQuotas provides a mock function with given fields: ctx, token
+func (_m *MockUserSvcClient) VerifyByAccessTokenWithQuotas(ctx context.Context, token string) (*types.CheckAccessTokenResp, error) {
+	ret := _m.Called(ctx, token)
+
+	if len(ret) == 0 {
+		panic("no return value specified for VerifyByAccessTokenWithQuotas")
+	}
+
+	var r0 *types.CheckAccessTokenResp
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, string) (*types.CheckAccessTokenResp, error)); ok {
+		return rf(ctx, token)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, string) *types.CheckAccessTokenResp); ok {
+		r0 = rf(ctx, token)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*types.CheckAccessTokenResp)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, string) error); ok {
+		r1 = rf(ctx, token)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockUserSvcClient_VerifyByAccessTokenWithQuotas_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'VerifyByAccessTokenWithQuotas'
+type MockUserSvcClient_VerifyByAccessTokenWithQuotas_Call struct {
+	*mock.Call
+}
+
+// VerifyByAccessTokenWithQuotas is a helper method to define mock.On call
+//   - ctx context.Context
+//   - token string
+func (_e *MockUserSvcClient_Expecter) VerifyByAccessTokenWithQuotas(ctx interface{}, token interface{}) *MockUserSvcClient_VerifyByAccessTokenWithQuotas_Call {
+	return &MockUserSvcClient_VerifyByAccessTokenWithQuotas_Call{Call: _e.mock.On("VerifyByAccessTokenWithQuotas", ctx, token)}
+}
+
+func (_c *MockUserSvcClient_VerifyByAccessTokenWithQuotas_Call) Run(run func(ctx context.Context, token string)) *MockUserSvcClient_VerifyByAccessTokenWithQuotas_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(string))
+	})
+	return _c
+}
+
+func (_c *MockUserSvcClient_VerifyByAccessTokenWithQuotas_Call) Return(_a0 *types.CheckAccessTokenResp, _a1 error) *MockUserSvcClient_VerifyByAccessTokenWithQuotas_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockUserSvcClient_VerifyByAccessTokenWithQuotas_Call) RunAndReturn(run func(context.Context, string) (*types.CheckAccessTokenResp, error)) *MockUserSvcClient_VerifyByAccessTokenWithQuotas_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// VerifyByJWT provides a mock function with given fields: ctx, token
+func (_m *MockUserSvcClient) VerifyByJWT(ctx context.Context, token string) (*types.User, error) {
+	ret := _m.Called(ctx, token)
+
+	if len(ret) == 0 {
+		panic("no return value specified for VerifyByJWT")
+	}
+
+	var r0 *types.User
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, string) (*types.User, error)); ok {
+		return rf(ctx, token)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, string) *types.User); ok {
+		r0 = rf(ctx, token)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*types.User)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, string) error); ok {
+		r1 = rf(ctx, token)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockUserSvcClient_VerifyByJWT_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'VerifyByJWT'
+type MockUserSvcClient_VerifyByJWT_Call struct {
+	*mock.Call
+}
+
+// VerifyByJWT is a helper method to define mock.On call
+//   - ctx context.Context
+//   - token string
+func (_e *MockUserSvcClient_Expecter) VerifyByJWT(ctx interface{}, token interface{}) *MockUserSvcClient_VerifyByJWT_Call {
+	return &MockUserSvcClient_VerifyByJWT_Call{Call: _e.mock.On("VerifyByJWT", ctx, token)}
+}
+
+func (_c *MockUserSvcClient_VerifyByJWT_Call) Run(run func(ctx context.Context, token string)) *MockUserSvcClient_VerifyByJWT_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(string))
+	})
+	return _c
+}
+
+func (_c *MockUserSvcClient_VerifyByJWT_Call) Return(_a0 *types.User, _a1 error) *MockUserSvcClient_VerifyByJWT_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockUserSvcClient_VerifyByJWT_Call) RunAndReturn(run func(context.Context, string) (*types.User, error)) *MockUserSvcClient_VerifyByJWT_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// VerifyOAuthSession provides a mock function with given fields: ctx, sessionID
+func (_m *MockUserSvcClient) VerifyOAuthSession(ctx context.Context, sessionID string) (*types.OAuthSessionVerifyResp, error) {
+	ret := _m.Called(ctx, sessionID)
+
+	if len(ret) == 0 {
+		panic("no return value specified for VerifyOAuthSession")
+	}
+
+	var r0 *types.OAuthSessionVerifyResp
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, string) (*types.OAuthSessionVerifyResp, error)); ok {
+		return rf(ctx, sessionID)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, string) *types.OAuthSessionVerifyResp); ok {
+		r0 = rf(ctx, sessionID)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*types.OAuthSessionVerifyResp)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, string) error); ok {
+		r1 = rf(ctx, sessionID)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockUserSvcClient_VerifyOAuthSession_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'VerifyOAuthSession'
+type MockUserSvcClient_VerifyOAuthSession_Call struct {
+	*mock.Call
+}
+
+// VerifyOAuthSession is a helper method to define mock.On call
+//   - ctx context.Context
+//   - sessionID string
+func (_e *MockUserSvcClient_Expecter) VerifyOAuthSession(ctx interface{}, sessionID interface{}) *MockUserSvcClient_VerifyOAuthSession_Call {
+	return &MockUserSvcClient_VerifyOAuthSession_Call{Call: _e.mock.On("VerifyOAuthSession", ctx, sessionID)}
+}
+
+func (_c *MockUserSvcClient_VerifyOAuthSession_Call) Run(run func(ctx context.Context, sessionID string)) *MockUserSvcClient_VerifyOAuthSession_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(string))
+	})
+	return _c
+}
+
+func (_c *MockUserSvcClient_VerifyOAuthSession_Call) Return(_a0 *types.OAuthSessionVerifyResp, _a1 error) *MockUserSvcClient_VerifyOAuthSession_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockUserSvcClient_VerifyOAuthSession_Call) RunAndReturn(run func(context.Context, string) (*types.OAuthSessionVerifyResp, error)) *MockUserSvcClient_VerifyOAuthSession_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // NewMockUserSvcClient creates a new instance of MockUserSvcClient. It also registers a testing interface on the mock and a cleanup function to assert the mocks expectations.
 // The first argument is typically a *testing.T value.
 func NewMockUserSvcClient(t interface {

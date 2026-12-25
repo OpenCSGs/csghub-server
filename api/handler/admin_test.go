@@ -99,6 +99,12 @@ func TestAdminHandlerUsers(t *testing.T) {
 		{"role filter", "?role_code=asset_admin&page=2&per=20", types.AdminUserListRequest{RoleCode: "asset_admin", Page: 2, Per: 20}},
 		{"unicode role boundary", "?role_code=" + url.QueryEscape(strings.Repeat("角", 64)), types.AdminUserListRequest{RoleCode: strings.Repeat("角", 64), Page: 1, Per: 50}},
 		{"largest safe offset", "?per=100&page=" + strconv.Itoa(math.MaxInt/100+1), types.AdminUserListRequest{Page: math.MaxInt/100 + 1, Per: 100}},
+		{"search keyword", "?search=alice&page=2&per=10", types.AdminUserListRequest{Search: "alice", Page: 2, Per: 10}},
+		{"unicode search boundary", "?search=" + url.QueryEscape(strings.Repeat("搜", 64)), types.AdminUserListRequest{Search: strings.Repeat("搜", 64), Page: 1, Per: 50}},
+		{"role filter with search", "?role_code=asset_admin&search=alice", types.AdminUserListRequest{RoleCode: "asset_admin", Search: "alice", Page: 1, Per: 50}},
+		{"blank-only search is forwarded", "?search=%20%20", types.AdminUserListRequest{Search: "  ", Page: 1, Per: 50}},
+		{"blank-only search beyond the character bound is forwarded", "?search=" + strings.Repeat("%20", 65), types.AdminUserListRequest{Search: strings.Repeat(" ", 65), Page: 1, Per: 50}},
+		{"padded search boundary counts trimmed runes", "?search=%20" + url.QueryEscape(strings.Repeat("搜", 64)) + "%20", types.AdminUserListRequest{Search: " " + strings.Repeat("搜", 64) + " ", Page: 1, Per: 50}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			engine, admin := newAdminHandlerTestRouter(t, "operator")
@@ -133,6 +139,8 @@ func TestAdminHandlerInvalidUserQueries(t *testing.T) {
 		"page=999999999999999999999999999999", "per=100&page=" + strconv.Itoa(math.MaxInt/100+2),
 		"role_code=%20asset_admin", "role_code=asset_admin%20", "role_code=%20",
 		"role_code=" + strings.Repeat("a", 65), "role_code=" + url.QueryEscape(strings.Repeat("角", 65)),
+		"search=" + strings.Repeat("a", 65), "search=" + url.QueryEscape(strings.Repeat("角", 65)),
+		"search=%20" + strings.Repeat("a", 65),
 	} {
 		t.Run(query, func(t *testing.T) {
 			engine, _ := newAdminHandlerTestRouter(t, "operator")

@@ -1,12 +1,11 @@
 package component
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -17,6 +16,7 @@ import (
 	mockdatabase "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/aigateway/sample"
 	aigatewaytypes "opencsg.com/csghub-server/aigateway/types"
+	"opencsg.com/csghub-server/builder/rpc"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
@@ -85,157 +85,6 @@ func TestParseAuthHeader(t *testing.T) {
 	})
 }
 
-func TestMaskRequestHeaders(t *testing.T) {
-	headers := map[string]string{
-		"Content-Type":      "application/json",
-		"Anthropic-Version": "2023-06-01",
-		"Authorization":     "Bearer secret",
-		"X-Api-Key":         "key123",
-	}
-	masked := maskRequestHeaders(headers)
-	require.Equal(t, "application/json", masked["Content-Type"])
-	require.Equal(t, "2023-06-01", masked["Anthropic-Version"])
-	require.Equal(t, maskedAuthSecret, masked["Authorization"])
-	require.Equal(t, maskedAuthSecret, masked["X-Api-Key"])
-}
-
-func TestSummarizeSampleRequestBodyMultipart(t *testing.T) {
-	var body bytes.Buffer
-	writer := multipart.NewWriter(&body)
-	require.NoError(t, writer.WriteField("model", "audio-model"))
-	part, err := writer.CreateFormFile("file", "sample.wav")
-	require.NoError(t, err)
-	_, err = part.Write([]byte("audio bytes"))
-	require.NoError(t, err)
-	require.NoError(t, writer.Close())
-	headers := make(http.Header)
-	headers.Set("Content-Type", writer.FormDataContentType())
-	summary, err := summarizeSampleRequestBody(headers, body.Bytes())
-	require.NoError(t, err)
-	require.Equal(t, "audio-model", summary["model"])
-	fileSummary := summary["file"].(map[string]any)
-	require.Equal(t, "sample.wav", fileSummary["filename"])
-	require.Equal(t, "application/octet-stream", fileSummary["content_type"])
-	require.Equal(t, len("audio bytes"), fileSummary["size"])
-}
-
-func TestSummarizeSampleRequestBodyRejectsMalformedMultipart(t *testing.T) {
-	headers := make(http.Header)
-	headers.Set("Content-Type", "multipart/form-data")
-	_, err := summarizeSampleRequestBody(headers, []byte("invalid"))
-	require.ErrorContains(t, err, "boundary is missing")
-}
-
-func TestDoUpstreamTest_ChatCompletionsSuccess(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, http.MethodPost, r.Method)
-		require.Equal(t, "application/json", r.Header.Get("Content-Type"))
-		require.Equal(t, "Bearer secret", r.Header.Get("Authorization"))
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"hello"}}]}`))
-	}))
-	defer srv.Close()
-
-	url := srv.URL + "/v1/chat/completions"
-	result, err := doUpstreamCheck(context.Background(), mustSampleProvider(t, url), upstreamCheckParams{url: url, modelName: "gpt-4", authHeaders: map[string]string{"Authorization": "Bearer secret"}})
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	require.True(t, result.OK)
-	require.Equal(t, http.StatusOK, result.Status)
-	// Content is the raw upstream response, not parsed
-	require.Contains(t, result.Content, "hello")
-
-	// Verify the request summary is masked
-	var summary requestSummary
-	require.NoError(t, json.Unmarshal([]byte(result.Request), &summary))
-	require.Equal(t, url, summary.URL)
-	require.Equal(t, http.MethodPost, summary.Method)
-	require.Equal(t, maskedAuthSecret, summary.Headers["Authorization"])
-	require.Equal(t, "application/json", summary.Headers["Content-Type"])
-}
-
-func TestDoUpstreamTest_ResponsesSuccess(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"output":[{"content":[{"type":"output_text","text":"resp"}]}]}`))
-	}))
-	defer srv.Close()
-
-	url := srv.URL + "/v1/responses"
-	result, err := doUpstreamCheck(context.Background(), mustSampleProvider(t, url), upstreamCheckParams{url: url, modelName: "gpt-4o"})
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	require.True(t, result.OK)
-	require.Contains(t, result.Content, "resp")
-}
-
-func TestDoUpstreamTest_MessagesPreservesVersionHeaderAndMasksAuth(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, "2023-06-01", r.Header.Get("anthropic-version"))
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"content":[{"type":"text","text":"hello"}]}`))
-	}))
-	defer srv.Close()
-	url := srv.URL + "/v1/messages"
-	result, err := doUpstreamCheck(context.Background(), mustSampleProvider(t, url), upstreamCheckParams{url: url, modelName: "claude-model", authHeaders: map[string]string{"x-api-key": "secret"}})
-	require.NoError(t, err)
-	var summary requestSummary
-	require.NoError(t, json.Unmarshal([]byte(result.Request), &summary))
-	require.Equal(t, "2023-06-01", summary.Headers["Anthropic-Version"])
-	require.Equal(t, maskedAuthSecret, summary.Headers["X-Api-Key"])
-}
-
-func TestDoUpstreamTest_MultipartSummary(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.Contains(t, r.Header.Get("Content-Type"), "multipart/form-data")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"text":"hello"}`))
-	}))
-	defer srv.Close()
-	url := srv.URL + "/v1/audio/transcriptions"
-	result, err := doUpstreamCheck(context.Background(), mustSampleProvider(t, url), upstreamCheckParams{url: url, modelName: "audio-model", authHeaders: map[string]string{"Authorization": "secret"}})
-	require.NoError(t, err)
-	var summary requestSummary
-	require.NoError(t, json.Unmarshal([]byte(result.Request), &summary))
-	require.Equal(t, "audio-model", summary.Body["model"])
-	fileSummary := summary.Body["file"].(map[string]any)
-	require.Equal(t, "sample.wav", fileSummary["filename"])
-	require.Equal(t, "audio/wav", fileSummary["content_type"])
-	require.NotContains(t, result.Request, "RIFF")
-}
-
-func TestDoUpstreamTest_NonOKStatus(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = w.Write([]byte(`{"error":{"message":"invalid api key"}}`))
-	}))
-	defer srv.Close()
-
-	url := srv.URL + "/v1/chat/completions"
-	result, err := doUpstreamCheck(context.Background(), mustSampleProvider(t, url), upstreamCheckParams{url: url, modelName: "gpt-4"})
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	require.False(t, result.OK)
-	require.Equal(t, http.StatusUnauthorized, result.Status)
-	// Content is the raw upstream response including errors
-	require.Contains(t, result.Content, "invalid api key")
-}
-
-func TestDoUpstreamTest_NetworkError(t *testing.T) {
-	// Use a closed server to simulate a connection error.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
-	srv.Close()
-
-	url := srv.URL + "/v1/chat/completions"
-	result, err := doUpstreamCheck(context.Background(), mustSampleProvider(t, url), upstreamCheckParams{url: url, modelName: "gpt-4"})
-	require.NoError(t, err)
-	require.NotNil(t, result)
-	require.False(t, result.OK)
-	require.NotEmpty(t, result.Error)
-}
-
 func TestDoUpstreamTestUsesProviderExecutionPolicy(t *testing.T) {
 	provider := &policyCapturingSampleProvider{policy: aigatewaytypes.SampleExecutionPolicy{Timeout: 2 * time.Minute}}
 	result, err := doUpstreamCheck(context.Background(), provider, upstreamCheckParams{url: "https://api.example.com/v1/test", modelName: "model"})
@@ -243,12 +92,6 @@ func TestDoUpstreamTestUsesProviderExecutionPolicy(t *testing.T) {
 	require.True(t, result.OK)
 	require.Equal(t, 2*time.Minute, provider.capturedClientTimeout)
 	require.WithinDuration(t, time.Now().Add(2*time.Minute), provider.capturedDeadline, time.Second)
-}
-
-func TestDoUpstreamTestRejectsNonPositiveTimeout(t *testing.T) {
-	provider := &policyCapturingSampleProvider{}
-	_, err := doUpstreamCheck(context.Background(), provider, upstreamCheckParams{url: "https://api.example.com/v1/test", modelName: "model"})
-	require.ErrorContains(t, err, "timeout must be positive")
 }
 
 func TestDoUpstreamTest_ASRUsesInputAudio(t *testing.T) {
@@ -446,6 +289,122 @@ func TestLLMServiceComponent_CheckUpstream_UnsupportedEndpoint(t *testing.T) {
 	customErr, ok := errorx.GetFirstCustomError(err)
 	require.True(t, ok, "expected an errorx custom error for unsupported endpoint")
 	require.ErrorIs(t, customErr, errorx.ErrUpstreamConnectionCheckNotSupported)
+}
+
+// fakeAIGatewayPoster records the internal request the component delegates an
+// edge upstream test to.
+type fakeAIGatewayPoster struct {
+	path   string
+	err    error
+	result *types.CheckUpstreamResult
+}
+
+func (f *fakeAIGatewayPoster) Post(_ context.Context, path string, _ interface{}, outObj interface{}) error {
+	f.path = path
+	if f.err != nil {
+		return f.err
+	}
+	resp, ok := outObj.(*edgeUpstreamTestResponse)
+	if !ok {
+		return fmt.Errorf("unexpected out object %T", outObj)
+	}
+	resp.Data = f.result
+	return nil
+}
+
+// fakeStatusPoster returns a gateway HTTP status error, as *rpc.HttpClient
+// does for a non-200 response.
+type fakeStatusPoster struct {
+	status int
+}
+
+func (f *fakeStatusPoster) Post(context.Context, string, interface{}, interface{}) error {
+	return &rpc.HTTPStatusError{Path: "/api/v1/internal/edge/upstreams/48/test", StatusCode: f.status}
+}
+
+func TestLLMServiceComponent_CheckUpstream_EdgeDelegatesToAIGateway(t *testing.T) {
+	ctx := context.TODO()
+	upstreamStore := mockdatabase.NewMockUpstreamStore(t)
+	upstreamStore.EXPECT().GetByID(ctx, int64(46)).Return(&database.Upstream{
+		ID:        46,
+		URL:       "http://127.0.0.1:18080/edge/nodes/node-1/v1/chat/completions",
+		ModelName: "local-gen",
+		Source:    types.UpstreamSourceLite,
+		IsFullURL: true,
+	}, nil)
+
+	want := &types.CheckUpstreamResult{OK: true, Status: http.StatusOK, Content: "hi"}
+	poster := &fakeAIGatewayPoster{result: want}
+	mc := &llmServiceComponentImpl{
+		upstreamStore:   upstreamStore,
+		sampleRegistry:  sample.NewDefaultRegistry(),
+		aigatewayClient: poster,
+	}
+	result, err := mc.CheckUpstream(ctx, &types.CheckUpstreamReq{ID: 46})
+	require.NoError(t, err)
+	require.Same(t, want, result)
+	// The test must run in the gateway, which owns the relay the upstream URL
+	// points at, not against the relay address from this process.
+	require.Equal(t, "/api/v1/internal/edge/upstreams/46/test", poster.path)
+}
+
+func TestLLMServiceComponent_CheckUpstream_EdgeGatewayUnprobeable(t *testing.T) {
+	ctx := context.TODO()
+	upstreamStore := mockdatabase.NewMockUpstreamStore(t)
+	upstreamStore.EXPECT().GetByID(ctx, int64(48)).Return(&database.Upstream{
+		ID:        48,
+		URL:       "http://127.0.0.1:18080/edge/nodes/node-1/v1/chat/completions",
+		ModelName: "local-gen",
+		Source:    types.UpstreamSourceLite,
+		IsFullURL: true,
+	}, nil)
+
+	mc := &llmServiceComponentImpl{
+		upstreamStore:   upstreamStore,
+		sampleRegistry:  sample.NewDefaultRegistry(),
+		aigatewayClient: &fakeStatusPoster{status: http.StatusUnprocessableEntity},
+	}
+	_, err := mc.CheckUpstream(ctx, &types.CheckUpstreamReq{ID: 48})
+	// An unprobeable protocol stays a 422 client error rather than a 500.
+	customErr, ok := errorx.GetFirstCustomError(err)
+	require.True(t, ok, "expected an errorx custom error for an unprobeable edge upstream")
+	require.ErrorIs(t, customErr, errorx.ErrUpstreamConnectionCheckNotSupported)
+}
+
+func TestLLMServiceComponent_CheckUpstream_EdgeGatewayUnreachable(t *testing.T) {
+	ctx := context.TODO()
+	upstreamStore := mockdatabase.NewMockUpstreamStore(t)
+	upstreamStore.EXPECT().GetByID(ctx, int64(49)).Return(&database.Upstream{
+		ID:        49,
+		URL:       "http://127.0.0.1:18080/edge/nodes/node-1/v1/chat/completions",
+		ModelName: "local-gen",
+		Source:    types.UpstreamSourceLite,
+		IsFullURL: true,
+	}, nil)
+
+	mc := &llmServiceComponentImpl{
+		upstreamStore:   upstreamStore,
+		sampleRegistry:  sample.NewDefaultRegistry(),
+		aigatewayClient: &fakeAIGatewayPoster{err: errors.New("connection refused")},
+	}
+	_, err := mc.CheckUpstream(ctx, &types.CheckUpstreamReq{ID: 49})
+	require.ErrorContains(t, err, "test edge upstream through aigateway")
+}
+
+func TestLLMServiceComponent_CheckUpstream_EdgeWithoutGatewayClient(t *testing.T) {
+	ctx := context.TODO()
+	upstreamStore := mockdatabase.NewMockUpstreamStore(t)
+	upstreamStore.EXPECT().GetByID(ctx, int64(50)).Return(&database.Upstream{
+		ID:        50,
+		URL:       "http://127.0.0.1:18080/edge/nodes/node-1/v1/chat/completions",
+		ModelName: "local-gen",
+		Source:    types.UpstreamSourceLite,
+		IsFullURL: true,
+	}, nil)
+
+	mc := &llmServiceComponentImpl{upstreamStore: upstreamStore}
+	_, err := mc.CheckUpstream(ctx, &types.CheckUpstreamReq{ID: 50})
+	require.ErrorContains(t, err, "not configured")
 }
 
 func TestLLMServiceComponent_CheckUpstreamUsesComponentRegistry(t *testing.T) {

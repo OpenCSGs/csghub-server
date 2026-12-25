@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	mockrpc "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/rpc"
 	mockdatabase "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/store/database"
+	"opencsg.com/csghub-server/api/httpbase"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/types"
 )
@@ -289,6 +290,30 @@ func TestMediaModerationComponent_LinkCommentMedia(t *testing.T) {
 	store.EXPECT().LinkCommentMedia(mock.Anything, int64(42), items).Return(nil)
 
 	require.NoError(t, c.LinkCommentMedia(context.Background(), 42, items))
+}
+
+// TestMediaModerationComponent_Check_PropagatesSubmitter verifies the originating
+// user from the request context reaches the moderation request used for audit logs.
+func TestMediaModerationComponent_Check_PropagatesSubmitter(t *testing.T) {
+	ref := mediaRefForTest()
+	key, _ := ref.ResourceKey()
+	store := mockdatabase.NewMockMediaModerationStore(t)
+	rpcClient := mockrpc.NewMockModerationSvcClient(t)
+	c := NewMediaModerationComponent(store, rpcClient)
+
+	store.EXPECT().FindByResourceKeys(mock.Anything, []string{key}).Return(nil, nil)
+	store.EXPECT().CreateOrGet(mock.Anything, mock.Anything).Return(&database.MediaModeration{
+		ResourceKey: key, DataID: "d1", Seed: "s1", MediaType: ref.Type, Status: database.MediaModerationStatusPending,
+	}, true, nil)
+	rpcClient.EXPECT().SubmitMediaModeration(mock.Anything, mock.MatchedBy(func(r types.MediaModerationRequest) bool {
+		return r.DataID == "d1" && r.Submitter == "alice"
+	})).Return(&types.MediaModerationSubmission{DataID: "d1", Seed: "s1", TaskID: "task-1"}, nil)
+	store.EXPECT().MarkSubmitted(mock.Anything, "d1", "task-1", mock.Anything).Return(nil)
+
+	ctx := context.WithValue(context.Background(), httpbase.CurrentUserCtxVar, "alice")
+	decision, err := c.Check(ctx, []types.MediaRef{ref})
+	require.NoError(t, err)
+	assert.Equal(t, types.MediaModerationDecisionPending, decision.Decision)
 }
 
 func TestMediaModerationComponent_LinkCommentMediaEmptyNoop(t *testing.T) {

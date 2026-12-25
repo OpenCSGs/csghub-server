@@ -180,6 +180,54 @@ func (_c *MockUserStore_CheckAccountIdentity_Call) RunAndReturn(run func(context
 	return _c
 }
 
+// CheckTokenIdentity provides a mock function with given fields: ctx, uuid, issuedAt
+func (_m *MockUserStore) CheckTokenIdentity(ctx context.Context, uuid string, issuedAt int64) error {
+	ret := _m.Called(ctx, uuid, issuedAt)
+
+	if len(ret) == 0 {
+		panic("no return value specified for CheckTokenIdentity")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(context.Context, string, int64) error); ok {
+		r0 = rf(ctx, uuid, issuedAt)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// MockUserStore_CheckTokenIdentity_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'CheckTokenIdentity'
+type MockUserStore_CheckTokenIdentity_Call struct {
+	*mock.Call
+}
+
+// CheckTokenIdentity is a helper method to define mock.On call
+//   - ctx context.Context
+//   - uuid string
+//   - issuedAt int64
+func (_e *MockUserStore_Expecter) CheckTokenIdentity(ctx interface{}, uuid interface{}, issuedAt interface{}) *MockUserStore_CheckTokenIdentity_Call {
+	return &MockUserStore_CheckTokenIdentity_Call{Call: _e.mock.On("CheckTokenIdentity", ctx, uuid, issuedAt)}
+}
+
+func (_c *MockUserStore_CheckTokenIdentity_Call) Run(run func(ctx context.Context, uuid string, issuedAt int64)) *MockUserStore_CheckTokenIdentity_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(string), args[2].(int64))
+	})
+	return _c
+}
+
+func (_c *MockUserStore_CheckTokenIdentity_Call) Return(_a0 error) *MockUserStore_CheckTokenIdentity_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MockUserStore_CheckTokenIdentity_Call) RunAndReturn(run func(context.Context, string, int64) error) *MockUserStore_CheckTokenIdentity_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // CountUsers provides a mock function with given fields: ctx
 func (_m *MockUserStore) CountUsers(ctx context.Context) (int, error) {
 	ret := _m.Called(ctx)
@@ -328,6 +376,65 @@ func (_c *MockUserStore_DeleteUserAndRelations_Call) Return(_a0 error) *MockUser
 }
 
 func (_c *MockUserStore_DeleteUserAndRelations_Call) RunAndReturn(run func(context.Context, database.User, types.CloseAccountReq) error) *MockUserStore_DeleteUserAndRelations_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// FindActiveSessionAccount provides a mock function with given fields: ctx, uuid
+func (_m *MockUserStore) FindActiveSessionAccount(ctx context.Context, uuid string) (*database.SessionAccount, error) {
+	ret := _m.Called(ctx, uuid)
+
+	if len(ret) == 0 {
+		panic("no return value specified for FindActiveSessionAccount")
+	}
+
+	var r0 *database.SessionAccount
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, string) (*database.SessionAccount, error)); ok {
+		return rf(ctx, uuid)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, string) *database.SessionAccount); ok {
+		r0 = rf(ctx, uuid)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*database.SessionAccount)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, string) error); ok {
+		r1 = rf(ctx, uuid)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockUserStore_FindActiveSessionAccount_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'FindActiveSessionAccount'
+type MockUserStore_FindActiveSessionAccount_Call struct {
+	*mock.Call
+}
+
+// FindActiveSessionAccount is a helper method to define mock.On call
+//   - ctx context.Context
+//   - uuid string
+func (_e *MockUserStore_Expecter) FindActiveSessionAccount(ctx interface{}, uuid interface{}) *MockUserStore_FindActiveSessionAccount_Call {
+	return &MockUserStore_FindActiveSessionAccount_Call{Call: _e.mock.On("FindActiveSessionAccount", ctx, uuid)}
+}
+
+func (_c *MockUserStore_FindActiveSessionAccount_Call) Run(run func(ctx context.Context, uuid string)) *MockUserStore_FindActiveSessionAccount_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(string))
+	})
+	return _c
+}
+
+func (_c *MockUserStore_FindActiveSessionAccount_Call) Return(_a0 *database.SessionAccount, _a1 error) *MockUserStore_FindActiveSessionAccount_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockUserStore_FindActiveSessionAccount_Call) RunAndReturn(run func(context.Context, string) (*database.SessionAccount, error)) *MockUserStore_FindActiveSessionAccount_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -1298,6 +1405,87 @@ func (_c *MockUserStore_Index_Call) RunAndReturn(run func(context.Context, ...ty
 	return _c
 }
 
+// IndexAllWithSearch provides a mock function with given fields: ctx, req, options
+func (_m *MockUserStore) IndexAllWithSearch(ctx context.Context, req types.UserListReq, options ...types.UserQueryOption) ([]database.User, int, error) {
+	_va := make([]interface{}, len(options))
+	for _i := range options {
+		_va[_i] = options[_i]
+	}
+	var _ca []interface{}
+	_ca = append(_ca, ctx, req)
+	_ca = append(_ca, _va...)
+	ret := _m.Called(_ca...)
+
+	if len(ret) == 0 {
+		panic("no return value specified for IndexAllWithSearch")
+	}
+
+	var r0 []database.User
+	var r1 int
+	var r2 error
+	if rf, ok := ret.Get(0).(func(context.Context, types.UserListReq, ...types.UserQueryOption) ([]database.User, int, error)); ok {
+		return rf(ctx, req, options...)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, types.UserListReq, ...types.UserQueryOption) []database.User); ok {
+		r0 = rf(ctx, req, options...)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]database.User)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, types.UserListReq, ...types.UserQueryOption) int); ok {
+		r1 = rf(ctx, req, options...)
+	} else {
+		r1 = ret.Get(1).(int)
+	}
+
+	if rf, ok := ret.Get(2).(func(context.Context, types.UserListReq, ...types.UserQueryOption) error); ok {
+		r2 = rf(ctx, req, options...)
+	} else {
+		r2 = ret.Error(2)
+	}
+
+	return r0, r1, r2
+}
+
+// MockUserStore_IndexAllWithSearch_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'IndexAllWithSearch'
+type MockUserStore_IndexAllWithSearch_Call struct {
+	*mock.Call
+}
+
+// IndexAllWithSearch is a helper method to define mock.On call
+//   - ctx context.Context
+//   - req types.UserListReq
+//   - options ...types.UserQueryOption
+func (_e *MockUserStore_Expecter) IndexAllWithSearch(ctx interface{}, req interface{}, options ...interface{}) *MockUserStore_IndexAllWithSearch_Call {
+	return &MockUserStore_IndexAllWithSearch_Call{Call: _e.mock.On("IndexAllWithSearch",
+		append([]interface{}{ctx, req}, options...)...)}
+}
+
+func (_c *MockUserStore_IndexAllWithSearch_Call) Run(run func(ctx context.Context, req types.UserListReq, options ...types.UserQueryOption)) *MockUserStore_IndexAllWithSearch_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		variadicArgs := make([]types.UserQueryOption, len(args)-2)
+		for i, a := range args[2:] {
+			if a != nil {
+				variadicArgs[i] = a.(types.UserQueryOption)
+			}
+		}
+		run(args[0].(context.Context), args[1].(types.UserListReq), variadicArgs...)
+	})
+	return _c
+}
+
+func (_c *MockUserStore_IndexAllWithSearch_Call) Return(_a0 []database.User, _a1 int, _a2 error) *MockUserStore_IndexAllWithSearch_Call {
+	_c.Call.Return(_a0, _a1, _a2)
+	return _c
+}
+
+func (_c *MockUserStore_IndexAllWithSearch_Call) RunAndReturn(run func(context.Context, types.UserListReq, ...types.UserQueryOption) ([]database.User, int, error)) *MockUserStore_IndexAllWithSearch_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // IndexWithCursor provides a mock function with given fields: ctx, req, options
 func (_m *MockUserStore) IndexWithCursor(ctx context.Context, req types.UserIndexReq, options ...types.UserQueryOption) (chan database.Wrapper, error) {
 	_va := make([]interface{}, len(options))
@@ -1808,6 +1996,65 @@ func (_c *MockUserStore_IsPhoneExistWithDeleted_Call) Return(_a0 bool, _a1 error
 }
 
 func (_c *MockUserStore_IsPhoneExistWithDeleted_Call) RunAndReturn(run func(context.Context, string, string) (bool, error)) *MockUserStore_IsPhoneExistWithDeleted_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// RevokeUserTokens provides a mock function with given fields: ctx, req
+func (_m *MockUserStore) RevokeUserTokens(ctx context.Context, req types.UserTokenRevocationRequest) (*types.UserTokenRevocation, error) {
+	ret := _m.Called(ctx, req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for RevokeUserTokens")
+	}
+
+	var r0 *types.UserTokenRevocation
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, types.UserTokenRevocationRequest) (*types.UserTokenRevocation, error)); ok {
+		return rf(ctx, req)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, types.UserTokenRevocationRequest) *types.UserTokenRevocation); ok {
+		r0 = rf(ctx, req)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*types.UserTokenRevocation)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, types.UserTokenRevocationRequest) error); ok {
+		r1 = rf(ctx, req)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockUserStore_RevokeUserTokens_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'RevokeUserTokens'
+type MockUserStore_RevokeUserTokens_Call struct {
+	*mock.Call
+}
+
+// RevokeUserTokens is a helper method to define mock.On call
+//   - ctx context.Context
+//   - req types.UserTokenRevocationRequest
+func (_e *MockUserStore_Expecter) RevokeUserTokens(ctx interface{}, req interface{}) *MockUserStore_RevokeUserTokens_Call {
+	return &MockUserStore_RevokeUserTokens_Call{Call: _e.mock.On("RevokeUserTokens", ctx, req)}
+}
+
+func (_c *MockUserStore_RevokeUserTokens_Call) Run(run func(ctx context.Context, req types.UserTokenRevocationRequest)) *MockUserStore_RevokeUserTokens_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(types.UserTokenRevocationRequest))
+	})
+	return _c
+}
+
+func (_c *MockUserStore_RevokeUserTokens_Call) Return(_a0 *types.UserTokenRevocation, _a1 error) *MockUserStore_RevokeUserTokens_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockUserStore_RevokeUserTokens_Call) RunAndReturn(run func(context.Context, types.UserTokenRevocationRequest) (*types.UserTokenRevocation, error)) *MockUserStore_RevokeUserTokens_Call {
 	_c.Call.Return(run)
 	return _c
 }

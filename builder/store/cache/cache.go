@@ -3,6 +3,7 @@ package cache
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -60,10 +61,16 @@ type RedisClient interface {
 }
 
 type RedisConfig struct {
-	Addr     string `comment:"Redis address, e.g. localhost:6379"`
-	Username string `comment:"optional, Redis username"`
-	Password string `comment:"optional, Redis password"`
-	DB       int    `comment:"optional, Redis DB"`
+	Addr           string   `comment:"Redis address, e.g. localhost:6379"`
+	Username       string   `comment:"optional, Redis username"`
+	Password       string   `comment:"optional, Redis password"`
+	DB             int      `comment:"optional, Redis DB"`
+	MaxRetries     int      `comment:"optional, Redis max retries; 0 uses go-redis default"`
+	MinIdleConns   int      `comment:"optional, minimum idle connections"`
+	SentinelMode   bool     `comment:"optional, use Redis Sentinel failover client"`
+	SentinelMaster string   `comment:"optional, Redis Sentinel master name"`
+	SentinelAddrs  []string `comment:"optional, Redis Sentinel addresses"`
+	EnableTracing  *bool    `comment:"optional, override OTel tracing hook; nil follows global OTel switch"`
 }
 
 type Cache struct {
@@ -71,8 +78,7 @@ type Cache struct {
 	releaseLockScript *redis.Script
 }
 
-func NewCache(ctx context.Context, cfg RedisConfig) (cache RedisClient, err error) {
-	const releaseLockScript = `
+const releaseLockScript = `
 local value = redis.call("GET", KEYS[1])
 if not value then
 	return -1 -- not locked
@@ -82,41 +88,85 @@ if value == ARGV[1] then
 else
 	return 0 -- lock does not belongs to us
 end`
-	client := redis.NewClient(&redis.Options{
-		Addr:     cfg.Addr,
-		Username: cfg.Username,
-		Password: cfg.Password,
-		DB:       cfg.DB,
-	})
-	err = client.Ping(ctx).Err()
-	if err != nil {
-		err = fmt.Errorf("pinging Redis: %w", err)
-		return
+
+func newRedisClient(cfg RedisConfig) (*redis.Client, error) {
+	var client *redis.Client
+	if cfg.SentinelMode {
+		sentinelAddrs, err := validateSentinelAddrs(cfg.SentinelAddrs)
+		if err != nil {
+			return nil, err
+		}
+		client = redis.NewFailoverClient(&redis.FailoverOptions{
+			MasterName:    cfg.SentinelMaster,
+			SentinelAddrs: sentinelAddrs,
+			Username:      cfg.Username,
+			Password:      cfg.Password,
+			DB:            cfg.DB,
+			MaxRetries:    cfg.MaxRetries,
+			MinIdleConns:  cfg.MinIdleConns,
+		})
+	} else {
+		client = redis.NewClient(&redis.Options{
+			Addr:         cfg.Addr,
+			Username:     cfg.Username,
+			Password:     cfg.Password,
+			DB:           cfg.DB,
+			MaxRetries:   cfg.MaxRetries,
+			MinIdleConns: cfg.MinIdleConns,
+		})
 	}
-	cache = &Cache{
+	instrumentRedisClient(client, shouldEnableTracing(cfg.EnableTracing))
+	return client, nil
+}
+
+func newCacheFromClient(client *redis.Client) *Cache {
+	return &Cache{
 		core:              client,
 		releaseLockScript: redis.NewScript(releaseLockScript),
 	}
-	return
+}
+
+// NewCache creates a Redis client and verifies connectivity with Ping.
+// If Ping fails, the underlying client is closed and (nil, err) is returned.
+func NewCache(ctx context.Context, cfg RedisConfig) (RedisClient, error) {
+	client, err := newRedisClient(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := client.Ping(ctx).Err(); err != nil {
+		_ = client.Close()
+		return nil, fmt.Errorf("pinging Redis: %w", err)
+	}
+	return newCacheFromClient(client), nil
+}
+
+// NewAutoReconnectCache creates a Redis client and checks initial connectivity with Ping.
+// Unlike NewCache, if the initial Ping fails it still returns the constructed auto-reconnecting
+// client alongside the ping error so startup-tolerant callers can log the outage and recover
+// automatically when Redis becomes reachable.
+func NewAutoReconnectCache(ctx context.Context, cfg RedisConfig) (RedisClient, error) {
+	client, err := newRedisClient(cfg)
+	if err != nil {
+		return nil, err
+	}
+	c := newCacheFromClient(client)
+	if err := client.Ping(ctx).Err(); err != nil {
+		return c, fmt.Errorf("pinging Redis: %w", err)
+	}
+	return c, nil
 }
 
 // NewCacheWithClient is used for testing
 func NewCacheWithClient(ctx context.Context, client *redis.Client) (cache RedisClient) {
-	const releaseLockScript = `
-local value = redis.call("GET", KEYS[1])
-if not value then
-	return -1 -- not locked
-end
-if value == ARGV[1] then
-	return redis.call("DEL",KEYS[1]) -- lock is successfully released
-else
-	return 0 -- lock does not belongs to us
-end`
-	cache = &Cache{
-		core:              client,
-		releaseLockScript: redis.NewScript(releaseLockScript),
+	return newCacheFromClient(client)
+}
+
+// Close releases the underlying Redis client connection pool.
+func (c *Cache) Close() error {
+	if c == nil || c.core == nil {
+		return nil
 	}
-	return
+	return c.core.Close()
 }
 
 func (c *Cache) FlushAll(ctx context.Context) error {
@@ -240,8 +290,19 @@ func (c *Cache) Expire(ctx context.Context, key string, expiration time.Duration
 	return c.core.Expire(ctx, key, expiration).Err()
 }
 
+// loadedScripts retains repository-defined Lua scripts and their computed SHA.
+var loadedScripts sync.Map
+
+func cachedScript(source string) *redis.Script {
+	if script, ok := loadedScripts.Load(source); ok {
+		return script.(*redis.Script)
+	}
+	script, _ := loadedScripts.LoadOrStore(source, redis.NewScript(source))
+	return script.(*redis.Script)
+}
+
 func (c *Cache) RunScript(ctx context.Context, scriptStr string, keys []string, args ...any) (any, error) {
-	script := redis.NewScript(scriptStr)
+	script := cachedScript(scriptStr)
 	res, err := script.Run(ctx, c.core, keys, args...).Result()
 	if err != nil {
 		return 0, err
@@ -250,7 +311,7 @@ func (c *Cache) RunScript(ctx context.Context, scriptStr string, keys []string, 
 }
 
 func (c *Cache) LoadScript(ctx context.Context, scriptStr string) error {
-	return redis.NewScript(scriptStr).Load(ctx, c.core).Err()
+	return cachedScript(scriptStr).Load(ctx, c.core).Err()
 }
 
 func (c *Cache) Pipelined(ctx context.Context, fn func(redis.Pipeliner) error) ([]redis.Cmder, error) {

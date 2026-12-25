@@ -6,16 +6,19 @@ import (
 	"fmt"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	pb "gitlab.com/gitlab-org/gitaly/v16/proto/go/gitalypb"
 	"opencsg.com/csghub-server/builder/dataviewer"
 	"opencsg.com/csghub-server/builder/git"
 	"opencsg.com/csghub-server/builder/git/gitserver"
+	"opencsg.com/csghub-server/builder/store/cache"
 	"opencsg.com/csghub-server/builder/store/database"
+	"opencsg.com/csghub-server/common/commitsession"
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/errorx"
+	"opencsg.com/csghub-server/common/gitlfs"
 	"opencsg.com/csghub-server/common/types"
-	"opencsg.com/csghub-server/common/utils/common"
 	"opencsg.com/csghub-server/component/checker"
 )
 
@@ -23,7 +26,7 @@ type internalComponentImpl struct {
 	config           *config.Config
 	sshKeyStore      database.SSHKeyStore
 	repoStore        database.RepoStore
-	tokenStore       database.AccessTokenStore
+	shellKeys        cache.RedisClient
 	namespaceStore   database.NamespaceStore
 	repoComponent    RepoComponent
 	gitServer        gitserver.GitServer
@@ -32,29 +35,31 @@ type internalComponentImpl struct {
 }
 
 type InternalComponent interface {
+	ConfirmModelPush(ctx context.Context, req types.PostReceiveReq) error
 	RepositoryID(ctx context.Context, kind types.RepositoryType, namespace, name string) (int64, error)
 	Allowed(ctx context.Context) (bool, error)
 	SSHAllowed(ctx context.Context, req types.SSHAllowedReq) (*types.SSHAllowedResp, error)
-	GetAuthorizedKeys(ctx context.Context, key string) (*database.SSHKey, error)
+	GetAuthorizedKeys(ctx context.Context, key string) (*types.AuthorizedSSHKey, error)
 	GetCommitDiff(ctx context.Context, req types.GetDiffBetweenTwoCommitsReq) (*types.GiteaCallbackPushReq, error)
 	LfsAuthenticate(ctx context.Context, req types.LfsAuthenticateReq) (*types.LfsAuthenticateResp, error)
 	TriggerDataviewerWorkflow(ctx context.Context, req types.UpdateViewerReq) (*types.WorkFlowInfo, error)
 	CheckGitCallback(ctx context.Context, req types.GitalyAllowedReq) (bool, error)
+	CheckProtectedBranch(ctx context.Context, req types.GitalyAllowedReq) (bool, error)
 }
 
-func NewInternalComponent(config *config.Config) (InternalComponent, error) {
+func NewInternalComponent(config *config.Config, shellKeys cache.RedisClient) (InternalComponent, error) {
 	var err error
 	c := &internalComponentImpl{}
 	c.config = config
 	c.sshKeyStore = database.NewSSHKeyStore()
 	c.repoStore = database.NewRepoStore()
 	c.repoComponent, err = NewRepoComponentImpl(config)
-	c.tokenStore = database.NewAccessTokenStore()
+	if err != nil {
+		return nil, fmt.Errorf("create repository component: %w", err)
+	}
+	c.shellKeys = shellKeys
 	c.namespaceStore = database.NewNamespaceStore()
 	c.dataviewer = dataviewer.NewDataviewerClient(config)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create data viewer client, error:%w", err)
-	}
 	git, err := git.NewGitServer(config)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create git server: %w", err)
@@ -105,19 +110,15 @@ func (c *internalComponentImpl) SSHAllowed(ctx context.Context, req types.SSHAll
 	if repo == nil {
 		return nil, errors.New("repo not found")
 	}
-	keyId, err := strconv.ParseInt(req.KeyID, 10, 64)
+	sshKey, err := c.resolveShellKey(ctx, req.KeyID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse key ID, err: %v", err)
-	}
-	sshKey, err := c.sshKeyStore.FindByID(ctx, keyId)
-	if err != nil {
-		return nil, fmt.Errorf("failed to find ssh key by id, err: %v", err)
-	}
-	if err := checkUserAccountStatus(sshKey.User); err != nil {
 		return nil, err
 	}
 	switch req.Action {
 	case "git-receive-pack":
+		if c.config.IsMultiSyncReadOnlyAccount(sshKey.User.Username) {
+			return nil, errorx.ErrForbidden
+		}
 		allowed, err := c.repoComponent.AllowWriteAccess(ctx, req.RepoType, req.Namespace, req.Name, sshKey.User.Username)
 		if err != nil {
 			return nil, errorx.ErrUnauthorized
@@ -148,7 +149,7 @@ func (c *internalComponentImpl) SSHAllowed(ctx context.Context, req types.SSHAll
 		Repo:             req.Repo,
 		UserID:           strconv.FormatInt(sshKey.User.ID, 10),
 		KeyType:          "ssh",
-		KeyID:            int(sshKey.ID),
+		KeyID:            sshKey.handle,
 		ProjectID:        int(repo.ID),
 		RootNamespaceID:  int(namespace.ID),
 		GitConfigOptions: append([]string{"uploadpack.allowFilter=true", "uploadpack.allowAnySHA1InWant=true"}, transfer.GitConfigOptions...),
@@ -163,22 +164,6 @@ func (c *internalComponentImpl) SSHAllowed(ctx context.Context, req types.SSHAll
 		},
 		StatusCode: 200,
 	}, nil
-}
-
-// GetAuthorizedKeys resolves an SSH key only while its owner account is allowed.
-func (c *internalComponentImpl) GetAuthorizedKeys(ctx context.Context, key string) (*database.SSHKey, error) {
-	fingerprint, err := common.CalculateAuthorizedSSHKeyFingerprint(key)
-	if err != nil {
-		return nil, fmt.Errorf("failed to calculate authorized keys fingerprint, error: %v", err)
-	}
-	sshKey, err := c.sshKeyStore.FindByFingerpringSHA256(ctx, fingerprint)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get authorized keys, error: %v", err)
-	}
-	if err := checkUserAccountStatus(sshKey.User); err != nil {
-		return nil, err
-	}
-	return sshKey, nil
 }
 
 func (c *internalComponentImpl) GetCommitDiff(ctx context.Context, req types.GetDiffBetweenTwoCommitsReq) (*types.GiteaCallbackPushReq, error) {
@@ -205,44 +190,46 @@ func (c *internalComponentImpl) GetCommitDiff(ctx context.Context, req types.Get
 	return diffs, nil
 }
 
-// LfsAuthenticate checks the SSH key owner before issuing LFS credentials.
+// LfsAuthenticate issues an operation-scoped credential for the current SSH key owner.
 func (c *internalComponentImpl) LfsAuthenticate(ctx context.Context, req types.LfsAuthenticateReq) (*types.LfsAuthenticateResp, error) {
-	repo, err := c.repoStore.FindByPath(ctx, req.RepoType, req.Namespace, req.Name)
+	key, err := c.resolveShellKey(ctx, req.KeyID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to find repo, err: %v", err)
-	}
-	if repo == nil {
-		return nil, errors.New("repo not found")
-	}
-	keyId, err := strconv.ParseInt(req.KeyID, 10, 64)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse key ID, err: %v", err)
-	}
-	sshKey, err := c.sshKeyStore.FindByID(ctx, keyId)
-	if err != nil {
-		return nil, fmt.Errorf("failed to find ssh key by id, err: %v", err)
-	}
-	if err := checkUserAccountStatus(sshKey.User); err != nil {
 		return nil, err
 	}
-	if repo.Private {
-		allowed, err := c.repoComponent.AllowReadAccess(ctx, req.RepoType, req.Namespace, req.Name, sshKey.User.Username)
-		if err != nil {
-			return nil, errorx.ErrUnauthorized
-		}
-		if !allowed {
+	user := key.User
+	if user.Username == "" || (req.UserID != "" && req.UserID != strconv.FormatInt(user.ID, 10)) {
+		return nil, errorx.ErrForbidden
+	}
+	repo, err := c.repoStore.FindByPath(ctx, req.RepoType, req.Namespace, req.Name)
+	if err != nil || repo == nil {
+		return nil, errorx.ErrForbidden
+	}
+	op := types.LFSBatchOperation(req.Operation)
+	var allowed bool
+	switch op {
+	case types.LFSBatchDownload:
+		allowed, err = c.repoComponent.AllowReadAccess(ctx, req.RepoType, req.Namespace, req.Name, user.Username)
+	case types.LFSBatchUpload:
+		if c.config.IsMultiSyncReadOnlyAccount(user.Username) {
 			return nil, errorx.ErrForbidden
 		}
+		allowed, err = c.repoComponent.AllowWriteAccess(ctx, req.RepoType, req.Namespace, req.Name, user.Username)
 	}
-	token, err := c.tokenStore.GetUserGitToken(ctx, sshKey.User.Username)
+	if err != nil || !allowed {
+		return nil, errorx.ErrForbidden
+	}
+
+	scope := gitlfs.Scope{
+		KeyID: key.ID, RepositoryID: repo.ID, Operation: op,
+		Repository: gitlfs.RepositoryPath(req.RepoType, req.Namespace, req.Name),
+	}
+	token, err := gitlfs.Sign(c.config, user.UUID, scope)
 	if err != nil {
-		return nil, fmt.Errorf("failed to find git token by username, err: %v", err)
+		return nil, err
 	}
-	repoType := fmt.Sprintf("%ss", string(req.RepoType))
 	return &types.LfsAuthenticateResp{
-		Username: sshKey.User.Username,
-		LfsToken: token.Token,
-		RepoPath: c.config.APIServer.PublicDomain + "/" + filepath.Join(repoType, req.Namespace, req.Name+".git"),
+		Username: user.Username, LfsToken: token, ExpiresIn: int(gitlfs.Lifetime.Seconds()),
+		RepoPath: strings.TrimRight(c.config.APIServer.PublicDomain, "/") + scope.Repository,
 	}, nil
 }
 
@@ -262,4 +249,91 @@ func (c *internalComponentImpl) CheckGitCallback(ctx context.Context, req types.
 	}
 
 	return true, nil
+}
+
+// CheckProtectedBranch rejects a direct push that updates a protected branch.
+// Gitaly's internal actor ids mark server-initiated operations and bypass the
+// rule; all other actors are resolved before the repository decision runs.
+func (c *internalComponentImpl) CheckProtectedBranch(ctx context.Context, req types.GitalyAllowedReq) (bool, error) {
+	if strings.TrimSpace(req.Changes) == "" {
+		return true, nil
+	}
+	if req.Protocol == "web" && req.UserID == commitsession.InternalHookUserID {
+		err := c.checkModelPush(ctx, req)
+		return err == nil, err
+	}
+	if req.UserID == commitsession.HookUserID {
+		return true, nil
+	}
+	parts := strings.Split(strings.TrimPrefix(req.GlRepository, "/"), "/")
+	if len(parts) != 3 {
+		return true, nil
+	}
+	repoType := types.RepositoryType(strings.TrimSuffix(parts[0], "s"))
+	namespace, name := parts[1], parts[2]
+
+	branches, deletions := changedBranches(req.Changes)
+	if len(branches) == 0 {
+		return true, nil
+	}
+	if req.Protocol != "web" {
+		deletions = nil
+	}
+	userID, username, err := c.resolveGitalyActor(ctx, req)
+	if err != nil {
+		return false, err
+	}
+	legacyPublish := req.Protocol == "http" && req.UserID == commitsession.PublishHookUserID
+	if userID == 0 && username == "" && !legacyPublish {
+		return false, errorx.ErrForbiddenMsg("cannot identify the pushing user")
+	}
+	if err := c.repoComponent.CheckProtectedBranchPush(ctx, types.CheckProtectedBranchPushReq{
+		RepoType: repoType, Namespace: namespace, Name: name,
+		Branches: branches, DeletedBranches: deletions, Username: username, UserID: userID, RequireUnprotected: legacyPublish,
+	}); err != nil {
+		return false, err
+	}
+	err = c.checkModelPush(ctx, req)
+	return err == nil, err
+}
+
+// changedBranches extracts branch updates and identifies which are deletions.
+func changedBranches(changes string) (branches, deletions []string) {
+	for _, line := range strings.Split(strings.TrimRight(changes, "\n"), "\n") {
+		change, ok := commitsession.ParseRefChange(line)
+		if !ok {
+			continue
+		}
+		branch, ok := strings.CutPrefix(change.Ref, "refs/heads/")
+		if !ok || branch == "" {
+			continue
+		}
+		branches = append(branches, branch)
+		if strings.Trim(change.NewOID, "0") == "" {
+			deletions = append(deletions, branch)
+		}
+	}
+	return branches, deletions
+}
+
+// resolveGitalyActor identifies the user behind a Gitaly hook request.
+func (c *internalComponentImpl) resolveGitalyActor(ctx context.Context, req types.GitalyAllowedReq) (int64, string, error) {
+	switch {
+	case req.UserID != "":
+		id, err := strconv.ParseInt(req.UserID, 10, 64)
+		if err != nil {
+			return 0, "", errorx.ErrForbiddenMsg("cannot identify the pushing user")
+		}
+		return id, "", nil
+	case req.KeyID != "":
+		key, err := c.resolveShellKey(ctx, req.KeyID)
+		if err != nil {
+			return 0, "", errorx.ErrForbiddenMsg("cannot identify the pushing user")
+		}
+		return 0, key.User.Username, nil
+	case req.Username != "":
+		return 0, req.Username, nil
+	default:
+		return 0, "", nil
+	}
 }

@@ -12,6 +12,7 @@ import (
 )
 
 func TestAgentInstanceSchedulerStore_CountByUserUUID(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentInstanceScheduler)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.TODO()

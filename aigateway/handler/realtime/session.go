@@ -104,6 +104,9 @@ func (h *Handler) runSession(c *gin.Context, meta *types.RequestMetadata, p *typ
 
 	session := newSession(clientConn, upstreamConn, billing)
 	session.relay = relay
+	// DashScope realtime upstreams report a running session total on every
+	// response.done; other vendors report per-response amounts.
+	session.usageCumulative = dashScopeRealtimeUsage(p.ModelTarget)
 	end := session.pump(h.shutdownCtx)
 
 	// Upstream faults that happen AFTER a successful upgrade are only
@@ -442,6 +445,11 @@ type session struct {
 	// relay is non-nil for transcription sessions; it meters appended audio
 	// and normalizes the upstream transcript events for the client.
 	relay *transcriptionRelay
+	// usageCumulative marks upstreams whose response.done usage is a running
+	// session total (DashScope) instead of a per-response amount (OpenAI).
+	// Cumulative sessions keep the latest snapshot and commit only the growth
+	// to the TPM window, so multi-round sessions are not double counted.
+	usageCumulative bool
 	// ping intervals are fields so tests can shorten them.
 	upstreamPing time.Duration
 	clientPing   time.Duration
@@ -802,6 +810,8 @@ func (s *session) usageSnapshot() realtimeUsage {
 // increment is coalesced if a previous one is still being committed, so the
 // cost per response is bounded.  Both OpenAI and DashScope realtime upstreams
 // report usage on response.done; events without a usage block are ignored.
+// DashScope reports a running session total, so only its growth is committed
+// to the TPM window and the latest snapshot becomes the session total.
 func (s *session) captureUsage(data []byte) {
 	var event responseDoneEvent
 	if err := json.Unmarshal(data, &event); err != nil {
@@ -811,21 +821,42 @@ func (s *session) captureUsage(data []byte) {
 		return
 	}
 	u := event.Response.Usage
-	delta := realtimeUsage{
+	snapshot := realtimeUsage{
 		InputTokens:  u.InputTokens,
 		OutputTokens: u.OutputTokens,
 		CachedTokens: u.CachedTokens(),
 	}
-	if delta.InputTokens < 0 || delta.OutputTokens < 0 || delta.CachedTokens < 0 || delta.CachedTokens > delta.InputTokens {
+	if snapshot.InputTokens < 0 || snapshot.OutputTokens < 0 || snapshot.CachedTokens < 0 || snapshot.CachedTokens > snapshot.InputTokens {
 		return
 	}
-	if delta.InputTokens == 0 && delta.OutputTokens == 0 {
+	if snapshot.InputTokens == 0 && snapshot.OutputTokens == 0 {
 		return
 	}
+
+	var delta realtimeUsage
 	s.mu.Lock()
-	s.usage.InputTokens += delta.InputTokens
-	s.usage.OutputTokens += delta.OutputTokens
-	s.usage.CachedTokens += delta.CachedTokens
+	if s.usageCumulative {
+		// The snapshot covers the whole session; only its growth since the
+		// previous response is new usage. A smaller snapshot (provider reset)
+		// adds nothing and never lowers the recorded total.
+		delta = realtimeUsage{
+			InputTokens:  max(snapshot.InputTokens-s.usage.InputTokens, 0),
+			OutputTokens: max(snapshot.OutputTokens-s.usage.OutputTokens, 0),
+			CachedTokens: max(snapshot.CachedTokens-s.usage.CachedTokens, 0),
+		}
+		s.usage.InputTokens = max(s.usage.InputTokens, snapshot.InputTokens)
+		s.usage.OutputTokens = max(s.usage.OutputTokens, snapshot.OutputTokens)
+		s.usage.CachedTokens = max(s.usage.CachedTokens, snapshot.CachedTokens)
+	} else {
+		delta = snapshot
+		s.usage.InputTokens += snapshot.InputTokens
+		s.usage.OutputTokens += snapshot.OutputTokens
+		s.usage.CachedTokens += snapshot.CachedTokens
+	}
+	if delta.InputTokens == 0 && delta.OutputTokens == 0 && delta.CachedTokens == 0 {
+		s.mu.Unlock()
+		return
+	}
 	s.pending.InputTokens += delta.InputTokens
 	s.pending.OutputTokens += delta.OutputTokens
 	s.pending.CachedTokens += delta.CachedTokens

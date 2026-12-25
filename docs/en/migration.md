@@ -38,6 +38,18 @@ After initializing database migrations, it's necessary to execute them to initia
 ./bin/starhub migration migrate
 ```
 
+## Prebuild LFS and mirror scheduling indexes before upgrading
+
+If `mirrors.remote_updated_at` is `timestamptz`, both the migration and the prebuild script convert it to a UTC `timestamp` before building indexes. The conversion requires an exclusive table lock and fails after one second of lock contention. Run during low traffic and retry on lock timeout. Rolling back the indexes retains the normalized column type.
+
+When upgrading an existing database to a release containing migration `20261207053927`, prebuild the indexes before starting the new server if large tables may exceed the application statement timeout or startup deadline. Apply prerequisite migrations first and ensure no other migrator is running. From the release checkout root, use a DSN that connects directly to the target PostgreSQL primary with the migration role and schema search path.
+
+```sh
+psql -X -d "$STARHUB_DATABASE_DSN" -f script/prebuild_slow_query_indexes.psql
+```
+
+The script runs the release migration's concurrent DDL in a separate psql session with a two-hour limit per statement. It checks that both named indexes belong to their expected tables and are ready and valid, then prints their definitions. Compare the key order and partial predicate with the migration before proceeding with normal startup or migration so Bun records the version. On failure, address the reported error and rerun the command. The migration cleans up invalid indexes left by an interrupted build. Application connections retain their configured timeout.
+
 ## Creating Database Migrations
 
 During the contribution process to Starhub Server, there might be a need to add fields or tables. In such cases, create database migration files to expand or modify the existing database. There are two commands for creating migration files.

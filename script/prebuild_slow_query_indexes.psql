@@ -1,0 +1,23 @@
+\set ON_ERROR_STOP on
+-- Use a fresh psql session connected directly to the primary, in autocommit mode.
+SET statement_timeout = '2h';
+\ir ../builder/store/database/migrations/20261207053927_add_indexes_for_deletion_and_mirror_scheduling.up.sql
+
+DO $$
+DECLARE
+    valid_indexes integer;
+BEGIN
+    SELECT count(*) INTO valid_indexes
+    FROM pg_index
+    WHERE indisvalid AND indisready AND (indrelid, indexrelid) IN (
+        ('lfs_meta_objects'::regclass, to_regclass('idx_lfs_meta_objects_oid_repository_id')),
+        ('mirrors'::regclass, to_regclass('idx_mirrors_schedule_order'))
+    );
+    IF valid_indexes <> 2 THEN
+        RAISE EXCEPTION 'Expected two ready, valid slow-query indexes on their target tables, found %', valid_indexes;
+    END IF;
+END
+$$;
+
+SELECT pg_get_indexdef('idx_lfs_meta_objects_oid_repository_id'::regclass),
+       pg_get_indexdef('idx_mirrors_schedule_order'::regclass);

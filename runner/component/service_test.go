@@ -360,7 +360,7 @@ func TestServiceComponent_GetServicePodWithStatus(t *testing.T) {
 	kss.EXPECT().Add(mock.Anything, mock.Anything).Return(nil)
 	err := sc.RunService(ctx, req)
 	require.Nil(t, err)
-	_, _, err = sc.getServicePodsWithStatus(ctx, expectCluster, "test", "test")
+	_, _, err = sc.getServicePodsWithStatus(ctx, expectCluster, &v1.Service{ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "test"}})
 	require.Nil(t, err)
 }
 

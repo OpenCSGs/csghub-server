@@ -1,8 +1,10 @@
 package handler
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -13,7 +15,10 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/user/component"
+	"opencsg.com/csghub-server/builder/rpc"
 	"opencsg.com/csghub-server/builder/testutil"
+	"opencsg.com/csghub-server/common/config"
+	commonlog "opencsg.com/csghub-server/common/log"
 	"opencsg.com/csghub-server/common/types"
 )
 
@@ -44,6 +49,29 @@ func TestUserHandler_PorticoSignin(t *testing.T) {
 		assert.Equal(t, "/", cookies[0].Path)
 		assert.Empty(t, cookies[0].Domain)
 		assert.Equal(t, http.SameSiteLaxMode, cookies[0].SameSite)
+	})
+
+	t.Run("rejects non-portico sso configuration without calling BuildSigninRedirect", func(t *testing.T) {
+		for _, ssoType := range []string{rpc.SSOTypeCasdoor, rpc.SSOTypeParaview} {
+			t.Run(ssoType, func(t *testing.T) {
+				tester := testutil.NewGinTester()
+				mockUserComponent := component.NewMockUserComponent(t)
+				failureURL := "http://hub.example.com/signin/failure"
+				handler := &UserHandler{
+					c:                        mockUserComponent,
+					signinFailureRedirectURL: failureURL,
+					config:                   &config.Config{SSOType: ssoType},
+				}
+				tester.Handler(handler.PorticoSignin)
+
+				tester.WithQuery("state", "casdoor").Execute()
+
+				require.Equal(t, http.StatusFound, tester.Response().Code)
+				assert.Equal(t, fmt.Sprintf("%s?error_code=500&error_message=%s", failureURL, url.QueryEscape("failed to signin: portico sso is not enabled")), tester.Response().Header().Get("Location"))
+				assert.Empty(t, tester.Response().Result().Cookies())
+				mockUserComponent.AssertExpectations(t)
+			})
+		}
 	})
 
 	t.Run("redirect to error page on failure", func(t *testing.T) {
@@ -112,7 +140,7 @@ func TestUserHandler_Portico(t *testing.T) {
 		tester.WithQuery("code", "auth-code").WithQuery("state", "casdoor").Execute()
 
 		require.Equal(t, http.StatusFound, tester.Response().Code)
-		assert.Equal(t, fmt.Sprintf("%s?error_code=500&error_message=%s", failureURL, url.QueryEscape("failed to signin: invalid portico signin state: casdoor")), tester.Response().Header().Get("Location"))
+		assert.Equal(t, fmt.Sprintf("%s?error_code=500&error_message=%s", failureURL, url.QueryEscape("failed to signin: invalid portico signin state")), tester.Response().Header().Get("Location"))
 	})
 
 	t.Run("missing browser binding cookie redirects to error page", func(t *testing.T) {
@@ -178,4 +206,110 @@ func TestUserHandler_Casdoor_StillUsesFullStateAsRoutingState(t *testing.T) {
 
 	require.Equal(t, http.StatusFound, tester.Response().Code)
 	assert.Equal(t, fmt.Sprintf("%s?jwt=signed-jwt", successURL), tester.Response().Header().Get("Location"))
+}
+
+func TestUserHandler_PorticoSigninAuthorizeLogDoesNotLeakState(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	var logs bytes.Buffer
+	originalLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})))
+	t.Cleanup(func() { slog.SetDefault(originalLogger) })
+
+	nonce := strings.Repeat("cd", 16)
+	oauthState := nonce + "secret-portico-flow"
+	authURL := fmt.Sprintf("https://portico.example.com/authorize?client_id=client-id&code_challenge=secret-challenge&state=%s", url.QueryEscape(oauthState))
+
+	tester := testutil.NewGinTester()
+	mockUserComponent := component.NewMockUserComponent(t)
+	handler := &UserHandler{c: mockUserComponent}
+	tester.Handler(handler.PorticoSignin)
+	mockUserComponent.EXPECT().BuildSigninRedirect(mock.Anything, "secret-portico-flow").Return(authURL, oauthState, nil).Once()
+
+	tester.WithQuery("state", "secret-portico-flow").Execute()
+
+	require.Equal(t, http.StatusFound, tester.Response().Code)
+	assert.Equal(t, authURL, tester.Response().Header().Get("Location"))
+
+	logged := logs.String()
+	assert.Contains(t, logged, "redirecting to portico authorization page")
+	assert.Contains(t, logged, "https://portico.example.com/authorize")
+	assert.Contains(t, logged, commonlog.CredentialFingerprint("oauth_state", oauthState))
+	assert.NotContains(t, logged, oauthState)
+	assert.NotContains(t, logged, nonce)
+	assert.NotContains(t, logged, "secret-portico-flow")
+	assert.NotContains(t, logged, "secret-challenge")
+	assert.NotContains(t, logged, "state=")
+}
+
+func TestUserHandler_PorticoCallbackErrorLogDoesNotLeakState(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	failureURL := "http://hub.example.com/signin/failure"
+
+	t.Run("invalid state does not leak raw state in logs or redirect", func(t *testing.T) {
+		var logs bytes.Buffer
+		originalLogger := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+		t.Cleanup(func() { slog.SetDefault(originalLogger) })
+
+		rawCode := "secret-portico-code"
+		rawState := "short-secret-state"
+
+		tester := testutil.NewGinTester()
+		mockUserComponent := component.NewMockUserComponent(t)
+		handler := &UserHandler{c: mockUserComponent, signinFailureRedirectURL: failureURL}
+		tester.Handler(handler.Portico)
+
+		tester.WithQuery("code", rawCode).WithQuery("state", rawState).Execute()
+
+		require.Equal(t, http.StatusFound, tester.Response().Code)
+		location := tester.Response().Header().Get("Location")
+		assert.Equal(t, fmt.Sprintf("%s?error_code=500&error_message=%s", failureURL, url.QueryEscape("failed to signin: invalid portico signin state")), location)
+		assert.NotContains(t, location, rawState)
+		assert.NotContains(t, location, rawCode)
+
+		logged := logs.String()
+		assert.Contains(t, logged, "invalid portico signin state")
+		assert.Contains(t, logged, commonlog.CredentialFingerprint("oauth_code", rawCode))
+		assert.Contains(t, logged, commonlog.CredentialFingerprint("oauth_state", rawState))
+		assert.NotContains(t, logged, rawState)
+		assert.NotContains(t, logged, rawCode)
+	})
+
+	t.Run("signin callback failure sanitizes error logs and failure redirect", func(t *testing.T) {
+		var logs bytes.Buffer
+		originalLogger := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+		t.Cleanup(func() { slog.SetDefault(originalLogger) })
+
+		nonce := strings.Repeat("ef", 16)
+		rawCode := "secret-portico-code"
+		rawState := nonce + "casdoor"
+		leakingErr := fmt.Errorf("upstream callback failed at https://portico.example.com/oauth/callback?code=%s&state=%s&access_token=secret-access-token", rawCode, rawState)
+
+		tester := testutil.NewGinTester()
+		mockUserComponent := component.NewMockUserComponent(t)
+		handler := &UserHandler{c: mockUserComponent, signinFailureRedirectURL: failureURL}
+		tester.Handler(handler.Portico)
+		mockUserComponent.EXPECT().Signin(mock.Anything, rawCode, rawState).Return(nil, "", leakingErr).Once()
+
+		tester.WithQuery("code", rawCode).WithQuery("state", rawState).
+			WithHeader("Cookie", porticoSigninCookieName+"="+rawState).Execute()
+
+		require.Equal(t, http.StatusFound, tester.Response().Code)
+		location := tester.Response().Header().Get("Location")
+		assert.NotContains(t, location, rawCode)
+		assert.NotContains(t, location, rawState)
+		assert.NotContains(t, location, nonce)
+		assert.NotContains(t, location, "secret-access-token")
+
+		logged := logs.String()
+		assert.Contains(t, logged, "Failed to signin")
+		assert.Contains(t, logged, commonlog.CredentialFingerprint("oauth_code", rawCode))
+		assert.Contains(t, logged, commonlog.CredentialFingerprint("oauth_state", rawState))
+		assert.NotContains(t, logged, rawCode)
+		assert.NotContains(t, logged, rawState)
+		assert.NotContains(t, logged, nonce)
+		assert.NotContains(t, logged, "secret-access-token")
+	})
 }

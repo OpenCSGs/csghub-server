@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +15,8 @@ import (
 	"opencsg.com/csghub-server/builder/loki"
 	"opencsg.com/csghub-server/common/types"
 )
+
+var lokiLabelKeyPattern = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 
 // lokiClient implements the LogSender interface
 type lokiClient struct {
@@ -164,7 +168,9 @@ func (c *lokiClient) GetLastReportedTimestamp(ctx context.Context) (time.Time, e
 	c.lokiClient.SetTimeout(queryTimeout)
 	defer c.lokiClient.SetTimeout(loki.DefaultTimeout)
 
-	query := fmt.Sprintf(`{client_id="%s"}`, c.clientID)
+	query := c.GenerateLabelQuery(map[string]string{
+		"client_id": c.clientID.String(),
+	})
 
 	// Query in loki cache
 	queryRangeParams := loki.QueryRangeParams{
@@ -334,19 +340,28 @@ func (c *lokiClient) QueryRange(ctx context.Context, params loki.QueryRangeParam
 }
 
 func (c *lokiClient) GenerateLabelQuery(labels map[string]string) string {
+	keys := make([]string, 0, len(labels))
+	for k := range labels {
+		if !lokiLabelKeyPattern.MatchString(k) {
+			slog.Warn("skipping invalid loki label key", slog.String("label_key", k))
+			continue
+		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
 	var queryBuilder strings.Builder
 	queryBuilder.WriteString("{")
-	first := true
-	for k, v := range labels {
-		if !first {
+	for i, k := range keys {
+		if i > 0 {
 			queryBuilder.WriteString(",")
 		}
-		fmt.Fprintf(&queryBuilder, `%s="%s"`, k, v)
-		first = false
+		queryBuilder.WriteString(k)
+		queryBuilder.WriteByte('=')
+		queryBuilder.WriteString(strconv.Quote(labels[k]))
 	}
 	queryBuilder.WriteString("}")
-	query := queryBuilder.String()
-	return query
+	return queryBuilder.String()
 }
 
 func (c *lokiClient) QueryLast(ctx context.Context, params loki.QueryLastParams) (*loki.LokiQueryResponse, error) {

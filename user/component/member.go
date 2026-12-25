@@ -18,6 +18,7 @@ import (
 	"opencsg.com/csghub-server/builder/rebac"
 	rebacfactory "opencsg.com/csghub-server/builder/rebac/factory"
 	"opencsg.com/csghub-server/builder/rpc"
+	"opencsg.com/csghub-server/builder/store/cache"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/types"
@@ -32,6 +33,7 @@ type memberComponentImpl struct {
 	config                *config.Config
 	notificationSvcClient rpc.NotificationSvcClient
 	rebac                 rebac.Authorizer
+	cache                 cache.RedisClient
 }
 
 type MemberComponent interface {
@@ -72,6 +74,7 @@ func NewMemberComponent(config *config.Config) (MemberComponent, error) {
 		config:                config,
 		notificationSvcClient: notificationSvcClient,
 		rebac:                 authorizer,
+		cache:                 sharedAuthCacheInvalidationClient(config),
 	}, nil
 }
 
@@ -452,6 +455,10 @@ func (c *memberComponentImpl) Delete(ctx context.Context, orgName, userName, ope
 		err = fmt.Errorf("failed to delete member,caused by:%w", err)
 		return err
 	}
+	publishAuthCacheInvalidation(ctx, c.cache, types.AuthCacheInvalidationEvent{
+		Kind:     types.AuthCacheInvalidateUserUUID,
+		UserUUID: user.UUID,
+	})
 	userUUIDs, err := c.memberStore.UserUUIDsByOrganizationID(ctx, org.ID)
 	if err != nil {
 		return fmt.Errorf("failed to get uuids by orgid,error:%w", err)

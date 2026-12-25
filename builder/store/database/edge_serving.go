@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/uptrace/bun"
@@ -56,30 +57,32 @@ type EdgeNodeSession struct {
 type EdgeServingApplication struct {
 	bun.BaseModel `bun:"table:edge_serving_applications"`
 
-	ID               int64                       `bun:",pk,autoincrement" json:"id"`
-	NodeID           int64                       `bun:",notnull" json:"node_id"`
-	Node             *EdgeNode                   `bun:"rel:belongs-to,join:node_id=id" json:"node,omitempty"`
-	OwnerUUID        string                      `bun:",notnull" json:"owner_uuid"`
-	OwnerUsername    string                      `bun:",notnull" json:"owner_username"`
-	ModelName        string                      `bun:",notnull" json:"model_name"`
-	PublicModelID    string                      `bun:",notnull" json:"public_model_id"`
-	LocalModelID     string                      `bun:",notnull" json:"local_model_id"`
-	FileSHA256       string                      `bun:"file_sha256,notnull" json:"file_sha256"`
-	Quantization     string                      `bun:",notnull" json:"quantization"`
-	ContextLength    int                         `bun:",notnull" json:"context_length"`
-	Description      string                      `bun:",notnull" json:"description"`
-	PromptPrice      int64                       `bun:",notnull" json:"prompt_price"`
-	CompletionPrice  int64                       `bun:",notnull" json:"completion_price"`
-	Currency         string                      `bun:",notnull" json:"currency"`
-	MaxConcurrency   int                         `bun:",notnull" json:"max_concurrency"`
-	Status           types.EdgeApplicationStatus `bun:",notnull" json:"status"`
-	CommissionRate   float64                     `bun:",notnull" json:"commission_rate"`
-	ReviewerUUID     string                      `bun:",notnull" json:"reviewer_uuid"`
-	ReviewerUsername string                      `bun:",notnull" json:"reviewer_username"`
-	ReviewMsg        string                      `bun:",notnull" json:"review_msg"`
-	ReviewedAt       *time.Time                  `bun:",nullzero" json:"reviewed_at"`
-	LLMConfigID      int64                       `bun:"llm_config_id,notnull" json:"llm_config_id"`
-	Precheck         *types.EdgePrecheck         `bun:",type:jsonb,nullzero" json:"precheck"`
+	ID                 int64                       `bun:",pk,autoincrement" json:"id"`
+	NodeID             int64                       `bun:",notnull" json:"node_id"`
+	Node               *EdgeNode                   `bun:"rel:belongs-to,join:node_id=id" json:"node,omitempty"`
+	OwnerUUID          string                      `bun:",notnull" json:"owner_uuid"`
+	OwnerUsername      string                      `bun:",notnull" json:"owner_username"`
+	ModelName          string                      `bun:",notnull" json:"model_name"`
+	PublicModelID      string                      `bun:",notnull" json:"public_model_id"`
+	LocalModelID       string                      `bun:",notnull" json:"local_model_id"`
+	FileSHA256         string                      `bun:"file_sha256,notnull" json:"file_sha256"`
+	Quantization       string                      `bun:",notnull" json:"quantization"`
+	ContextLength      int                         `bun:",notnull" json:"context_length"`
+	Description        string                      `bun:",notnull" json:"description"`
+	InferenceProtocols []string                    `bun:",type:jsonb,nullzero" json:"inference_protocols,omitempty"`
+	MediaPrice         int64                       `bun:",notnull" json:"media_price"`
+	PromptPrice        int64                       `bun:",notnull" json:"prompt_price"`
+	CompletionPrice    int64                       `bun:",notnull" json:"completion_price"`
+	Currency           string                      `bun:",notnull" json:"currency"`
+	MaxConcurrency     int                         `bun:",notnull" json:"max_concurrency"`
+	Status             types.EdgeApplicationStatus `bun:",notnull" json:"status"`
+	CommissionRate     float64                     `bun:",notnull" json:"commission_rate"`
+	ReviewerUUID       string                      `bun:",notnull" json:"reviewer_uuid"`
+	ReviewerUsername   string                      `bun:",notnull" json:"reviewer_username"`
+	ReviewMsg          string                      `bun:",notnull" json:"review_msg"`
+	ReviewedAt         *time.Time                  `bun:",nullzero" json:"reviewed_at"`
+	LLMConfigID        int64                       `bun:"llm_config_id,notnull" json:"llm_config_id"`
+	Precheck           *types.EdgePrecheck         `bun:",type:jsonb,nullzero" json:"precheck"`
 	// RuntimeState is the model's live state on its node (types.EdgeRuntime*),
 	// written by the tunnel hub only when it changes.
 	RuntimeState   string     `bun:",notnull,default:'offline'" json:"runtime_state"`
@@ -514,7 +517,7 @@ func (s *edgeServingStoreImpl) Publish(ctx context.Context, pub EdgeServingPubli
 	return s.db.Core.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		cfg := pub.LLMConfig
 		var existing LLMConfig
-		err := tx.NewSelect().Model(&existing).Where("model_name = ?", cfg.ModelName).Limit(1).Scan(ctx)
+		err := tx.NewSelect().Model(&existing).Where("model_name = ?", cfg.ModelName).Limit(1).For("UPDATE").Scan(ctx)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			if _, err := tx.NewInsert().Model(&cfg).Returning("id").Exec(ctx, &cfg); err != nil {
@@ -526,14 +529,23 @@ func (s *edgeServingStoreImpl) Publish(ctx context.Context, pub EdgeServingPubli
 			if existing.Provider != cfg.Provider {
 				return fmt.Errorf("model %s already exists and is not served by edge nodes", cfg.ModelName)
 			}
+			if existing.Enabled && !edgePublicationCompatible(existing, pub) {
+				return fmt.Errorf("edge model %s already has different inference protocols or media pricing", cfg.ModelName)
+			}
 			cfg.ID = existing.ID
-			_, err := tx.NewUpdate().Model((*LLMConfig)(nil)).
+			update := tx.NewUpdate().Model((*LLMConfig)(nil)).
 				Set("enabled = true").
 				Set("metadata = ?", cfg.Metadata).
 				Set("routing_policy = ?", cfg.RoutingPolicy).
 				Set("updated_at = current_timestamp").
-				Where("id = ?", cfg.ID).
-				Exec(ctx)
+				Where("id = ?", cfg.ID)
+			if !existing.Enabled {
+				update.Set("api_endpoint = ?", cfg.ApiEndpoint)
+				if err := disableObsoleteEdgeMediaPrice(ctx, tx, existing, pub); err != nil {
+					return err
+				}
+			}
+			_, err := update.Exec(ctx)
 			if err != nil {
 				return fmt.Errorf("enable llm config %s: %w", cfg.ModelName, err)
 			}
@@ -562,6 +574,38 @@ func (s *edgeServingStoreImpl) Publish(ctx context.Context, pub EdgeServingPubli
 
 		pub.Application.LLMConfigID = cfg.ID
 		return updateEdgeApplication(ctx, tx, pub.Application)
+	})
+}
+
+func edgePublicationCompatible(existing LLMConfig, pub EdgeServingPublication) bool {
+	edge, _ := existing.Metadata["edge"].(map[string]any)
+	raw, _ := edge["inference_protocols"].([]any)
+	var protocols []string
+	for _, value := range raw {
+		if protocol, ok := value.(string); ok {
+			protocols = append(protocols, protocol)
+		}
+	}
+	mediaPrice, _ := edge["media_price"].(float64)
+	return int64(mediaPrice) == pub.Application.MediaPrice &&
+		slices.Equal(types.EdgeInferenceEndpoints(protocols), types.EdgeInferenceEndpoints(pub.Application.InferenceProtocols))
+}
+
+// Model names can be reused after the final application is withdrawn. Remove
+// any stale modal SKU when the new application publishes only token endpoints.
+func disableObsoleteEdgeMediaPrice(ctx context.Context, tx bun.Tx, existing LLMConfig, pub EdgeServingPublication) error {
+	edge, _ := existing.Metadata["edge"].(map[string]any)
+	if _, advertised := edge["media_price"]; !advertised {
+		return nil
+	}
+	for _, price := range pub.Prices {
+		if price.SkuKind == types.SKUCompletionMultiModal {
+			return nil
+		}
+	}
+	return disablePreviousPrice(ctx, tx, AccountPrice{
+		SkuType: types.SKUCSGHub, SkuKind: types.SKUCompletionMultiModal,
+		ResourceID: fmt.Sprintf(types.ExternalLLMResourceFmt, pub.LLMConfig.ModelName),
 	})
 }
 

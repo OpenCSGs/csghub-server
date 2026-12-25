@@ -231,15 +231,9 @@ func (p visionTaskPipeline) Execute(c *gin.Context, meta *types.RequestMetadata,
 }
 
 func (h *visionPipelineHandler) execute(c *gin.Context, meta *types.RequestMetadata, p *types.RequestPlan, descriptor *taskDescriptor) error {
-	ctx := c.Request.Context()
 	nsUUID := meta.TenantID
 	requestID := commontrace.GetTraceIDInGinContext(c)
-
-	if pt := plan.GetPreflightTracer(c); pt != nil {
-		pt.SetTargetModel(meta.Model, p.ModelTarget)
-		pt.End()
-		plan.SetPreflightTracer(c, nil)
-	}
+	ctx := plan.FinishPreflight(c, meta.Model, p.ModelTarget)
 
 	mt := p.ModelTarget
 	parsedBody, ok := meta.ParsedBody.(*visionParsedBody)
@@ -317,7 +311,7 @@ func (h *visionPipelineHandler) execute(c *gin.Context, meta *types.RequestMetad
 	c.Request.Header.Set("Content-Type", contentType)
 	c.Request.Header.Del("Content-Length")
 
-	if err := applyModelAuthHeaders(c.Request.Header, mt.Model); err != nil {
+	if err := applyModelAuthHeadersToRequest(c.Request, mt.Model); err != nil {
 		slog.WarnContext(ctx, "invalid auth head", slog.String("model", mt.ModelName), slog.Any("error", err))
 	}
 

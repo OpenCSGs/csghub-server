@@ -31,6 +31,7 @@ func CheckZhparser(ctx context.Context, db *bun.DB, driver string) (bool, error)
 // Fixture cleanup owns the connection; callers must not close it separately.
 func InitSQLMockDB(t *testing.T, fixtures *testutil.SQLFixtures) *database.DB {
 	t.Helper()
+	database.EnableSQLFixtureMasterKeyForTest()
 	db := fixtures.NewBunDB(t)
 	db.RegisterModel((*database.RepositoryTag)(nil), (*database.CollectionRepository)(nil))
 	return &database.DB{Operator: database.Operator{Core: db}, BunDB: db}

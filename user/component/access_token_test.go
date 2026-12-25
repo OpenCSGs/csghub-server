@@ -197,7 +197,7 @@ func TestAccessTokenComponentImpl_Delete(t *testing.T) {
 }
 
 func TestAccessTokenComponentImpl_Check(t *testing.T) {
-	t.Run("organization key retains only its namespace after closure", func(t *testing.T) {
+	t.Run("organization key rejects a frozen creator", func(t *testing.T) {
 		store := mockdb.NewMockAccessTokenStore(t)
 		store.EXPECT().FindByToken(mock.Anything, "shared", "").Return(&database.AccessToken{
 			Application: types.AccessTokenAppAIGateway, NsUUID: "organization",
@@ -206,8 +206,8 @@ func TestAccessTokenComponentImpl_Check(t *testing.T) {
 		namespaces := mockdb.NewMockNamespaceStore(t)
 		namespaces.EXPECT().FindByUUID(mock.Anything, "organization").Return(database.Namespace{NamespaceType: database.OrgNamespace}, nil).Maybe()
 		response, err := (&accessTokenComponentImpl{ts: store, nsStore: namespaces}).Check(context.Background(), &types.CheckAccessTokenReq{Token: "shared"})
-		require.NoError(t, err)
-		require.Equal(t, "organization", response.NSUUID)
+		require.ErrorIs(t, err, errorx.ErrInvalidAuthHeader)
+		require.Empty(t, response.NSUUID)
 		require.Empty(t, response.Username)
 		require.Empty(t, response.UserUUID)
 	})
@@ -261,6 +261,28 @@ func TestAccessTokenComponentImpl_Check(t *testing.T) {
 		require.Equal(t, "user1", resp.Username)
 		require.Equal(t, "user-uuid", resp.UserUUID)
 	})
+}
+
+func TestListNamespaceAPIKeys(t *testing.T) {
+	t.Run("rejects a missing namespace without falling back to personal tokens", func(t *testing.T) {
+		result, err := (&accessTokenComponentImpl{}).ListNamespaceAPIKeys(context.Background(), &types.GetAccessTokenRequest{Username: "user", Application: types.AccessTokenAppAIGateway})
+		require.Error(t, err)
+		require.Nil(t, result)
+	})
+	t.Run("denied namespace returns no list or limit", func(t *testing.T) {
+		ctx := context.Background()
+		users := mockdb.NewMockUserStore(t)
+		users.EXPECT().FindByUsername(ctx, "user", types.UserWithAdminPermissions).Return(database.User{UUID: "user"}, nil).Once()
+		namespaces := mockdb.NewMockNamespaceStore(t)
+		namespaces.EXPECT().FindByUUID(ctx, "ns").Return(database.Namespace{UUID: "ns", NamespaceType: database.UserNamespace}, nil).Once()
+		auth := mockrebac.NewMockAuthorizer(t)
+		auth.EXPECT().Check(ctx, mock.Anything).Return(rebac.Decision{Allowed: false}, nil).Once()
+		c := &accessTokenComponentImpl{us: users, nsStore: namespaces, rebac: auth}
+		result, err := c.ListNamespaceAPIKeys(ctx, &types.GetAccessTokenRequest{Username: "user", NSUUID: "ns", Application: types.AccessTokenAppAIGateway})
+		require.Error(t, err)
+		require.Nil(t, result)
+	})
+
 }
 
 func TestAccessTokenComponentImpl_GetTokens(t *testing.T) {

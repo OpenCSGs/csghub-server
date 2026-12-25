@@ -309,7 +309,49 @@ func Test_lokiClient_GenerateQuery(t *testing.T) {
 			labels: map[string]string{
 				"label": `value"with"quote`,
 			},
-			expected: `{label="value"with"quote"}`,
+			expected: `{label="value\"with\"quote"}`,
+		},
+		{
+			name: "label value with logql injection payload",
+			labels: map[string]string{
+				"pod_name": `pod"} or {app=~".*`,
+			},
+			expected: `{pod_name="pod\"} or {app=~\".*"}`,
+		},
+		{
+			name: "label value with backslash quote and newlines",
+			labels: map[string]string{
+				"pod_name": "a\\b\"c\nd\re",
+			},
+			expected: `{pod_name="a\\b\"c\nd\re"}`,
+		},
+		{
+			name: "invalid label keys are skipped",
+			labels: map[string]string{
+				"valid_key":          "ok",
+				"":                   "empty-key",
+				"bad-key":            "dash",
+				"bad key":            "space",
+				"1starts_with_digit": "digit",
+				`k"} or {a="b`:       "inject-key",
+			},
+			expected: `{valid_key="ok"}`,
+		},
+		{
+			name: "only invalid label keys returns empty selector",
+			labels: map[string]string{
+				"bad-key":    "v1",
+				`bad"}={a="`: "v2",
+			},
+			expected: `{}`,
+		},
+		{
+			name: "multiple valid labels sorted deterministically",
+			labels: map[string]string{
+				"pod_name":       "pod-1",
+				"csghub_task_id": "123",
+			},
+			expected: `{csghub_task_id="123",pod_name="pod-1"}`,
 		},
 	}
 

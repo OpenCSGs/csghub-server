@@ -14,6 +14,7 @@ import (
 
 // TestAgentInstanceSchedulerTaskStore_Create checks task ownership, scheduler fields, and generated ID.
 func TestAgentInstanceSchedulerTaskStore_Create(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewAgentInstanceSchedulerTaskStoreWithDB(db)
 	mock.ExpectQuery(mockSQLPattern(
@@ -33,6 +34,7 @@ func TestAgentInstanceSchedulerTaskStore_Create(t *testing.T) {
 
 // TestAgentInstanceSchedulerTaskStore_FindByID checks lookup mapping and a missing task.
 func TestAgentInstanceSchedulerTaskStore_FindByID(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewAgentInstanceSchedulerTaskStoreWithDB(db)
 	query := mockSQLPattern("SELECT", `FROM "agent_instance_scheduler_tasks" AS "agent_instance_scheduler_task" WHERE (id = 7)`)
@@ -49,6 +51,7 @@ func TestAgentInstanceSchedulerTaskStore_FindByID(t *testing.T) {
 
 // TestAgentInstanceSchedulerTaskStore_Update checks completion status/time and affected-row handling.
 func TestAgentInstanceSchedulerTaskStore_Update(t *testing.T) {
+	t.Parallel()
 	for _, affected := range []int64{1, 0} {
 		t.Run(fmt.Sprint(affected), func(t *testing.T) {
 			db, mock := newMockStoreDB(t)
@@ -73,6 +76,7 @@ func TestAgentInstanceSchedulerTaskStore_Update(t *testing.T) {
 
 // TestAgentInstanceSchedulerTaskStore_ListByInstanceID checks ownership, optional filters, and pagination on both queries.
 func TestAgentInstanceSchedulerTaskStore_ListByInstanceID(t *testing.T) {
+	t.Parallel()
 	schedulerID := int64(3)
 	for _, tc := range []struct {
 		name   string

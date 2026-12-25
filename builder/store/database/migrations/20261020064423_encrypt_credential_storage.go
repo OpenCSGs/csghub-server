@@ -2,14 +2,12 @@ package migrations
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/base64"
-	"encoding/hex"
 	"fmt"
 
 	"github.com/uptrace/bun"
+	"github.com/uptrace/bun/dialect"
+	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/utils/cryptox"
 )
@@ -23,23 +21,49 @@ const credentialMigrationBatchSize = 250
 // credentialMigrationSource names only the six credentials and the API-key copy
 // already stored on quota records. All SQL fragments are fixed migration constants.
 type credentialMigrationSource struct {
-	table   string
-	column  string
-	purpose string
-	columns string
+	table       string
+	column      string
+	purpose     string
+	columns     string
+	downColumns string
+}
+
+func (s credentialMigrationSource) selectColumns(encrypt bool) string {
+	if !encrypt && s.downColumns != "" {
+		return s.downColumns
+	}
+	return s.columns
 }
 
 // credentialMigrationSources preserves the existing v1 key scopes and bearer values.
+// Up derives credential_kind when empty; Down reads the stored credential_kind verbatim
+// so decryption matches runtime and rotate-credential-key scope bindings.
 var credentialMigrationSources = []credentialMigrationSource{
-	{"access_tokens", "token", "access-token/", `id, token AS value,
+	{
+		table:   "access_tokens",
+		column:  "token",
+		purpose: database.CredentialPurposeAccessTokenPrefix,
+		columns: `id, token AS value,
  CAST(user_id AS TEXT) AS owner, COALESCE(ns_uuid, '') AS namespace,
  CASE WHEN credential_kind <> '' THEN credential_kind
  WHEN app = 'aigateway' THEN CASE WHEN EXISTS (
  SELECT 1 FROM namespaces n WHERE n.uuid = access_tokens.ns_uuid AND n.namespace_type = 'organization'
  ) THEN 'organization-api-key' ELSE 'personal-api-key' END
- ELSE COALESCE(app, '') END AS kind`},
-	{"account_access_token_quota", "api_key", "api-key-quota", "id, api_key AS value, CAST(token_id AS TEXT) AS owner"},
-	{"ai_gateway_upstreams", "auth_header", "upstream-api-key", "id, auth_header AS value, CAST(llm_config_id AS TEXT) AS owner"},
+ ELSE COALESCE(app, '') END AS kind`,
+		downColumns: "id, token AS value, CAST(user_id AS TEXT) AS owner, COALESCE(ns_uuid, '') AS namespace, COALESCE(credential_kind, '') AS kind",
+	},
+	{
+		table:   "account_access_token_quota",
+		column:  "api_key",
+		purpose: database.CredentialPurposeAPIKeyQuota,
+		columns: "id, api_key AS value, CAST(token_id AS TEXT) AS owner",
+	},
+	{
+		table:   "ai_gateway_upstreams",
+		column:  "auth_header",
+		purpose: database.CredentialPurposeUpstreamAPIKey,
+		columns: "id, auth_header AS value, CAST(llm_config_id AS TEXT) AS owner",
+	},
 }
 
 // credentialMigrationRow contains only the stored value and stable derivation scope.
@@ -51,9 +75,9 @@ type credentialMigrationRow struct {
 	Kind      string
 }
 
-// credentialMigrationCipher holds the shared cipher and separate lookup HMAC key.
+// credentialMigrationCipher holds the shared key ring and separate lookup HMAC key.
 type credentialMigrationCipher struct {
-	cipher *cryptox.Cipher
+	cipher *cryptox.KeyRing
 	lookup []byte
 }
 
@@ -72,6 +96,8 @@ func migrateCredentialStorage(ctx context.Context, db *bun.DB, encrypt bool) err
 	if err != nil {
 		return err
 	}
+	defer keys.cipher.Zero()
+	defer clear(keys.lookup)
 	return db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		if encrypt {
 			for _, statement := range []string{
@@ -100,33 +126,38 @@ func migrateCredentialStorage(ctx context.Context, db *bun.DB, encrypt bool) err
 	})
 }
 
-// newCredentialMigrationCipher freezes the v1 configuration while reusing cryptox
-// for RFC 5869 HKDF and AES-256-GCM, without importing runtime database helpers.
+// newCredentialMigrationCipher builds a cryptox KeyRing via the shared validated keyring
+// resolver so forward migrations enforce master key checks and rollbacks decrypt v1 and v2 rows.
 func newCredentialMigrationCipher() (*credentialMigrationCipher, error) {
 	cfg, err := config.LoadConfig()
 	if err != nil {
 		return nil, err
 	}
-	master, err := base64.StdEncoding.DecodeString(cfg.Credential.MasterKeyBase64)
+	keyRing, err := database.ResolveStorageKeyRing(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("decode credential migration master key: %w", err)
+		return nil, fmt.Errorf("load credential migration master keyring: %w", err)
 	}
-	cipher, err := cryptox.NewCipher(cryptox.Config{
-		MasterKey: master, Salt: []byte("csghub/credentials/storage/v1/salt"), InfoPrefix: "csghub/credentials/storage/",
+	defer keyRing.Zero()
+
+	ring, err := cryptox.NewKeyRing(cryptox.KeyRingConfig{
+		ActiveKeyID: keyRing.ActiveKeyID,
+		Keys:        keyRing.Keys,
+		OrderedIDs:  keyRing.OrderedIDs,
+		Salt:        []byte(database.CredentialStorageSalt),
+		InfoPrefix:  database.CredentialStorageInfoPrefix,
 	})
 	if err != nil {
 		return nil, err
 	}
-	h := hmac.New(sha256.New, master)
-	_, _ = h.Write([]byte("csghub/credentials/lookup/v1"))
-	return &credentialMigrationCipher{cipher: cipher, lookup: h.Sum(nil)}, nil
+	return &credentialMigrationCipher{
+		cipher: ring,
+		lookup: database.DeriveCredentialLookupKey(keyRing.ActiveKey),
+	}, nil
 }
 
 // digest supports deterministic token lookup independently of random GCM nonces.
 func (c *credentialMigrationCipher) digest(value string) string {
-	h := hmac.New(sha256.New, c.lookup)
-	_, _ = h.Write([]byte(value))
-	return hex.EncodeToString(h.Sum(nil))
+	return database.ComputeCredentialLookupDigest(c.lookup, value)
 }
 
 // rewriteMigrationCredentials reads bounded batches on the same transaction.
@@ -139,8 +170,11 @@ func rewriteMigrationCredentials(ctx context.Context, tx bun.Tx, keys *credentia
 	var cursor int64
 	for {
 		var rows []credentialMigrationRow
-		query := "SELECT " + source.columns + " FROM " + source.table +
-			" WHERE id > ? AND credential_version = ? ORDER BY id LIMIT ? FOR UPDATE"
+		query := "SELECT " + source.selectColumns(encrypt) + " FROM " + source.table +
+			" WHERE id > ? AND credential_version = ? ORDER BY id LIMIT ?"
+		if tx.Dialect().Name() == dialect.PG {
+			query += " FOR UPDATE"
+		}
 		if err := tx.NewRaw(query, cursor, version, credentialMigrationBatchSize).Scan(ctx, &rows); err != nil {
 			return fmt.Errorf("read %s credentials: %w", source.table, err)
 		}

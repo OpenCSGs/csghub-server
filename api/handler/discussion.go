@@ -45,7 +45,9 @@ func NewDiscussionHandler(cfg *config.Config) (*DiscussionHandler, error) {
 	}
 	policy := component.NewCommentMediaPolicyFromConfig(cfg, sc, media)
 	var tClient temporal.Client
-	if moderationpolicy.CanEnable(cfg) && cfg.SensitiveCheck.MediaModerationEnable {
+	// The admin-managed policy can enable audio/video moderation at runtime,
+	// so keep a lazily usable client whenever moderation is possible.
+	if moderationpolicy.CanEnable(cfg) {
 		tClient = getTemporalClient()
 	}
 	return &DiscussionHandler{
@@ -393,8 +395,14 @@ func (h *DiscussionHandler) startCommentMediaModeration(
 	items []types.CommentMediaItem,
 	notification *types.CommentNotification,
 ) error {
-	if h.temporal == nil {
-		return errors.New("temporal client is not configured")
+	temporalClient := h.temporal
+	if temporalClient == nil {
+		// The policy may have enabled audio/video moderation after this
+		// handler was constructed. Keep the shared handler immutable.
+		temporalClient = getTemporalClient()
+		if temporalClient == nil {
+			return errors.New("temporal client is not configured")
+		}
 	}
 	pollItems := make([]workflowcommon.PollCommentMediaItem, 0, len(items))
 	for _, item := range items {
@@ -402,12 +410,13 @@ func (h *DiscussionHandler) startCommentMediaModeration(
 			DataID: item.DataID, TaskID: item.TaskID, MediaType: item.MediaType,
 		})
 	}
+	settings := moderationpolicy.Settings(h.cfg)
 	return moderationworkflow.StartCommentMediaModerationWorkflow(
-		ctx.Request.Context(), h.temporal,
+		ctx.Request.Context(), temporalClient,
 		workflowcommon.PollCommentMediaReq{CommentID: commentID, Items: pollItems, Notification: notification},
 		workflowcommon.PollCommentMediaOptions{
-			PollInterval:    h.cfg.SensitiveCheck.MediaModerationPollInterval,
-			WorkflowTimeout: h.cfg.SensitiveCheck.MediaModerationWorkflowTimeout,
+			PollInterval:    settings.MediaModerationPollInterval,
+			WorkflowTimeout: settings.MediaModerationWorkflowTimeout,
 		},
 	)
 }

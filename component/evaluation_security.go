@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/argoproj/argo-workflows/v3/pkg/apis/workflow/v1alpha1"
 	"k8s.io/api/core/v1"
@@ -39,14 +40,14 @@ func (c *evaluationComponentImpl) createSecurityEvaluation(ctx context.Context, 
 
 	llmConfig, err := c.llmConfigStore.GetByModelName(ctx, secReq.Model)
 	if err != nil {
-		if isSecurityEvalMissingModel(err) {
+		if isEvaluationLookupMiss(err) {
 			return nil, securityEvalInvalid("model %q is not configured in the ai gateway", secReq.Model)
 		}
 		return nil, fmt.Errorf("failed to load model %q, %w", secReq.Model, err)
 	}
 	if !secReq.NoJudge {
 		if _, err := c.llmConfigStore.GetByModelName(ctx, secReq.JudgeModel); err != nil {
-			if isSecurityEvalMissingModel(err) {
+			if isEvaluationLookupMiss(err) {
 				return nil, securityEvalInvalid("judge model %q is not configured in the ai gateway", secReq.JudgeModel)
 			}
 			return nil, fmt.Errorf("failed to load judge model %q, %w", secReq.JudgeModel, err)
@@ -54,6 +55,10 @@ func (c *evaluationComponentImpl) createSecurityEvaluation(ctx context.Context, 
 	}
 
 	runtime, err := c.prepareSecurityEvalRuntime(ctx, req, user, frame)
+	if err != nil {
+		return nil, err
+	}
+	priority, err := resolveJobPriority(ctx, c.priorityStore, runtime.clusterID, req.PriorityTierID)
 	if err != nil {
 		return nil, err
 	}
@@ -77,6 +82,8 @@ func (c *evaluationComponentImpl) createSecurityEvaluation(ctx context.Context, 
 	secReq.ClusterID = runtime.clusterID
 	secReq.ResourceId = runtime.resourceID
 	secReq.ResourceName = runtime.resourceName
+	secReq.Priority = priority
+	secReq.PriorityTierID = req.PriorityTierID
 	secReq.Hardware = runtime.hardware
 	secReq.Nodes = runtime.nodes
 	secReq.NodeAffinity = runtime.nodeAffinity
@@ -132,7 +139,7 @@ func (c *evaluationComponentImpl) prepareSecurityEvalRuntime(ctx context.Context
 		billingUUID = resolved
 	}
 
-	resource, err := c.spaceResourceStore.FindByID(ctx, req.ResourceId)
+	resource, err := lookupKubernetesResource(ctx, c.spaceResourceStore, req.ResourceId)
 	if err != nil {
 		return nil, fmt.Errorf("cannot find resource, %w", err)
 	}
@@ -181,20 +188,39 @@ func (c *evaluationComponentImpl) prepareSecurityEvalRuntime(ctx context.Context
 // claw path it never falls back to an arbitrary first-available token: reliable
 // event writes require TokenType == builtin.
 func (c *evaluationComponentImpl) resolveEvaluationAIGatewayAPIKey(ctx context.Context, billingUUID, operatorUsername string) (string, error) {
-	token, err := c.tokenStore.FindBuiltinByNsUUID(ctx, billingUUID, string(types.AccessTokenAppAIGateway))
-	if err == nil && token != nil && token.Token != "" {
-		return token.Token, nil
+	key, err := c.lookupEvaluationBuiltin(ctx, billingUUID, operatorUsername)
+	if err != nil || key != "" {
+		return key, err
 	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, errorx.ErrDatabaseNoRows) && !errors.Is(err, errorx.ErrNotFound) {
+	return c.requestEvaluationBuiltin(ctx, billingUUID, operatorUsername)
+}
+
+// Only absence is represented by an empty result. An expired Builtin must
+// be rotated by User in the original billing namespace, including for Claw.
+func (c *evaluationComponentImpl) lookupEvaluationBuiltin(ctx context.Context, billingUUID, operatorUsername string) (string, error) {
+	token, err := c.tokenStore.FindBuiltinByNsUUID(ctx, billingUUID, string(types.AccessTokenAppAIGateway))
+	if isEvaluationLookupMiss(err) {
+		return "", nil
+	}
+	if err != nil {
 		return "", fmt.Errorf("failed to find builtin inference api key, %w", err)
 	}
+	if token == nil {
+		return "", nil
+	}
+	if token.Token != "" && (token.ExpiredAt.IsZero() || token.ExpiredAt.After(time.Now())) {
+		return token.Token, nil
+	}
+	return c.requestEvaluationBuiltin(ctx, billingUUID, operatorUsername)
+}
 
+func (c *evaluationComponentImpl) requestEvaluationBuiltin(ctx context.Context, billingUUID, operatorUsername string) (string, error) {
 	apiKey, err := c.userSvcClient.GetOrCreateBuiltinAPIKey(ctx, operatorUsername, billingUUID)
 	if err != nil {
-		return "", fmt.Errorf("failed to resolve security-eval api key, %w", err)
+		return "", fmt.Errorf("failed to resolve evaluation builtin key, %w", err)
 	}
 	if apiKey == "" {
-		return "", fmt.Errorf("failed to resolve security-eval api key")
+		return "", errors.New("empty evaluation builtin key")
 	}
 	return apiKey, nil
 }
@@ -213,6 +239,6 @@ func (c *evaluationComponentImpl) securityEvalDetectionGates(llmConfig *database
 	}.Gates(enrolled)
 }
 
-func isSecurityEvalMissingModel(err error) bool {
+func isEvaluationLookupMiss(err error) bool {
 	return errors.Is(err, sql.ErrNoRows) || errors.Is(err, errorx.ErrDatabaseNoRows) || errors.Is(err, errorx.ErrNotFound)
 }

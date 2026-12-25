@@ -1,6 +1,7 @@
 package component
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -12,6 +13,7 @@ import (
 )
 
 type RepoFileContentReader struct {
+	revision    string
 	initCtx     context.Context
 	file        *database.RepositoryFile
 	git         gitserver.GitServer
@@ -89,7 +91,11 @@ func (c *RepoFileContentReader) lazyInit() {
 			Name:      name,
 			Path:      c.file.Path,
 			RepoType:  c.file.Repository.RepositoryType,
-			Ref:       c.file.Repository.DefaultBranch,
+			Ref:       cmp.Or(c.revision, c.file.Repository.DefaultBranch),
+		}
+		if c.file.UploadCommit != "" {
+			req.Ref = c.file.UploadCommit
+			req.ExpectedRepoID = c.file.RepositoryID
 		}
 		var err error
 		c.innerReader, _, err = c.git.GetRepoFileReader(c.initCtx, req)

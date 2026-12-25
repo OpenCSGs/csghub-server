@@ -12,9 +12,18 @@ import (
 
 func RepoExists(cfg *config.Config) gin.HandlerFunc {
 	repoComp, err := component.NewRepoComponent(cfg)
+	return repoExistsHandler(repoComp, err)
+}
+
+// RepoExistsWithComponent constructs the RepoExists middleware using an injected RepoComponent.
+func RepoExistsWithComponent(repoComp component.RepoComponent) gin.HandlerFunc {
+	return repoExistsHandler(repoComp, nil)
+}
+
+func repoExistsHandler(repoComp component.RepoComponent, initErr error) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if err != nil {
-			httpbase.ServerError(c, err)
+		if initErr != nil {
+			httpbase.ServerError(c, initErr)
 			c.Abort()
 			return
 		}

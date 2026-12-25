@@ -10,6 +10,7 @@ import (
 )
 
 func TestSyncClientSettingStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesSyncClientSetting)
 	ctx := context.TODO()
 

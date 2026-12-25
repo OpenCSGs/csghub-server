@@ -16,6 +16,8 @@ import (
 	"opencsg.com/csghub-server/aigateway/component/router"
 	"opencsg.com/csghub-server/aigateway/sample"
 	aigatewaytypes "opencsg.com/csghub-server/aigateway/types"
+	"opencsg.com/csghub-server/builder/rpc"
+	"opencsg.com/csghub-server/builder/store/cache"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/errorx"
@@ -58,6 +60,7 @@ type LLMServiceComponent interface {
 }
 
 type llmServiceComponentImpl struct {
+	inferenceCache     cache.InferenceModelInvalidator
 	llmConfigStore     database.LLMConfigStore
 	upstreamStore      database.UpstreamStore
 	promptPrefixStore  database.PromptPrefixStore
@@ -69,6 +72,15 @@ type llmServiceComponentImpl struct {
 	nsStore            database.NamespaceStore
 	accountComponent   AccountingComponent
 	sampleRegistry     *sample.Registry
+	// aigatewayClient reaches the AI Gateway's internal API. Edge (CSGLite)
+	// upstreams are only reachable from the gateway, which owns their tunnel.
+	aigatewayClient aigatewayPoster
+}
+
+// aigatewayPoster posts to the AI Gateway's internal API. *rpc.HttpClient
+// implements it; tests substitute a fake to assert the delegation.
+type aigatewayPoster interface {
+	Post(ctx context.Context, path string, data interface{}, outObj interface{}) error
 }
 
 var ErrInvalidLLMConfig = errors.New("invalid llm config")
@@ -88,6 +100,7 @@ func NewLLMServiceComponent(config *config.Config) (LLMServiceComponent, error) 
 		return nil, fmt.Errorf("failed to create accounting component: %w", err)
 	}
 	llmServiceComp := &llmServiceComponentImpl{
+		inferenceCache:     cache.NewInferenceModelInvalidator(config),
 		llmConfigStore:     llmConfigStore,
 		upstreamStore:      upstreamStore,
 		promptPrefixStore:  promptPrefixStore,
@@ -99,6 +112,10 @@ func NewLLMServiceComponent(config *config.Config) (LLMServiceComponent, error) 
 		nsStore:            nsStore,
 		accountComponent:   ac,
 		sampleRegistry:     sample.NewDefaultRegistry(),
+		aigatewayClient: rpc.NewHttpClient(
+			config.InternalAIGatewayURL(),
+			rpc.AuthWithApiKey(config.APIToken),
+		),
 	}
 	return llmServiceComp, nil
 }
@@ -300,6 +317,7 @@ func (s *llmServiceComponentImpl) UpdateLLMConfig(ctx context.Context, req *type
 	if err != nil {
 		return nil, err
 	}
+	oldName := llmConfig.ModelName
 	nextName, nextMetadata := llmConfig.ModelName, llmConfig.Metadata
 	if req.ModelName != nil {
 		nextName = strings.TrimSpace(*req.ModelName)
@@ -361,6 +379,10 @@ func (s *llmServiceComponentImpl) UpdateLLMConfig(ctx context.Context, req *type
 	updatedConfig, updateErr := s.llmConfigStore.Update(ctx, *llmConfig)
 	if updateErr != nil {
 		return nil, updateErr
+	}
+	s.inferenceCache.Invalidate(ctx, oldName)
+	if updatedConfig.ModelName != oldName {
+		s.inferenceCache.Invalidate(ctx, updatedConfig.ModelName)
 	}
 	// Re-read upstreams from DB to include IDs and any DB-side defaults
 	dbUpstreams, err := s.upstreamStore.ListByLLMConfigID(ctx, updatedConfig.ID)
@@ -465,6 +487,7 @@ func (s *llmServiceComponentImpl) CreateLLMConfig(ctx context.Context, req *type
 	if err != nil {
 		return nil, err
 	}
+	defer s.inferenceCache.Invalidate(ctx, modelName)
 	// Create upstreams in the relational table (bun auto-fills ID after insert)
 	createdUpstreams := make([]database.Upstream, 0, len(req.Upstreams))
 	for _, u := range req.Upstreams {
@@ -773,6 +796,7 @@ func (s *llmServiceComponentImpl) DeleteLLMConfig(ctx context.Context, id int64)
 		return err
 	}
 
+	s.inferenceCache.Invalidate(ctx, llmName)
 	// Off-line the corresponding price info
 	delReq := types.AcctPriceOffLineReq{
 		SkuType:    types.SKUCSGHub,
@@ -961,6 +985,7 @@ func (s *llmServiceComponentImpl) CreateUpstream(ctx context.Context, req *types
 	if err := s.upstreamStore.Create(ctx, dbUp); err != nil {
 		return nil, fmt.Errorf("failed to create upstream: %w", err)
 	}
+	s.inferenceCache.Invalidate(ctx, parentConfig.ModelName)
 	res := buildUpstreamConfigs([]database.Upstream{*dbUp})
 	return &res[0], nil
 }
@@ -1131,6 +1156,7 @@ func (s *llmServiceComponentImpl) UpdateUpstream(ctx context.Context, req *types
 		}
 	}
 
+	s.inferenceCache.Invalidate(ctx, "")
 	// Re-read upstream to pick up refreshed health/circuit state
 	dbUp, err = s.upstreamStore.GetByID(ctx, req.ID)
 	if err != nil {
@@ -1186,6 +1212,7 @@ func (s *llmServiceComponentImpl) DeleteUpstream(ctx context.Context, id int64) 
 		return err
 	}
 
+	s.inferenceCache.Invalidate(ctx, "")
 	// Off-line the upstream's procurement-cost prices
 	costReq := types.AcctPriceOffLineReq{
 		SkuType:    types.SKUUpstreamCost,

@@ -2,11 +2,121 @@ package database
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"database/sql"
+	"errors"
 	"fmt"
+	"strings"
 
+	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/errorx"
 )
+
+const (
+	// CredentialSecretVersionLegacyAES identifies rows encrypted directly with raw AES-256-GCM and a separate nonce column.
+	CredentialSecretVersionLegacyAES = 1
+	// CredentialSecretVersionCryptox identifies rows encrypted by the shared cryptox KeyRing envelope.
+	CredentialSecretVersionCryptox = 2
+	// CredentialSecretLegacyKMSKeyPrefix prefixes historical local KMS key identifiers ("local-master-key-v1").
+	CredentialSecretLegacyKMSKeyPrefix = "local-master-key-"
+	// CredentialSecretCryptoxSalt is the fixed HKDF salt for agent credential secret encryption.
+	CredentialSecretCryptoxSalt = "csghub/agent-credentials/storage/v1/salt"
+	// CredentialSecretCryptoxInfoPrefix namespaces cryptox key derivation for agent credential secrets.
+	CredentialSecretCryptoxInfoPrefix = "csghub/agent-credentials/storage/"
+	// CredentialSecretCryptoxScope binds ciphertexts stored in credential_secrets.
+	CredentialSecretCryptoxScope = "agent-credential-secret"
+	// CredentialSecretCryptoxPlaceholderNonceSize matches the standard 96-bit AES-GCM nonce size.
+	// Cryptox v2 embeds its real random nonce inside SecretCiphertext; writing a 12-byte
+	// placeholder avoids a Go GCM panic if an unexpected rollback reads a v2 row with legacy v1 code.
+	CredentialSecretCryptoxPlaceholderNonceSize = 12
+)
+
+// NewCredentialSecretPlaceholderNonce returns a 12-byte placeholder nonce for cryptox v2 rows.
+func NewCredentialSecretPlaceholderNonce() []byte {
+	return make([]byte, CredentialSecretCryptoxPlaceholderNonceSize)
+}
+
+// LegacyCredentialSecretKeySet holds 32-byte raw AES-256-GCM keys extracted from a
+// CredentialKeyRing to decrypt historical secret_version=1 credential_secrets rows.
+type LegacyCredentialSecretKeySet struct {
+	orderedIDs []string
+	keys       map[string][]byte
+}
+
+// NewLegacyCredentialSecretKeySet copies all 32-byte keys from keyRing in deterministic order.
+func NewLegacyCredentialSecretKeySet(keyRing *config.CredentialKeyRing) *LegacyCredentialSecretKeySet {
+	if keyRing == nil {
+		return &LegacyCredentialSecretKeySet{}
+	}
+	set := &LegacyCredentialSecretKeySet{
+		orderedIDs: make([]string, 0, len(keyRing.OrderedIDs)),
+		keys:       make(map[string][]byte, len(keyRing.OrderedIDs)),
+	}
+	for _, id := range keyRing.OrderedIDs {
+		if raw := keyRing.Keys[id]; len(raw) == 32 {
+			set.keys[id] = append([]byte(nil), raw...)
+			set.orderedIDs = append(set.orderedIDs, id)
+		}
+	}
+	return set
+}
+
+// Decrypt decrypts a v1 raw AES-256-GCM credential_secrets row, trying the recorded
+// kms_key_id first before falling back across ordered 32-byte keys.
+func (s *LegacyCredentialSecretKeySet) Decrypt(kmsKeyID string, ciphertext, nonce []byte) ([]byte, string, error) {
+	if s == nil || len(s.orderedIDs) == 0 {
+		return nil, "", errors.New("no compatible 32-byte key configured to decrypt legacy credential secret")
+	}
+	preferred := strings.TrimPrefix(strings.TrimSpace(kmsKeyID), CredentialSecretLegacyKMSKeyPrefix)
+	candidates := make([]string, 0, len(s.orderedIDs))
+	if preferred != "" {
+		if _, ok := s.keys[preferred]; ok {
+			candidates = append(candidates, preferred)
+		}
+	}
+	for _, id := range s.orderedIDs {
+		if id != preferred {
+			candidates = append(candidates, id)
+		}
+	}
+	var lastErr error
+	for _, keyID := range candidates {
+		plain, err := openRawAESGCM(s.keys[keyID], ciphertext, nonce)
+		if err == nil {
+			return plain, keyID, nil
+		}
+		lastErr = err
+	}
+	return nil, "", lastErr
+}
+
+// Zero overwrites all copied legacy key material in memory.
+func (s *LegacyCredentialSecretKeySet) Zero() {
+	if s == nil {
+		return
+	}
+	for _, k := range s.keys {
+		clear(k)
+	}
+	s.keys = nil
+	s.orderedIDs = nil
+}
+
+func openRawAESGCM(key, ciphertext, nonce []byte) ([]byte, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	if len(nonce) != gcm.NonceSize() {
+		return nil, errors.New("invalid legacy secret nonce length")
+	}
+	return gcm.Open(nil, nonce, ciphertext, nil)
+}
 
 type CredentialSecret struct {
 	ID               int64  `bun:",pk,autoincrement" json:"id"`

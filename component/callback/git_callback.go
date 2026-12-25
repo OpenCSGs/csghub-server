@@ -105,7 +105,7 @@ func NewGitCallback(config *config.Config) (*gitCallbackComponentImpl, error) {
 	ts := database.NewTagStore()
 	var modSvcClient rpc.ModerationSvcClient
 	if moderationpolicy.CanEnable(config) {
-		modSvcClient = rpc.NewModerationSvcHttpClient(fmt.Sprintf("%s:%d", config.Moderation.Host, config.Moderation.Port))
+		modSvcClient = rpc.NewModerationSvcHttpClient(fmt.Sprintf("%s:%d", config.Moderation.Host, config.Moderation.Port), config.APIToken)
 	}
 	dt := database.NewTagRuleStore()
 	llmConfigStore := database.NewLLMConfigStore(config)
@@ -405,6 +405,31 @@ func (c *gitCallbackComponentImpl) SyncRepositoryPackage(ctx context.Context, re
 	return c.repositoryPackageSyncer.SyncBranch(ctx, adjustedRepoType, namespace, repoName, branch)
 }
 
+func prepareRepoCheck(push *types.GiteaCallbackPushReq, check *types.RepoModerationRequest) bool {
+	branch := push.Ref
+	// Mirror callbacks populate Ref with the unqualified default branch name,
+	// which may itself start with "refs/" or "refs/heads/".
+	if push.Repository.DefaultBranch == "" || push.Ref != push.Repository.DefaultBranch {
+		var isHead bool
+		branch, isHead = strings.CutPrefix(push.Ref, "refs/heads/")
+		if !isHead && strings.HasPrefix(push.Ref, "refs/") {
+			return false
+		}
+		if branch != "" && push.Repository.DefaultBranch != "" && branch != push.Repository.DefaultBranch {
+			return false
+		}
+	}
+	if branch != "" && push.HeadCommit.Id != "" {
+		if strings.Trim(push.HeadCommit.Id, "0") == "" {
+			return false
+		}
+		check.Mode = "incremental"
+		check.Branch = branch
+		check.CommitSHA = push.HeadCommit.Id
+	}
+	return true
+}
+
 func (c *gitCallbackComponentImpl) SensitiveCheck(ctx context.Context, req *types.GiteaCallbackPushReq) error {
 	if c.modSvcClient == nil || !moderationpolicy.Enabled(c.config) {
 		return nil
@@ -418,7 +443,16 @@ func (c *gitCallbackComponentImpl) SensitiveCheck(ctx context.Context, req *type
 	repoType, namespace, _ := strings.Cut(fullNamespace, "_")
 	adjustedRepoType := types.RepositoryType(strings.TrimRight(repoType, "s"))
 
-	err := c.modSvcClient.SubmitRepoCheck(ctx, adjustedRepoType, namespace, repoName)
+	check := types.RepoModerationRequest{
+		Automatic: adjustedRepoType == types.ModelRepo,
+		RepoType:  adjustedRepoType,
+		Namespace: namespace,
+		Name:      repoName,
+	}
+	if !prepareRepoCheck(req, &check) {
+		return nil
+	}
+	err := c.modSvcClient.SubmitRepoRevision(ctx, check)
 	if err != nil {
 		slog.Error("fail to submit repo sensitive check", slog.Any("error", err), slog.Any("repo_type", adjustedRepoType), slog.String("namespace", namespace), slog.String("name", repoName))
 		return err

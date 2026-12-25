@@ -13,10 +13,6 @@ import (
 	"opencsg.com/csghub-server/common/utils/trace"
 )
 
-func isCSGHubHostedModel(model *types.Model) bool {
-	return model != nil && model.SvcName != ""
-}
-
 func withResponsesBackendURL(modelTarget *resolvedModelTarget, backendURL string) *resolvedModelTarget {
 	return withBackendURL(modelTarget, backendURL)
 }

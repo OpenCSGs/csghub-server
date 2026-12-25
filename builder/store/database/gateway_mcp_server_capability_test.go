@@ -13,6 +13,7 @@ import (
 
 // TestGatewayMCPServerCapabilityStore_CreateOrUpdate_FindByServerAndConfig checks the conflict key, replaced fields, and JSON lookup mapping.
 func TestGatewayMCPServerCapabilityStore_CreateOrUpdate_FindByServerAndConfig(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewGatewayMCPServerCapabilityStoreWithDB(db)
 	ctx := context.Background()
@@ -48,6 +49,7 @@ func TestGatewayMCPServerCapabilityStore_CreateOrUpdate_FindByServerAndConfig(t 
 
 // TestGatewayMCPServerCapabilityStore_UpsertErrorPreservesCatalog checks the error UPSERT excludes catalog/revision columns from its update clause.
 func TestGatewayMCPServerCapabilityStore_UpsertErrorPreservesCatalog(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewGatewayMCPServerCapabilityStoreWithDB(db)
 	for _, hash := range []string{"hash-a", "hash-b"} {
@@ -69,6 +71,7 @@ func TestGatewayMCPServerCapabilityStore_UpsertErrorPreservesCatalog(t *testing.
 
 // TestGatewayMCPServerCapabilityStore_DeleteByServer checks server-scoped deletion, missing lookup, and database errors.
 func TestGatewayMCPServerCapabilityStore_DeleteByServer(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewGatewayMCPServerCapabilityStoreWithDB(db)
 	query := mockSQLPattern(`DELETE FROM "gateway_mcp_server_capabilities" AS "gateway_mcp_server_capability" WHERE (mcp_server_id = 7)`)
@@ -88,6 +91,7 @@ func TestGatewayMCPServerCapabilityStore_DeleteByServer(t *testing.T) {
 
 // TestGatewayMCPServerCapabilityStore_DeleteExpired_DeleteAllForUserBackend checks expiry cutoff and backend-scoped cleanup.
 func TestGatewayMCPServerCapabilityStore_DeleteExpired_DeleteAllForUserBackend(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewGatewayMCPServerCapabilityStoreWithDB(db)
 	mock.ExpectExec(mockSQLPattern(

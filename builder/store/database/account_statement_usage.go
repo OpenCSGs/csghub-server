@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 
 	"github.com/uptrace/bun"
 	"opencsg.com/csghub-server/accounting/utils"
@@ -110,16 +111,45 @@ func updateFeeBillRow(ctx context.Context, tx bun.Tx, input AccountStatement, bi
 	return nil
 }
 
+// updateSubscription records one charge on the usage row of its subscription
+// bill. It does not depend on the scene: a charge contributes to the
+// subscription statistics only when a subscription actually participated in it
+// (the charge carries the subscription bill). Used keeps accumulating the
+// consumed amount, while the subscription price discount savings are recorded
+// separately so the two are never mixed.
 func updateSubscription(ctx context.Context, tx bun.Tx, input AccountStatement) error {
-	isCSGUsage := utils.IsNeedCheckUserSubscription(input.Scene)
-	if isCSGUsage {
-		reqSkuType := utils.GetSKUTypeByScene(types.SceneType(input.Scene))
-		err := UpdateSubscriptionUsage(ctx, tx, input, reqSkuType)
-		if err != nil {
-			return fmt.Errorf("update subscription usage for %d, error: %w", reqSkuType, err)
-		}
+	// Free, pure pay-as-you-go and account-discount-replaced usage carries no
+	// subscription bill: the subscription did not participate in the charge.
+	if input.SubBillID <= 0 {
+		return nil
 	}
+
+	// Subscription price discounts belong to the CSGHub subscription; the
+	// charge's subscription bill is resolved from that product. A subscription
+	// without a price discount still consumed the bill's period, so the charge
+	// is recorded with zero savings.
+	if err := UpdateSubscriptionUsage(ctx, tx, input, types.SKUCSGHub, subscriptionSavingsOf(input)); err != nil {
+		return fmt.Errorf("update subscription usage for %d, error: %w", types.SKUCSGHub, err)
+	}
+
 	return nil
+}
+
+// subscriptionSavingsOf returns the positive amount the subscription price
+// discount granted on this statement. The account-level discount applies to
+// the regular price first, so the subscription rate reduces that discounted
+// amount; a statement without an account-level rate starts from the regular
+// price. Only the subscription rate counts: the account discount savings are
+// tracked on account_discounts instead.
+func subscriptionSavingsOf(input AccountStatement) float64 {
+	if input.Discount <= 0 || input.Discount >= 1 {
+		return 0
+	}
+	base := math.Abs(input.RegularValue)
+	if input.NamespaceDiscount > 0 && input.NamespaceDiscount < 1 {
+		base *= input.NamespaceDiscount
+	}
+	return base * (1 - input.Discount)
 }
 
 func recordDiscountUsage(ctx context.Context, tx bun.Tx, discountNo string, value float64) error {

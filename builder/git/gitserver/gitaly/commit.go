@@ -348,6 +348,9 @@ func (c *Client) GetDiffBetweenTwoCommits(ctx context.Context, req gitserver.Get
 		)
 	}
 
+	if req.RequireComplete && commitResp == nil {
+		return nil, fmt.Errorf("missing changed paths stream")
+	}
 	if commitResp != nil {
 		var commits []types.GiteaCallbackPushReq_Commit
 		for {
@@ -375,6 +378,8 @@ func (c *Client) GetDiffBetweenTwoCommits(ctx context.Context, req gitserver.Get
 						deleted = append(deleted, string(path.Path))
 					} else if path.Status == gitalypb.ChangedPaths_MODIFIED {
 						modified = append(modified, string(path.Path))
+					} else if req.RequireComplete {
+						return nil, fmt.Errorf("unsupported changed path status %v", path.Status)
 					}
 				}
 				commits = append(commits, types.GiteaCallbackPushReq_Commit{
@@ -401,7 +406,7 @@ func (c *Client) GetDiffBetweenTwoCommits(ctx context.Context, req gitserver.Get
 		)
 	}
 
-	if findCommitResp != nil {
+	if findCommitResp.GetCommit() != nil && findCommitResp.Commit.Committer != nil {
 		callback.HeadCommit = types.GiteaCallbackPushReq_HeadCommit{
 			Id:             findCommitResp.Commit.Id,
 			Timestamp:      findCommitResp.Commit.Committer.Date.AsTime().Format(time.RFC3339),

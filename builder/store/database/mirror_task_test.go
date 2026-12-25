@@ -109,6 +109,7 @@ func (h *mirrorLockOrderHook) AfterQuery(_ context.Context, event *bun.QueryEven
 
 // TestMirrorTaskStore_RequeueMirrorRepoTaskCreatesRepoJobInTx verifies requeue only cancels the current task job.
 func TestMirrorTaskStore_RequeueMirrorRepoTaskCreatesRepoJobInTx(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesMirrorTask)
@@ -240,6 +241,7 @@ func TestMirrorTaskStore_RequeueMirrorRepoTaskCreatesRepoJobInTx(t *testing.T) {
 
 // TestMirrorTaskStore_RequeuePropagatesJobInsertFailure checks business decisions and ordered SQL calls with mocks.
 func TestMirrorTaskStore_RequeuePropagatesJobInsertFailure(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 
@@ -290,6 +292,7 @@ func TestMirrorTaskStore_RequeuePropagatesJobInsertFailure(t *testing.T) {
 }
 
 func TestMirrorTaskStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMirrorTask)
 	ctx := context.TODO()
 
@@ -344,6 +347,7 @@ func TestMirrorTaskStore_CRUD(t *testing.T) {
 }
 
 func TestMirrorTaskStore_SetMirrorCurrentTaskID(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMirrorTask)
 	ctx := context.TODO()
 
@@ -376,6 +380,7 @@ func TestMirrorTaskStore_SetMirrorCurrentTaskID(t *testing.T) {
 
 // TestMirrorTaskStore_UpdateStatusAndRepoSyncStatus verifies worker updates use the canonical aggregate lock order.
 func TestMirrorTaskStore_UpdateStatusAndRepoSyncStatus(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesMirrorTask)
@@ -435,6 +440,7 @@ func TestMirrorTaskStore_UpdateStatusAndRepoSyncStatus(t *testing.T) {
 
 // TestMirrorTaskStore_UpdateStatusAndRepoSyncStatus_MultipleSyncStatuses owns setup and SQL expectations for each selected scenario.
 func TestMirrorTaskStore_UpdateStatusAndRepoSyncStatus_MultipleSyncStatuses(t *testing.T) {
+	t.Parallel()
 	sqlFixturesMirrorTask.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -519,6 +525,7 @@ func TestMirrorTaskStore_UpdateStatusAndRepoSyncStatus_MultipleSyncStatuses(t *t
 
 // TestMirrorTaskStore_PauseIsIdempotentForNonRunningStatuses verifies pause leaves inactive tasks unchanged.
 func TestMirrorTaskStore_PauseIsIdempotentForNonRunningStatuses(t *testing.T) {
+	t.Parallel()
 	sqlFixturesMirrorTask.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -614,6 +621,7 @@ func TestMirrorTaskStore_PauseIsIdempotentForNonRunningStatuses(t *testing.T) {
 }
 
 func TestMirrorTaskStore_UpdateStatusAndRepoSyncStatus_FailedStatus(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesMirrorTask)
@@ -665,6 +673,7 @@ func TestMirrorTaskStore_UpdateStatusAndRepoSyncStatus_FailedStatus(t *testing.T
 }
 
 func TestMirrorTaskStore_UpdateStatusAndRepoSyncStatusRejectsStaleCurrentTask(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesMirrorTask)
@@ -731,6 +740,7 @@ func TestMirrorTaskStore_UpdateStatusAndRepoSyncStatusRejectsStaleCurrentTask(t 
 
 // TestMirrorTaskStore_UpdateStatusAndRepoSyncStatusRejectsCanceledTask verifies stale workers cannot overwrite a canceled task.
 func TestMirrorTaskStore_UpdateStatusAndRepoSyncStatusRejectsCanceledTask(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesMirrorTask)
@@ -801,6 +811,7 @@ func TestMirrorTaskStore_UpdateStatusAndRepoSyncStatusRejectsCanceledTask(t *tes
 
 // TestMirrorTaskStore_CancelMirrorTaskByIDWithJobCancelSynchronizesMirrorAndRepo verifies cancellation uses the canonical aggregate lock order.
 func TestMirrorTaskStore_CancelMirrorTaskByIDWithJobCancelSynchronizesMirrorAndRepo(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesMirrorTask)
@@ -872,6 +883,7 @@ func TestMirrorTaskStore_CancelMirrorTaskByIDWithJobCancelSynchronizesMirrorAndR
 // TestMirrorTaskStore_CancelMirrorTaskByIDWithJobCancelSupportsSoftDeletedRepository verifies
 // asynchronous repository deletion can still cancel mirror work after the repository is hidden.
 func TestMirrorTaskStore_CancelMirrorTaskByIDWithJobCancelSupportsSoftDeletedRepository(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesMirrorTask)
@@ -941,6 +953,7 @@ func TestMirrorTaskStore_CancelMirrorTaskByIDWithJobCancelSupportsSoftDeletedRep
 
 // TestMirrorTaskStore_CancelMirrorTaskByIDWithJobCancelKeepsFinishedTask verifies cancel cannot overwrite completed sync results.
 func TestMirrorTaskStore_CancelMirrorTaskByIDWithJobCancelKeepsFinishedTask(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesMirrorTask)
@@ -1008,6 +1021,7 @@ func TestMirrorTaskStore_CancelMirrorTaskByIDWithJobCancelKeepsFinishedTask(t *t
 
 // TestMirrorTaskStore_CancelMirrorTaskByIDCancelsRiverJobsInTx checks business outcomes with transaction-bound mock dependencies.
 func TestMirrorTaskStore_CancelMirrorTaskByIDCancelsRiverJobsInTx(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesMirrorTask)
@@ -1063,6 +1077,7 @@ func TestMirrorTaskStore_CancelMirrorTaskByIDCancelsRiverJobsInTx(t *testing.T) 
 
 // TestMirrorTaskStore_CancelPropagatesJobCancelFailure checks business decisions and ordered SQL calls with mocks.
 func TestMirrorTaskStore_CancelPropagatesJobCancelFailure(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 
@@ -1115,6 +1130,7 @@ func TestMirrorTaskStore_CancelPropagatesJobCancelFailure(t *testing.T) {
 }
 
 func TestMirrorTaskStore_UpdateStatusAndRepoSyncStatus_UpdatesMirrorAndRepoFromStoredRelations(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesMirrorTask)
@@ -1168,6 +1184,7 @@ func TestMirrorTaskStore_UpdateStatusAndRepoSyncStatus_UpdatesMirrorAndRepoFromS
 }
 
 func TestMirrorTaskStore_UpdateStatusAndRepoSyncStatusReturnsMirrorRepository(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesMirrorTask)
@@ -1221,6 +1238,7 @@ func TestMirrorTaskStore_UpdateStatusAndRepoSyncStatusReturnsMirrorRepository(t 
 
 // TestMirrorTaskFSM_PauseTransitions verifies pause only moves active Repo and LFS work back to waiting.
 func TestMirrorTaskFSM_PauseTransitions(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		status     types.MirrorTaskStatus
 		allowed    bool
@@ -1255,6 +1273,7 @@ func TestMirrorTaskFSM_PauseTransitions(t *testing.T) {
 
 // TestMirrorTaskFSM_FatalTransitions verifies active Repo and LFS states can become permanently failed.
 func TestMirrorTaskFSM_FatalTransitions(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		status     types.MirrorTaskStatus
 		allowed    bool
@@ -1288,6 +1307,7 @@ func TestMirrorTaskFSM_FatalTransitions(t *testing.T) {
 }
 
 func TestMirrorTaskStore_UpdateStatusAndRepoSyncStatusClearsErrorOnSuccess(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesMirrorTask)
@@ -1351,6 +1371,7 @@ func TestMirrorTaskStore_UpdateStatusAndRepoSyncStatusClearsErrorOnSuccess(t *te
 
 // TestMirrorTaskStore_CompleteRepoSyncAndInsertLFSJobCommitsRepoResultAndJob checks business outcomes with transaction-bound mock dependencies.
 func TestMirrorTaskStore_CompleteRepoSyncAndInsertLFSJobCommitsRepoResultAndJob(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesMirrorTask)
@@ -1428,6 +1449,7 @@ func TestMirrorTaskStore_CompleteRepoSyncAndInsertLFSJobCommitsRepoResultAndJob(
 }
 
 func TestMirrorTaskStore_CompleteRepoSyncWithoutLFSFinishesTaskWithoutLFSJob(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesMirrorTask)
@@ -1498,6 +1520,7 @@ func TestMirrorTaskStore_CompleteRepoSyncWithoutLFSFinishesTaskWithoutLFSJob(t *
 
 // TestMirrorTaskStore_CompleteSyncPropagatesLFSJobFailure checks business decisions and ordered SQL calls with mocks.
 func TestMirrorTaskStore_CompleteSyncPropagatesLFSJobFailure(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 
@@ -1553,6 +1576,7 @@ func TestMirrorTaskStore_CompleteSyncPropagatesLFSJobFailure(t *testing.T) {
 }
 
 func TestMirrorTaskStore_UpdateCommitCheckpoint(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMirrorTask)
 
 	ctx := context.TODO()
@@ -1577,6 +1601,7 @@ func TestMirrorTaskStore_UpdateCommitCheckpoint(t *testing.T) {
 }
 
 func TestMirrorTaskStore_UpdateProgress(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMirrorTask)
 	ctx := context.TODO()
 
@@ -1612,6 +1637,7 @@ func TestMirrorTaskStore_UpdateProgress(t *testing.T) {
 }
 
 func TestMirrorTaskStore_UpdateProgress_DoesNotOverwritePriority(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMirrorTask)
 	ctx := context.TODO()
 
@@ -1649,6 +1675,7 @@ func TestMirrorTaskStore_UpdateProgress_DoesNotOverwritePriority(t *testing.T) {
 
 // TestMirrorTaskStore_RequeueMirrorRepoTaskRefreshesMCPMetadata verifies metadata and task state commit together.
 func TestMirrorTaskStore_RequeueMirrorRepoTaskRefreshesMCPMetadata(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesMirrorTask)
@@ -1739,6 +1766,7 @@ func TestMirrorTaskStore_RequeueMirrorRepoTaskRefreshesMCPMetadata(t *testing.T)
 
 // TestMirrorTaskStore_RefreshSkillPropagatesJobInsertFailure checks business decisions and ordered SQL calls with mocks.
 func TestMirrorTaskStore_RefreshSkillPropagatesJobInsertFailure(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 
@@ -1779,6 +1807,7 @@ func TestMirrorTaskStore_RefreshSkillPropagatesJobInsertFailure(t *testing.T) {
 
 // TestMirrorTaskStore_AutomaticRequeuePreservesActiveTask owns setup and SQL expectations for each selected scenario.
 func TestMirrorTaskStore_AutomaticRequeuePreservesActiveTask(t *testing.T) {
+	t.Parallel()
 	sqlFixturesMirrorTask.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -3159,6 +3188,7 @@ var sqlFixturesMirrorTask = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 
 // TestMirrorTaskCapturesRequireBusinessTransaction checks each enqueue and cancellation capture against its owning pool.
 func TestMirrorTaskCapturesRequireBusinessTransaction(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"repository", "lfs", "cancel"} {
 		t.Run(kind, func(t *testing.T) {
 			testutil.CheckSQLMockTransactionCapture(t, func(core *bun.DB) testutil.SQLMockTransactionCapture {

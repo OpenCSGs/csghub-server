@@ -10,6 +10,8 @@ type MockStores struct {
 	User                      database.UserStore
 	UserLikes                 database.UserLikesStore
 	Repo                      database.RepoStore
+	ProtectedBranch           database.ProtectedBranchStore
+	PullRequest               database.PullRequestStore
 	RepoRelation              database.RepoRelationsStore
 	Model                     database.ModelStore
 	SpaceResource             database.SpaceResourceStore
@@ -82,6 +84,8 @@ func NewMockStores(t interface {
 		User:                      mockdb.NewMockUserStore(t),
 		UserLikes:                 mockdb.NewMockUserLikesStore(t),
 		Repo:                      mockdb.NewMockRepoStore(t),
+		ProtectedBranch:           mockdb.NewMockProtectedBranchStore(t),
+		PullRequest:               mockdb.NewMockPullRequestStore(t),
 		RepoRelation:              mockdb.NewMockRepoRelationsStore(t),
 		Model:                     mockdb.NewMockModelStore(t),
 		SpaceResource:             mockdb.NewMockSpaceResourceStore(t),
@@ -165,6 +169,14 @@ func (s *MockStores) UserLikesMock() *mockdb.MockUserLikesStore {
 
 func (s *MockStores) RepoMock() *mockdb.MockRepoStore {
 	return s.Repo.(*mockdb.MockRepoStore)
+}
+
+func (s *MockStores) ProtectedBranchMock() *mockdb.MockProtectedBranchStore {
+	return s.ProtectedBranch.(*mockdb.MockProtectedBranchStore)
+}
+
+func (s *MockStores) PullRequestMock() *mockdb.MockPullRequestStore {
+	return s.PullRequest.(*mockdb.MockPullRequestStore)
 }
 
 func (s *MockStores) RepoRelationMock() *mockdb.MockRepoRelationsStore {

@@ -124,6 +124,53 @@ func (_c *MockAccountStatementStore_CreateTradeStatements_Call) RunAndReturn(run
 	return _c
 }
 
+// DeductBonusBalance provides a mock function with given fields: ctx, input
+func (_m *MockAccountStatementStore) DeductBonusBalance(ctx context.Context, input database.AccountStatement) error {
+	ret := _m.Called(ctx, input)
+
+	if len(ret) == 0 {
+		panic("no return value specified for DeductBonusBalance")
+	}
+
+	var r0 error
+	if rf, ok := ret.Get(0).(func(context.Context, database.AccountStatement) error); ok {
+		r0 = rf(ctx, input)
+	} else {
+		r0 = ret.Error(0)
+	}
+
+	return r0
+}
+
+// MockAccountStatementStore_DeductBonusBalance_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'DeductBonusBalance'
+type MockAccountStatementStore_DeductBonusBalance_Call struct {
+	*mock.Call
+}
+
+// DeductBonusBalance is a helper method to define mock.On call
+//   - ctx context.Context
+//   - input database.AccountStatement
+func (_e *MockAccountStatementStore_Expecter) DeductBonusBalance(ctx interface{}, input interface{}) *MockAccountStatementStore_DeductBonusBalance_Call {
+	return &MockAccountStatementStore_DeductBonusBalance_Call{Call: _e.mock.On("DeductBonusBalance", ctx, input)}
+}
+
+func (_c *MockAccountStatementStore_DeductBonusBalance_Call) Run(run func(ctx context.Context, input database.AccountStatement)) *MockAccountStatementStore_DeductBonusBalance_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(database.AccountStatement))
+	})
+	return _c
+}
+
+func (_c *MockAccountStatementStore_DeductBonusBalance_Call) Return(_a0 error) *MockAccountStatementStore_DeductBonusBalance_Call {
+	_c.Call.Return(_a0)
+	return _c
+}
+
+func (_c *MockAccountStatementStore_DeductBonusBalance_Call) RunAndReturn(run func(context.Context, database.AccountStatement) error) *MockAccountStatementStore_DeductBonusBalance_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // GetByEventID provides a mock function with given fields: ctx, eventID
 func (_m *MockAccountStatementStore) GetByEventID(ctx context.Context, eventID uuid.UUID) (database.AccountStatement, error) {
 	ret := _m.Called(ctx, eventID)

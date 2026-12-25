@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"path"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -18,10 +20,14 @@ import (
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-contrib/sessions/cookie"
 	"github.com/gin-gonic/gin"
+	"opencsg.com/csghub-server/aigateway/component"
 	"opencsg.com/csghub-server/aigateway/handler"
 	gwmw "opencsg.com/csghub-server/aigateway/middleware"
 	gatewaytypes "opencsg.com/csghub-server/aigateway/types"
 	"opencsg.com/csghub-server/api/middleware"
+	"opencsg.com/csghub-server/builder/rpc"
+	"opencsg.com/csghub-server/builder/store/cache"
+	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/i18n"
 )
@@ -47,16 +53,9 @@ func NewRouter(config *config.Config) (*gin.Engine, func(), error) {
 	}()
 	r := gin.New()
 	middleware.SetInfraMiddleware(r, config, instrumentation.Aigateway)
-	r.Use(middleware.BuildCORS(config))
-	store := cookie.NewStore([]byte(config.Space.SessionSecretKey))
-	store.Options(sessions.Options{
-		// SameSite: http.SameSiteNoneMode, // support 3rd part
-		SameSite: http.SameSiteLaxMode,
-		Secure:   config.EnableHTTPS,
-		HttpOnly: true,
-	})
-	r.Use(sessions.Sessions("opencsg_jwt_session", store))
-	r.Use(middleware.BuildJwtSession(config.JWT.SigningKey))
+	if err := middleware.InstallActorIdentityBoundary(r, config); err != nil {
+		return nil, nil, err
+	}
 
 	bldprometheus.InitMetrics()
 
@@ -78,13 +77,57 @@ func NewRouter(config *config.Config) (*gin.Engine, func(), error) {
 		}
 	}()
 
+	measuredRoutes := make(measuredInferenceRoutes)
+	metrics, metricsCleanup := newMetricsMiddleware(config, openAIhandler.UpstreamLoadAtStart, measuredRoutes)
+	if metrics.rejections != nil {
+		r.Use(metrics.rejections)
+	}
+	r.Use(middleware.BuildGatewayCORS(config))
+	store := cookie.NewStore([]byte(config.Space.SessionSecretKey))
+	store.Options(sessions.Options{
+		// SameSite: http.SameSiteNoneMode, // support 3rd part
+		SameSite: http.SameSiteLaxMode,
+		Secure:   config.EnableHTTPS,
+		HttpOnly: true,
+	})
+	r.Use(sessions.Sessions("opencsg_jwt_session", store))
+	revocationStore := middleware.NewJWTRevocationStore(config)
+	defer func() {
+		if !routerInitialized {
+			_ = revocationStore.Close()
+		}
+	}()
+	r.Use(middleware.BuildJwtSessionWithRevocationStore(config.JWT.SigningKey, revocationStore))
+
 	r.Use(openAIhandler.PinPolicy)
 
-	// Metrics middleware: manages request lifecycle metrics for inference
-	// routes.  Each route opts in by including metricsMw in its handler chain.
-	// Returns a no-op handler + cleanup when the metrics feature is not
-	// compiled in (ce build).
-	metricsMW, metricsCleanup := newMetricsMiddleware(config, openAIhandler.UpstreamLoadAtStart)
+	// L1 cache for inference API key verification (with preloaded quotas/scopes)
+	// and user routing-tag priority, paired with Redis Pub/Sub active invalidation.
+	authUserSvc := rpc.NewUserSvcHttpClientWithTimeout(
+		fmt.Sprintf("%s:%d", config.User.Host, config.User.Port),
+		gatewaytypes.LookupTimeout,
+		rpc.AuthWithApiKey(config.APIToken),
+	)
+	authCache := component.NewAuthQuotaCache(authUserSvc, database.NewUserTagStore(), component.AuthQuotaCacheOptions{})
+	if config.Redis.Endpoint != "" {
+		invalidationRedis, rcErr := cache.NewAutoReconnectCache(context.Background(), cache.RedisConfig{
+			Addr:     config.Redis.Endpoint,
+			Username: config.Redis.User,
+			Password: config.Redis.Password,
+		})
+		if rcErr != nil {
+			slog.Warn("initial redis ping failed for auth cache invalidation; starting listener with auto-reconnect", slog.Any("error", rcErr))
+		}
+		if invalidationRedis != nil {
+			authCache.StartInvalidationListener(invalidationRedis)
+		}
+	}
+	defer func() {
+		if !routerInitialized {
+			authCache.Close()
+		}
+	}()
+
 	// quota limit middleware
 	quotaMW := gwmw.NewApiKeyQuotaMiddleware(config)
 
@@ -98,12 +141,20 @@ func NewRouter(config *config.Config) (*gin.Engine, func(), error) {
 	// detail endpoint consume the caller's upstream channel priority; the
 	// public catalogue listing does not, so it is not mounted there (no
 	// unused join query per list request).
-	userTagsMW := gwmw.NewUserTagsMiddleware(gwmw.NewDBUserPriorityResolver())
+	userTagsMW := gwmw.NewUserTagsMiddleware(authCache)
 
 	groups := createAuthenticatedRoutes(r, config, openAIhandler, inferenceMiddlewares{
-		apiKey: middlewareCollection.Auth.MustUserOrgApiKey,
-		quota:  quotaMW, scope: scopeMW, userTags: userTagsMW, metrics: metricsMW,
-		securityEvents: handler.NewSecurityEventsHandler(config),
+		// Admission must observe a committed revocation even during pub/sub loss.
+		// Keep the independent priority cache and quota preloading.
+		authOpts:        []middleware.AuthenticatorOption{middleware.WithAccessTokenVerifier(authUserSvc.VerifyByAccessTokenWithQuotas)},
+		revocationStore: revocationStore,
+		apiKey:          middlewareCollection.Auth.MustUserOrgApiKey,
+		quota:           quotaMW,
+		scope:           scopeMW,
+		userTags:        userTagsMW,
+		metrics:         metrics.requests,
+		measuredRoutes:  measuredRoutes,
+		securityEvents:  handler.NewSecurityEventsHandler(config),
 	})
 
 	// Only admin routes need localized error messages; customer-facing
@@ -117,13 +168,15 @@ func NewRouter(config *config.Config) (*gin.Engine, func(), error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("error creating mcp proxy handler :%w", err)
 	}
-	createMCPRoute(groups.v1, mcpProxy)
+	createMCPRoute(groups.agentV1, mcpProxy)
 
-	cleanup, err := extendRoutes(groups.v1, groups.apiV1, groups.admin, middlewareCollection, config)
+	cleanup, err := extendRoutes(groups, middlewareCollection, config)
 	if err != nil {
 		return nil, nil, fmt.Errorf("error creating extended routes :%w", err)
 	}
-	cleanup = combineCleanup(cleanup, metricsCleanup)
+	cleanup = combineCleanup(cleanup, metricsCleanup, authCache.Close, func() {
+		_ = revocationStore.Close()
+	})
 	cleanup = combineCleanup(cleanup, func() {
 		_ = openAIhandler.Shutdown(context.Background())
 	})
@@ -139,27 +192,36 @@ func NewRouter(config *config.Config) (*gin.Engine, func(), error) {
 	return r, cleanup, nil
 }
 
-// authenticatedRouteGroups holds the ordinary-auth groups and the realtime handler used during shutdown.
+// authenticatedRouteGroups holds the route groups and the realtime handler used during shutdown.
 type authenticatedRouteGroups struct {
 	v1       *gin.RouterGroup
+	agentV1  *gin.RouterGroup
 	apiV1    *gin.RouterGroup
 	admin    *gin.RouterGroup
 	realtime *handler.RealtimeHandlerImpl
 }
 
 // createAuthenticatedRoutes owns the authentication boundary shared by production and route tests.
-// Inference routes are registered before ordinary authentication, and all other groups are created after it.
+// Only inference and agent routes accept short-lived agent access tokens.
 func createAuthenticatedRoutes(r *gin.Engine, config *config.Config, openAIhandler *handler.OpenAIHandlerImpl, mw inferenceMiddlewares) authenticatedRouteGroups {
-	auth := middleware.NewAuthenticatorWithUserServiceTimeout(config, gatewaytypes.LookupTimeout)
-	inference := r.Group("", auth(middleware.WithAPIKey))
+	auth := middleware.NewAuthenticatorWithRevocationStore(config, gatewaytypes.LookupTimeout, mw.revocationStore)
+	authOpts := make([]middleware.AuthenticatorOption, 0, 2+len(mw.authOpts))
+	authOpts = append(authOpts, middleware.WithAPIKey, middleware.WithAgentAccessToken)
+	authOpts = append(authOpts, mw.authOpts...)
+	inference := r.Group("", auth(authOpts...))
 	realtime := createInferenceRoutes(inference, openAIhandler, mw)
 
-	r.Use(auth())
-	r.GET("/metrics", gin.WrapH(promhttp.Handler()))
-	v1Group := r.Group("/v1")
-	apiV1Group := r.Group("/api/v1")
+	ordinaryAuth := auth()
+	r.GET("/metrics", ordinaryAuth, gin.WrapH(promhttp.Handler()))
+	v1Group := r.Group("/v1", ordinaryAuth)
+	// agentV1 carries the non-inference proxy/MCP routes that Substrate
+	// agents reach through OPENCSG_AIGATEWAY_ORIGIN; admin and ordinary
+	// /api/v1 routes stay on the agent-token-rejecting groups above.
+	agentV1Group := r.Group("/v1", auth(middleware.WithAgentAccessToken))
+	apiV1Group := r.Group("/api/v1", ordinaryAuth)
 	return authenticatedRouteGroups{
 		v1:       v1Group,
+		agentV1:  agentV1Group,
 		apiV1:    apiV1Group,
 		admin:    apiV1Group.Group("/admin"),
 		realtime: realtime,
@@ -185,11 +247,14 @@ func createMCPRoute(v1Group *gin.RouterGroup, mcpProxy handler.MCPProxyHandler) 
 
 // inferenceMiddlewares preserves the existing per-operation authorization and accounting chain.
 type inferenceMiddlewares struct {
-	apiKey   gin.HandlerFunc
-	quota    gin.HandlerFunc
-	scope    gin.HandlerFunc
-	userTags gin.HandlerFunc
-	metrics  gin.HandlerFunc
+	authOpts        []middleware.AuthenticatorOption
+	revocationStore *middleware.JWTRevocationStore
+	measuredRoutes  measuredInferenceRoutes
+	apiKey          gin.HandlerFunc
+	quota           gin.HandlerFunc
+	scope           gin.HandlerFunc
+	userTags        gin.HandlerFunc
+	metrics         gin.HandlerFunc
 	// securityEvents serves the verdict query API of security-evaluation
 	// jobs. Nil (route tests) skips the route.
 	securityEvents *handler.SecurityEventsHandler
@@ -197,10 +262,12 @@ type inferenceMiddlewares struct {
 
 // createInferenceRoutes registers model discovery and API-key-only operations on the inference group.
 func createInferenceRoutes(inference *gin.RouterGroup, openAIhandler *handler.OpenAIHandlerImpl, mw inferenceMiddlewares) *handler.RealtimeHandlerImpl {
-	inference.Use(gwmw.AutoProfileHeaderGuard())
+	inference.Use(gwmw.AutoProfileHeaderGuard(), func(c *gin.Context) {
+		c.Request = c.Request.WithContext(handler.WithInferenceProxyRequest(c.Request.Context()))
+	})
 	v1Group := inference.Group("/v1")
 	APIKeyMW, quotaMW, scopeMW := mw.apiKey, mw.quota, mw.scope
-	userTagsMW, metricsMW := mw.userTags, mw.metrics
+	userTagsMW := mw.userTags
 
 	// AnthropicHandlerImpl embeds OpenAIHandlerImpl and adds the
 	// Anthropic Messages protocol on top of the shared infrastructure.
@@ -223,7 +290,8 @@ func createInferenceRoutes(inference *gin.RouterGroup, openAIhandler *handler.Op
 	// official Anthropic API path layout. Both /v1/messages and
 	// /anthropic/v1/messages are supported.
 	anthropicGroup := inference.Group("/anthropic/v1")
-	anthropicGroup.POST("/messages", APIKeyMW, quotaMW, userTagsMW, metricsMW, anthropicHandler.Messages)
+	mw.registerMeasured(anthropicGroup, http.MethodPost, "/messages", anthropicHandler.Messages, APIKeyMW, quotaMW, userTagsMW)
+	registerEdgeInferenceRoutes(inference, mw, anthropicHandler, realtimeHandler)
 
 	// The scope middleware feeds the API key model scope consumed by
 	// ListModels/GetModel. The full quota middleware would bring usage
@@ -232,23 +300,23 @@ func createInferenceRoutes(inference *gin.RouterGroup, openAIhandler *handler.Op
 	// resolved here; non-API-key identities pass through unrestricted.
 	v1Group.GET("/models", scopeMW, openAIhandler.ListModels)
 	v1Group.GET("/models/*model", scopeMW, userTagsMW, openAIhandler.GetModel)
-	v1Group.POST("/responses", APIKeyMW, quotaMW, userTagsMW, metricsMW, responsesHandler.Responses)
-	v1Group.POST("/chat/completions", APIKeyMW, quotaMW, userTagsMW, metricsMW, chatHandler.Chat)
-	v1Group.POST("/systemone", APIKeyMW, quotaMW, userTagsMW, metricsMW, jevHandler.SystemOne)
-	v1Group.POST("/decisions", APIKeyMW, quotaMW, userTagsMW, metricsMW, decisionsHandler.Decisions)
-	v1Group.POST("/messages", APIKeyMW, quotaMW, userTagsMW, metricsMW, anthropicHandler.Messages)
+	mw.registerMeasured(v1Group, http.MethodPost, "/responses", responsesHandler.Responses, APIKeyMW, quotaMW, userTagsMW)
+	mw.registerMeasured(v1Group, http.MethodPost, "/chat/completions", chatHandler.Chat, APIKeyMW, quotaMW, userTagsMW)
+	mw.registerMeasured(v1Group, http.MethodPost, "/systemone", jevHandler.SystemOne, APIKeyMW, quotaMW, userTagsMW)
+	mw.registerMeasured(v1Group, http.MethodPost, "/decisions", decisionsHandler.Decisions, APIKeyMW, quotaMW, userTagsMW)
+	mw.registerMeasured(v1Group, http.MethodPost, "/messages", anthropicHandler.Messages, APIKeyMW, quotaMW, userTagsMW)
 	// Realtime (WebSocket, OpenAI Realtime protocol): the connection is
 	// hijacked in the handler after auth/quota/metrics have run.
-	v1Group.GET("/realtime", APIKeyMW, quotaMW, userTagsMW, metricsMW, realtimeHandler.Realtime)
-	v1Group.POST("/embeddings", APIKeyMW, quotaMW, userTagsMW, metricsMW, embeddingHandler.Embedding)
-	v1Group.POST("/rerank", APIKeyMW, quotaMW, userTagsMW, metricsMW, rerankHandler.Rerank)
+	mw.registerMeasured(v1Group, http.MethodGet, "/realtime", realtimeHandler.Realtime, APIKeyMW, quotaMW, userTagsMW)
+	mw.registerMeasured(v1Group, http.MethodPost, "/embeddings", embeddingHandler.Embedding, APIKeyMW, quotaMW, userTagsMW)
+	mw.registerMeasured(v1Group, http.MethodPost, "/rerank", rerankHandler.Rerank, APIKeyMW, quotaMW, userTagsMW)
 
 	// image and audio and video routes
-	v1Group.POST("/images/generations", APIKeyMW, scopeMW, userTagsMW, metricsMW, imageHandler.GenerateImage)
-	v1Group.POST("/images/edits", APIKeyMW, scopeMW, userTagsMW, metricsMW, imageHandler.EditImage)
-	v1Group.POST("/audio/transcriptions", APIKeyMW, scopeMW, userTagsMW, metricsMW, audioHandler.Transcription)
-	v1Group.POST("/audio/speech", APIKeyMW, scopeMW, userTagsMW, metricsMW, speechHandler.Speech)
-	v1Group.POST("/audio/speech/batch", APIKeyMW, scopeMW, userTagsMW, metricsMW, speechHandler.SpeechBatch)
+	mw.registerMeasured(v1Group, http.MethodPost, "/images/generations", imageHandler.GenerateImage, APIKeyMW, scopeMW, userTagsMW)
+	mw.registerMeasured(v1Group, http.MethodPost, "/images/edits", imageHandler.EditImage, APIKeyMW, scopeMW, userTagsMW)
+	mw.registerMeasured(v1Group, http.MethodPost, "/audio/transcriptions", audioHandler.Transcription, APIKeyMW, scopeMW, userTagsMW)
+	mw.registerMeasured(v1Group, http.MethodPost, "/audio/speech", speechHandler.Speech, APIKeyMW, scopeMW, userTagsMW)
+	mw.registerMeasured(v1Group, http.MethodPost, "/audio/speech/batch", speechHandler.SpeechBatch, APIKeyMW, scopeMW, userTagsMW)
 	// Voice management and video retrieval resolve a model target (and proxy
 	// to the picked upstream), so they need the same channel-priority gate as
 	// the generation routes above; otherwise a restricted caller could reach
@@ -257,15 +325,15 @@ func createInferenceRoutes(inference *gin.RouterGroup, openAIhandler *handler.Op
 	v1Group.POST("/audio/voices", APIKeyMW, userTagsMW, openAIhandler.UploadVoice)
 	v1Group.PUT("/audio/voices", APIKeyMW, userTagsMW, openAIhandler.UpdateVoice)
 	v1Group.DELETE("/audio/voices/:name", APIKeyMW, userTagsMW, openAIhandler.DeleteVoice)
-	v1Group.POST("/videos", APIKeyMW, scopeMW, userTagsMW, metricsMW, videoHandler.CreateVideo)
-	v1Group.GET("/videos/:video_id", APIKeyMW, userTagsMW, metricsMW, videoHandler.GetVideo)
-	v1Group.GET("/videos/:video_id/content", APIKeyMW, userTagsMW, metricsMW, videoHandler.GetVideoContent)
-	v1Group.POST("/video/generations", APIKeyMW, scopeMW, userTagsMW, metricsMW, videoHandler.CreateVideo)
-	v1Group.GET("/video/generations/:video_id", APIKeyMW, userTagsMW, metricsMW, videoHandler.GetVideo)
-	v1Group.GET("/video/generations/:video_id/content", APIKeyMW, userTagsMW, metricsMW, videoHandler.GetVideoContent)
-	v1Group.POST("/ocr", APIKeyMW, scopeMW, userTagsMW, metricsMW, ocrHandler.OCR)
-	v1Group.POST("/detections", APIKeyMW, scopeMW, userTagsMW, metricsMW, visionHandler.Detect)
-	v1Group.POST("/segmentations", APIKeyMW, scopeMW, userTagsMW, metricsMW, visionHandler.Segment)
+	mw.registerMeasured(v1Group, http.MethodPost, "/videos", videoHandler.CreateVideo, APIKeyMW, scopeMW, userTagsMW)
+	mw.registerMeasured(v1Group, http.MethodGet, "/videos/:video_id", videoHandler.GetVideo, APIKeyMW, userTagsMW)
+	mw.registerMeasured(v1Group, http.MethodGet, "/videos/:video_id/content", videoHandler.GetVideoContent, APIKeyMW, userTagsMW)
+	mw.registerMeasured(v1Group, http.MethodPost, "/video/generations", videoHandler.CreateVideo, APIKeyMW, scopeMW, userTagsMW)
+	mw.registerMeasured(v1Group, http.MethodGet, "/video/generations/:video_id", videoHandler.GetVideo, APIKeyMW, userTagsMW)
+	mw.registerMeasured(v1Group, http.MethodGet, "/video/generations/:video_id/content", videoHandler.GetVideoContent, APIKeyMW, userTagsMW)
+	mw.registerMeasured(v1Group, http.MethodPost, "/ocr", ocrHandler.OCR, APIKeyMW, scopeMW, userTagsMW)
+	mw.registerMeasured(v1Group, http.MethodPost, "/detections", visionHandler.Detect, APIKeyMW, scopeMW, userTagsMW)
+	mw.registerMeasured(v1Group, http.MethodPost, "/segmentations", visionHandler.Segment, APIKeyMW, scopeMW, userTagsMW)
 
 	// Security-evaluation jobs query their own verdicts here. The route lives
 	// on the inference group because the evaluation job authenticates with a
@@ -276,4 +344,25 @@ func createInferenceRoutes(inference *gin.RouterGroup, openAIhandler *handler.Op
 	}
 
 	return realtimeHandler
+}
+
+type inferenceMetricsMiddleware struct {
+	requests   gin.HandlerFunc
+	rejections gin.HandlerFunc
+}
+
+type inferenceRoute struct {
+	method string
+	path   string
+}
+
+// Gin sets FullPath to the matched pattern before the first middleware runs.
+type measuredInferenceRoutes map[inferenceRoute]struct{}
+
+func (mw inferenceMiddlewares) registerMeasured(group *gin.RouterGroup, method, relativePath string, operation gin.HandlerFunc, beforeMetrics ...gin.HandlerFunc) {
+	if mw.measuredRoutes != nil {
+		mw.measuredRoutes[inferenceRoute{method: method, path: path.Join(group.BasePath(), relativePath)}] = struct{}{}
+	}
+	chain := slices.Concat(beforeMetrics, []gin.HandlerFunc{mw.metrics, operation})
+	group.Handle(method, relativePath, chain...)
 }

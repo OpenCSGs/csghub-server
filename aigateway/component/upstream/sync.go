@@ -10,6 +10,7 @@ import (
 	"opencsg.com/csghub-server/aigateway/component/router"
 	aigatewaytypes "opencsg.com/csghub-server/aigateway/types"
 	deploybuilder "opencsg.com/csghub-server/builder/deploy"
+	"opencsg.com/csghub-server/builder/store/cache"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/config"
 	commontypes "opencsg.com/csghub-server/common/types"
@@ -36,6 +37,7 @@ type AIGatewayUpstreamSyncComponent interface {
 }
 
 type aiGatewayUpstreamSyncComponentImpl struct {
+	inferenceCache cache.InferenceModelInvalidator
 	deployStore    database.DeployTaskStore
 	upstreamStore  database.UpstreamStore
 	llmConfigStore database.LLMConfigStore
@@ -45,6 +47,7 @@ type aiGatewayUpstreamSyncComponentImpl struct {
 }
 
 type AIGatewayUpstreamSyncComponentConfig struct {
+	InferenceCache cache.InferenceModelInvalidator
 	DeployStore    database.DeployTaskStore
 	UpstreamStore  database.UpstreamStore
 	LLMConfigStore database.LLMConfigStore
@@ -55,6 +58,7 @@ type AIGatewayUpstreamSyncComponentConfig struct {
 
 func NewAIGatewayUpstreamSyncComponent(cfg AIGatewayUpstreamSyncComponentConfig) AIGatewayUpstreamSyncComponent {
 	return &aiGatewayUpstreamSyncComponentImpl{
+		inferenceCache: cfg.InferenceCache,
 		deployStore:    cfg.DeployStore,
 		upstreamStore:  cfg.UpstreamStore,
 		llmConfigStore: cfg.LLMConfigStore,
@@ -70,6 +74,7 @@ func NewAIGatewayUpstreamSyncComponent(cfg AIGatewayUpstreamSyncComponentConfig)
 // other components.
 func NewAIGatewayUpstreamSyncComponentDefault(cfg *config.Config) AIGatewayUpstreamSyncComponent {
 	return NewAIGatewayUpstreamSyncComponent(AIGatewayUpstreamSyncComponentConfig{
+		InferenceCache: cache.NewInferenceModelInvalidator(cfg),
 		DeployStore:    database.NewDeployTaskStore(),
 		UpstreamStore:  database.NewUpstreamStore(cfg),
 		LLMConfigStore: database.NewLLMConfigStore(cfg),
@@ -124,6 +129,7 @@ func (c *aiGatewayUpstreamSyncComponentImpl) SyncRunningDeploy(ctx context.Conte
 			if err := c.upstreamStore.Update(ctx, existing); err != nil {
 				return fmt.Errorf("update existing upstream for deploy %d: %w", info.DeployID, err)
 			}
+			c.inferenceCache.Invalidate(ctx, llmCfg.ModelName)
 			slog.InfoContext(ctx, "upstream sync: updated existing upstream", "deploy_id", info.DeployID, "upstream_id", existing.ID, "llm_config_id", existing.LLMConfigID)
 			return nil
 		}
@@ -183,6 +189,7 @@ func (c *aiGatewayUpstreamSyncComponentImpl) SyncRunningDeploy(ctx context.Conte
 		return fmt.Errorf("upsert upstream for deploy %d: %w", info.DeployID, err)
 	}
 
+	c.inferenceCache.Invalidate(ctx, info.LegacyModelID)
 	slog.InfoContext(ctx, "upstream sync: synced running deploy", "deploy_id", info.DeployID, "upstream_id", upstream.ID)
 	return nil
 }
@@ -280,6 +287,7 @@ func (c *aiGatewayUpstreamSyncComponentImpl) DisableDeployTarget(ctx context.Con
 	if err := c.upstreamStore.Update(ctx, upstream); err != nil {
 		return fmt.Errorf("disable upstream for deploy %d: %w", deployID, err)
 	}
+	c.inferenceCache.Invalidate(ctx, "")
 	slog.InfoContext(ctx, "upstream sync: disabled deploy upstream", "deploy_id", deployID, "upstream_id", upstream.ID)
 	return nil
 }
@@ -300,6 +308,7 @@ func (c *aiGatewayUpstreamSyncComponentImpl) DeleteDeployTarget(ctx context.Cont
 	if err := c.upstreamStore.Delete(ctx, upstream.ID); err != nil {
 		return fmt.Errorf("delete upstream for deploy %d: %w", deployID, err)
 	}
+	defer c.inferenceCache.Invalidate(ctx, "")
 	slog.InfoContext(ctx, "upstream sync: deleted deploy upstream", "deploy_id", deployID, "upstream_id", upstream.ID)
 
 	// Cascade: delete the llm_config when its last upstream is gone.
@@ -368,6 +377,8 @@ func (c *aiGatewayUpstreamSyncComponentImpl) ReconcileUpstreams(ctx context.Cont
 			upstream.Enabled = false
 			if err := c.upstreamStore.Update(ctx, upstream); err != nil {
 				slog.ErrorContext(ctx, "reconcile: failed to disable ghost upstream", "upstream_id", upstream.ID, "error", err)
+			} else {
+				c.inferenceCache.Invalidate(ctx, "")
 			}
 		}
 	}

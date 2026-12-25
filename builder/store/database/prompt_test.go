@@ -13,6 +13,7 @@ import (
 )
 
 func TestPromptStore_Create(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesPrompt)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -33,6 +34,7 @@ func TestPromptStore_Create(t *testing.T) {
 }
 
 func TestPromptStore_Update(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesPrompt)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -60,6 +62,7 @@ func TestPromptStore_Update(t *testing.T) {
 }
 
 func TestPromptStore_ByRepoID(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesPrompt)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -79,6 +82,7 @@ func TestPromptStore_ByRepoID(t *testing.T) {
 }
 
 func TestPromptStore_ByRepoIDs(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesPrompt)
@@ -129,6 +133,7 @@ func TestPromptStore_ByRepoIDs(t *testing.T) {
 }
 
 func TestPromptStore_FindByPath(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesPrompt)
@@ -188,6 +193,7 @@ func TestPromptStore_FindByPath(t *testing.T) {
 }
 
 func TestPromptStore_Delete(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesPrompt)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -211,6 +217,7 @@ func TestPromptStore_Delete(t *testing.T) {
 
 // TestPromptStore_ByUserName owns setup and SQL expectations for each selected scenario.
 func TestPromptStore_ByUserName(t *testing.T) {
+	t.Parallel()
 	sqlFixturesPrompt.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -303,6 +310,7 @@ func TestPromptStore_ByUserName(t *testing.T) {
 }
 
 func TestPromptStore_CreateAndUpdateRepoPath(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesPrompt)
 
 	ctx := context.TODO()

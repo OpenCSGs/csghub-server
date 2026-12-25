@@ -10,6 +10,7 @@ import (
 )
 
 func TestMirrorSourceStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMirrorSource)
 	ctx := context.TODO()
 

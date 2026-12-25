@@ -17,6 +17,23 @@ import (
 	"opencsg.com/csghub-server/common/utils/common"
 )
 
+func TestGitalyFile_CommitFilesInitialCommitHookActor(t *testing.T) {
+	tester := newGitalyTester(t)
+	ctx := context.Background()
+	tester.mocks.repoStore.EXPECT().FindByPath(mock.Anything, types.ModelRepo, "ns", "n").
+		Return(&database.Repository{ID: 1}, nil)
+	stream := &MockGrpcStreamClientFull[*gitalypb.UserCommitFilesRequest, *gitalypb.UserCommitFilesResponse]{
+		data: []*gitalypb.UserCommitFilesResponse{{BranchUpdate: &gitalypb.OperationBranchUpdate{CommitId: "result"}}},
+	}
+	tester.mocks.operationClient.EXPECT().UserCommitFiles(mock.Anything).Return(stream, nil)
+
+	err := tester.CommitFiles(ctx, gitserver.CommitFilesReq{
+		Namespace: "ns", Name: "n", RepoType: types.ModelRepo, Revision: "main",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "user-000", stream.sends[0].GetHeader().GetUser().GetGlId())
+}
+
 func TestGitalyFile_CommitFilesSetsStartSha(t *testing.T) {
 	tester := newGitalyTester(t)
 	ctx := context.Background()
@@ -190,7 +207,9 @@ func TestSessionCleanupBindsRepositoryAndTip(t *testing.T) {
 		tester := newGitalyTester(t)
 		tester.mocks.repoStore.EXPECT().FindByPath(ctx, list.RepoType, list.Namespace, list.Name).Return(&database.Repository{ID: 12, Hashed: true}, nil).Once()
 		tester.mocks.operationClient.EXPECT().UserDeleteBranch(ctx, mock.MatchedBy(func(req *gitalypb.UserDeleteBranchRequest) bool {
-			return req.ExpectedOldOid == del.ExpectedOldOID && req.Repository.RelativePath == common.BuildHashedRelativePath(12)
+			return req.ExpectedOldOid == del.ExpectedOldOID &&
+				req.Repository.RelativePath == common.BuildHashedRelativePath(12) &&
+				req.GetUser().GetGlId() == "user-0"
 		})).Return(&gitalypb.UserDeleteBranchResponse{}, nil).Once()
 		require.NoError(t, tester.DeleteRepoBranch(ctx, del))
 	})
@@ -218,4 +237,16 @@ func TestCommitPathLookupOnlyReadsRequestedBlobMetadata(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, []*types.File{{Path: "existing"}}, files)
+}
+
+func TestUploadPathReplacement(t *testing.T) {
+	ctx := context.Background()
+	c := newGitalyTester(t)
+	c.mocks.repoStore.EXPECT().FindByPath(mock.Anything, types.ModelRepo, "ns", "model").Return(&database.Repository{ID: 13, Hashed: true}, nil).Times(3)
+	_, err := c.GetTree(ctx, types.GetTreeRequest{RepoType: types.ModelRepo, Namespace: "ns", Name: "model", Ref: "sha", ExpectedRepoID: 12})
+	require.ErrorContains(t, err, "expected ID 12")
+	_, _, err = c.GetRepoFileReader(ctx, gitserver.GetRepoInfoByPathReq{RepoType: types.ModelRepo, Namespace: "ns", Name: "model", Ref: "sha", ExpectedRepoID: 12})
+	require.ErrorContains(t, err, "expected ID 12")
+	err = c.SetDefaultBranch(ctx, gitserver.SetDefaultBranchReq{RepoType: types.ModelRepo, Namespace: "ns", Name: "model", BranchName: "dev", ExpectedRepoID: 12, RelativePath: "locked.git"})
+	require.ErrorContains(t, err, "expected ID 12")
 }

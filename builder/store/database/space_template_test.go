@@ -2,6 +2,7 @@ package database_test
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -9,7 +10,23 @@ import (
 	"opencsg.com/csghub-server/common/testutil"
 )
 
+func TestSpaceTemplate_JSONContract(t *testing.T) {
+	payload, err := json.Marshal(database.SpaceTemplate{
+		ID:       1,
+		Type:     "docker",
+		Name:     "ChatUI",
+		ShowName: "ChatUI",
+		Enable:   true,
+		Path:     "model_chatui",
+		Port:     8080,
+		Secrets:  "",
+	})
+	require.NoError(t, err)
+	require.Contains(t, string(payload), `"secrets":""`)
+}
+
 func TestSpaceTemplateStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesSpaceTemplate)
 	ctx := context.TODO()
 

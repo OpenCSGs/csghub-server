@@ -687,8 +687,12 @@ func TestUserComponent_Evaluations(t *testing.T) {
 		database.User{ID: 1, UUID: "uuid"}, nil,
 	)
 	uc.mocks.stores.WorkflowMock().EXPECT().FindByUsernameWithTaskTypes(ctx, "user", evaluationTaskTypes, 10, 1).Return([]database.ArgoWorkflow{
-		{ID: 1},
+		{ID: 1, ClusterID: "c1"},
 	}, 100, nil)
+	uc.mocks.stores.WorkflowMock().EXPECT().PrioritiesByIDs(ctx, []int64{1}).Return(map[int64]int32{1: 30}, nil)
+	uc.mocks.stores.ClusterInfoMock().EXPECT().List(ctx).Return([]database.ClusterInfo{
+		{ClusterID: "c1", Region: "cn-beijing"},
+	}, nil)
 	data, total, err := uc.Evaluations(ctx, &types.UserDatasetsReq{
 		Owner:       "owner",
 		CurrentUser: "user",
@@ -699,7 +703,7 @@ func TestUserComponent_Evaluations(t *testing.T) {
 	})
 	require.Nil(t, err)
 	require.Equal(t, 100, total)
-	require.Equal(t, []types.ArgoWorkFlowRes{{ID: 1}}, data)
+	require.Equal(t, []types.ArgoWorkFlowRes{{ID: 1, ClusterID: "c1", ClusterRegion: "cn-beijing", Priority: 30}}, data)
 }
 
 func TestUserComponent_MCPServers(t *testing.T) {

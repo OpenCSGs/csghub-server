@@ -14,6 +14,7 @@ func TestNewRouterRejectsUnavailableGitJWTStore(t *testing.T) {
 	redis := miniredis.RunT(t)
 	redis.SetError("ERR Redis unavailable")
 	cfg := &config.Config{}
+	cfg.GitalyServer.JWTSecret = "test-shell-secret"
 	cfg.Redis.Endpoint = redis.Addr()
 	router, err := NewRouter(cfg, false)
 	require.ErrorContains(t, err, "error creating Git JWT authenticator")

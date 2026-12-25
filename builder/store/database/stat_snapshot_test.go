@@ -12,6 +12,7 @@ import (
 )
 
 func TestStatSnapStore_AddAndGet(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesStatSnapshot)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -64,6 +65,7 @@ func TestStatSnapStore_AddAndGet(t *testing.T) {
 
 // TestStatSnapStore_QueryCumulativeCountByTime verifies ordered counts and hour bucket boundaries under a fixed clock.
 func TestStatSnapStore_QueryCumulativeCountByTime(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		// Advance only this test's virtual clock; no wall-clock waiting is involved.
 		time.Sleep(time.Until(time.Date(2026, time.November, 4, 17, 0, 0, 0, time.UTC)))

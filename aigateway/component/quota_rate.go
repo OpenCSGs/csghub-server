@@ -16,7 +16,6 @@ type QuotaRateComponent interface {
 	// error is the remaining window time.
 	ReadRateLimit(ctx context.Context, tokenID int64) (*database.AccountAccessTokenRateStat, error)
 	// RecordUsage records one API access with its token consumption at the
-	// given timestamp (unix seconds) and deletes rate records older than the
-	// retention horizon.
+	// given timestamp (unix seconds) for API keys with a minute quota.
 	RecordUsage(ctx context.Context, tokenID int64, tokenUsed int64) error
 }

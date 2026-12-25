@@ -45,6 +45,7 @@ type evaluationComponentImpl struct {
 	git                   gitserver.GitServer
 	presigner             presignURLer
 	llmConfigStore        database.LLMConfigStore
+	priorityStore         database.ClusterWorkflowPriorityStore
 }
 
 // presignURLer is the minimal interface needed by evaluationComponentImpl
@@ -79,6 +80,7 @@ func NewEvaluationComponent(config *config.Config) (EvaluationComponent, error) 
 	c.runtimeFrameworkStore = database.NewRuntimeFrameworksStore()
 	c.workflowStore = database.NewArgoWorkFlowStore()
 	c.llmConfigStore = database.NewLLMConfigStore(config)
+	c.priorityStore = database.NewClusterWorkflowPriorityStore()
 	c.config = config
 	ac, err := NewAccountingComponent(config)
 	if err != nil {
@@ -165,7 +167,7 @@ func (c *evaluationComponentImpl) CreateEvaluation(ctx context.Context, req type
 	req.Token = token.Token
 	var hardware types.HardWare
 	if req.ResourceId != 0 {
-		resource, err := c.spaceResourceStore.FindByID(ctx, req.ResourceId)
+		resource, err := lookupKubernetesResource(ctx, c.spaceResourceStore, req.ResourceId)
 		if err != nil {
 			return nil, fmt.Errorf("cannot find resource, %w", err)
 		}
@@ -192,6 +194,10 @@ func (c *evaluationComponentImpl) CreateEvaluation(ctx context.Context, req type
 		req.ResourceName = resource.Name
 		req.NodeAffinity = exclusiveResp.NodeAffinity
 		req.Tolerations = exclusiveResp.Tolerations
+		req.Priority, err = resolveJobPriority(ctx, c.priorityStore, req.ClusterID, req.PriorityTierID)
+		if err != nil {
+			return nil, err
+		}
 	} else {
 		// Deprecated for share mode
 		return nil, fmt.Errorf("share mode is deprecated.")
@@ -489,6 +495,22 @@ func (c *evaluationComponentImpl) GetEvaluation(ctx context.Context, req types.E
 			return nil, errorx.ErrForbidden
 		}
 	}
+	priorities, err := c.workflowStore.PrioritiesByIDs(ctx, []int64{wf.ID})
+	if err != nil {
+		return nil, fmt.Errorf("failed to get evaluation priority, error: %w", err)
+	}
+	clusterRegion := ""
+	if wf.ClusterID != "" {
+		cluster, clusterErr := c.clusterStore.ByClusterID(ctx, wf.ClusterID)
+		if clusterErr != nil {
+			if !errors.Is(clusterErr, sql.ErrNoRows) {
+				slog.WarnContext(ctx, "failed to load cluster region for evaluation",
+					slog.String("cluster_id", wf.ClusterID), slog.Any("error", clusterErr))
+			}
+		} else {
+			clusterRegion = cluster.Region
+		}
+	}
 	var repoTags []types.RepoTags
 	for _, path := range wf.Datasets {
 		ds, err := c.datasetStore.FindByOriginPath(ctx, path)
@@ -523,26 +545,29 @@ func (c *evaluationComponentImpl) GetEvaluation(ctx context.Context, req types.E
 		repoTags = append(repoTags, dsRepoTags)
 	}
 	var res = &types.EvaluationRes{
-		ID:           wf.ID,
-		RepoIds:      wf.RepoIds,
-		RepoType:     wf.RepoType,
-		Username:     wf.Username,
-		TaskName:     wf.TaskName,
-		TaskId:       wf.TaskId,
-		TaskType:     wf.TaskType,
-		TaskDesc:     wf.TaskDesc,
-		ResourceId:   wf.ResourceId,
-		ResourceName: wf.ResourceName,
-		Status:       string(wf.Status),
-		Reason:       wf.Reason,
-		Datasets:     repoTags,
-		Image:        wf.Image,
-		SubmitTime:   wf.SubmitTime,
-		StartTime:    wf.StartTime,
-		EndTime:      wf.EndTime,
-		ResultURL:    wf.ResultURL,
-		DownloadURL:  wf.DownloadURL,
-		FailuresURL:  wf.FailuresURL,
+		ID:            wf.ID,
+		RepoIds:       wf.RepoIds,
+		RepoType:      wf.RepoType,
+		ClusterID:     wf.ClusterID,
+		ClusterRegion: clusterRegion,
+		Priority:      priorities[wf.ID],
+		Username:      wf.Username,
+		TaskName:      wf.TaskName,
+		TaskId:        wf.TaskId,
+		TaskType:      wf.TaskType,
+		TaskDesc:      wf.TaskDesc,
+		ResourceId:    wf.ResourceId,
+		ResourceName:  wf.ResourceName,
+		Status:        string(wf.Status),
+		Reason:        wf.Reason,
+		Datasets:      repoTags,
+		Image:         wf.Image,
+		SubmitTime:    wf.SubmitTime,
+		StartTime:     wf.StartTime,
+		EndTime:       wf.EndTime,
+		ResultURL:     wf.ResultURL,
+		DownloadURL:   wf.DownloadURL,
+		FailuresURL:   wf.FailuresURL,
 
 		RepoRevisions:    wf.RepoRevisions,
 		DatasetRevisions: wf.DatasetRevisions,
@@ -585,29 +610,53 @@ func (c *evaluationComponentImpl) OrgEvaluations(ctx context.Context, req *types
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to get org evaluations, error: %w", err)
 	}
+	ids := make([]int64, len(workflows))
+	for i := range workflows {
+		ids[i] = workflows[i].ID
+	}
+	priorities := make(map[int64]int32, len(ids))
+	if len(ids) > 0 {
+		priorities, err = c.workflowStore.PrioritiesByIDs(ctx, ids)
+		if err != nil {
+			return nil, 0, fmt.Errorf("failed to get org evaluation priorities, error: %w", err)
+		}
+	}
+	clusterRegions := make(map[string]string, len(workflows))
+	if len(workflows) > 0 {
+		clusters, err := c.clusterStore.List(ctx)
+		if err != nil {
+			return nil, 0, fmt.Errorf("failed to get clusters for org evaluations, error: %w", err)
+		}
+		for _, cluster := range clusters {
+			clusterRegions[cluster.ClusterID] = cluster.Region
+		}
+	}
 
 	var res []types.ArgoWorkFlowRes
 	for _, wf := range workflows {
 		res = append(res, types.ArgoWorkFlowRes{
-			ID:           wf.ID,
-			RepoIds:      wf.RepoIds,
-			RepoType:     wf.RepoType,
-			TaskName:     wf.TaskName,
-			Username:     wf.Username,
-			TaskId:       wf.TaskId,
-			Status:       wf.Status,
-			TaskType:     wf.TaskType,
-			TaskDesc:     wf.TaskDesc,
-			Datasets:     wf.Datasets,
-			ResourceId:   wf.ResourceId,
-			ResourceName: wf.ResourceName,
-			Reason:       wf.Reason,
-			SubmitTime:   wf.SubmitTime,
-			StartTime:    wf.StartTime,
-			EndTime:      wf.EndTime,
-			DownloadURL:  c.rewriteURLViaGateway(ctx, wf.DownloadURL),
-			ResultURL:    c.rewriteURLViaGateway(ctx, wf.ResultURL),
-			Image:        wf.Image,
+			ID:            wf.ID,
+			RepoIds:       wf.RepoIds,
+			RepoType:      wf.RepoType,
+			TaskName:      wf.TaskName,
+			Username:      wf.Username,
+			TaskId:        wf.TaskId,
+			Status:        wf.Status,
+			TaskType:      wf.TaskType,
+			TaskDesc:      wf.TaskDesc,
+			Datasets:      wf.Datasets,
+			ResourceId:    wf.ResourceId,
+			ResourceName:  wf.ResourceName,
+			Reason:        wf.Reason,
+			SubmitTime:    wf.SubmitTime,
+			StartTime:     wf.StartTime,
+			EndTime:       wf.EndTime,
+			DownloadURL:   c.rewriteURLViaGateway(ctx, wf.DownloadURL),
+			ResultURL:     c.rewriteURLViaGateway(ctx, wf.ResultURL),
+			Image:         wf.Image,
+			ClusterID:     wf.ClusterID,
+			ClusterRegion: clusterRegions[wf.ClusterID],
+			Priority:      priorities[wf.ID],
 
 			RepoRevisions:    wf.RepoRevisions,
 			DatasetRevisions: wf.DatasetRevisions,
@@ -646,7 +695,7 @@ func (c *evaluationComponentImpl) createClawEvaluation(ctx context.Context, req 
 	}
 
 	var hardware types.HardWare
-	resource, err := c.spaceResourceStore.FindByID(ctx, req.ResourceId)
+	resource, err := lookupKubernetesResource(ctx, c.spaceResourceStore, req.ResourceId)
 	if err != nil {
 		return nil, fmt.Errorf("cannot find resource, %w", err)
 	}
@@ -674,6 +723,10 @@ func (c *evaluationComponentImpl) createClawEvaluation(ctx context.Context, req 
 	req.NodeAffinity = exclusiveResp.NodeAffinity
 	req.Tolerations = exclusiveResp.Tolerations
 	req.Hardware = hardware
+	req.Priority, err = resolveJobPriority(ctx, c.priorityStore, req.ClusterID, req.PriorityTierID)
+	if err != nil {
+		return nil, err
+	}
 
 	clusterNodes, err := c.clusterStore.FindNodeByClusterID(ctx, req.ClusterID)
 	if err != nil {
@@ -743,6 +796,12 @@ func (c *evaluationComponentImpl) createClawEvaluation(ctx context.Context, req 
 	if err != nil {
 		return nil, fmt.Errorf("failed to create claw evaluation placeholder workflow: %w", err)
 	}
+	if req.Priority > 0 {
+		if err := c.workflowStore.UpdatePriority(ctx, wf.ID, req.Priority); err != nil {
+			return nil, fmt.Errorf("failed to record claw evaluation priority: %w", err)
+		}
+		wf.Priority = req.Priority
+	}
 	res.ID = wf.ID
 	res.ResourceId = wf.ResourceId
 	res.ResourceName = wf.ResourceName
@@ -752,14 +811,12 @@ func (c *evaluationComponentImpl) createClawEvaluation(ctx context.Context, req 
 }
 
 func (c *evaluationComponentImpl) resolveClawEvalAIGatewayAPIKey(ctx context.Context, billingUUID, ownerNamespace, operatorUsername string) (string, error) {
-	token, err := c.tokenStore.FindBuiltinByNsUUID(ctx, billingUUID, string(types.AccessTokenAppAIGateway))
-	if err == nil && token != nil && token.Token != "" {
-		return token.Token, nil
-	}
-	if err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, errorx.ErrDatabaseNoRows) && !errors.Is(err, errorx.ErrNotFound) {
-		return "", fmt.Errorf("failed to find builtin inference api key, %w", err)
+	key, err := c.lookupEvaluationBuiltin(ctx, billingUUID, operatorUsername)
+	if err != nil || key != "" {
+		return key, err
 	}
 
+	// Only a genuinely absent Builtin permits the legacy Claw fallback.
 	apiKey, err := c.userSvcClient.GetOrCreateFirstAvaiTokens(
 		ctx,
 		ownerNamespace,

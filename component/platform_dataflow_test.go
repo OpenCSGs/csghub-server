@@ -32,6 +32,7 @@ type testPlatformDataflowComponent struct {
 		spaceResourceStore *mockdb.MockSpaceResourceStore
 		repoComponent      *mockcomp.MockRepoComponent
 		rebac              *mockrebac.MockAuthorizer
+		priorityStore      *mockdb.MockClusterWorkflowPriorityStore
 	}
 }
 
@@ -65,6 +66,9 @@ func newTestPlatformDataflowComponent(t *testing.T) *testPlatformDataflowCompone
 	c.repoComponent = c.mocks.repoComponent
 	c.mocks.rebac = mockrebac.NewMockAuthorizer(t)
 	c.rebac = c.mocks.rebac
+
+	c.mocks.priorityStore = mockdb.NewMockClusterWorkflowPriorityStore(t)
+	c.priorityStore = c.mocks.priorityStore
 
 	return c
 }
@@ -214,7 +218,6 @@ func TestPlatformDataflowComponent_CreateJob(t *testing.T) {
 
 		c.mocks.userSvcClient.EXPECT().GetUserByName(ctx, req.Username).Return(user, nil)
 		c.mocks.userSvcClient.EXPECT().GetNameSpaceInfoByUUID(ctx, req.NSUUID).Return(ns, nil)
-		c.mocks.userSvcClient.EXPECT().GetOrCreateFirstAvaiTokens(ctx, req.Username, req.Username, string(types.AccessTokenAppGit), "dataflow").Return("test-token", nil)
 		c.mocks.spaceResourceStore.EXPECT().FindByID(ctx, req.ResourceId).Return(nil, errors.New("resource not found"))
 
 		resp, err := c.CreateJob(ctx, req)
@@ -252,7 +255,6 @@ func TestPlatformDataflowComponent_CreateJob(t *testing.T) {
 
 		c.mocks.userSvcClient.EXPECT().GetUserByName(ctx, req.Username).Return(user, nil)
 		c.mocks.userSvcClient.EXPECT().GetNameSpaceInfoByUUID(ctx, req.NSUUID).Return(ns, nil)
-		c.mocks.userSvcClient.EXPECT().GetOrCreateFirstAvaiTokens(ctx, req.Username, req.Username, string(types.AccessTokenAppGit), "dataflow").Return("test-token", nil)
 		c.mocks.spaceResourceStore.EXPECT().FindByID(ctx, req.ResourceId).Return(resource, nil)
 		c.mocks.repoComponent.EXPECT().CheckAccountAndResource(ctx, types.CheckResourceAndAccountReq{UserName: "testuser", ClusterID: "cluster-1", OrderDetailID: 0, CurrentUser: "testuser"}, resource).Return(nil, errors.New("resource unavailable"))
 
@@ -291,7 +293,6 @@ func TestPlatformDataflowComponent_CreateJob(t *testing.T) {
 
 		c.mocks.userSvcClient.EXPECT().GetUserByName(ctx, req.Username).Return(user, nil)
 		c.mocks.userSvcClient.EXPECT().GetNameSpaceInfoByUUID(ctx, req.NSUUID).Return(ns, nil)
-		c.mocks.userSvcClient.EXPECT().GetOrCreateFirstAvaiTokens(ctx, req.Username, req.Username, string(types.AccessTokenAppGit), "dataflow").Return("test-token", nil)
 		c.mocks.spaceResourceStore.EXPECT().FindByID(ctx, req.ResourceId).Return(resource, nil)
 		c.mocks.repoComponent.EXPECT().CheckAccountAndResource(ctx, types.CheckResourceAndAccountReq{UserName: "testuser", ClusterID: "cluster-1", OrderDetailID: 0, CurrentUser: "testuser"}, resource).Return(&types.CheckExclusiveResp{}, nil)
 		c.mocks.clusterStore.EXPECT().FindNodeByClusterID(ctx, resource.ClusterID).Return(nil, errors.New("cluster not found"))
@@ -332,7 +333,6 @@ func TestPlatformDataflowComponent_CreateJob(t *testing.T) {
 
 		c.mocks.userSvcClient.EXPECT().GetUserByName(ctx, req.Username).Return(user, nil)
 		c.mocks.userSvcClient.EXPECT().GetNameSpaceInfoByUUID(ctx, req.NSUUID).Return(ns, nil)
-		c.mocks.userSvcClient.EXPECT().GetOrCreateFirstAvaiTokens(ctx, req.Username, req.Username, string(types.AccessTokenAppGit), "dataflow").Return("test-token", nil)
 		c.mocks.spaceResourceStore.EXPECT().FindByID(ctx, req.ResourceId).Return(resource, nil)
 		c.mocks.repoComponent.EXPECT().CheckAccountAndResource(ctx, types.CheckResourceAndAccountReq{UserName: "testuser", ClusterID: "cluster-1", OrderDetailID: 0, CurrentUser: "testuser"}, resource).Return(&types.CheckExclusiveResp{}, nil)
 		c.mocks.clusterStore.EXPECT().FindNodeByClusterID(ctx, resource.ClusterID).Return([]database.ClusterNode{}, nil)
@@ -386,7 +386,7 @@ func TestPlatformDataflowComponent_CreateJob(t *testing.T) {
 		c.mocks.clusterStore.EXPECT().FindNodeByClusterID(ctx, resource.ClusterID).Return([]database.ClusterNode{}, nil)
 		c.mocks.workflowStore.EXPECT().CreateWorkFlow(ctx, mock.Anything).Return(createdWF, nil)
 		c.mocks.deployer.EXPECT().CreateDataflowJob(ctx, mock.Anything).Return(nil, errors.New("deployer error"))
-		c.mocks.workflowStore.EXPECT().DeleteWorkFlow(ctx, createdWF.ID).Return(nil)
+		// The record is kept and reconciled by task id; no DeleteWorkFlow call.
 
 		resp, err := c.CreateJob(ctx, req)
 		require.Error(t, err)
@@ -675,6 +675,7 @@ func TestPlatformDataflowComponent_GetJob(t *testing.T) {
 		c.mocks.workflowStore.EXPECT().FindByTaskID(ctx, req.ArgoTaskID).Return(wf, nil)
 		c.mocks.userSvcClient.EXPECT().GetUserByName(ctx, req.Username).Return(user, nil)
 		c.mocks.userSvcClient.EXPECT().GetNameSpaceInfoByUUID(ctx, req.NSUUID).Return(ns, nil)
+		c.mocks.workflowStore.EXPECT().PrioritiesByIDs(ctx, []int64{wf.ID}).Return(map[int64]int32{wf.ID: 0}, nil)
 
 		resp, err := c.GetJob(ctx, req)
 		require.NoError(t, err)
@@ -683,6 +684,103 @@ func TestPlatformDataflowComponent_GetJob(t *testing.T) {
 		require.Equal(t, wf.TaskId, resp.ArgoTaskID)
 		require.Equal(t, wf.TaskName, resp.JobName)
 		require.Equal(t, string(wf.Status), resp.Status)
+		require.Zero(t, resp.Priority)
+		require.Zero(t, resp.PriorityTierID)
+	})
+
+	t.Run("returns priority and matching tier id", func(t *testing.T) {
+		c := newTestPlatformDataflowComponent(t)
+
+		req := &types.DataflowArgoJobReq{
+			Username:   "testuser",
+			NSUUID:     "user-uuid-1",
+			ArgoTaskID: "df-abc123",
+		}
+
+		wf := &database.ArgoWorkflow{
+			ID:         1,
+			TaskId:     req.ArgoTaskID,
+			TaskName:   "test-job",
+			UserUUID:   req.NSUUID,
+			Username:   req.Username,
+			ClusterID:  "cluster-1",
+			Status:     v1alpha1.WorkflowPending,
+			SubmitTime: time.Now(),
+		}
+
+		user := &types.User{
+			ID:       1,
+			UUID:     "user-uuid-1",
+			Username: "testuser",
+		}
+		ns := &rpc.Namespace{
+			Path:   "testuser",
+			UUID:   "user-uuid-1",
+			NSType: string(database.UserNamespace),
+			User:   rpc.User{ID: 1, Username: "testuser"},
+		}
+
+		c.mocks.workflowStore.EXPECT().FindByTaskID(ctx, req.ArgoTaskID).Return(wf, nil)
+		c.mocks.userSvcClient.EXPECT().GetUserByName(ctx, req.Username).Return(user, nil)
+		c.mocks.userSvcClient.EXPECT().GetNameSpaceInfoByUUID(ctx, req.NSUUID).Return(ns, nil)
+		c.mocks.workflowStore.EXPECT().PrioritiesByIDs(ctx, []int64{wf.ID}).Return(map[int64]int32{wf.ID: 30}, nil)
+		c.mocks.priorityStore.EXPECT().ListByCluster(ctx, wf.ClusterID).Return([]database.ClusterWorkflowPriority{
+			{ID: 7, ClusterID: wf.ClusterID, PriorityValue: 60},
+			{ID: 9, ClusterID: wf.ClusterID, PriorityValue: 30},
+		}, nil)
+
+		resp, err := c.GetJob(ctx, req)
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		require.Equal(t, int32(30), resp.Priority)
+		require.Equal(t, int64(9), resp.PriorityTierID)
+	})
+
+	t.Run("priority without matching tier keeps zero tier id", func(t *testing.T) {
+		c := newTestPlatformDataflowComponent(t)
+
+		req := &types.DataflowArgoJobReq{
+			Username:   "testuser",
+			NSUUID:     "user-uuid-1",
+			ArgoTaskID: "df-abc123",
+		}
+
+		wf := &database.ArgoWorkflow{
+			ID:         1,
+			TaskId:     req.ArgoTaskID,
+			TaskName:   "test-job",
+			UserUUID:   req.NSUUID,
+			Username:   req.Username,
+			ClusterID:  "cluster-1",
+			Status:     v1alpha1.WorkflowSucceeded,
+			SubmitTime: time.Now(),
+		}
+
+		user := &types.User{
+			ID:       1,
+			UUID:     "user-uuid-1",
+			Username: "testuser",
+		}
+		ns := &rpc.Namespace{
+			Path:   "testuser",
+			UUID:   "user-uuid-1",
+			NSType: string(database.UserNamespace),
+			User:   rpc.User{ID: 1, Username: "testuser"},
+		}
+
+		c.mocks.workflowStore.EXPECT().FindByTaskID(ctx, req.ArgoTaskID).Return(wf, nil)
+		c.mocks.userSvcClient.EXPECT().GetUserByName(ctx, req.Username).Return(user, nil)
+		c.mocks.userSvcClient.EXPECT().GetNameSpaceInfoByUUID(ctx, req.NSUUID).Return(ns, nil)
+		c.mocks.workflowStore.EXPECT().PrioritiesByIDs(ctx, []int64{wf.ID}).Return(map[int64]int32{wf.ID: 30}, nil)
+		c.mocks.priorityStore.EXPECT().ListByCluster(ctx, wf.ClusterID).Return([]database.ClusterWorkflowPriority{
+			{ID: 7, ClusterID: wf.ClusterID, PriorityValue: 60},
+		}, nil)
+
+		resp, err := c.GetJob(ctx, req)
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		require.Equal(t, int32(30), resp.Priority)
+		require.Zero(t, resp.PriorityTierID)
 	})
 
 	t.Run("workflow not found", func(t *testing.T) {
@@ -796,6 +894,7 @@ func TestPlatformDataflowComponent_GetJob(t *testing.T) {
 		}
 
 		c.mocks.workflowStore.EXPECT().FindByTaskID(ctx, req.ArgoTaskID).Return(wf, nil)
+		c.mocks.workflowStore.EXPECT().PrioritiesByIDs(ctx, []int64{wf.ID}).Return(map[int64]int32{wf.ID: 0}, nil)
 		c.mocks.userSvcClient.EXPECT().GetUserByName(ctx, req.Username).Return(user, nil)
 		c.mocks.userSvcClient.EXPECT().GetNameSpaceInfoByUUID(ctx, req.NSUUID).Return(ns, nil)
 		c.mocks.rebac.EXPECT().Check(ctx, rebac.CheckRequest{

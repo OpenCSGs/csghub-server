@@ -918,3 +918,93 @@ func TestAutoReasoningUpstreamsChatFallback(t *testing.T) {
 	decision := &types.AutoRouteDecision{EligibleUpstreams: map[int64]bool{1: true, 2: true}, SupportsReasoningProtocol: func(_ int64, wire string) bool { return wire == "chat" }}
 	require.Len(t, autoReasoningUpstreams(model, decision, commontypes.ApiFormatChat), 2)
 }
+
+func TestResolveModelTargetFiltersEdgeUpstreamsByOperation(t *testing.T) {
+	for _, format := range []commontypes.ApiFormat{commontypes.ApiFormatEdgeImageEdits, commontypes.ApiFormatChat} {
+		t.Run(string(format), func(t *testing.T) {
+			tester, _, _ := setupTest(t)
+			const baseURL = "http://relay.example/edge/nodes/"
+			gen := baseURL + "generation/v1/images/generations"
+			edit := baseURL + "editing/v1/images/edits"
+			model := &types.Model{
+				BaseModel: types.BaseModel{ID: "owner/image"},
+				Upstreams: []commontypes.UpstreamConfig{
+					{
+						ID: 1, URL: gen, Enabled: true, ModelName: "local/gen", Source: commontypes.UpstreamSourceLite,
+						SupportedEndpoints: map[commontypes.ApiFormat]string{commontypes.ApiFormatEdgeImageGenerations: gen},
+					},
+					{
+						ID: 2, URL: edit, Enabled: true, ModelName: "local/edit", Source: commontypes.UpstreamSourceLite,
+						SupportedEndpoints: map[commontypes.ApiFormat]string{commontypes.ApiFormatEdgeImageEdits: edit},
+					},
+				},
+			}
+			caller := &commontypes.GatewayWhitelistCaller{}
+			tester.mocks.openAIComp.EXPECT().GetModelByID(mock.Anything, &types.GetModelByIDReq{Caller: caller, ModelID: model.ID}).Return(model, nil).Once()
+			target, err := tester.handler.resolveModelTargetWithOptions(resolveModelTargetWithOptionsReq{
+				Ctx: t.Context(), Caller: caller, ModelID: model.ID, EdgeFormat: format,
+			})
+			if format == commontypes.ApiFormatChat {
+				require.ErrorContains(t, err, "does not serve the requested endpoint")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, int64(2), target.Upstream.ID)
+			require.Equal(t, "local/edit", target.ModelName)
+			require.Len(t, target.Model.Upstreams, 1)
+		})
+	}
+}
+
+func TestResolveModelTarget_CompatibilityFiltersAllAttemptTargets(t *testing.T) {
+	tester, _, _ := setupTest(t)
+	caller := &commontypes.GatewayWhitelistCaller{}
+	model := &types.Model{
+		BaseModel: types.BaseModel{ID: "tiered-model"},
+		Upstreams: []commontypes.UpstreamConfig{
+			{ID: 1, URL: "https://incompatible.example/v1/chat/completions", Enabled: true, ModelName: "backend", Weight: 1, Priority: 100},
+			{ID: 2, URL: "https://compatible.example/v1/responses", Enabled: true, ModelName: "backend", Weight: 1},
+		},
+	}
+	tester.mocks.openAIComp.EXPECT().GetModelByID(mock.Anything, &types.GetModelByIDReq{Caller: caller, ModelID: model.ID}).Return(model, nil).Once()
+	target, err := tester.handler.resolveModelTargetWithOptions(resolveModelTargetWithOptionsReq{
+		Ctx: context.Background(), Caller: caller, ModelID: model.ID, Headers: http.Header{},
+		CandidateFilter: func(_ context.Context, _ types.Model, upstream commontypes.UpstreamConfig) error {
+			if upstream.ID == 1 {
+				return unsupportedResponsesFeature("input.web_search_call")
+			}
+			return nil
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(2), target.Upstream.ID)
+	require.Equal(t, model.Upstreams[1:], target.Model.Upstreams)
+	require.Empty(t, target.AttemptTargets)
+	require.Len(t, model.Upstreams, 2)
+}
+
+func TestResolveModelTarget_BoundCompatibilityKeepsUnsupportedReason(t *testing.T) {
+	tester, _, _ := setupTest(t)
+	caller := &commontypes.GatewayWhitelistCaller{}
+	model := &types.Model{
+		BaseModel: types.BaseModel{ID: "bound-model"},
+		Upstreams: []commontypes.UpstreamConfig{
+			{ID: 1, URL: "https://bound.example/v1/chat/completions", ModelName: "backend", Enabled: true},
+			{ID: 2, URL: "https://other.example/v1/responses", ModelName: "backend", Enabled: true},
+		},
+	}
+	tester.mocks.openAIComp.EXPECT().GetModelByID(mock.Anything, &types.GetModelByIDReq{Caller: caller, ModelID: model.ID}).Return(model, nil).Once()
+	var checked []int64
+	_, err := tester.handler.resolveModelTargetWithOptions(resolveModelTargetWithOptionsReq{
+		Ctx: context.Background(), Caller: caller, ModelID: model.ID, Headers: http.Header{}, RequiredUpstreamID: 1,
+		CandidateFilter: func(_ context.Context, _ types.Model, upstream commontypes.UpstreamConfig) error {
+			checked = append(checked, upstream.ID)
+			return unsupportedResponsesFeature("input.web_search_call")
+		},
+	})
+	var targetErr *modelTargetError
+	require.ErrorAs(t, err, &targetErr)
+	require.Equal(t, types.ErrCodeUnsupportedFeature, targetErr.APIError.Code)
+	require.Contains(t, targetErr.Error(), "input.web_search_call")
+	require.Equal(t, []int64{1}, checked)
+}

@@ -149,8 +149,8 @@ func validateCustomUI(customUI *CustomUI) error {
 	if customUI == nil {
 		return nil
 	}
-	if !strings.HasPrefix(customUI.URL, "https://") {
-		return fmt.Errorf("csgclaw custom_ui.url must be an https URL")
+	if !strings.HasPrefix(customUI.URL, "https://") && !strings.HasPrefix(customUI.URL, "http://") {
+		return fmt.Errorf("csgclaw custom_ui.url must be an http or https URL")
 	}
 	if len(customUI.SHA256) != 64 {
 		return fmt.Errorf("csgclaw custom_ui.sha256 must be a 64-char hex digest")

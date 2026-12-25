@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/require"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/testutil"
@@ -12,6 +13,7 @@ import (
 )
 
 func TestSpaceStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesSpace)
 	ctx := context.TODO()
 
@@ -103,6 +105,7 @@ func TestSpaceStore_CRUD(t *testing.T) {
 }
 
 func TestSpaceStore_ListByPath(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesSpace)
 	ctx := context.TODO()
 
@@ -170,7 +173,7 @@ func TestSpaceStore_ListByPath(t *testing.T) {
 	})
 	require.Nil(t, err)
 
-	sps, err := store.ListByPath(ctx, []string{"bar/foo", "foo/bar"})
+	sps, err := store.ListByPath(ctx, []string{"bar/foo", "foo/bar"}, false)
 	require.Nil(t, err)
 	require.Equal(t, 3, len(sps))
 
@@ -189,7 +192,48 @@ func TestSpaceStore_ListByPath(t *testing.T) {
 
 }
 
+func TestSpaceStore_ListByPath_OnlyPublicAndEmpty(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("empty paths skips db", func(t *testing.T) {
+		db, mock := newMockStoreDB(t)
+		store := database.NewSpaceStoreWithDB(db)
+
+		sps, err := store.ListByPath(ctx, nil, true)
+		require.NoError(t, err)
+		require.Empty(t, sps)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("onlyPublic filters repository.private = FALSE and preserves path order", func(t *testing.T) {
+		db, mock := newMockStoreDB(t)
+		db.BunDB.RegisterModel((*database.RepositoryTag)(nil), (*database.CollectionRepository)(nil))
+		store := database.NewSpaceStoreWithDB(db)
+
+		rows := sqlmock.NewRows([]string{
+			"id", "repository_id", "repository__id", "repository__path", "repository__name", "repository__private",
+		}).
+			AddRow(int64(2), int64(20), int64(20), "org/pub2", "pub2", false).
+			AddRow(int64(1), int64(10), int64(10), "org/pub1", "pub1", false)
+
+		mock.ExpectQuery(mockSQLPattern(
+			`SELECT `,
+			`FROM "spaces" AS "space"`,
+			`WHERE (path IN ('org/pub1', 'org/priv', 'org/pub2')) AND (repository.private = FALSE)`,
+		)).WillReturnRows(rows)
+
+		sps, err := store.ListByPath(ctx, []string{"org/pub1", "org/priv", "org/pub2"}, true)
+		require.NoError(t, err)
+		require.Len(t, sps, 2)
+		require.Equal(t, "org/pub1", sps[0].Repository.Path)
+		require.Equal(t, "org/pub2", sps[1].Repository.Path)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
 func TestSpaceStore_UserLikes(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesSpace)
 	ctx := context.TODO()
 
@@ -242,6 +286,7 @@ func TestSpaceStore_UserLikes(t *testing.T) {
 }
 
 func TestSpaceStore_CreateAndUpdateRepoPath(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesSpace)
 
 	ctx := context.TODO()
@@ -304,7 +349,11 @@ var sqlFixturesSpace = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefiniti
 {"rows":[[11,68,"sdk1","","","","","","","",false,"",0,null,null,0,{"time":"2026-11-04T17:18:46.830418Z"},{"time":"2026-11-04T17:18:46.830418Z"},68,0,"foo/bar","foo/bar2","","",null,true,false,null,null,"pending_review","custom_terms",null,"",null,null,"space",null,null,"local",null,0,null,null,null,null,null,null,null,false,false,false,false,0,"inactive",{"time":"2026-11-04T17:18:46.830418Z"},{"time":"2026-11-04T17:18:46.830418Z"},null,null,null,null,null,null,0,null,"active",null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null]],"sql_ref":"selectSpaces_dd753c9","columns_ref":"spacesFields_dd29ca8"},
 {"sql":"SELECT \"repository\".\"id\", \"repository\".\"user_id\", \"repository\".\"path\", \"repository\".\"git_path\", \"repository\".\"name\", \"repository\".\"nickname\", \"repository\".\"description\", \"repository\".\"private\", \"repository\".\"pending_publish\", \"repository\".\"labels\", \"repository\".\"license\", \"repository\".\"compliance_status\", \"repository\".\"commercial_permission\", \"repository\".\"readme\", \"repository\".\"default_branch\", \"repository\".\"likes\", \"repository\".\"download_count\", \"repository\".\"repository_type\", \"repository\".\"http_clone_url\", \"repository\".\"ssh_clone_url\", \"repository\".\"source\", \"repository\".\"sync_status\", \"repository\".\"sensitive_check_status\", \"repository\".\"ms_path\", \"repository\".\"csg_path\", \"repository\".\"hf_path\", \"repository\".\"github_path\", \"repository\".\"lfs_objects_size\", \"repository\".\"star_count\", \"repository\".\"deleted_at\", \"repository\".\"migrated\", \"repository\".\"hashed\", \"repository\".\"org_inherit_blocked\", \"repository\".\"xnet_enabled\", \"repository\".\"current_xnet_migration_task_id\", \"repository\".\"xnet_migration_intent\", \"repository\".\"created_at\", \"repository\".\"updated_at\" FROM \"repositories\" AS \"repository\" WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 68)","columns":["id","user_id","path","git_path","name","nickname","description","private","pending_publish","labels","license","compliance_status","commercial_permission","readme","default_branch","likes","download_count","repository_type","http_clone_url","ssh_clone_url","source","sync_status","sensitive_check_status","ms_path","csg_path","hf_path","github_path","lfs_objects_size","star_count","deleted_at","migrated","hashed","org_inherit_blocked","xnet_enabled","current_xnet_migration_task_id","xnet_migration_intent","created_at","updated_at"],"rows":[[68,0,"foo/bar","foo/bar2","","",null,true,false,null,null,"pending_review","custom_terms",null,"",null,null,"space",null,null,"local",null,0,null,null,null,null,null,null,null,false,false,false,false,0,"inactive",{"time":"2026-11-04T17:18:46.830418Z"},{"time":"2026-11-04T17:18:46.830418Z"}]]},
 {"sql":"SELECT \"repository_tag\".\"repository_id\", \"tag\".\"id\", \"tag\".\"name\", \"tag\".\"category\", \"tag\".\"group\", \"tag\".\"scope\", \"tag\".\"built_in\", \"tag\".\"show_name\", \"tag\".\"i18n_key\", \"tag\".\"created_at\", \"tag\".\"updated_at\" FROM \"tags\" AS \"tag\" JOIN \"repository_tags\" AS \"repository_tag\" ON (\"repository_tag\".\"repository_id\") IN (68) WHERE (\"tag\".\"id\" = \"repository_tag\".\"tag_id\") AND (repository_tag.count > 0)","columns_ref":"tagsFields_4660b54"},
+{"tx":"begin"},
 {"sql":"DELETE FROM \"spaces\" AS \"space\" WHERE (\"space\".\"id\" = 11)","affected":1},
+{"sql":"SELECT \"instance_share\".\"id\", \"instance_share\".\"instance_type\", \"instance_share\".\"instance_id\", \"instance_share\".\"owner_user_id\", \"instance_share\".\"grantee_user_id\", \"instance_share\".\"grantee_user_uuid\", \"instance_share\".\"permission\", \"instance_share\".\"status\", \"instance_share\".\"expires_at\", \"instance_share\".\"revoked_at\", \"instance_share\".\"revoked_reason\", \"instance_share\".\"created_by\", \"instance_share\".\"created_at\", \"instance_share\".\"updated_at\" FROM \"instance_shares\" AS \"instance_share\" WHERE (instance_type = 'space' AND instance_id = 11) AND (status = 'active') AND (expires_at IS NOT NULL AND expires_at <= '{{timestamp}}') ORDER BY \"id\" ASC FOR UPDATE","columns":["id"]},
+{"sql":"SELECT \"instance_share\".\"id\", \"instance_share\".\"instance_type\", \"instance_share\".\"instance_id\", \"instance_share\".\"owner_user_id\", \"instance_share\".\"grantee_user_id\", \"instance_share\".\"grantee_user_uuid\", \"instance_share\".\"permission\", \"instance_share\".\"status\", \"instance_share\".\"expires_at\", \"instance_share\".\"revoked_at\", \"instance_share\".\"revoked_reason\", \"instance_share\".\"created_by\", \"instance_share\".\"created_at\", \"instance_share\".\"updated_at\" FROM \"instance_shares\" AS \"instance_share\" WHERE (instance_type = 'space' AND instance_id = 11) AND (status = 'active') ORDER BY \"id\" ASC FOR UPDATE","columns":["id"]},
+{"tx":"commit"},
 {"sql_ref":"selectSpaces_dd753c9","columns_ref":"spacesFields_dd29ca8"}
 ]`,
 		},

@@ -22,6 +22,7 @@ import (
 	deployCommon "opencsg.com/csghub-server/builder/deploy/common"
 	"opencsg.com/csghub-server/builder/git/gitserver"
 	"opencsg.com/csghub-server/builder/rebac"
+	"opencsg.com/csghub-server/builder/securityscan"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
@@ -34,6 +35,8 @@ const (
 )
 
 const spaceGitattributesContent = modelGitattributesContent
+
+const spaceAdmissionEnabled = securityscan.Enforced
 
 var (
 	streamlitConfigContent = `[server]
@@ -55,7 +58,7 @@ type SpaceComponent interface {
 	// UserSpaces get spaces of owner and visible to current user
 	UserSpaces(ctx context.Context, req *types.UserSpacesReq) ([]types.Space, int, error)
 	UserLikesSpaces(ctx context.Context, req *types.UserCollectionReq, userID int64) ([]types.Space, int, error)
-	ListByPath(ctx context.Context, paths []string) ([]*types.Space, error)
+	ListByPath(ctx context.Context, paths []string, currentUser string) ([]*types.Space, error)
 	AllowCallApi(ctx context.Context, spaceID int64, username string) (bool, error)
 	Delete(ctx context.Context, namespace, name, currentUser string) error
 	Deploy(ctx context.Context, namespace, name, currentUser string) (int64, error)
@@ -101,8 +104,11 @@ func (c *spaceComponentImpl) CreateWithFiles(ctx context.Context, req types.Crea
 	req.Nickname = nickname
 	req.RepoType = types.SpaceRepo
 	req.Readme = generateReadmeData(req.License)
-	resource, err := c.spaceResourceStore.FindByID(ctx, req.ResourceID)
+	resource, err := lookupKubernetesResource(ctx, c.spaceResourceStore, req.ResourceID)
 	if err != nil {
+		if errors.Is(err, errorx.ErrResourceScenarioMismatch) {
+			return nil, err
+		}
 		return nil, errorx.ErrResourceNotFound
 	}
 	_, err = c.repoComponent.CheckAccountAndResource(ctx,
@@ -118,11 +124,13 @@ func (c *spaceComponentImpl) CreateWithFiles(ctx context.Context, req types.Crea
 		return nil, err
 	}
 
-	var templatePath string
+	// Resolve built-in Docker seeds before persisting a repository. A
+	// missing template must not leave a half-created Space.
+	var dockerFiles []gitserver.CommitFile
 	if req.Sdk == types.DOCKER.Name {
-		templatePath, err = c.getSpaceDockerTemplatePath(ctx, req)
+		dockerFiles, err = c.getSpaceDockerTemplateFiles(ctx, req, extraFiles)
 		if err != nil {
-			slog.ErrorContext(ctx, "fail to get space docker template path", slog.Any("error", err))
+			slog.ErrorContext(ctx, "failed to prepare Space Docker template", slog.Any("error", err))
 			return nil, errorx.ErrGetSpaceDockerTemplatePathFailed
 		}
 	}
@@ -161,7 +169,7 @@ func (c *spaceComponentImpl) CreateWithFiles(ctx context.Context, req types.Crea
 
 	dbRepo.Path = repoPath
 
-	err = c.createSpaceDefaultFiles(ctx, dbRepo, req, templatePath, extraFiles)
+	err = c.createSpaceDefaultFiles(ctx, dbRepo, req, dockerFiles, extraFiles)
 	if err != nil {
 		slog.Error("failed to create new space default files", slog.Any("req", req), slog.Any("error", err))
 		return nil, errorx.ErrSpaceInitFailed
@@ -206,27 +214,22 @@ func (c *spaceComponentImpl) CreateWithFiles(ctx context.Context, req types.Crea
 	return space, nil
 }
 
-func (c *spaceComponentImpl) getSpaceDockerTemplatePath(ctx context.Context, req types.CreateSpaceReq) (string, error) {
-	// check docker template
-	if len(req.Template) < 1 {
-		return "", fmt.Errorf("template must be specified when creating a docker space")
+func (c *spaceComponentImpl) getSpaceDockerTemplateFiles(ctx context.Context, req types.CreateSpaceReq, extraFiles []types.SpaceSeedFile) ([]gitserver.CommitFile, error) {
+	if req.Template == "" {
+		return nil, errors.New("template must be specified when creating a docker space")
 	}
 	template, err := c.templateStore.FindByName(ctx, req.Sdk, req.Template)
 	if err != nil {
-		return "", fmt.Errorf("get %s template by name %s error: %w", req.Sdk, req.Template, err)
+		return nil, fmt.Errorf("get %s template by name %s error: %w", req.Sdk, req.Template, err)
 	}
-	if len(template.Path) < 1 {
-		return "", fmt.Errorf("invalid docker template path error: %w", err)
+	if template == nil || template.Path == "" {
+		return nil, errors.New("invalid docker template path")
 	}
-	templatePath, err := getSpaceTemplatePath(template.Path)
-	if err != nil {
-		return "", fmt.Errorf("check docker template path %s error: %w", templatePath, err)
-	}
-	return templatePath, nil
+	return c.genTemplateCommitFiles(template.Path, extraFiles)
 }
 
 func (c *spaceComponentImpl) createSpaceDefaultFiles(ctx context.Context, dbRepo *database.Repository,
-	req types.CreateSpaceReq, templatePath string, extraFiles []types.SpaceSeedFile) error {
+	req types.CreateSpaceReq, dockerFiles []gitserver.CommitFile, extraFiles []types.SpaceSeedFile) error {
 
 	var commitFiles []gitserver.CommitFile
 
@@ -263,28 +266,13 @@ func (c *spaceComponentImpl) createSpaceDefaultFiles(ctx context.Context, dbRepo
 		})
 	}
 
-	if req.Sdk == types.DOCKER.Name && len(templatePath) > 0 {
-		dockerFiles, err := c.getSpaceDockerTemplateFiles(dbRepo, req, templatePath)
+	commitFiles = append(commitFiles, dockerFiles...)
+	if req.Sdk == types.MCPSERVER.Name || req.Sdk == types.NGINX.Name {
+		files, err := c.genTemplateCommitFiles(req.Sdk, nil)
 		if err != nil {
-			return fmt.Errorf("failed to list space docker template files, error: %w", err)
+			return fmt.Errorf("failed to list %s template files: %w", req.Sdk, err)
 		}
-		commitFiles = append(commitFiles, dockerFiles...)
-	}
-
-	if req.Sdk == types.MCPSERVER.Name {
-		mcpFiles, err := c.getSpaceMCPServerTemplateFiles(dbRepo, req)
-		if err != nil {
-			return fmt.Errorf("failed to list space mcp server template files, error: %w", err)
-		}
-		commitFiles = append(commitFiles, mcpFiles...)
-	}
-
-	if req.Sdk == types.NGINX.Name {
-		nginxFiles, err := c.getSpaceNginxTemplateFile(dbRepo, req)
-		if err != nil {
-			return fmt.Errorf("failed to list space nginx template files, error: %w", err)
-		}
-		commitFiles = append(commitFiles, nginxFiles...)
+		commitFiles = append(commitFiles, files...)
 	}
 
 	for _, f := range extraFiles {
@@ -313,57 +301,6 @@ func (c *spaceComponentImpl) createSpaceDefaultFiles(ctx context.Context, dbRepo
 	return nil
 }
 
-func (c *spaceComponentImpl) getSpaceDockerTemplateFiles(dbRepo *database.Repository, req types.CreateSpaceReq, templatePath string) ([]gitserver.CommitFile, error) {
-	// create docker template files
-	entries, err := os.ReadDir(templatePath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list dir %s error: %w", templatePath, err)
-	}
-
-	commitFiles, err := c.genTemplateCommitFiles(entries, req, dbRepo, templatePath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get space docker template files error: %w", err)
-	}
-
-	return commitFiles, nil
-}
-
-func (c *spaceComponentImpl) getSpaceMCPServerTemplateFiles(dbRepo *database.Repository, req types.CreateSpaceReq) ([]gitserver.CommitFile, error) {
-	// create mcp server template files
-	templatePath, err := getSpaceTemplatePath(req.Sdk)
-	if err != nil {
-		return nil, fmt.Errorf("check mcp server template path %s error: %w", templatePath, err)
-	}
-	entries, err := os.ReadDir(templatePath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list dir %s error: %w", templatePath, err)
-	}
-
-	commitFiles, err := c.genTemplateCommitFiles(entries, req, dbRepo, templatePath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to upload space mcp server template files error: %w", err)
-	}
-
-	return commitFiles, nil
-}
-
-func (c *spaceComponentImpl) getSpaceNginxTemplateFile(dbRepo *database.Repository, req types.CreateSpaceReq) ([]gitserver.CommitFile, error) {
-	templatePath, err := getSpaceTemplatePath(req.Sdk)
-	if err != nil {
-		return nil, fmt.Errorf("check space nginx template path %s error: %w", templatePath, err)
-	}
-	entries, err := os.ReadDir(templatePath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list dir %s error: %w", templatePath, err)
-	}
-
-	commitFiles, err := c.genTemplateCommitFiles(entries, req, dbRepo, templatePath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to upload space nginx template files error: %w", err)
-	}
-	return commitFiles, nil
-}
-
 func getSpaceTemplatePath(subPath string) (string, error) {
 	currentDir, err := filepath.Abs(filepath.Dir("."))
 	if err != nil {
@@ -377,17 +314,30 @@ func getSpaceTemplatePath(subPath string) (string, error) {
 	return templatePath, nil
 }
 
-func (c *spaceComponentImpl) genTemplateCommitFiles(entries []os.DirEntry, req types.CreateSpaceReq, dbRepo *database.Repository, templatePath string) ([]gitserver.CommitFile, error) {
-	commitFiles := []gitserver.CommitFile{}
+func (c *spaceComponentImpl) genTemplateCommitFiles(name string, extraFiles []types.SpaceSeedFile) ([]gitserver.CommitFile, error) {
+	name = filepath.Clean(name)
+	templatePath, err := getSpaceTemplatePath(name)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(templatePath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list template directory: %w", err)
+	}
+	hasDockerfile := slices.ContainsFunc(extraFiles, func(f types.SpaceSeedFile) bool { return f.Path == "Dockerfile" })
+	needChatUISeed := name == "model_chatui" && !hasDockerfile
+	commitFiles := make([]gitserver.CommitFile, 0, len(entries))
 	for _, entry := range entries {
-		if !entry.Type().IsRegular() {
+		fileName := entry.Name()
+		if !entry.Type().IsRegular() || (hasDockerfile && fileName == "Dockerfile") {
 			continue
 		}
-		fileName := entry.Name()
-
 		content, err := os.ReadFile(filepath.Join(templatePath, fileName))
 		if err != nil {
-			return nil, fmt.Errorf("failed to read %s/%s file for %s space, cause: %w", templatePath, fileName, req.Sdk, err)
+			return nil, fmt.Errorf("failed to read %s template file %s: %w", name, fileName, err)
+		}
+		if fileName == "Dockerfile" {
+			needChatUISeed = false
 		}
 
 		commitFiles = append(commitFiles, gitserver.CommitFile{
@@ -395,6 +345,9 @@ func (c *spaceComponentImpl) genTemplateCommitFiles(entries []os.DirEntry, req t
 			Path:    fileName,
 			Action:  gitserver.CommitActionCreate,
 		})
+	}
+	if needChatUISeed {
+		return nil, errors.New("missing ChatUI Dockerfile")
 	}
 	return commitFiles, nil
 }
@@ -410,8 +363,26 @@ func (c *spaceComponentImpl) Show(ctx context.Context, namespace, name, currentU
 	if err != nil {
 		return nil, fmt.Errorf("failed to get user %s repo permission, error: %w", currentUser, err)
 	}
+	var shareAccess *types.InstanceShareAccess
 	if !permission.CanRead {
-		return nil, errorx.ErrUnauthorized
+		if currentUser == "" {
+			return nil, errorx.ErrUnauthorized
+		}
+		if c.instanceShare != nil && space.Sdk != types.MCPSERVER.Name {
+			res, shareErr := c.instanceShare.ResolveAccess(ctx, types.InstanceShareTypeSpace, space.ID, currentUser)
+			if shareErr != nil {
+				return nil, fmt.Errorf("failed to check space share permission: %w", shareErr)
+			}
+			if res.Allowed {
+				shareAccess = res.Access
+			} else if res.ExpiredOrRevoked {
+				return nil, errorx.ErrInstanceShareExpiredOrRevoked
+			} else {
+				return nil, errorx.ErrUnauthorized
+			}
+		} else {
+			return nil, errorx.ErrUnauthorized
+		}
 	}
 
 	ns, err := c.repoComponent.GetNameSpaceInfo(ctx, namespace)
@@ -507,14 +478,43 @@ func (c *spaceComponentImpl) Show(ctx context.Context, namespace, name, currentU
 	if needOpWeight {
 		c.addOpWeightToSpaces(ctx, []int64{resSpace.RepositoryID}, []*types.Space{resSpace})
 	}
+	if shareAccess != nil {
+		SanitizeSpaceForShare(resSpace, shareAccess)
+	}
 
 	return resSpace, nil
+}
+
+// AllowSharedReadAccess verifies lightweight non-MCP private space share access
+// without triggering full Show metadata, likes, or replica RPC calls.
+func (c *spaceComponentImpl) AllowSharedReadAccess(ctx context.Context, namespace, name, currentUser string) (bool, error) {
+	if c.instanceShare == nil || currentUser == "" {
+		return false, nil
+	}
+	space, err := c.spaceStore.FindByPath(ctx, namespace, name)
+	if err != nil {
+		return false, err
+	}
+	if space == nil || space.Sdk == types.MCPSERVER.Name {
+		return false, nil
+	}
+	res, err := c.instanceShare.ResolveAccess(ctx, types.InstanceShareTypeSpace, space.ID, currentUser)
+	if err != nil {
+		return false, err
+	}
+	if res.Allowed {
+		return true, nil
+	}
+	if res.ExpiredOrRevoked {
+		return false, errorx.ErrInstanceShareExpiredOrRevoked
+	}
+	return false, nil
 }
 
 func (c *spaceComponentImpl) Update(ctx context.Context, req *types.UpdateSpaceReq) (*types.Space, error) {
 	req.RepoType = types.SpaceRepo
 	if req.ResourceID != nil {
-		resource, err := c.spaceResourceStore.FindByID(ctx, *req.ResourceID)
+		resource, err := lookupKubernetesResource(ctx, c.spaceResourceStore, *req.ResourceID)
 		if err != nil {
 			return nil, fmt.Errorf("fail to find resource by id, %w", err)
 		}
@@ -682,7 +682,6 @@ func (c *spaceComponentImpl) convertReposToSpaces(ctx context.Context, repos []*
 			SdkVersion:    space.SdkVersion,
 			Template:      space.Template,
 			Hardware:      space.Hardware,
-			Secrets:       space.Secrets,
 			CoverImageUrl: space.CoverImageUrl,
 			License:       space.Repository.License,
 			Private:       space.Repository.Private,
@@ -835,14 +834,33 @@ func (c *spaceComponentImpl) UserLikesSpaces(ctx context.Context, req *types.Use
 	return resSpaces, total, nil
 }
 
-func (c *spaceComponentImpl) ListByPath(ctx context.Context, paths []string) ([]*types.Space, error) {
-	var spaces []*types.Space
+func (c *spaceComponentImpl) ListByPath(ctx context.Context, paths []string, currentUser string) ([]*types.Space, error) {
+	if len(paths) == 0 {
+		return nil, nil
+	}
 
-	spacesData, err := c.spaceStore.ListByPath(ctx, paths)
+	var spaces []*types.Space
+	onlyPublic := currentUser == ""
+	spacesData, err := c.spaceStore.ListByPath(ctx, paths, onlyPublic)
 	if err != nil {
 		return nil, fmt.Errorf("list space db failed, %w", err)
 	}
 	for _, data := range spacesData {
+		if data.Repository == nil {
+			continue
+		}
+		if data.Repository.Private {
+			if currentUser == "" {
+				continue
+			}
+			allow, err := c.repoComponent.AllowReadAccessRepo(ctx, data.Repository, currentUser)
+			if err != nil {
+				return nil, fmt.Errorf("failed to check space read permission, error: %w", err)
+			}
+			if !allow {
+				continue
+			}
+		}
 		spaceStatus, _ := c.status(ctx, &data)
 		var tags []types.RepoTag
 		for _, tag := range data.Repository.Tags {
@@ -864,9 +882,7 @@ func (c *spaceComponentImpl) ListByPath(ctx context.Context, paths []string) ([]
 			Sdk:           data.Sdk,
 			SdkVersion:    data.SdkVersion,
 			Template:      data.Template,
-			Env:           data.Env,
 			Hardware:      data.Hardware,
-			Secrets:       data.Secrets,
 			CoverImageUrl: data.CoverImageUrl,
 			License:       data.Repository.License,
 			Private:       data.Repository.Private,
@@ -966,84 +982,17 @@ func (c *spaceComponentImpl) Deploy(ctx context.Context, namespace, name, curren
 		return -1, fmt.Errorf("failed to resolve billing namespace %s, error: %w", namespace, err)
 	}
 
-	userID := space.Repository.UserID
-
-	resID, err := strconv.Atoi(space.SKU)
-	if err != nil {
-		return -1, fmt.Errorf("invalid space %s/%s resource id %s, error: %w", namespace, name, space.SKU, err)
-	}
-
-	resource, err := c.spaceResourceStore.FindByID(ctx, int64(resID))
-	if err != nil {
-		return -1, fmt.Errorf("fail to find resource by id %d, error: %w", resID, err)
-	}
-
-	slog.Info("deploy space with resource", slog.Any("resource", resource), slog.String("namespace", namespace),
-		slog.String("username", currentUser), slog.Any("cluster_id", resource.ClusterID))
-	exclusiveResp, err := c.repoComponent.CheckAccountAndResource(ctx,
-		types.CheckResourceAndAccountReq{
-			UserName:      namespace,
-			ClusterID:     resource.ClusterID,
-			OrderDetailID: 0,
-			CurrentUser:   currentUser,
-		},
-		resource)
+	exclusiveResp, err := c.spaceDeployResources(ctx, space, namespace, currentUser)
 	if err != nil {
 		return -1, err
 	}
-
-	// put repo-type and namespace/name in annotation
-	annotations := make(map[string]string)
-	annotations[types.ResTypeKey] = string(types.SpaceRepo)
-	annotations[types.ResNameKey] = fmt.Sprintf("%s/%s", namespace, name)
-	annotations[types.ResDeployUser] = currentUser
-	annoStr, err := json.Marshal(annotations)
+	annoStr, err := spaceDeployAnnotation(namespace, name, currentUser)
 	if err != nil {
-		slog.Error("fail to create annotations for deploy space", slog.Any("error", err), slog.String("username", currentUser))
 		return -1, err
 	}
-
-	containerPort := types.DefaultContainerPort
-	switch space.Sdk {
-	case types.GRADIO.Name:
-		containerPort = types.GRADIO.Port
-	case types.STREAMLIT.Name:
-		containerPort = types.STREAMLIT.Port
-	case types.NGINX.Name:
-		containerPort = types.NGINX.Port
-	case types.DOCKER.Name:
-		template, err := c.templateStore.FindByName(ctx, types.DOCKER.Name, space.Template)
-		if err != nil {
-			return -1, fmt.Errorf("fail to query %s template %s error: %w", types.DOCKER.Name, space.Template, err)
-		}
-		containerPort = template.Port
-	case types.MCPSERVER.Name:
-		containerPort = types.MCPSERVER.Port
-	}
-
-	var imageID string
-	if space.Sdk != types.DOCKER.Name {
-		var frame *database.RuntimeFramework
-		var err error
-		// check if using old base  space runtime image 1.0.3 for old spaces
-		if (space.Sdk == types.GRADIO.Name && space.SdkVersion != types.GRADIO.Version) ||
-			(space.Sdk == types.STREAMLIT.Name && space.SdkVersion != types.STREAMLIT.Version) {
-			slog.InfoContext(ctx, "Using old base image 1.0.3 for old spaces")
-			frame, err = c.rfs.FindByFrameNameAndDriverVersion(ctx, "space", EngineVersion103, space.DriverVersion)
-			if err != nil {
-				return -1, fmt.Errorf("cannot find available (%s) runtime framework, %w", EngineVersion103, err)
-			}
-		} else {
-			// use latest base space runtime image
-			frame, err = c.rfs.FindSpaceLatestVersion(ctx, "space", space.DriverVersion)
-			if err != nil {
-				return -1, fmt.Errorf("cannot find available latest space runtime framework, %w", err)
-			}
-		}
-
-		if frame != nil {
-			imageID = frame.FrameImage
-		}
+	containerPort, imageID, err := c.spaceRuntime(ctx, space)
+	if err != nil {
+		return -1, err
 	}
 	// map endpoint secure level from repo visibility so rproxy can allow
 	// public access to endpoints (e.g. mcp_server spaces) of public repos
@@ -1058,6 +1007,7 @@ func (c *spaceComponentImpl) Deploy(ctx context.Context, namespace, name, curren
 		Path:          space.Repository.Path,
 		GitPath:       space.Repository.GitPath,
 		GitBranch:     space.Repository.DefaultBranch,
+		CommitID:      c.spaceReleaseCommit(ctx, space.Repository),
 		Sdk:           space.Sdk,
 		SdkVersion:    space.SdkVersion,
 		Template:      space.Template,
@@ -1066,8 +1016,8 @@ func (c *spaceComponentImpl) Deploy(ctx context.Context, namespace, name, curren
 		Secret:        space.Secrets,
 		RepoID:        space.Repository.ID,
 		ModelID:       0,
-		UserID:        userID,
-		Annotation:    string(annoStr),
+		UserID:        space.Repository.UserID,
+		Annotation:    annoStr,
 		ImageID:       imageID,
 		Type:          types.SpaceType,
 		UserUUID:      billingUUID,
@@ -1094,10 +1044,77 @@ func (c *spaceComponentImpl) Deploy(ctx context.Context, namespace, name, curren
 	return deployID, nil
 }
 
+func (c *spaceComponentImpl) spaceDeployResources(ctx context.Context, space *database.Space, namespace, operator string) (*types.CheckExclusiveResp, error) {
+	resID, err := strconv.ParseInt(space.SKU, 10, 64)
+	if err != nil {
+		return nil, fmt.Errorf("invalid space %s resource id %s, error: %w", space.Repository.Path, space.SKU, err)
+	}
+	resource, err := lookupKubernetesResource(ctx, c.spaceResourceStore, resID)
+	if err != nil {
+		return nil, fmt.Errorf("fail to find resource by id %d, error: %w", resID, err)
+	}
+	slog.InfoContext(ctx, "deploy space with resource", "resource_id", resource.ID, "namespace", namespace, "username", operator, "cluster_id", resource.ClusterID)
+	return c.repoComponent.CheckAccountAndResource(ctx, types.CheckResourceAndAccountReq{
+		UserName: namespace, ClusterID: resource.ClusterID, CurrentUser: operator,
+	}, resource)
+}
+
+func spaceDeployAnnotation(namespace, name, operator string) (string, error) {
+	annotation, err := json.Marshal(map[string]string{
+		types.ResTypeKey:    string(types.SpaceRepo),
+		types.ResNameKey:    namespace + "/" + name,
+		types.ResDeployUser: operator,
+	})
+	return string(annotation), err
+}
+
+func (c *spaceComponentImpl) spaceRuntime(ctx context.Context, space *database.Space) (int, string, error) {
+	containerPort := types.DefaultContainerPort
+	switch space.Sdk {
+	case types.GRADIO.Name:
+		containerPort = types.GRADIO.Port
+	case types.STREAMLIT.Name:
+		containerPort = types.STREAMLIT.Port
+	case types.NGINX.Name:
+		containerPort = types.NGINX.Port
+	case types.DOCKER.Name:
+		template, err := c.templateStore.FindByName(ctx, types.DOCKER.Name, space.Template)
+		if err != nil {
+			return 0, "", fmt.Errorf("fail to query %s template %s error: %w", types.DOCKER.Name, space.Template, err)
+		}
+		return template.Port, "", nil
+	case types.MCPSERVER.Name:
+		containerPort = types.MCPSERVER.Port
+	}
+
+	var frame *database.RuntimeFramework
+	var err error
+	// Earlier SDK versions use the legacy Space runtime.
+	if (space.Sdk == types.GRADIO.Name && space.SdkVersion != types.GRADIO.Version) ||
+		(space.Sdk == types.STREAMLIT.Name && space.SdkVersion != types.STREAMLIT.Version) {
+		frame, err = c.rfs.FindByFrameNameAndDriverVersion(ctx, "space", EngineVersion103, space.DriverVersion)
+		if err != nil {
+			return 0, "", fmt.Errorf("cannot find available (%s) runtime framework, %w", EngineVersion103, err)
+		}
+	} else {
+		frame, err = c.rfs.FindSpaceLatestVersion(ctx, "space", space.DriverVersion)
+		if err != nil {
+			return 0, "", fmt.Errorf("cannot find available latest space runtime framework, %w", err)
+		}
+	}
+	if frame == nil {
+		return containerPort, "", nil
+	}
+	return containerPort, frame.FrameImage, nil
+}
+
 func (c *spaceComponentImpl) Wakeup(ctx context.Context, namespace, name, currentUser string) error {
 	s, err := c.spaceStore.FindByPath(ctx, namespace, name)
 	if err != nil {
 		slog.ErrorContext(ctx, "No space found", slog.Any("error", err), slog.String("namespace", namespace), slog.String("name", name))
+		return err
+	}
+	if err := c.requireSpaceWakeupAccess(ctx, s, currentUser); err != nil {
 		return err
 	}
 	if !s.HasAppFile {
@@ -1111,14 +1128,18 @@ func (c *spaceComponentImpl) Wakeup(ctx context.Context, namespace, name, curren
 	if err != nil {
 		return fmt.Errorf("can't get space deployment,%w", err)
 	}
-	return c.deployer.Wakeup(ctx, types.DeployRequest{
+	dr := types.DeployRequest{
 		SpaceID:   s.ID,
 		Namespace: namespace,
 		Name:      name,
 		SvcName:   deploy.SvcName,
 		Endpoint:  deploy.Endpoint,
 		ClusterID: deploy.ClusterID,
-	})
+	}
+	if err := bindSpaceWakeup(&dr, s, deploy, currentUser); err != nil {
+		return err
+	}
+	return c.deployer.Wakeup(ctx, dr)
 }
 
 func (c *spaceComponentImpl) Stop(ctx context.Context, namespace, name, currentUser string) error {
@@ -1130,7 +1151,8 @@ func (c *spaceComponentImpl) Stop(ctx context.Context, namespace, name, currentU
 	if err := c.requireSpaceOperationPermission(ctx, namespace, s, currentUser); err != nil {
 		return err
 	}
-	if !s.HasAppFile {
+	// A missing entry in a rejected push must not prevent stopping the previous release.
+	if !spaceAdmissionEnabled && !s.HasAppFile {
 		return errorx.NoEntryFile(errors.New("no app file"),
 			errorx.Ctx().
 				Set("path", fmt.Sprintf("%s/%s", namespace, name)),
@@ -1271,7 +1293,7 @@ func (c *spaceComponentImpl) status(ctx context.Context, s *database.Space) (typ
 		}, fmt.Errorf("failed to get latest space deploy by space id %d, error: %w", s.ID, err)
 	}
 
-	slog.Debug("space deploy", slog.Any("deploy", deploy))
+	slog.Debug("space deploy", "deploy_id", deploy.ID, "space_id", s.ID)
 	return types.SpaceStatus{
 		SvcName:   svcName,
 		Status:    deployStatusCodeToString(statusCode),
@@ -1297,7 +1319,7 @@ func (c *spaceComponentImpl) StatusByPaths(ctx context.Context, paths []string) 
 		return make(map[string]string), nil
 	}
 
-	dbSpaces, err := c.spaceStore.ListByPath(ctx, paths)
+	dbSpaces, err := c.spaceStore.ListByPath(ctx, paths, false)
 	if err != nil {
 		return nil, fmt.Errorf("failed to find spaces by paths, error: %w", err)
 	}
@@ -1418,7 +1440,7 @@ func (c *spaceComponentImpl) mergeUpdateSpaceRequest(ctx context.Context, space 
 	}
 
 	if req.ResourceID != nil {
-		resource, err := c.spaceResourceStore.FindByID(ctx, *req.ResourceID)
+		resource, err := lookupKubernetesResource(ctx, c.spaceResourceStore, *req.ResourceID)
 		if err != nil {
 			return fmt.Errorf("can't find space resource by id, resource id:%d, error:%w", *req.ResourceID, err)
 		}

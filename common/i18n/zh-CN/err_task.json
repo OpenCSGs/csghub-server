@@ -19,5 +19,8 @@
     },
     "error.TASK-ERR-6": {
         "other": "无法确定资源状态"
+    },
+    "error.TASK-ERR-7": {
+        "other": "所选镜像不支持所选资源的 NPU 型号"
     }
 }

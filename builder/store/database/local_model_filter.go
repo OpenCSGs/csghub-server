@@ -114,7 +114,7 @@ func tagExists(alias string, ids []int64, b *localModelFilterSQLBuilder) string 
 	if len(ids) == 0 {
 		return "FALSE"
 	}
-	return fmt.Sprintf("EXISTS (SELECT 1 FROM repository_tags rt WHERE rt.repository_id = %s.id AND rt.count > 0 AND rt.tag_id IN %s)", alias, b.bindIn(ids))
+	return fmt.Sprintf("%s.id IN (SELECT rt.repository_id FROM repository_tags rt WHERE rt.count > 0 AND rt.tag_id IN %s)", alias, b.bindIn(ids))
 }
 
 type localModelFilterCommon struct {

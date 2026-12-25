@@ -9,8 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"github.com/uptrace/bun"
+	"github.com/uptrace/bun/dialect/pgdialect"
 	"go.temporal.io/sdk/client"
 	tmocks "go.temporal.io/sdk/mocks"
 	mockgit "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/git/gitserver"
@@ -291,6 +294,18 @@ func TestRepoComponent_RepoFullCheck(t *testing.T) {
 		}
 
 		mockRuleStore.EXPECT().Exists(ctx, database.RuleTypeNamespace, req.Namespace).Return(false, nil).Once()
+		raw, sql, err := sqlmock.New()
+		require.NoError(t, err)
+		db := bun.NewDB(raw, pgdialect.New())
+		defer db.Close()
+		repoComp.revisions = database.NewRepoModerationStore(&database.DB{Operator: database.Operator{Core: db}})
+		mockRepoStore.EXPECT().FindByPath(ctx, req.RepoType, req.Namespace, req.Name).Return(&database.Repository{ID: 7, DefaultBranch: "main"}, nil)
+		mockRepoStore.EXPECT().GetUploadReview(ctx, int64(7)).Return(nil, nil).Maybe()
+		sql.ExpectBegin()
+		sql.ExpectExec("UPDATE repositories SET sensitive_check_status = 0 .*id = 7").WillReturnResult(sqlmock.NewResult(0, 1))
+		sql.ExpectQuery("INSERT INTO repository_sensitive_check_states .*ON CONFLICT .*RETURNING").WillReturnRows(sqlmock.NewRows([]string{"branch", "revision", "generation"}).AddRow("main", "old", 2))
+		sql.ExpectCommit()
+		t.Cleanup(func() { require.NoError(t, sql.ExpectationsWereMet()) })
 		mockWorkflowClient := mocktemporal.NewMockClient(t)
 		temporal.Assign(mockWorkflowClient)
 		workflowOptions := client.StartWorkflowOptions{
@@ -298,16 +313,65 @@ func TestRepoComponent_RepoFullCheck(t *testing.T) {
 		}
 		workflowRun := tmocks.NewWorkflowRun(t)
 		workflowRun.On("GetID").Return("wf-id").Once()
-		mockWorkflowClient.EXPECT().ExecuteWorkflow(mock.Anything, workflowOptions, mock.Anything, wfCommon.Repo{
-			Namespace: req.Namespace,
-			Name:      req.Name,
-			RepoType:  req.RepoType,
-		}, cfg).Return(workflowRun, nil).Once()
+		job := wfCommon.RepoRevision{Request: types.RepoModerationRequest(req), RepoID: 7, Generation: 2, BaseBranch: "main", BaseRevision: "old"}
+		job.Request.Branch = "main"
+		mockWorkflowClient.EXPECT().ExecuteWorkflow(mock.Anything, workflowOptions, wfCommon.RepoRevisionWorkflowName, job).Return(workflowRun, nil).Once()
 
 		result, err := repoComp.RepoFullCheck(ctx, req)
 		require.NoError(t, err)
 		require.False(t, result.Skipped)
 		require.Equal(t, "wf-id", result.WorkflowID)
+	})
+
+	t.Run("workflow enqueue canceled still aborts pending status", func(t *testing.T) {
+		mockRepoStore := mockdb.NewMockRepoStore(t)
+		mockRuleStore := mockdb.NewMockRepositoryFileCheckRuleStore(t)
+		repoComp := &repoComponentImpl{
+			rs:            mockRepoStore,
+			whitelistRule: mockRuleStore,
+			config:        &config.Config{},
+		}
+		req := RepoFullCheckRequest{
+			Namespace: "user1",
+			Name:      "repo1",
+			RepoType:  types.ModelRepo,
+		}
+
+		reqCtx, cancel := context.WithCancel(context.Background())
+		mockRuleStore.EXPECT().Exists(reqCtx, database.RuleTypeNamespace, req.Namespace).Return(false, nil).Once()
+		raw, sql, err := sqlmock.New()
+		require.NoError(t, err)
+		db := bun.NewDB(raw, pgdialect.New())
+		defer db.Close()
+		repoComp.revisions = database.NewRepoModerationStore(&database.DB{Operator: database.Operator{Core: db}})
+		mockRepoStore.EXPECT().FindByPath(reqCtx, req.RepoType, req.Namespace, req.Name).Return(&database.Repository{ID: 7, DefaultBranch: "main"}, nil)
+		mockRepoStore.EXPECT().GetUploadReview(reqCtx, int64(7)).Return(nil, nil).Maybe()
+		sql.ExpectBegin()
+		sql.ExpectExec("UPDATE repositories SET sensitive_check_status = 0 .*id = 7").WillReturnResult(sqlmock.NewResult(0, 1))
+		sql.ExpectQuery("INSERT INTO repository_sensitive_check_states .*ON CONFLICT .*RETURNING").WillReturnRows(sqlmock.NewRows([]string{"branch", "revision", "generation"}).AddRow("main", "old", 2))
+		sql.ExpectCommit()
+		sql.ExpectBegin()
+		sql.ExpectQuery("SELECT r.id .*s.generation=2 FOR UPDATE").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(7))
+		sql.ExpectExec("UPDATE repositories SET sensitive_check_status = 3 .*id = 7").WillReturnResult(sqlmock.NewResult(0, 1))
+		sql.ExpectCommit()
+		t.Cleanup(func() { require.NoError(t, sql.ExpectationsWereMet()) })
+
+		mockWorkflowClient := mocktemporal.NewMockClient(t)
+		temporal.Assign(mockWorkflowClient)
+		workflowOptions := client.StartWorkflowOptions{
+			TaskQueue: wfCommon.RepoFullCheckQueue,
+		}
+		job := wfCommon.RepoRevision{Request: types.RepoModerationRequest(req), RepoID: 7, Generation: 2, BaseBranch: "main", BaseRevision: "old"}
+		job.Request.Branch = "main"
+		mockWorkflowClient.EXPECT().ExecuteWorkflow(reqCtx, workflowOptions, wfCommon.RepoRevisionWorkflowName, job).RunAndReturn(
+			func(context.Context, client.StartWorkflowOptions, interface{}, ...interface{}) (client.WorkflowRun, error) {
+				cancel()
+				return nil, context.Canceled
+			},
+		).Once()
+
+		_, err = repoComp.RepoFullCheck(reqCtx, req)
+		require.ErrorIs(t, err, context.Canceled)
 	})
 }
 

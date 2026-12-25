@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"strings"
 	"sync"
 	"time"
@@ -94,11 +95,9 @@ var (
 	}
 )
 
-// resolveTranscriptionDialect picks the dialect from the resolved upstream.
-// Provider is authoritative; the host fallback covers configs that leave
-// provider empty.  Unknown upstreams get the generic dialect, which keeps both
-// ?model= and ?intent= on the upstream URL and passes server events through.
-func resolveTranscriptionDialect(mt *types.ModelTarget) transcriptionDialect {
+// upstreamProviderHost returns the provider and host of the resolved upstream.
+// The host comes from the target URL and may carry a port.
+func upstreamProviderHost(mt *types.ModelTarget) (string, string) {
 	provider, host := "", ""
 	if mt != nil {
 		if mt.Model != nil {
@@ -112,17 +111,65 @@ func resolveTranscriptionDialect(mt *types.ModelTarget) transcriptionDialect {
 			host = hostFromTarget(mt.Target)
 		}
 	}
-	switch strings.ToLower(strings.TrimSpace(provider)) {
-	case "dashscope", "aliyun", "bailian", "alibaba":
-		return dashScopeTranscriptionDialect
-	case "openai", "azure", "azure-openai":
-		return openAITranscriptionDialect
+	return provider, host
+}
+
+// hostMatchesDomain reports whether host is exactly domain or a subdomain of
+// it. A bare substring match would also accept look-alike hosts such as
+// aliyuncs.com.example.org and misclassify a per-response upstream.
+func hostMatchesDomain(host, domain string) bool {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if parsed, _, err := net.SplitHostPort(host); err == nil {
+		host = parsed
 	}
-	host = strings.ToLower(host)
+	host = strings.TrimSuffix(host, ".")
+	return host == domain || strings.HasSuffix(host, "."+domain)
+}
+
+// upstreamVendor classifies the resolved upstream by provider, falling back to
+// the host when the config leaves provider empty.  Provider names win over the
+// host so a proxy endpoint still picks the right dialect.  The "ali" provider
+// alias is intentionally not part of the generic vendor because it also drives
+// the transcription dialect; see dashScopeRealtimeUsage.
+func upstreamVendor(mt *types.ModelTarget) string {
+	provider, host := upstreamProviderHost(mt)
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "dashscope", "aliyun", "aliyuncs", "bailian", "alibaba":
+		return "dashscope"
+	case "openai", "azure", "azure-openai":
+		return "openai"
+	}
 	switch {
-	case strings.Contains(host, "aliyuncs.com"):
+	case hostMatchesDomain(host, "aliyuncs.com"):
+		return "dashscope"
+	case hostMatchesDomain(host, "api.openai.com"), hostMatchesDomain(host, "openai.azure.com"):
+		return "openai"
+	default:
+		return ""
+	}
+}
+
+// dashScopeRealtimeUsage reports whether a default realtime session must treat
+// response.done usage as a running session total.  DashScope is identified by
+// the shared vendor detection, plus the "ali" provider alias the admin console
+// writes for Alibaba Cloud upstreams.  The alias stays scoped to this decision
+// so a proxy transcription session keeps the generic dialect.
+func dashScopeRealtimeUsage(mt *types.ModelTarget) bool {
+	if upstreamVendor(mt) == "dashscope" {
+		return true
+	}
+	provider, _ := upstreamProviderHost(mt)
+	return strings.EqualFold(strings.TrimSpace(provider), "ali")
+}
+
+// resolveTranscriptionDialect picks the dialect from the resolved upstream.
+// Unknown upstreams get the generic dialect, which keeps both ?model= and
+// ?intent= on the upstream URL and passes server events through.
+func resolveTranscriptionDialect(mt *types.ModelTarget) transcriptionDialect {
+	switch upstreamVendor(mt) {
+	case "dashscope":
 		return dashScopeTranscriptionDialect
-	case host == "api.openai.com", strings.Contains(host, "openai.azure.com"):
+	case "openai":
 		return openAITranscriptionDialect
 	default:
 		return genericTranscriptionDialect

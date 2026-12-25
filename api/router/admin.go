@@ -38,6 +38,8 @@ func createAdminAcademyRoutes(apiGroup *gin.RouterGroup, mc middleware.Middlewar
 	hackathon.GET("/hackathons/:id/submissions", (&adminSharedRouteHandler{target: proxyToAPI("/api/v1/academy/admin/hackathons/%s/submissions", "id")}).AcademyHackathonSubmissions)
 	hackathon.GET("/hackathons/:id/invitations", (&adminSharedRouteHandler{target: proxyToAPI("/api/v1/academy/admin/hackathons/%s/invitations", "id")}).AcademyHackathonInvitations)
 	hackathon.GET("/hackathons/:id/invitations/statistics", (&adminSharedRouteHandler{target: proxyToAPI("/api/v1/academy/admin/hackathons/%s/invitations/statistics", "id")}).AcademyHackathonInvitationStatistics)
+	hackathon.GET("/hackathons/:id/invitations/redemptions", (&adminSharedRouteHandler{target: proxyToAPI("/api/v1/academy/admin/hackathons/%s/invitations/redemptions", "id")}).AcademyHackathonInvitationRedemptions)
+	hackathon.GET("/hackathons/:id/invitations/daily", (&adminSharedRouteHandler{target: proxyToAPI("/api/v1/academy/admin/hackathons/%s/invitations/daily", "id")}).AcademyHackathonInvitationDaily)
 	hackathon.GET("/hackathons/:id/registrations", (&adminSharedRouteHandler{target: proxyToAPI("/api/v1/academy/admin/hackathons/%s/registrations", "id")}).AcademyHackathonRegistrations)
 	hackathon.POST("/hackathons/:id/submissions/:submission_id/judge", (&adminSharedRouteHandler{target: proxyToAPI("/api/v1/academy/admin/hackathons/%s/submissions/%s/judge", "id", "submission_id")}).AcademyJudgeHackathonSubmission)
 	hackathon.GET("/hackathons/:id/registrations/export", (&adminSharedRouteHandler{target: proxyToAPI("/api/v1/academy/admin/hackathons/%s/registrations/export", "id")}).AcademyExportHackathonRegistrations)
@@ -75,7 +77,7 @@ func createAdminCommonTagRoute(apiGroup *gin.RouterGroup, middlewareCollection m
 func createAdminCommonUserRoutes(apiGroup *gin.RouterGroup, middlewareCollection middleware.MiddlewareCollection, user *handler.InternalServiceProxyHandler) {
 	group := apiGroup.Group("/admin/common/user", middlewareCollection.Auth.PlatformAdmin(types.AdminPermissionAny))
 	group.GET("/:identifier", (&adminSharedRouteHandler{target: user.ProxyToApi("/api/v1/admin/common/user/%s", "identifier")}).CommonUser)
-	group.PUT("/:identifier", (&adminSharedRouteHandler{target: user.ProxyToApi("/api/v1/admin/common/user/%s", "identifier")}).CommonUpdateUser)
+	group.PUT("/:identifier", middlewareCollection.EmailVerification.Check, (&adminSharedRouteHandler{target: user.ProxyToApi("/api/v1/admin/common/user/%s", "identifier")}).CommonUpdateUser)
 	group.POST("/tags", (&adminSharedRouteHandler{target: user.ProxyToApi("/api/v1/admin/common/user/tags")}).CommonUserTags)
 	group.POST("/email-verification-code/:email", (&adminSharedRouteHandler{target: user.ProxyToApi("/api/v1/admin/common/user/email-verification-code/%s", "email")}).CommonEmailVerificationCode)
 }
@@ -171,6 +173,7 @@ func (h *adminSharedRouteHandler) CommonUser(ctx *gin.Context) { h.target(ctx) }
 // @Failure 400 {object} types.APIBadRequest
 // @Failure 401 {object} types.APIUnauthorized
 // @Failure 403 {object} types.APIForbidden
+// @Failure 429 {object} types.APITooManyRequests "Too many email verification attempts"
 // @Failure 500 {object} types.APIInternalServerError
 // @Router /admin/common/user/{identifier} [put]
 func (h *adminSharedRouteHandler) CommonUpdateUser(ctx *gin.Context) { h.target(ctx) }
@@ -406,6 +409,7 @@ func (h *adminSharedRouteHandler) UpdateBroadcast(ctx *gin.Context) { h.target(c
 // adminAccountUserHandler documents account user routes that reuse the user service.
 type adminAccountUserHandler struct {
 	list       gin.HandlerFunc
+	all        gin.HandlerFunc
 	show       gin.HandlerFunc
 	update     gin.HandlerFunc
 	verify     gin.HandlerFunc
@@ -430,6 +434,7 @@ type adminAccountOrganizationHandler struct {
 func createAdminAccountUserRoutes(apiGroup *gin.RouterGroup, middlewareCollection middleware.MiddlewareCollection, userProxy *handler.InternalServiceProxyHandler, verificationEnabled bool) {
 	h := &adminAccountUserHandler{
 		list:       userProxy.ProxyToApi("/api/v1/admin/account/user/users"),
+		all:        userProxy.ProxyToApi("/api/v1/admin/account/user/users/all"),
 		show:       userProxy.ProxyToApi("/api/v1/admin/account/user/user/%s", "identifier"),
 		update:     userProxy.ProxyToApi("/api/v1/admin/account/user/user/%s", "identifier"),
 		tags:       userProxy.ProxyToApi("/api/v1/admin/account/user/user/%s/tags", "identifier"),
@@ -437,9 +442,10 @@ func createAdminAccountUserRoutes(apiGroup *gin.RouterGroup, middlewareCollectio
 	}
 	user := apiGroup.Group("/admin/account/user")
 	user.GET("/users", middlewareCollection.Auth.PlatformAdmin(types.AdminAccountUserRead), h.List)
+	user.GET("/users/all", middlewareCollection.Auth.PlatformAdmin(types.AdminAccountUserRead), h.All)
 	createAdminAccountStatusRoutes(apiGroup, middlewareCollection, userProxy)
 	user.GET("/user/:identifier", middlewareCollection.Auth.PlatformAdmin(types.AdminAccountUserRead), h.Show)
-	user.PUT("/user/:identifier", middlewareCollection.Auth.PlatformAdmin(types.AdminAccountUser), h.Update)
+	user.PUT("/user/:identifier", middlewareCollection.Auth.PlatformAdmin(types.AdminAccountUser), middlewareCollection.EmailVerification.Check, h.Update)
 	if verificationEnabled {
 		h.verify = userProxy.ProxyToApi("/api/v1/admin/account/user/user/verify/%s", "uuid")
 		user.GET("/user/verify/:uuid", middlewareCollection.Auth.PlatformAdmin(types.AdminAccountUser), h.Verify)
@@ -490,12 +496,34 @@ func createAdminAccountOrganizationHierarchyRoutes(apiGroup *gin.RouterGroup, mi
 // @Param page query int false "Page number"
 // @Param per query int false "Page size"
 // @Param search query string false "Search text"
-// @Param verify_status query string false "Verification status"
+// @Param verify_status query string false "Verification status" Enums(none, pending, approved, rejected)
 // @Success 200 {object} types.Response{}
 // @Failure 401 {object} types.APIUnauthorized
 // @Failure 403 {object} types.APIForbidden
 // @Router /admin/account/user/users [get]
 func (h *adminAccountUserHandler) List(ctx *gin.Context) { h.list(ctx) }
+
+// All returns all retained users, including soft-deleted users, through the existing user service.
+// @Security ApiKey
+// @Summary List all retained users for account administration
+// @Description Requires administrator authorization checked by both route layers. CE requires the global administrator wildcard; EE and SaaS accept account/user:read or a broader grant that implies it. Unlike the active-user list, this entry also returns soft-deleted users whose records remain in the database, and those records carry a non-zero deleted_at.
+// @Tags Admin Account User
+// @Produce json
+// @Param page query int false "Page number (default 1)"
+// @Param per query int false "Page size (default 50, maximum 100)"
+// @Param search query string false "Case-insensitive substring of username, email, or phone"
+// @Param exact_match query bool false "Match the search text exactly instead of by substring (default false)"
+// @Param verify_status query string false "Filter by verification status" Enums(none, pending, approved, rejected)
+// @Param labels query []string false "Filter by user labels, such as ['vip', 'basic']" collectionFormat(multi)
+// @Param sort_by query string false "Sort field; defaults to id" Enums(id, last_login_at)
+// @Param sort_order query string false "Sort direction, case-insensitive; defaults to asc" Enums(asc, desc)
+// @Success 200 {object} types.Response{data=types.AdminUserList} "OK"
+// @Failure 400 {object} types.APIBadRequest "Bad request"
+// @Failure 401 {object} types.APIUnauthorized
+// @Failure 403 {object} types.APIForbidden
+// @Failure 500 {object} types.APIInternalServerError
+// @Router /admin/account/user/users/all [get]
+func (h *adminAccountUserHandler) All(ctx *gin.Context) { h.all(ctx) }
 
 // AdminCandidateUsers searches users eligible for administrator role assignment.
 // @Security ApiKey
@@ -539,6 +567,7 @@ func (h *adminAccountUserHandler) Show(ctx *gin.Context) { h.show(ctx) }
 // @Success 200 {object} types.Response{}
 // @Failure 401 {object} types.APIUnauthorized
 // @Failure 403 {object} types.APIForbidden
+// @Failure 429 {object} types.APITooManyRequests "Too many email verification attempts"
 // @Router /admin/account/user/user/{identifier} [put]
 func (h *adminAccountUserHandler) Update(ctx *gin.Context) { h.update(ctx) }
 
@@ -1357,6 +1386,7 @@ func (h *adminSharedRouteHandler) AcademyHackathonSubmissions(ctx *gin.Context) 
 
 // AcademyHackathonInvitations forwards one authorized hackathon operation with its original payload.
 // @Security ApiKey
+// @Summary List hackathon invitation links
 // @Summary List hackathon invitations
 // @Description Requires academy/hackathon; query parameters, body, and downstream responses are preserved.
 // @Tags Admin Academy Hackathon
@@ -1384,6 +1414,40 @@ func (h *adminSharedRouteHandler) AcademyHackathonInvitations(ctx *gin.Context) 
 // @Failure 500 {object} types.APIInternalServerError
 // @Router /admin/academy/hackathon/hackathons/{id}/invitations/statistics [get]
 func (h *adminSharedRouteHandler) AcademyHackathonInvitationStatistics(ctx *gin.Context) {
+	h.target(ctx)
+}
+
+// AcademyHackathonInvitationDaily forwards one authorized hackathon operation with its original payload.
+// @Security ApiKey
+// @Summary Hackathon invitation daily statistics
+// @Description Requires academy/hackathon; query parameters, body, and downstream responses are preserved.
+// @Tags Admin Academy Hackathon
+// @Produce json
+// @Param id path string true "Resource identifier"
+// @Param from query string false "Start date (YYYY-MM-DD)"
+// @Param to query string false "End date (YYYY-MM-DD, inclusive)"
+// @Success 200 {object} types.Response{}
+// @Failure 400 {object} types.APIBadRequest
+// @Failure 401 {object} types.APIUnauthorized
+// @Failure 403 {object} types.APIForbidden
+// @Failure 500 {object} types.APIInternalServerError
+// @Router /admin/academy/hackathon/hackathons/{id}/invitations/daily [get]
+func (h *adminSharedRouteHandler) AcademyHackathonInvitationDaily(ctx *gin.Context) { h.target(ctx) }
+
+// AcademyHackathonInvitationRedemptions forwards one authorized hackathon operation with its original payload.
+// @Security ApiKey
+// @Summary Hackathon invitation redemptions
+// @Description Requires academy/hackathon; query parameters, body, and downstream responses are preserved.
+// @Tags Admin Academy Hackathon
+// @Produce json
+// @Param id path string true "Resource identifier"
+// @Success 200 {object} types.Response{}
+// @Failure 400 {object} types.APIBadRequest
+// @Failure 401 {object} types.APIUnauthorized
+// @Failure 403 {object} types.APIForbidden
+// @Failure 500 {object} types.APIInternalServerError
+// @Router /admin/academy/hackathon/hackathons/{id}/invitations/redemptions [get]
+func (h *adminSharedRouteHandler) AcademyHackathonInvitationRedemptions(ctx *gin.Context) {
 	h.target(ctx)
 }
 
@@ -1441,7 +1505,7 @@ func (h *adminSharedRouteHandler) AcademyExportHackathonRegistrations(ctx *gin.C
 }
 
 // adminAssetResourceAliasHandler reuses repository operations under asset permissions.
-type adminAssetResourceAliasHandler struct{ index, show, update, size gin.HandlerFunc }
+type adminAssetResourceAliasHandler struct{ index, show, update, size, mirror, mirrorSync gin.HandlerFunc }
 
 // createAdminAssetModelRoutes registers shared model repository operations.
 func createAdminAssetModelRoutes(apiGroup *gin.RouterGroup, middlewareCollection middleware.MiddlewareCollection, resource *handler.ModelHandler, repo *handler.RepoHandler) {
@@ -1513,6 +1577,7 @@ func (h *adminAssetResourceAliasHandler) ShowModel(ctx *gin.Context) { h.show(ct
 // @Success 200 {object} types.Response{}
 // @Failure 401 {object} types.APIUnauthorized
 // @Failure 403 {object} types.APIForbidden
+// @Failure 409 {object} types.APIBadRequest "XNET_MIGRATION_REQUIRED: current default branch is not ready for XNet"
 // @Router /admin/asset/model/models/{namespace}/{name} [put]
 func (h *adminAssetResourceAliasHandler) UpdateModel(ctx *gin.Context) { h.update(ctx) }
 
@@ -1533,12 +1598,14 @@ func (h *adminAssetResourceAliasHandler) SizeModel(ctx *gin.Context) { h.size(ct
 
 // createAdminAssetDatasetRoutes registers shared dataset repository operations.
 func createAdminAssetDatasetRoutes(apiGroup *gin.RouterGroup, middlewareCollection middleware.MiddlewareCollection, resource *handler.DatasetHandler, repo *handler.RepoHandler) {
-	h := &adminAssetResourceAliasHandler{index: resource.Index, show: resource.Show, update: resource.Update, size: repo.GetRepoSizeByBranch}
+	h := &adminAssetResourceAliasHandler{index: resource.Index, show: resource.Show, update: resource.Update, size: repo.GetRepoSizeByBranch, mirror: repo.GetMirror, mirrorSync: repo.SyncMirror}
 	group := apiGroup.Group("/admin/asset/dataset/datasets", middlewareCollection.Auth.PlatformAdmin(types.AdminAssetDataset), middleware.RepoType(types.DatasetRepo), middlewareCollection.Repo.RepoExists)
 	group.GET("", h.ListDataset)
 	group.GET("/:namespace/:name", h.ShowDataset)
 	group.PUT("/:namespace/:name", h.UpdateDataset)
 	group.GET("/:namespace/:name/size/:branch", h.SizeDataset)
+	group.GET("/:namespace/:name/mirror", h.MirrorDataset)
+	group.POST("/:namespace/:name/mirror/sync", h.MirrorSyncDataset)
 }
 
 // ListDataset serves the shared dataset list operation for asset administration.
@@ -1615,14 +1682,46 @@ func (h *adminAssetResourceAliasHandler) UpdateDataset(ctx *gin.Context) { h.upd
 // @Router /admin/asset/dataset/datasets/{namespace}/{name}/size/{branch} [get]
 func (h *adminAssetResourceAliasHandler) SizeDataset(ctx *gin.Context) { h.size(ctx) }
 
+// MirrorDataset serves the shared /datasets/:namespace/:name/mirror operation for asset/dataset.
+// @Security ApiKey
+// @Summary Get mirror info for dataset administration
+// @Description Requires asset/dataset administrator permission.
+// @Tags Admin Asset Dataset
+// @Produce json
+// @Param        namespace path string true "repo owner name"
+// @Param        name path string true "repo name"
+// @Success 200 {object} types.Response{}
+// @Failure 401 {object} types.APIUnauthorized
+// @Failure 403 {object} types.APIForbidden
+// @Router /admin/asset/dataset/datasets/{namespace}/{name}/mirror [get]
+func (h *adminAssetResourceAliasHandler) MirrorDataset(ctx *gin.Context) { h.mirror(ctx) }
+
+// MirrorSyncDataset serves the shared /datasets/:namespace/:name/mirror/sync operation for asset/dataset.
+// @Security ApiKey
+// @Summary Sync mirror for dataset administration
+// @Description Requires asset/dataset administrator permission.
+// @Tags Admin Asset Dataset
+// @Accept json
+// @Produce json
+// @Param        namespace path string true "repo owner name"
+// @Param        name path string true "repo name"
+// @Param        body body types.SyncMirrorParams false "scheduling options"
+// @Success 200 {object} types.Response{}
+// @Failure 401 {object} types.APIUnauthorized
+// @Failure 403 {object} types.APIForbidden
+// @Router /admin/asset/dataset/datasets/{namespace}/{name}/mirror/sync [post]
+func (h *adminAssetResourceAliasHandler) MirrorSyncDataset(ctx *gin.Context) { h.mirrorSync(ctx) }
+
 // createAdminAssetCodeRoutes registers shared code repository operations.
 func createAdminAssetCodeRoutes(apiGroup *gin.RouterGroup, middlewareCollection middleware.MiddlewareCollection, resource *handler.CodeHandler, repo *handler.RepoHandler) {
-	h := &adminAssetResourceAliasHandler{index: resource.Index, show: resource.Show, update: resource.Update, size: repo.GetRepoSizeByBranch}
+	h := &adminAssetResourceAliasHandler{index: resource.Index, show: resource.Show, update: resource.Update, size: repo.GetRepoSizeByBranch, mirror: repo.GetMirror, mirrorSync: repo.SyncMirror}
 	group := apiGroup.Group("/admin/asset/code/codes", middlewareCollection.Auth.PlatformAdmin(types.AdminAssetCode), middleware.RepoType(types.CodeRepo), middlewareCollection.Repo.RepoExists)
 	group.GET("", h.ListCode)
 	group.GET("/:namespace/:name", h.ShowCode)
 	group.PUT("/:namespace/:name", h.UpdateCode)
 	group.GET("/:namespace/:name/size/:branch", h.SizeCode)
+	group.GET("/:namespace/:name/mirror", h.MirrorCode)
+	group.POST("/:namespace/:name/mirror/sync", h.MirrorSyncCode)
 }
 
 // ListCode serves the shared code list operation for asset administration.
@@ -1694,14 +1793,46 @@ func (h *adminAssetResourceAliasHandler) UpdateCode(ctx *gin.Context) { h.update
 // @Router /admin/asset/code/codes/{namespace}/{name}/size/{branch} [get]
 func (h *adminAssetResourceAliasHandler) SizeCode(ctx *gin.Context) { h.size(ctx) }
 
+// MirrorCode serves the shared /codes/:namespace/:name/mirror operation for asset/code.
+// @Security ApiKey
+// @Summary Get mirror info for code administration
+// @Description Requires asset/code administrator permission.
+// @Tags Admin Asset Code
+// @Produce json
+// @Param        namespace path string true "repo owner name"
+// @Param        name path string true "repo name"
+// @Success 200 {object} types.Response{}
+// @Failure 401 {object} types.APIUnauthorized
+// @Failure 403 {object} types.APIForbidden
+// @Router /admin/asset/code/codes/{namespace}/{name}/mirror [get]
+func (h *adminAssetResourceAliasHandler) MirrorCode(ctx *gin.Context) { h.mirror(ctx) }
+
+// MirrorSyncCode serves the shared /codes/:namespace/:name/mirror/sync operation for asset/code.
+// @Security ApiKey
+// @Summary Sync mirror for code administration
+// @Description Requires asset/code administrator permission.
+// @Tags Admin Asset Code
+// @Accept json
+// @Produce json
+// @Param        namespace path string true "repo owner name"
+// @Param        name path string true "repo name"
+// @Param        body body types.SyncMirrorParams false "scheduling options"
+// @Success 200 {object} types.Response{}
+// @Failure 401 {object} types.APIUnauthorized
+// @Failure 403 {object} types.APIForbidden
+// @Router /admin/asset/code/codes/{namespace}/{name}/mirror/sync [post]
+func (h *adminAssetResourceAliasHandler) MirrorSyncCode(ctx *gin.Context) { h.mirrorSync(ctx) }
+
 // createAdminAssetSpaceRoutes registers shared space repository operations.
 func createAdminAssetSpaceRoutes(apiGroup *gin.RouterGroup, middlewareCollection middleware.MiddlewareCollection, resource *handler.SpaceHandler, repo *handler.RepoHandler) {
-	h := &adminAssetResourceAliasHandler{index: resource.Index, show: resource.Show, update: resource.Update, size: repo.GetRepoSizeByBranch}
+	h := &adminAssetResourceAliasHandler{index: resource.Index, show: resource.Show, update: resource.Update, size: repo.GetRepoSizeByBranch, mirror: repo.GetMirror, mirrorSync: repo.SyncMirror}
 	group := apiGroup.Group("/admin/asset/space/spaces", middlewareCollection.Auth.PlatformAdmin(types.AdminAssetSpace), middleware.RepoType(types.SpaceRepo), middlewareCollection.Repo.RepoExists)
 	group.GET("", h.ListSpace)
 	group.GET("/:namespace/:name", h.ShowSpace)
 	group.PUT("/:namespace/:name", h.UpdateSpace)
 	group.GET("/:namespace/:name/size/:branch", h.SizeSpace)
+	group.GET("/:namespace/:name/mirror", h.MirrorSpace)
+	group.POST("/:namespace/:name/mirror/sync", h.MirrorSyncSpace)
 }
 
 // ListSpace serves the shared space list operation for asset administration.
@@ -1773,14 +1904,46 @@ func (h *adminAssetResourceAliasHandler) UpdateSpace(ctx *gin.Context) { h.updat
 // @Router /admin/asset/space/spaces/{namespace}/{name}/size/{branch} [get]
 func (h *adminAssetResourceAliasHandler) SizeSpace(ctx *gin.Context) { h.size(ctx) }
 
+// MirrorSpace serves the shared /spaces/:namespace/:name/mirror operation for asset/space.
+// @Security ApiKey
+// @Summary Get mirror info for space administration
+// @Description Requires asset/space administrator permission.
+// @Tags Admin Asset Space
+// @Produce json
+// @Param        namespace path string true "repo owner name"
+// @Param        name path string true "repo name"
+// @Success 200 {object} types.Response{}
+// @Failure 401 {object} types.APIUnauthorized
+// @Failure 403 {object} types.APIForbidden
+// @Router /admin/asset/space/spaces/{namespace}/{name}/mirror [get]
+func (h *adminAssetResourceAliasHandler) MirrorSpace(ctx *gin.Context) { h.mirror(ctx) }
+
+// MirrorSyncSpace serves the shared /spaces/:namespace/:name/mirror/sync operation for asset/space.
+// @Security ApiKey
+// @Summary Sync mirror for space administration
+// @Description Requires asset/space administrator permission.
+// @Tags Admin Asset Space
+// @Accept json
+// @Produce json
+// @Param        namespace path string true "repo owner name"
+// @Param        name path string true "repo name"
+// @Param        body body types.SyncMirrorParams false "scheduling options"
+// @Success 200 {object} types.Response{}
+// @Failure 401 {object} types.APIUnauthorized
+// @Failure 403 {object} types.APIForbidden
+// @Router /admin/asset/space/spaces/{namespace}/{name}/mirror/sync [post]
+func (h *adminAssetResourceAliasHandler) MirrorSyncSpace(ctx *gin.Context) { h.mirrorSync(ctx) }
+
 // createAdminAssetMCPRoutes registers shared mcp repository operations.
 func createAdminAssetMCPRoutes(apiGroup *gin.RouterGroup, middlewareCollection middleware.MiddlewareCollection, resource *handler.MCPServerHandler, repo *handler.RepoHandler) {
-	h := &adminAssetResourceAliasHandler{index: resource.Index, show: resource.Show, update: resource.Update, size: repo.GetRepoSizeByBranch}
+	h := &adminAssetResourceAliasHandler{index: resource.Index, show: resource.Show, update: resource.Update, size: repo.GetRepoSizeByBranch, mirror: repo.GetMirror, mirrorSync: repo.SyncMirror}
 	group := apiGroup.Group("/admin/asset/mcp/mcps", middlewareCollection.Auth.PlatformAdmin(types.AdminAssetMCP), middleware.RepoType(types.MCPServerRepo), middlewareCollection.Repo.RepoExists)
 	group.GET("", h.ListMCP)
 	group.GET("/:namespace/:name", h.ShowMCP)
 	group.PUT("/:namespace/:name", h.UpdateMCP)
 	group.GET("/:namespace/:name/size/:branch", h.SizeMCP)
+	group.GET("/:namespace/:name/mirror", h.MirrorMCP)
+	group.POST("/:namespace/:name/mirror/sync", h.MirrorSyncMCP)
 }
 
 // ListMCP serves the shared mcp list operation for asset administration.
@@ -1850,14 +2013,46 @@ func (h *adminAssetResourceAliasHandler) UpdateMCP(ctx *gin.Context) { h.update(
 // @Router /admin/asset/mcp/mcps/{namespace}/{name}/size/{branch} [get]
 func (h *adminAssetResourceAliasHandler) SizeMCP(ctx *gin.Context) { h.size(ctx) }
 
+// MirrorMCP serves the shared /mcps/:namespace/:name/mirror operation for asset/mcp.
+// @Security ApiKey
+// @Summary Get mirror info for mcp administration
+// @Description Requires asset/mcp administrator permission.
+// @Tags Admin Asset MCP
+// @Produce json
+// @Param        namespace path string true "repo owner name"
+// @Param        name path string true "repo name"
+// @Success 200 {object} types.Response{}
+// @Failure 401 {object} types.APIUnauthorized
+// @Failure 403 {object} types.APIForbidden
+// @Router /admin/asset/mcp/mcps/{namespace}/{name}/mirror [get]
+func (h *adminAssetResourceAliasHandler) MirrorMCP(ctx *gin.Context) { h.mirror(ctx) }
+
+// MirrorSyncMCP serves the shared /mcps/:namespace/:name/mirror/sync operation for asset/mcp.
+// @Security ApiKey
+// @Summary Sync mirror for mcp administration
+// @Description Requires asset/mcp administrator permission.
+// @Tags Admin Asset MCP
+// @Accept json
+// @Produce json
+// @Param        namespace path string true "repo owner name"
+// @Param        name path string true "repo name"
+// @Param        body body types.SyncMirrorParams false "scheduling options"
+// @Success 200 {object} types.Response{}
+// @Failure 401 {object} types.APIUnauthorized
+// @Failure 403 {object} types.APIForbidden
+// @Router /admin/asset/mcp/mcps/{namespace}/{name}/mirror/sync [post]
+func (h *adminAssetResourceAliasHandler) MirrorSyncMCP(ctx *gin.Context) { h.mirrorSync(ctx) }
+
 // createAdminAssetSkillRoutes registers shared skill repository operations.
 func createAdminAssetSkillRoutes(apiGroup *gin.RouterGroup, middlewareCollection middleware.MiddlewareCollection, resource *handler.SkillHandler, repo *handler.RepoHandler) {
-	h := &adminAssetResourceAliasHandler{index: resource.Index, show: resource.Show, update: resource.Update, size: repo.GetRepoSizeByBranch}
+	h := &adminAssetResourceAliasHandler{index: resource.Index, show: resource.Show, update: resource.Update, size: repo.GetRepoSizeByBranch, mirror: repo.GetMirror, mirrorSync: repo.SyncMirror}
 	group := apiGroup.Group("/admin/asset/skill/skills", middlewareCollection.Auth.PlatformAdmin(types.AdminAssetSkill), middleware.RepoType(types.SkillRepo), middlewareCollection.Repo.RepoExists)
 	group.GET("", h.ListSkill)
 	group.GET("/:namespace/:name", h.ShowSkill)
 	group.PUT("/:namespace/:name", h.UpdateSkill)
 	group.GET("/:namespace/:name/size/:branch", h.SizeSkill)
+	group.GET("/:namespace/:name/mirror", h.MirrorSkill)
+	group.POST("/:namespace/:name/mirror/sync", h.MirrorSyncSkill)
 }
 
 // ListSkill serves the shared skill list operation for asset administration.
@@ -1923,6 +2118,36 @@ func (h *adminAssetResourceAliasHandler) UpdateSkill(ctx *gin.Context) { h.updat
 // @Failure 403 {object} types.APIForbidden
 // @Router /admin/asset/skill/skills/{namespace}/{name}/size/{branch} [get]
 func (h *adminAssetResourceAliasHandler) SizeSkill(ctx *gin.Context) { h.size(ctx) }
+
+// MirrorSkill serves the shared /skills/:namespace/:name/mirror operation for asset/skill.
+// @Security ApiKey
+// @Summary Get mirror info for skill administration
+// @Description Requires asset/skill administrator permission.
+// @Tags Admin Asset Skill
+// @Produce json
+// @Param        namespace path string true "repo owner name"
+// @Param        name path string true "repo name"
+// @Success 200 {object} types.Response{}
+// @Failure 401 {object} types.APIUnauthorized
+// @Failure 403 {object} types.APIForbidden
+// @Router /admin/asset/skill/skills/{namespace}/{name}/mirror [get]
+func (h *adminAssetResourceAliasHandler) MirrorSkill(ctx *gin.Context) { h.mirror(ctx) }
+
+// MirrorSyncSkill serves the shared /skills/:namespace/:name/mirror/sync operation for asset/skill.
+// @Security ApiKey
+// @Summary Sync mirror for skill administration
+// @Description Requires asset/skill administrator permission.
+// @Tags Admin Asset Skill
+// @Accept json
+// @Produce json
+// @Param        namespace path string true "repo owner name"
+// @Param        name path string true "repo name"
+// @Param        body body types.SyncMirrorParams false "scheduling options"
+// @Success 200 {object} types.Response{}
+// @Failure 401 {object} types.APIUnauthorized
+// @Failure 403 {object} types.APIForbidden
+// @Router /admin/asset/skill/skills/{namespace}/{name}/mirror/sync [post]
+func (h *adminAssetResourceAliasHandler) MirrorSyncSkill(ctx *gin.Context) { h.mirrorSync(ctx) }
 
 // createAdminAssetTagReadRoutes registers shared operations for their owning administrator submodules.
 func createAdminAssetTagReadRoutes(apiGroup *gin.RouterGroup, middlewareCollection middleware.MiddlewareCollection, tags *handler.TagsHandler) {
@@ -2025,6 +2250,7 @@ func createAdminModelCrossRoutes(apiGroup *gin.RouterGroup, middlewareCollection
 	apiGroup.GET("/admin/asset/model/models/:namespace/:name/serverless", middlewareCollection.Auth.PlatformAdmin(types.AdminAssetModel), middleware.RepoType(types.ModelRepo), middlewareCollection.Repo.RepoExists, (&adminSharedRouteHandler{target: model.GetDeployServerless}).AssetModelServerless)
 	apiGroup.GET("/admin/asset/model/models/:namespace/:name/mirror", middlewareCollection.Auth.PlatformAdmin(types.AdminAssetModel), middleware.RepoType(types.ModelRepo), middlewareCollection.Repo.RepoExists, (&adminSharedRouteHandler{target: repo.GetMirror}).AssetModelMirror)
 	apiGroup.POST("/admin/asset/model/models/:namespace/:name/mirror/sync", middlewareCollection.Auth.PlatformAdmin(types.AdminAssetModel), middleware.RepoType(types.ModelRepo), middlewareCollection.Repo.RepoExists, (&adminSharedRouteHandler{target: repo.SyncMirror}).AssetModelMirrorSync)
+	apiGroup.GET("/admin/apigateway/public_inference/models", middlewareCollection.Auth.PlatformAdmin(types.AdminAPIGatewayPublicInference), middleware.RepoType(types.ModelRepo), (&adminSharedRouteHandler{target: model.Index}).PublicInferenceModels)
 	apiGroup.GET("/admin/apigateway/public_inference/models/:namespace/:name", middlewareCollection.Auth.PlatformAdmin(types.AdminAPIGatewayPublicInference), middleware.RepoType(types.ModelRepo), middlewareCollection.Repo.RepoExists, (&adminSharedRouteHandler{target: model.Show}).PublicInferenceModel)
 	apiGroup.GET("/admin/apigateway/public_inference/models/:namespace/:name/serverless", middlewareCollection.Auth.PlatformAdmin(types.AdminAPIGatewayPublicInference), middleware.RepoType(types.ModelRepo), middlewareCollection.Repo.RepoExists, (&adminSharedRouteHandler{target: model.GetDeployServerless}).PublicInferenceServerless)
 	apiGroup.GET("/admin/apigateway/public_inference/models/:namespace/:name/runtime_framework", middlewareCollection.Auth.PlatformAdmin(types.AdminAPIGatewayPublicInference), middleware.RepoType(types.ModelRepo), middlewareCollection.Repo.RepoExists, (&adminSharedRouteHandler{target: repo.RuntimeFrameworkList}).PublicInferenceRuntime)
@@ -2227,6 +2453,22 @@ func (h *adminSharedRouteHandler) AssetMirrorDelete(ctx *gin.Context) { h.target
 // @Router /admin/asset/mirror/mcps/{namespace}/{name}/mirror/sync [post]
 // @Router /admin/asset/mirror/skills/{namespace}/{name}/mirror/sync [post]
 func (h *adminSharedRouteHandler) AssetMirrorSync(ctx *gin.Context) { h.target(ctx) }
+
+// PublicInferenceModels serves the shared /models listing for apigateway/public_inference model selection.
+// @Security ApiKey
+// @Summary List models for apigateway/public_inference administration
+// @Description Requires apigateway/public_inference administrator permission.
+// @Tags Admin Apigateway Public Inference
+// @Produce json
+// @Param        search query string false "search text"
+// @Param        sort query string false "sort by"
+// @Param        per query int false "per" default(20)
+// @Param        page query int false "per page" default(1)
+// @Success 200 {object} types.Response{}
+// @Failure 401 {object} types.APIUnauthorized
+// @Failure 403 {object} types.APIForbidden
+// @Router /admin/apigateway/public_inference/models [get]
+func (h *adminSharedRouteHandler) PublicInferenceModels(ctx *gin.Context) { h.target(ctx) }
 
 // PublicInferenceModel serves the shared /models/:namespace/:name operation for apigateway/public_inference.
 // @Security ApiKey

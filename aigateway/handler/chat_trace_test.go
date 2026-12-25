@@ -5,14 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	oteltrace "go.opentelemetry.io/otel/trace"
+	"opencsg.com/csghub-server/aigateway/component/router"
 	"opencsg.com/csghub-server/aigateway/types"
 	commontypes "opencsg.com/csghub-server/common/types"
 )
@@ -200,4 +204,108 @@ func requireSpanAttrValue(t *testing.T, attrs []attribute.KeyValue, key string, 
 		}
 	}
 	t.Fatalf("missing span attribute %s", key)
+}
+
+func TestResolveEndpointModelTarget_RecordsPickUpstreamSpan(t *testing.T) {
+	exporter := tracetest.NewInMemoryExporter()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	oldProvider := otel.GetTracerProvider()
+	otel.SetTracerProvider(provider)
+	t.Cleanup(func() {
+		otel.SetTracerProvider(oldProvider)
+		_ = provider.Shutdown(context.Background())
+	})
+
+	h := &OpenAIHandlerImpl{
+		sessionRouter: router.NewSessionRouter(),
+	}
+	model := &types.Model{
+		BaseModel: types.BaseModel{ID: "demo-model"},
+		Upstreams: []commontypes.UpstreamConfig{
+			{
+				ID:        11,
+				URL:       "http://127.0.0.1:9099/v1",
+				ModelName: "demo-upstream",
+				Provider:  "openai",
+				Weight:    1,
+				Enabled:   true,
+			},
+		},
+	}
+
+	rootCtx, rootSpan := otel.Tracer(requestPreflightTracerName).Start(context.Background(), "aigateway.preflight.resolve_model")
+	res, err := h.resolveEndpointModelTarget(rootCtx, endpointTargetResolveInput{
+		Model:          model,
+		ModelID:        "demo-model",
+		NsUUID:         "tenant-1",
+		Headers:        http.Header{},
+		TargetReq:      &commontypes.EndpointReq{},
+		ClientProtocol: commontypes.ApiFormatResponses,
+	})
+	rootSpan.End()
+
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	require.Equal(t, int64(11), res.Upstream.ID)
+
+	var foundPick bool
+	for _, sp := range exporter.GetSpans() {
+		if sp.Name == "aigateway.preflight.pick_upstream" {
+			foundPick = true
+			require.Equal(t, rootSpan.SpanContext().TraceID(), sp.SpanContext.TraceID())
+			require.Equal(t, rootSpan.SpanContext().SpanID(), sp.Parent.SpanID())
+		}
+	}
+	require.True(t, foundPick, "expected aigateway.preflight.pick_upstream sub-span")
+}
+
+func TestExecutePrepareSpan_RecordsSpanAndRestoresParent(t *testing.T) {
+	exporter := tracetest.NewInMemoryExporter()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	oldProvider := otel.GetTracerProvider()
+	otel.SetTracerProvider(provider)
+	t.Cleanup(func() {
+		otel.SetTracerProvider(oldProvider)
+		_ = provider.Shutdown(context.Background())
+	})
+
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	parentCtx, parentSpan := otel.Tracer(requestPreflightTracerName).Start(context.Background(), "gen_ai.responses")
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil).WithContext(parentCtx)
+
+	startExecutePrepare(c, "/v1/responses", "native")
+	// Inside prepare, a child span (e.g., Redis UpstreamLoadAtStart) attaches to aigateway.execute.prepare.
+	_, childSpan := otel.Tracer("test").Start(c.Request.Context(), "redis.get")
+	childSpan.End()
+
+	endExecutePrepare(c, "")
+	// Calling endExecutePrepare a second time (e.g., via defer) is a safe no-op.
+	endExecutePrepare(c, "ignored_after_end")
+
+	// After prepare ends, c.Request context is restored to parentSpan so upstream proxy is a sibling.
+	require.Equal(t, parentSpan.SpanContext().SpanID(), oteltrace.SpanFromContext(c.Request.Context()).SpanContext().SpanID())
+	_, proxySpan := otel.Tracer("test").Start(c.Request.Context(), "upstream.proxy")
+	proxySpan.End()
+	parentSpan.End()
+
+	byName := make(map[string]tracetest.SpanStub)
+	for _, sp := range exporter.GetSpans() {
+		byName[sp.Name] = sp
+	}
+	prepare, ok := byName["aigateway.execute.prepare"]
+	require.True(t, ok)
+	require.Equal(t, parentSpan.SpanContext().TraceID(), prepare.SpanContext.TraceID())
+	require.Equal(t, parentSpan.SpanContext().SpanID(), prepare.Parent.SpanID())
+	requireSpanAttrValue(t, prepare.Attributes, "aigateway.api", "/v1/responses")
+	requireSpanAttrValue(t, prepare.Attributes, "aigateway.execute.mode", "native")
+	require.Equal(t, "Unset", prepare.Status.Code.String())
+
+	redisChild, ok := byName["redis.get"]
+	require.True(t, ok)
+	require.Equal(t, prepare.SpanContext.SpanID(), redisChild.Parent.SpanID())
+
+	proxySibling, ok := byName["upstream.proxy"]
+	require.True(t, ok)
+	require.Equal(t, parentSpan.SpanContext().SpanID(), proxySibling.Parent.SpanID())
 }

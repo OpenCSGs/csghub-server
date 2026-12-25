@@ -1,12 +1,15 @@
 package handler
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 	"opencsg.com/csghub-server/api/httpbase"
+	"opencsg.com/csghub-server/builder/store/cache"
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
@@ -14,8 +17,16 @@ import (
 )
 
 func NewJWTHandler(config *config.Config) (*JWTHandler, error) {
+	rc, err := cache.NewCache(context.Background(), cache.RedisConfig{
+		Addr:     config.Redis.Endpoint,
+		Username: config.Redis.User,
+		Password: config.Redis.Password,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create redis cache for jwt handler: %w", err)
+	}
 	return &JWTHandler{
-		c: component.NewJwtComponent(config.JWT.SigningKey, config.JWT.ValidHour),
+		c: component.NewJwtComponentWithConfig(config, rc),
 	}, nil
 }
 
@@ -25,7 +36,7 @@ type JWTHandler struct {
 
 // CreateJWTToken   godoc
 // @Security     ApiKey
-// @Summary      generate jwt token for user
+// @Summary      Refresh a verified JWT for the same user and revoke the original token
 // @Tags         JWT
 // @Accept       json
 // @Produce      json
@@ -44,7 +55,8 @@ func (h *JWTHandler) Create(ctx *gin.Context) {
 		return
 	}
 
-	slog.InfoContext(ctx.Request.Context(), "Create JWT token", slog.String("uuid", req.UUID), slog.Any("orgs", req.Organizations))
+	req.AuthType = string(httpbase.GetAuthType(ctx))
+	req.IPAddress = ctx.RemoteIP()
 	claims, signed, err := h.c.GenerateToken(ctx.Request.Context(), req)
 	if err != nil {
 		slog.ErrorContext(ctx.Request.Context(), "failed to generate JWT token", slog.Any("error", err))
@@ -52,7 +64,7 @@ func (h *JWTHandler) Create(ctx *gin.Context) {
 			httpbase.UnauthorizedError(ctx, err)
 			return
 		}
-		httpbase.ServerError(ctx, err)
+		writeJWTError(ctx, err)
 		return
 	}
 
@@ -63,6 +75,14 @@ func (h *JWTHandler) Create(ctx *gin.Context) {
 	}
 
 	httpbase.OK(ctx, resp)
+}
+
+func writeJWTError(ctx *gin.Context, err error) {
+	if errors.Is(err, cache.ErrJWTRevocationUnavailable) {
+		httpbase.ServiceUnavailableError(ctx, cache.ErrJWTRevocationUnavailable)
+		return
+	}
+	httpbase.ServerError(ctx, err)
 }
 
 // VerifyJWTToken   godoc
@@ -80,6 +100,21 @@ func (h *JWTHandler) Create(ctx *gin.Context) {
 // @Router       /jwt/{token} [get]
 func (h *JWTHandler) Verify(ctx *gin.Context) {
 	token := ctx.Param("token")
+	h.verifyToken(ctx, token)
+}
+
+// VerifyInternal verifies a JWT token supplied in the JSON request body so raw
+// credentials never appear in URL paths or trace spans.
+func (h *JWTHandler) VerifyInternal(ctx *gin.Context) {
+	var req types.VerifyJWTReq
+	if err := ctx.ShouldBindJSON(&req); err != nil {
+		httpbase.BadRequestWithExt(ctx, err)
+		return
+	}
+	h.verifyToken(ctx, req.Token)
+}
+
+func (h *JWTHandler) verifyToken(ctx *gin.Context, token string) {
 	user, err := h.c.ParseToken(ctx.Request.Context(), token)
 	if err != nil {
 		slog.ErrorContext(ctx.Request.Context(), "failed to verify JWT token", slog.Any("error", err))
@@ -91,7 +126,7 @@ func (h *JWTHandler) Verify(ctx *gin.Context) {
 			httpbase.UnauthorizedError(ctx, err)
 			return
 		}
-		httpbase.ServerError(ctx, err)
+		writeJWTError(ctx, err)
 		return
 	}
 
@@ -134,7 +169,7 @@ func (h *JWTHandler) RefreshAdmin(ctx *gin.Context) {
 			httpbase.UnauthorizedError(ctx, err)
 			return
 		}
-		httpbase.ServerError(ctx, err)
+		writeJWTError(ctx, err)
 		return
 	}
 	httpbase.OK(ctx, &types.CreateJWTResp{Token: signed, ExpireAt: claims.ExpiresAt.Time})

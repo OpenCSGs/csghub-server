@@ -2,7 +2,9 @@ package component
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"opencsg.com/csghub-server/builder/store/database"
@@ -83,14 +85,47 @@ func TestSpaceTemplateComponent_Delete(t *testing.T) {
 func TestSpaceTemplateComponent_FindAllByType(t *testing.T) {
 	ctx := context.TODO()
 	st := initializeTestSpaceTemplateComponent(ctx, t)
+	now := time.Date(2026, time.December, 16, 3, 0, 0, 0, time.UTC)
 
-	st.mocks.stores.SpaceTemplateMock().EXPECT().FindAllByType(ctx, "docker").Return([]database.SpaceTemplate{
-		{ID: 1, Name: "s", Type: "docker"},
-	}, nil)
+	row := database.SpaceTemplate{
+		ID:          1,
+		Name:        "s",
+		Type:        "docker",
+		ShowName:    "ChatUI",
+		Enable:      true,
+		Path:        "model_chatui",
+		DevMode:     true,
+		Port:        8080,
+		Secrets:     `{"API_KEY":"secret"}`,
+		Variables:   `[{"name":"MODEL"}]`,
+		Description: "desc",
+	}
+	row.CreatedAt = now
+	row.UpdatedAt = now
+
+	st.mocks.stores.SpaceTemplateMock().EXPECT().FindAllByType(ctx, "docker").Return([]database.SpaceTemplate{row}, nil)
 
 	data, err := st.FindAllByType(ctx, "docker")
 	require.Nil(t, err)
-	require.Equal(t, []database.SpaceTemplate{{ID: 1, Name: "s", Type: "docker"}}, data)
+	require.Equal(t, []types.SpaceTemplateResp{{
+		ID:          1,
+		Name:        "s",
+		Type:        "docker",
+		ShowName:    "ChatUI",
+		Enable:      true,
+		Path:        "model_chatui",
+		DevMode:     true,
+		Port:        8080,
+		Variables:   `[{"name":"MODEL"}]`,
+		Description: "desc",
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}}, data)
+
+	encoded, err := json.Marshal(data)
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), `"secrets"`)
+	require.NotContains(t, string(encoded), "secret")
 }
 
 func TestSpaceTemplateComponent_FindByName(t *testing.T) {

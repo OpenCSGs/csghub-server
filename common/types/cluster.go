@@ -51,6 +51,10 @@ type ClusterIndexReq struct {
 	Scope ClusterScope `form:"scope" json:"scope"`
 }
 
+type ClusterListReq struct {
+	Enable *bool `form:"enable" json:"enable"`
+}
+
 type ClusterEvent struct {
 	ClusterID        string        `json:"cluster_id"`
 	ClusterConfig    string        `json:"cluster_config"`
@@ -79,6 +83,7 @@ type PublicClusterRes struct {
 }
 
 type ClusterRes struct {
+	SubstrateEnabled bool               `json:"substrate_enabled,omitempty"`
 	ClusterID        string             `json:"cluster_id"`
 	Status           ClusterStatus      `json:"status" i18n:"cluster.status"` //active, inactive
 	TotalCPU         float64            `json:"total_cpu"`

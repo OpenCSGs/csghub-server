@@ -2,7 +2,6 @@ package handler
 
 import (
 	"bytes"
-	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -12,67 +11,66 @@ import (
 	"opencsg.com/csghub-server/aigateway/component"
 	llmtrace "opencsg.com/csghub-server/aigateway/component/trace"
 	responsespkg "opencsg.com/csghub-server/aigateway/handler/responses"
+	"opencsg.com/csghub-server/aigateway/httparchive"
 	"opencsg.com/csghub-server/aigateway/types"
 	"opencsg.com/csghub-server/builder/proxy"
 )
 
-func (h *OpenAIHandlerImpl) executeNativeResponses(c *gin.Context, req *types.ResponsesRequest, modelTarget *resolvedModelTarget, decision responsespkg.RoutingDecision, owner, nsUUID, publicModelID, publicPreviousResponseID string, moderation component.Moderation, logCapture *responsespkg.LLMLogRecorder, generationRecorder llmtrace.GenerationRecorder, p *types.RequestPlan) {
-	backendURL := decision.BackendURL
+func (h *OpenAIHandlerImpl) runNativeResponsesAttempt(attempt responsesAttemptRequest) responsesAttemptOutcome {
+	c := attempt.C
+	ctx := c.Request.Context()
+	req := attempt.Req
+	modelTarget := attempt.ModelTarget
+	backendURL := attempt.RoutingDecision.BackendURL
 	// Capacity admission: the plan-phase lease covers the pinned primary
 	// upstream; rotate when this execution resolves a different upstream.
-	if err := ensureAdmissionForAttempt(c.Request.Context(), h, p, modelTarget); err != nil {
-		finishLLMTraceWithError(generationRecorder, err, types.TraceErrUpstreamError)
-		h.handleAdmissionDenied(c, req.Stream, err)
-		return
+	if err := ensureAdmissionForAttempt(ctx, h, attempt.Plan, modelTarget); err != nil {
+		endExecutePrepare(c, "admission_denied")
+		return responsesAttemptOutcome{Target: modelTarget, Err: err}
 	}
 	responsesCounter := h.newResponsesTokenCounter(modelTarget)
 	responsesCounter.Request(req)
 	mapper, err := h.getResponsesIDMapper()
 	if err != nil {
-		finishLLMTraceWithError(generationRecorder, err, types.TraceErrUpstreamError)
-		writeResponsesError(c, http.StatusInternalServerError, types.ErrCodeInternal, types.ErrTypeServer, err.Error())
-		return
+		endExecutePrepare(c, types.ErrCodeInternal)
+		return responsesAttemptOutcome{Target: modelTarget, Err: err, InternalError: true}
 	}
-	reqCopy := *req
-	reqCopy.Model = modelTarget.ModelName
-	body, err := json.Marshal(&reqCopy)
+	body, err := req.MarshalNativeBody(modelTarget.ModelName)
 	if err != nil {
-		finishLLMTraceWithError(generationRecorder, err, types.TraceErrUpstreamError)
-		writeResponsesError(c, http.StatusBadRequest, types.ErrCodeInvalidRequest, types.ErrTypeInvalidRequest, err.Error())
-		return
+		endExecutePrepare(c, types.ErrCodeInvalidRequest)
+		return responsesAttemptOutcome{Target: modelTarget, Err: err, RejectRequest: true, RejectStage: "marshal"}
 	}
-	if err := applyModelAuthHeaders(c.Request.Header, modelTarget.Model); err != nil {
-		slog.WarnContext(c.Request.Context(), "invalid auth header", slog.String("model", modelTarget.ModelName), slog.Any("error", err))
+	if err := applyModelAuthHeadersToRequest(c.Request, modelTarget.Model); err != nil {
+		slog.WarnContext(ctx, "invalid auth header", slog.String("model", modelTarget.ModelName), slog.Any("error", err))
 	}
-	if decision := types.AutoRouteDecisionFromContext(c.Request.Context()); decision != nil && decision.RewriteReasoning != nil {
+	if decision := types.AutoRouteDecisionFromContext(ctx); decision != nil && decision.RewriteReasoning != nil {
 		body, err = decision.RewriteReasoning(modelTarget.Upstream.ID, "responses", body)
 		if err != nil {
-			finishLLMTraceWithError(generationRecorder, err, types.TraceErrUpstreamError)
-			h.handleProxyError(c, req.Stream, err)
-			return
+			endExecutePrepare(c, "reasoning_rewrite_error")
+			return responsesAttemptOutcome{Target: modelTarget, Err: err}
 		}
 	}
-	observation := component.ObserveRouteCall(c.Request.Context(), types.RouteCallTarget{Model: modelTarget.Model.ID, UpstreamID: modelTarget.Upstream.ID, Protocol: "responses"}, body)
+	SetMetricsModelTarget(SetMetricsModelParams{C: c, ModelTarget: modelTarget, IsStream: req.Stream})
+	observation := component.ObserveRouteCall(ctx, types.RouteCallTarget{Model: modelTarget.Model.ID, UpstreamID: modelTarget.Upstream.ID, Protocol: "responses"}, body)
 	rp, err := newArchiveProxy(backendURL, proxy.WithoutAcceptEncoding(), proxy.WithResponseModifier(observation.Modify))
 	if err != nil {
+		endExecutePrepare(c, "upstream_proxy_init_error")
 		observation.Finish(err)
-		finishLLMTraceWithError(generationRecorder, err, types.TraceErrUpstreamUnavailable)
-		h.handleProxyError(c, req.Stream, err)
-		return
+		return responsesAttemptOutcome{Target: modelTarget, Err: err}
 	}
 	c.Request.Body = io.NopCloser(bytes.NewReader(body))
 	c.Request.ContentLength = int64(len(body))
 	transformer := newResponsesNativePayloadTransformer(
 		mapper,
 		responsespkg.IDClaims{
-			NamespaceUUID: owner,
+			NamespaceUUID: attempt.Owner,
 			UpstreamID:    modelTarget.Upstream.ID,
 		},
-		publicPreviousResponseID,
+		attempt.PublicPreviousResponseID,
 		responsesCounter,
-		logCapture,
+		attempt.LogCapture,
 	)
-	slog.InfoContext(c.Request.Context(), "proxy responses request to native upstream",
+	slog.InfoContext(ctx, "proxy responses request to native upstream",
 		slog.String("api", "/v1/responses"),
 		slog.String("backend_api", "/v1/responses"),
 		slog.String("responses_execution_mode", string(responsespkg.ResponsesModeNative)),
@@ -81,36 +79,78 @@ func (h *OpenAIHandlerImpl) executeNativeResponses(c *gin.Context, req *types.Re
 		slog.String("responses_route_model", modelTarget.ModelName),
 	)
 	proxyPath := resolveProxyPathFromModelEndpoint(backendURL, modelTarget.ModelName)
-	// Reuse the per-request moderation session id the planner generated so
-	// an asynchronous prompt verdict recorded under it gates this response;
-	// when the prompt check never ran, fall back to a writer-local id.
-	sessionID := types.ModerationSessionIDFromContext(c.Request.Context())
+	sessionID := types.ModerationSessionIDFromContext(ctx)
 	if sessionID == "" {
 		sessionID = newResponsesModerationSessionID()
 	}
-	writer := newResponsesNativeResponseWriter(c.Writer, req.Stream, transformer, moderation, sessionID)
-	proxyStartTime := time.Now()
-	proxyErr := rp.(proxy.ErrorReportingReverseProxy).ServeHTTPWithError(writer, c.Request, proxyPath, modelTarget.Host)
+	if req.Stream {
+		transformer.upstreamPayload = observation.ShareResponsesStream()
+	}
+	nativeWriter := newResponsesNativeResponseWriter(c.Writer, req.Stream, transformer, attempt.Moderation, sessionID)
+	retryWriter := newChatRetryResponseWriterWithOptions(nativeWriter, attempt.BufferOpts)
+	endExecutePrepare(c, "")
+	proxyErr := rp.(proxy.ErrorReportingReverseProxy).ServeHTTPWithError(retryWriter, httparchive.WithObservedModelAttempt(c.Request, modelTarget.Model.ID, observation.ArchiveAttempt), proxyPath, modelTarget.Host)
+	normalizeProxyAttemptWriter(ctx, retryWriter, proxyErr)
 	observation.Finish(proxyErr)
-	if err := writer.Finalize(); err != nil {
+	return responsesAttemptOutcome{
+		Target:      modelTarget,
+		RetryWriter: retryWriter,
+		Counter:     responsesCounter,
+		LogCapture:  attempt.LogCapture,
+		Finalize:    nativeWriter.Finalize,
+	}
+}
+
+func (h *OpenAIHandlerImpl) executeNativeResponses(c *gin.Context, req *types.ResponsesRequest, modelTarget *resolvedModelTarget, decision responsespkg.RoutingDecision, owner, nsUUID, publicModelID, publicPreviousResponseID string, moderation component.Moderation, logCapture *responsespkg.LLMLogRecorder, generationRecorder llmtrace.GenerationRecorder, p *types.RequestPlan) {
+	proxyStartTime := time.Now()
+	outcome := h.runNativeResponsesAttempt(responsesAttemptRequest{
+		C:                        c,
+		Req:                      req,
+		ModelTarget:              modelTarget,
+		RoutingDecision:          decision,
+		Owner:                    owner,
+		NSUUID:                   nsUUID,
+		PublicModelID:            publicModelID,
+		PublicPreviousResponseID: publicPreviousResponseID,
+		Moderation:               moderation,
+		LogCapture:               logCapture,
+		Plan:                     p,
+	})
+	if outcome.Err != nil {
+		if types.IsAdmissionDenied(outcome.Err) {
+			finishLLMTraceWithError(generationRecorder, outcome.Err, types.TraceErrUpstreamError)
+			h.handleAdmissionDenied(c, req.Stream, outcome.Err)
+			return
+		}
+		if outcome.InternalError {
+			finishLLMTraceWithError(generationRecorder, outcome.Err, types.TraceErrUpstreamError)
+			writeResponsesError(c, http.StatusInternalServerError, types.ErrCodeInternal, types.ErrTypeServer, outcome.Err.Error())
+			return
+		}
+		if outcome.RejectRequest {
+			finishLLMTraceWithError(generationRecorder, outcome.Err, types.TraceErrUpstreamError)
+			writeResponsesError(c, http.StatusBadRequest, types.ErrCodeInvalidRequest, types.ErrTypeInvalidRequest, outcome.Err.Error())
+			return
+		}
+		finishLLMTraceWithError(generationRecorder, outcome.Err, types.TraceErrUpstreamUnavailable)
+		h.handleProxyError(c, req.Stream, outcome.Err)
+		return
+	}
+	if err := outcome.Finalize(); err != nil {
 		finishLLMTraceWithError(generationRecorder, err, types.TraceErrUpstreamError)
 		writeResponsesError(c, http.StatusBadGateway, types.ErrCodeUpstreamResponseInvalid, types.ErrTypeAPI, err.Error())
 		return
 	}
 
-	// Finalize transforms non-streaming responses and captures their usage, so
-	// collect metrics only after it completes while still on the request path.
-	// Pre-compute usage once and share with the async post-process goroutine
-	// to avoid duplicate counter.Usage() calls.
-	responsesUsage := preComputeUsage(c.Request.Context(), responsesCounter)
+	responsesUsage := preComputeUsage(c.Request.Context(), outcome.Counter)
 	RecordMetrics(RecordMetricsParams{
 		C:              c,
 		Ctx:            c.Request.Context(),
-		FinalWrite:     writer,
-		Counter:        responsesCounter,
+		FinalWrite:     outcome.RetryWriter,
+		Counter:        outcome.Counter,
 		ProxyStartTime: proxyStartTime,
 		Usage:          responsesUsage,
 	})
-	traceInput := newResponsesTracePostProcessInput(generationRecorder, req, writer.StatusCode(), writer.FirstWriteAt())
-	h.recordResponsesUsageWithTrace(c, responsesCounter, responsesUsage, nsUUID, modelTarget, logCapture, traceInput, admissionLeaseFromPlan(p))
+	traceInput := newResponsesTracePostProcessInput(generationRecorder, req, retryWriterStatusCode(outcome.RetryWriter), outcome.RetryWriter.FirstWriteAt())
+	h.recordResponsesUsageWithTrace(c, outcome.Counter, responsesUsage, nsUUID, modelTarget, logCapture, traceInput, p)
 }

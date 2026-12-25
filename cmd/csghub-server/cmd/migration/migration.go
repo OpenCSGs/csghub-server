@@ -5,8 +5,9 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/signal"
 	"strings"
-	"time"
+	"syscall"
 
 	"github.com/spf13/cobra"
 	"github.com/uptrace/bun/migrate"
@@ -24,6 +25,7 @@ func init() {
 	Cmd.AddCommand(
 		initCmd,
 		migrateCmd,
+		resumeUTCCmd,
 		rollbackCmd,
 		lockCmd,
 		unlockCmd,
@@ -39,9 +41,6 @@ var (
 	db       *database.DB
 	redis    cache.RedisClient
 )
-
-// historicalMigrationLockExpiration keeps the distributed lock alive during large data backfills.
-const historicalMigrationLockExpiration = 3 * time.Minute
 
 var Cmd = &cobra.Command{
 	Use:   "migration",
@@ -104,12 +103,17 @@ var Cmd = &cobra.Command{
 	},
 }
 
+func runLocked(ctx context.Context, fn func(context.Context) error) error {
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return migrations.RunLocked(ctx, db, redis, fn)
+}
+
 var initCmd = &cobra.Command{
 	Use:   "init",
 	Short: "create migration tables",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		ctx := migrations.WithDatabase(cmd.Context(), db)
-		return redis.RunWhileLocked(ctx, "migration_init", 1*time.Minute, func(ctx context.Context) error {
+		return runLocked(cmd.Context(), func(ctx context.Context) error {
 			return migrator.Init(ctx)
 		})
 	},
@@ -119,8 +123,10 @@ var migrateCmd = &cobra.Command{
 	Use:   "migrate",
 	Short: "migrate database",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		ctx := migrations.WithDatabase(cmd.Context(), db)
-		return redis.RunWhileLocked(ctx, "migration_migrate", historicalMigrationLockExpiration, func(ctx context.Context) error {
+		return runLocked(cmd.Context(), func(ctx context.Context) error {
+			if err := migrator.Init(ctx); err != nil {
+				return fmt.Errorf("initialize migrations: %w", err)
+			}
 			group, err := migrator.Migrate(ctx)
 			if err != nil {
 				return err
@@ -138,12 +144,25 @@ var migrateCmd = &cobra.Command{
 	},
 }
 
+var resumeUTCCmd = &cobra.Command{
+	Use:   "resume_utc_timestamps",
+	Short: "finish UTC timestamp conversion after migration 20261215083528 was marked applied",
+	Args:  cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return runLocked(cmd.Context(), func(ctx context.Context) error {
+			if err := migrations.ResumeUTCTimestamps(ctx, db.BunDB); err != nil {
+				return err
+			}
+			return migrations.RefreshAuditTriggers(ctx, db.BunDB)
+		})
+	},
+}
+
 var rollbackCmd = &cobra.Command{
 	Use:   "rollback",
 	Short: "rollback the last migration group",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		ctx := migrations.WithDatabase(cmd.Context(), db)
-		return redis.RunWhileLocked(ctx, "migration_rollback", 1*time.Minute, func(ctx context.Context) error {
+		return runLocked(cmd.Context(), func(ctx context.Context) error {
 			group, err := migrator.Rollback(ctx)
 			if err != nil {
 				return err
@@ -226,16 +245,17 @@ var markAppliedCmd = &cobra.Command{
 	Use:   "mark_applied",
 	Short: "mark migrations as applied without actually running them",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		ctx := migrations.WithDatabase(cmd.Context(), db)
-		group, err := migrator.Migrate(ctx, migrate.WithNopMigration())
-		if err != nil {
-			return err
-		}
-		if group.IsZero() {
-			slog.Info("there are no new migrations to mark as applied")
+		return runLocked(cmd.Context(), func(ctx context.Context) error {
+			group, err := migrator.Migrate(ctx, migrate.WithNopMigration())
+			if err != nil {
+				return err
+			}
+			if group.IsZero() {
+				slog.Info("there are no new migrations to mark as applied")
+				return nil
+			}
+			slog.Info(fmt.Sprintf("marked as applied %s", group))
 			return nil
-		}
-		slog.Info(fmt.Sprintf("marked as applied %s", group))
-		return nil
+		})
 	},
 }

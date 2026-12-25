@@ -2,12 +2,17 @@ package middleware
 
 import (
 	"log/slog"
+	"net/http"
 	"net/url"
 	"strings"
 
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
+	"go.opentelemetry.io/otel/attribute"
+	oteltrace "go.opentelemetry.io/otel/trace"
+	"golang.org/x/net/http/httpguts"
 	"opencsg.com/csghub-server/common/config"
+	"opencsg.com/csghub-server/common/utils/trace"
 )
 
 // BuildCORS returns the shared gin CORS middleware driven by an origin
@@ -21,15 +26,93 @@ import (
 // whitelist is exactly that list; when it is empty the fallback in
 // collectAllowedOrigins applies instead.
 func BuildCORS(config *config.Config) gin.HandlerFunc {
-	origins := collectAllowedOrigins(config)
-	return cors.New(cors.Config{
-		AllowCredentials: true,
-		AllowHeaders:     []string{"*"},
-		AllowMethods:     []string{"*"},
-		AllowOriginFunc: func(origin string) bool {
-			return matchCORSOrigin(origins, origin)
+	return buildCORS(config, cors.Config{AllowHeaders: []string{"*"}, AllowMethods: []string{"*"}}, nil)
+}
+
+// BuildGatewayCORS applies the shared origin whitelist and handles the request
+// headers used by browser-based SDKs, including Authorization.
+func BuildGatewayCORS(config *config.Config) gin.HandlerFunc {
+	return buildCORS(config, cors.Config{
+		AllowMethods: []string{
+			http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut,
+			http.MethodPatch, http.MethodDelete, http.MethodOptions,
 		},
-	})
+		ExposeHeaders: []string{trace.HeaderRequestID},
+	}, allowGatewayPreflightHeaders)
+}
+
+func buildCORS(config *config.Config, policy cors.Config, onAllowed func(*gin.Context)) gin.HandlerFunc {
+	origins := collectAllowedOrigins(config)
+	policy.AllowCredentials = true
+	policy.AllowOriginWithContextFunc = func(c *gin.Context, origin string) bool {
+		if !matchCORSOrigin(origins, origin) {
+			recordCORSRejection(c, origin)
+			return false
+		}
+		if onAllowed != nil {
+			onAllowed(c)
+		}
+		return true
+	}
+	return cors.New(policy)
+}
+
+func allowGatewayPreflightHeaders(c *gin.Context) {
+	if c.Request.Method == http.MethodOptions {
+		c.Header("Access-Control-Allow-Headers", preflightRequestedHeaders(c.Request.Header.Values("Access-Control-Request-Headers")))
+	}
+}
+
+func preflightRequestedHeaders(values []string) string {
+	var headers []string
+	for _, value := range values {
+		for _, name := range strings.Split(value, ",") {
+			name = strings.TrimSpace(name)
+			if name != "*" && httpguts.ValidHeaderFieldName(name) {
+				headers = append(headers, http.CanonicalHeaderKey(name))
+			}
+		}
+	}
+	return strings.Join(headers, ", ")
+}
+
+// CORSOriginDenied identifies an origin rejected by the configured whitelist.
+const CORSOriginDenied = "cors_origin_denied"
+
+const corsRejectedOriginKey = "corsRejectedOrigin"
+
+func recordCORSRejection(c *gin.Context, origin string) {
+	origin = diagnosticCORSOrigin(origin)
+	c.Set(corsRejectedOriginKey, origin)
+	oteltrace.SpanFromContext(c.Request.Context()).SetAttributes(
+		attribute.String("error.type", CORSOriginDenied),
+		attribute.String("cors.origin", origin),
+		attribute.String("request.id", trace.GetTraceIDInGinContext(c)),
+	)
+}
+
+// RejectedCORSOrigin returns the origin recorded for a rejected CORS request.
+func RejectedCORSOrigin(c *gin.Context) (string, bool) {
+	origin := c.GetString(corsRejectedOriginKey)
+	return origin, origin != ""
+}
+
+func diagnosticCORSOrigin(raw string) string {
+	const maxOriginLength = 256
+	raw = strings.TrimSpace(raw)
+	if raw == "null" {
+		return raw
+	}
+	if len(raw) > maxOriginLength {
+		return "invalid"
+	}
+	origin, err := url.Parse(raw)
+	if err != nil || origin.User != nil || origin.Hostname() == "" ||
+		(origin.Scheme != "http" && origin.Scheme != "https") ||
+		(origin.Path != "" && origin.Path != "/") || origin.RawQuery != "" || origin.ForceQuery || origin.Fragment != "" {
+		return "invalid"
+	}
+	return strings.ToLower(origin.Scheme + "://" + origin.Host)
 }
 
 // collectAllowedOrigins resolves the effective CORS whitelist. An explicit

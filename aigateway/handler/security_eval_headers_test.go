@@ -23,6 +23,7 @@ func newSecurityEvalExtractContext(t *testing.T, path, body string) *gin.Context
 	c.Request = httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 	c.Request.Header.Set("Content-Type", "application/json")
 	c.Request.Header.Set(plan.SecurityEvalHeader, "1")
+	c.Request.Header.Set(plan.SecurityEvalRequestIDHeader, testSecurityEvalRequestID)
 	c.Request.Header.Set(commontrace.HeaderRequestID, testSecurityEvalRequestID)
 	return c
 }
@@ -30,6 +31,7 @@ func newSecurityEvalExtractContext(t *testing.T, path, body string) *gin.Context
 func assertSecurityEvalHeadersStripped(t *testing.T, c *gin.Context) {
 	t.Helper()
 	assert.Empty(t, c.Request.Header.Get(plan.SecurityEvalHeader), "evaluation marker must not reach the upstream")
+	assert.Empty(t, c.Request.Header.Get(plan.SecurityEvalRequestIDHeader), "evaluation request id must not reach the upstream")
 	assert.Empty(t, c.Request.Header.Get(commontrace.HeaderRequestID), "evaluation request id must not reach the upstream")
 	assert.Equal(t, testSecurityEvalRequestID, plan.EvalRequestID(c), "the id must be cached before stripping")
 }

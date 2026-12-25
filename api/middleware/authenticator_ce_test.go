@@ -20,10 +20,12 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	mockrpc "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/rpc"
+	mockcache "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/store/cache"
 	mockdb "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/api/httpbase"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/config"
+	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/tests"
 	"opencsg.com/csghub-server/common/testutil"
 	"opencsg.com/csghub-server/common/types"
@@ -32,7 +34,7 @@ import (
 // expectedPlatformAdminGlobalOnly fixes the CE contract independently of production configuration.
 const expectedPlatformAdminGlobalOnly = true
 
-// TestGitAuthenticationDatabaseFailureCE preserves anonymous handling when Git user lookup fails.
+// TestGitAuthenticationDatabaseFailureCE rejects authentication when the credential store is unavailable.
 func TestGitAuthenticationDatabaseFailureCE(t *testing.T) {
 	for _, header := range []string{"Bearer token", "Basic " + base64.StdEncoding.EncodeToString([]byte("user:token"))} {
 		t.Run(header, func(t *testing.T) {
@@ -48,7 +50,7 @@ func TestGitAuthenticationDatabaseFailureCE(t *testing.T) {
 			req.Header.Set("Authorization", header)
 			res := httptest.NewRecorder()
 			router.ServeHTTP(res, req)
-			require.Equal(t, http.StatusNoContent, res.Code)
+			require.Equal(t, http.StatusInternalServerError, res.Code)
 		})
 	}
 }
@@ -206,35 +208,30 @@ func TestAccountStatusCECompatibility(t *testing.T) {
 	require.NoError(t, err)
 	for _, mode := range []string{"jwt-query", "session", "browser", "bearer"} {
 		t.Run(mode, func(t *testing.T) {
-			// Any store call is unexpected: CE must not load restriction state.
 			store := mockdb.NewMockUserStore(t)
 			client := mockrpc.NewMockUserSvcClient(t)
-			if mode == "bearer" || mode == "browser" {
-				// CE refreshes the UUID-bound identity without enforcing the enterprise ban status.
-				client.EXPECT().GetUserByUUID(mock.Anything, user.UUID).Return(&types.User{
-					UUID: user.UUID, Username: user.Username, AccountStatus: user.AccountStatus,
-				}, nil).Once()
-			}
+			store.EXPECT().CheckTokenIdentity(mock.Anything, user.UUID, mock.Anything).Return(errorx.ErrInvalidJWT).Once()
 			router := gin.New()
 			router.Use(sessions.Sessions("session", cookie.NewStore([]byte("session-secret"))))
 			path := "/resource"
 			switch mode {
 			case "jwt-query":
-				router.Use(buildJwtSession(cfg.JWT.SigningKey, store), authSession(store))
+				router.Use(buildJwtSessionWithDeps(cfg.JWT.SigningKey, store, sessionRedis(t), nil), restoreSession(store, nil, sessionRedis(t)))
 				path += "?jwt=" + token
 			case "bearer":
-				router.Use(newAuthenticator(cfg, authenticatorDependencies{users: client, userStore: store}))
+				router.Use(newAuthenticator(cfg, authenticatorDependencies{users: client, userStore: store, redis: sessionRedis(t)}))
 			default:
 				router.Use(func(c *gin.Context) {
 					session := sessions.Default(c)
+					setSessionSource(session)
 					session.Set(httpbase.CurrentUserCtxVar, user.Username)
 					session.Set(httpbase.CurrentUserUUIDCtxVar, user.UUID)
 					c.Next()
 				})
 				if mode == "session" {
-					router.Use(authSession(store))
+					router.Use(restoreSession(store, nil, sessionRedis(t)))
 				} else {
-					router.Use(newAuthenticator(cfg, authenticatorDependencies{users: client, userStore: store}))
+					router.Use(newAuthenticator(cfg, authenticatorDependencies{users: client, userStore: store, redis: sessionRedis(t)}))
 				}
 			}
 			router.GET("/resource", func(c *gin.Context) {
@@ -247,13 +244,69 @@ func TestAccountStatusCECompatibility(t *testing.T) {
 			}
 			response := httptest.NewRecorder()
 			router.ServeHTTP(response, request)
-			require.Equal(t, http.StatusNoContent, response.Code, response.Body.String())
+			require.Equal(t, http.StatusUnauthorized, response.Code, response.Body.String())
 		})
 	}
 }
 
-// expectAccountIdentityCheck leaves the CE mock without account lookup expectations.
-func expectAccountIdentityCheck(_ *mockdb.MockUserStore, _ string) {}
+func expectAccountIdentityCheck(users *mockdb.MockUserStore, uuid string) {
+	users.EXPECT().CheckAccountIdentity(mock.Anything, uuid).Return(nil).Once()
+}
+
+// expectJWTSessionResolve mocks CE user-service lookup during continueUserSession.
+func expectJWTSessionResolve(_ *testing.T, client *mockrpc.MockUserSvcClient, uuid, username string) {
+	client.EXPECT().GetUserByUUID(mock.Anything, uuid).Return(&types.User{UUID: uuid, Username: username}, nil).Once()
+}
+
+// TestGitJWTAdminIdleDisabledCE confirms CE Git JWT authentication never loads admin grants
+// or enforces Redis idle timeouts on administrator login JWTs.
+func TestGitJWTAdminIdleDisabledCE(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, types.JWTClaims{
+		UUID:        "admin-uuid",
+		CurrentUser: "admin",
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    "OpenCSG",
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(2 * time.Hour)),
+		},
+	}).SignedString([]byte("key"))
+	require.NoError(t, err)
+
+	users := mockdb.NewMockUserStore(t)
+	users.EXPECT().CheckTokenIdentity(mock.Anything, "admin-uuid", mock.Anything).Return(nil).Once()
+	users.EXPECT().FindByUUID(mock.Anything, "admin-uuid").Return(&database.User{
+		UUID:     "admin-uuid",
+		Username: "admin",
+		RoleAssignments: []database.UserRole{{
+			RoleCode: "super_admin",
+			Role: &database.Role{
+				RoleCode: "super_admin",
+				IsAdmin:  true,
+				Permissions: []database.AdminRolePermission{{
+					RoleCode:       "super_admin",
+					PermissionCode: types.AdminPermissionAll,
+				}},
+			},
+		}},
+	}, nil).Once()
+
+	rc := mockcache.NewMockRedisClient(t)
+	rc.EXPECT().SIsMember(mock.Anything, jwtBlacklistKey, token).Return(false, nil).Once()
+	rc.EXPECT().Exists(mock.Anything, mock.Anything).Return(0, nil).Maybe()
+
+	router := gin.New()
+	router.Use(gitJWTAuthenticator(testGitJWTConfig("key"), users, rc))
+	router.POST("/:repo_type/:namespace/:name/git-receive-pack", func(c *gin.Context) {
+		require.Equal(t, "admin", httpbase.GetCurrentUser(c))
+		c.Status(http.StatusNoContent)
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/models/ns/repo.git/git-receive-pack", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	res := httptest.NewRecorder()
+	router.ServeHTTP(res, req)
+	require.Equal(t, http.StatusNoContent, res.Code, res.Body.String())
+}
 
 // sqlFixturesAuthenticatorCe shares exact SQL and columns and decodes only the selected test.
 var sqlFixturesAuthenticatorCe = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefinitions{

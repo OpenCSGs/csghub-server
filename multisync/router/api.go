@@ -25,7 +25,7 @@ func NewRouter(config *config.Config) (*gin.Engine, error) {
 	if err != nil {
 		return nil, fmt.Errorf("error creating rproxy handler:%w", err)
 	}
-	rGroup := r.Group("/:repo_type/:namespace/:name", middleware.MirrorTokenAccountCheck())
+	rGroup := r.Group("/:repo_type/:namespace/:name", middleware.MirrorTokenAccountCheck(), middleware.RestrictMultiSyncMirrorProxyToRead())
 	{
 		rGroup.POST("/git-upload-pack", mpHandler.Serve)
 		rGroup.POST("/git-receive-pack", mpHandler.Serve)

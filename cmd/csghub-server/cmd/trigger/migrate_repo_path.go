@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"os"
 	"strconv"
 
 	"github.com/spf13/cobra"
@@ -29,12 +28,7 @@ var migrateRepoPathCmd = &cobra.Command{
 	Use:   "migrate-repo-path",
 	Short: "Migrate repos to hashed paths",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		lh := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
-			AddSource: false,
-			Level:     slog.LevelInfo,
-		})
-		l := slog.New(lh)
-		slog.SetDefault(l)
+		setDefaultRedactingJSONLogger()
 
 		var err error
 		var cfg *config.Config

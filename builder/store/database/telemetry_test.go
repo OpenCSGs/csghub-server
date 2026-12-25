@@ -10,6 +10,7 @@ import (
 )
 
 func TestTelemetryStore_Save(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesTelemetry)
 	ctx := context.TODO()
 

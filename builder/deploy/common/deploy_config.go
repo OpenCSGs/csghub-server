@@ -9,6 +9,8 @@ import (
 )
 
 type DeployConfig struct {
+	SecurityScan            config.SecurityScanConfig
+	PublicDockerRegBase     string `json:"-"`
 	ImageBuilderURL         string
 	ImageRunnerURL          string
 	MonitorInterval         time.Duration
@@ -48,6 +50,8 @@ func BuildDeployConfig(cfg *config.Config) DeployConfig {
 	slog.Info("init distributed locker")
 	redisLocker := redis.InitDistributedLocker(cfg)
 	return DeployConfig{
+		SecurityScan:            cfg.Moderation.SecurityScan,
+		PublicDockerRegBase:     cfg.Runner.PublicDockerRegBase,
 		ImageBuilderURL:         cfg.Space.BuilderEndpoint,
 		ImageRunnerURL:          cfg.Space.RunnerEndpoint,
 		MonitorInterval:         10 * time.Second,

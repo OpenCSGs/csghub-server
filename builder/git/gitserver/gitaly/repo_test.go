@@ -559,3 +559,15 @@ func TestGitalyRepo_GetLastCommitSize(t *testing.T) {
 		require.Error(t, err)
 	})
 }
+
+func TestSetDefaultBranchUsesLockedRepositoryPath(t *testing.T) {
+	tester := newGitalyTester(t)
+	const path = "@hashed/12/34/model.git"
+	tester.mocks.repoClient.EXPECT().WriteRef(mock.Anything, mock.MatchedBy(func(req *gitalypb.WriteRefRequest) bool {
+		return req.Repository.RelativePath == path && string(req.Ref) == "HEAD" && string(req.Revision) == "refs/heads/dev"
+	})).Return(&gitalypb.WriteRefResponse{}, nil).Once()
+
+	require.NoError(t, tester.SetDefaultBranch(context.Background(), gitserver.SetDefaultBranchReq{
+		RelativePath: path, Namespace: "ns", Name: "repo", RepoType: types.ModelRepo, BranchName: "dev",
+	}))
+}

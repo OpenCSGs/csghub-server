@@ -31,20 +31,83 @@ func TestClusterComponent_Index(t *testing.T) {
 	require.Len(t, data, 2)
 }
 
+func TestClusterComponent_ListClusters(t *testing.T) {
+	ctx := context.TODO()
+	infos := []database.ClusterInfo{
+		{ClusterID: "enabled", Region: "region-a", Status: "Running", Enable: true, SpaceResourceCount: 0},
+		{ClusterID: "unavailable", Region: "region-b", Status: "Unavailable", Enable: true, SpaceResourceCount: 3},
+		{ClusterID: "disabled", Region: "region-c", Status: "Running", Enable: false, SpaceResourceCount: 2},
+	}
+
+	enabled := true
+	disabled := false
+	for _, tt := range []struct {
+		name   string
+		enable *bool
+		want   []string
+	}{
+		{name: "all clusters", enable: nil, want: []string{"enabled", "unavailable", "disabled"}},
+		{name: "enabled clusters", enable: &enabled, want: []string{"enabled", "unavailable"}},
+		{name: "disabled clusters", enable: &disabled, want: []string{"disabled"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cc := initializeTestClusterComponent(ctx, t)
+			cc.mocks.stores.ClusterInfoMock().EXPECT().List(ctx).Return(infos, nil)
+
+			data, err := cc.ListClusters(ctx, tt.enable)
+			require.NoError(t, err)
+			ids := make([]string, 0, len(data))
+			for _, cluster := range data {
+				ids = append(ids, cluster.ClusterID)
+			}
+			require.Equal(t, tt.want, ids)
+		})
+	}
+}
+
 func TestClusterComponent_GetClusterWithResourceByID(t *testing.T) {
 	ctx := context.TODO()
-	cc := initializeTestClusterComponent(ctx, t)
-	cc.mocks.stores.ClusterInfoMock().EXPECT().ByClusterID(ctx, "c1").Return(database.ClusterInfo{
-		ClusterID: "c1",
-		Status:    "running",
-	}, nil)
-	cc.mocks.deployer.EXPECT().GetClusterById(ctx, "c1").Return(&types.ClusterRes{
-		ClusterID: "c1",
-	}, nil)
 
-	data, err := cc.GetClusterWithResourceByID(ctx, "c1")
-	require.Nil(t, err)
-	require.Equal(t, "c1", data.ClusterID)
+	tests := []struct {
+		name        string
+		clusterInfo database.ClusterInfo
+		deployerRes *types.ClusterRes
+		wantEnable  bool
+	}{
+		{
+			name: "enable comes from cluster info when deployer leaves it zero",
+			clusterInfo: database.ClusterInfo{
+				ClusterID: "c1",
+				Status:    "running",
+				Enable:    true,
+			},
+			deployerRes: &types.ClusterRes{ClusterID: "c1"},
+			wantEnable:  true,
+		},
+		{
+			name: "disabled cluster info overrides deployer value",
+			clusterInfo: database.ClusterInfo{
+				ClusterID: "c2",
+				Status:    "running",
+				Enable:    false,
+			},
+			deployerRes: &types.ClusterRes{ClusterID: "c2", Enable: true},
+			wantEnable:  false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cc := initializeTestClusterComponent(ctx, t)
+			cc.mocks.stores.ClusterInfoMock().EXPECT().ByClusterID(ctx, tt.clusterInfo.ClusterID).Return(tt.clusterInfo, nil)
+			cc.mocks.deployer.EXPECT().GetClusterById(ctx, tt.clusterInfo.ClusterID).Return(tt.deployerRes, nil)
+
+			data, err := cc.GetClusterWithResourceByID(ctx, tt.clusterInfo.ClusterID)
+			require.Nil(t, err)
+			require.Equal(t, tt.clusterInfo.ClusterID, data.ClusterID)
+			require.Equal(t, tt.wantEnable, data.Enable)
+		})
+	}
 }
 
 func TestClusterComponent_Update(t *testing.T) {

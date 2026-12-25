@@ -14,7 +14,9 @@ import (
 	"net/url"
 
 	"github.com/gin-gonic/gin"
+	llmtrace "opencsg.com/csghub-server/aigateway/component/trace"
 	"opencsg.com/csghub-server/aigateway/handler/plan"
+	"opencsg.com/csghub-server/aigateway/handler/speech/dashscope"
 	"opencsg.com/csghub-server/aigateway/token"
 	"opencsg.com/csghub-server/aigateway/types"
 	"opencsg.com/csghub-server/api/httpbase"
@@ -203,15 +205,9 @@ func (h *speechPipelineHandler) Extract(c *gin.Context) (*types.RequestMetadata,
 // --- Phase 3: Execute ---
 
 func (h *speechPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetadata, p *types.RequestPlan) error {
-	ctx := c.Request.Context()
 	nsUUID := meta.TenantID
 	requestID := commontrace.GetTraceIDInGinContext(c)
-
-	if pt := plan.GetPreflightTracer(c); pt != nil {
-		pt.SetTargetModel(meta.Model, p.ModelTarget)
-		pt.End()
-		plan.SetPreflightTracer(c, nil)
-	}
+	ctx := plan.FinishPreflight(c, meta.Model, p.ModelTarget)
 
 	mt := p.ModelTarget
 	parsed := meta.ParsedBody.(*speechParsedBody)
@@ -221,6 +217,10 @@ func (h *speechPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetad
 		c.JSON(http.StatusBadRequest, gin.H{"error": types.Error{
 			Code: types.ErrCodeModelTaskMismatch, Message: fmt.Sprintf("model '%s' does not support audio generation", meta.Model), Type: types.ErrTypeInvalidRequest,
 		}})
+		return nil
+	}
+	if parsed.IsBatch && dashscope.Matches(dashScopeTarget(mt)) {
+		writeSpeechError(c, http.StatusBadRequest, types.ErrCodeUnsupportedFeature, "batch speech is not supported for this model", types.ErrTypeInvalidRequest)
 		return nil
 	}
 
@@ -268,6 +268,14 @@ func (h *speechPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetad
 		return nil
 	}
 
+	if !parsed.IsBatch && dashscope.Matches(dashScopeTarget(mt)) {
+		statusCode, counter := dashscope.Execute(c, ctx, mt, parsed.Req, generationRecorder)
+		if counter != nil {
+			h.recordSpeechUsage(c, ctx, meta, mt, counter, generationRecorder, statusCode)
+		}
+		return nil
+	}
+
 	// Marshal request with resolved model name.
 	if parsed.IsBatch {
 		parsed.BatchReq.Model = mt.ModelName
@@ -286,7 +294,7 @@ func (h *speechPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetad
 	c.Request.ContentLength = int64(len(bodyBytes))
 	c.Request.Header.Set("Content-Type", "application/json")
 
-	if err := applyModelAuthHeaders(c.Request.Header, mt.Model); err != nil {
+	if err := applyModelAuthHeadersToRequest(c.Request, mt.Model); err != nil {
 		finishModalGenerationTraceWithError(generationRecorder, err, types.TraceErrUpstreamUnavailable)
 		slog.ErrorContext(ctx, "invalid auth head", slog.String("model", mt.ModelName), slog.Any("error", err))
 		c.JSON(http.StatusInternalServerError, gin.H{"error": types.Error{
@@ -348,6 +356,23 @@ func (h *speechPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetad
 		statusCode = rw.StatusCode()
 	}
 
+	h.recordSpeechUsage(c, ctx, meta, mt, speechCounter, generationRecorder, statusCode)
+	return nil
+}
+
+// recordSpeechUsage records the metering event and modal generation trace for
+// a speech request. It is shared by the OpenAI-compatible proxy path and the
+// DashScope native adapter.
+func (h *speechPipelineHandler) recordSpeechUsage(
+	c *gin.Context,
+	ctx context.Context,
+	meta *types.RequestMetadata,
+	mt *types.ModelTarget,
+	speechCounter *token.AudioUsageCounter,
+	generationRecorder llmtrace.GenerationRecorder,
+	statusCode int,
+) {
+	nsUUID := meta.TenantID
 	tokenID := httpbase.GetCurrentTokenID(c)
 	go func() {
 		defer func() {
@@ -383,8 +408,41 @@ func (h *speechPipelineHandler) Execute(c *gin.Context, meta *types.RequestMetad
 			}
 		}
 	}()
+}
 
-	return nil
+// dashScopeTarget adapts a resolved model target to the fields the DashScope
+// speech adapter uses to recognise its native protocol.
+func dashScopeTarget(mt *types.ModelTarget) dashscope.Target {
+	if mt == nil {
+		return dashscope.Target{}
+	}
+	var provider, endpoint string
+	if mt.Model != nil {
+		provider, endpoint = mt.Model.Provider, mt.Model.Endpoint
+	}
+	return dashScopeTargetFields(provider, mt.Upstream.Provider, endpoint, mt.Target)
+}
+
+func dashScopeResolvedTarget(mt *resolvedModelTarget) dashscope.Target {
+	if mt == nil {
+		return dashscope.Target{}
+	}
+	var provider, endpoint string
+	if mt.Model != nil {
+		provider, endpoint = mt.Model.Provider, mt.Model.Endpoint
+	}
+	return dashScopeTargetFields(provider, mt.Upstream.Provider, endpoint, mt.Target)
+}
+
+func dashScopeTargetFields(provider, upstreamProvider, endpoint, target string) dashscope.Target {
+	if provider == "" {
+		provider = upstreamProvider
+	}
+	return dashscope.Target{Provider: provider, Endpoint: endpoint, URL: target}
+}
+
+func writeSpeechError(c *gin.Context, status int, code, message, errType string) {
+	c.JSON(status, gin.H{"error": types.Error{Code: code, Message: message, Type: errType}})
 }
 
 func speechTraceMetadata(req *types.SpeechRequest) map[string]any {

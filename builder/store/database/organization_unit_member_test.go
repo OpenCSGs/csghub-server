@@ -21,6 +21,7 @@ import (
 
 // TestOrganizationUnitMemberStore_UpsertAndRemove verifies organization-scoped idempotent membership writes.
 func TestOrganizationUnitMemberStore_UpsertAndRemove(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesOrganizationUnitMember)
@@ -109,6 +110,7 @@ func TestOrganizationUnitMemberStore_UpsertAndRemove(t *testing.T) {
 
 // TestOrganizationUnitMemberStore_UpsertMembersProtectsLastAdmin verifies role replacement cannot downgrade every administrator.
 func TestOrganizationUnitMemberStore_UpsertMembersProtectsLastAdmin(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesOrganizationUnitMember)
@@ -146,6 +148,7 @@ func TestOrganizationUnitMemberStore_UpsertMembersProtectsLastAdmin(t *testing.T
 
 // TestOrganizationUnitMemberStore_RemoveMembersProtectsLastAdmin verifies single and batch removals retain an administrator.
 func TestOrganizationUnitMemberStore_RemoveMembersProtectsLastAdmin(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesOrganizationUnitMember)
@@ -201,6 +204,7 @@ func TestOrganizationUnitMemberStore_RemoveMembersProtectsLastAdmin(t *testing.T
 
 // TestOrganizationUnitMemberStore_UpdateMemberRole verifies transactional role updates and missing-member errors.
 func TestOrganizationUnitMemberStore_UpdateMemberRole(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesOrganizationUnitMember)
@@ -280,6 +284,7 @@ func TestOrganizationUnitMemberStore_UpdateMemberRole(t *testing.T) {
 
 // TestOrganizationUnitMemberStore_UpdateMemberRoleProtectsLastAdmin verifies only non-final administrators may be downgraded.
 func TestOrganizationUnitMemberStore_UpdateMemberRoleProtectsLastAdmin(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesOrganizationUnitMember)
@@ -320,6 +325,7 @@ func TestOrganizationUnitMemberStore_UpdateMemberRoleProtectsLastAdmin(t *testin
 
 // TestOrganizationUnitMemberStore_RootMembershipUsesMembersTable verifies top-level memberships use the common table.
 func TestOrganizationUnitMemberStore_RootMembershipUsesMembersTable(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesOrganizationUnitMember)
@@ -347,6 +353,7 @@ func TestOrganizationUnitMemberStore_RootMembershipUsesMembersTable(t *testing.T
 
 // TestOrganizationUnitMemberStore_ListRootMembersExcludesChildMembers verifies root queries only return direct root memberships.
 func TestOrganizationUnitMemberStore_ListRootMembersExcludesChildMembers(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesOrganizationUnitMember)
@@ -389,6 +396,7 @@ func TestOrganizationUnitMemberStore_ListRootMembersExcludesChildMembers(t *test
 
 // TestOrganizationUnitMemberStore_ListMembersFiltersByRole verifies role filters affect both rows and totals.
 func TestOrganizationUnitMemberStore_ListMembersFiltersByRole(t *testing.T) {
+	t.Parallel()
 	sqlFixturesOrganizationUnitMember.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -516,6 +524,7 @@ func TestOrganizationStore_HierarchyMembershipQueries(t *testing.T) {
 
 // TestOrganizationUnitMemberStore_UserDeletionCleansRelations verifies common user cleanup removes memberships.
 func TestOrganizationUnitMemberStore_UserDeletionCleansRelations(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesOrganizationUnitMember)
@@ -567,6 +576,7 @@ func createOrganizationUnitMemberTestUser(t *testing.T, ctx context.Context, db 
 
 // TestOrganizationMemberSearchStore verifies text and phone matching, pagination, memberships, and exclusion using the existing schema.
 func TestOrganizationMemberSearchStore(t *testing.T) {
+	t.Parallel()
 	sqlFixturesOrganizationUnitMember.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -715,6 +725,7 @@ func TestOrganizationMemberSearchStore(t *testing.T) {
 
 // TestOrganizationMemberSearchPaginationSQLContract validates inputs and preserves large numeric SQL operands.
 func TestOrganizationMemberSearchPaginationSQLContract(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		per, page int
@@ -751,6 +762,7 @@ func TestOrganizationMemberSearchPaginationSQLContract(t *testing.T) {
 
 // TestOrganizationMemberSearchIndexMigration_CatalogBranchContracts verifies business decisions and ordered SQL calls without PostgreSQL.
 func TestOrganizationMemberSearchIndexMigration_CatalogBranchContracts(t *testing.T) {
+	t.Parallel()
 	sqlFixturesOrganizationUnitMember.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -777,6 +789,7 @@ func TestOrganizationMemberSearchIndexMigration_CatalogBranchContracts(t *testin
 
 // TestOrganizationMemberSearchRoutingAndMappingContracts checks business outcomes with transaction-bound mock dependencies.
 func TestOrganizationMemberSearchRoutingAndMappingContracts(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, mode                                     string
 		queryFailure, decodeFailure, membershipFailure bool

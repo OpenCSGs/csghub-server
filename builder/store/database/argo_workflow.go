@@ -25,6 +25,9 @@ type ArgoWorkFlowStore interface {
 	UpdateWorkFlowByTaskID(ctx context.Context, workFlow ArgoWorkflow) (*ArgoWorkflow, error)
 	// mainly for update status
 	UpdateWorkFlow(ctx context.Context, workFlow ArgoWorkflow) (*ArgoWorkflow, error)
+	MarkWorkflowFailed(ctx context.Context, workFlow ArgoWorkflow) (bool, error)
+	ListUnconfirmedPriorityReservations(ctx context.Context, limit int) ([]UnconfirmedPriorityReservation, error)
+	ConfirmPriorityReservation(ctx context.Context, changeID string) error
 	// delete workflow by id
 	DeleteWorkFlow(ctx context.Context, id int64) error
 	ListAllRunningEvaluations(ctx context.Context) (WorkFlows []ArgoWorkflow, err error)
@@ -33,6 +36,16 @@ type ArgoWorkFlowStore interface {
 	ListWorkflowsByTimeRange(ctx context.Context, req types.WorkflowTimeRangeReq) ([]ArgoWorkflow, int, error)
 	ListWorkflowsNeedingReconcile(ctx context.Context, statuses []v1alpha1.WorkflowPhase, timeoutMin int, limit int) ([]ArgoWorkflow, error)
 	CountByRepoPath(ctx context.Context, repoPath string) (int, error)
+	UpdatePriority(ctx context.Context, id int64, priority int32) error
+	UpdatePriorityForTier(ctx context.Context, id, tierID int64, clusterID string, priority int32, changeID string) error
+	RevertPriorityIfOwned(ctx context.Context, id int64, changeID string, reserved, previous int32) (bool, error)
+	ReservePriorityForTier(ctx context.Context, id int64, from, to int32, tierID int64, clusterID, changeID string) (bool, error)
+	ReleasePriorityReservation(ctx context.Context, changeID string) error
+	UnsettlePriorityReservation(ctx context.Context, changeID string) error
+	CountUnfinishedByPriority(ctx context.Context, clusterID string, priority int32) (int, error)
+	CountQueueAhead(ctx context.Context, workflowID int64) (int, error)
+	PrioritiesByIDs(ctx context.Context, ids []int64) (map[int64]int32, error)
+	CountPendingAndRunning(ctx context.Context, clusterID string) (pending int, running int, err error)
 }
 
 func NewArgoWorkFlowStore() ArgoWorkFlowStore {
@@ -82,6 +95,11 @@ type ArgoWorkflow struct {
 	DatasetRevisions []string        `bun:",type:jsonb,nullzero" json:"dataset_revisions"`
 	FrameworkConfig  string          `bun:",nullzero" json:"framework_config"`
 	Hardware         *types.HardWare `bun:",type:jsonb,nullzero" json:"hardware"`
+	// Priority, Queued and QueuePosition are not columns of the row: the priority
+	// is written by UpdatePriority, and the queue state is computed for listings.
+	Priority      int32 `bun:"-" json:"priority"`
+	Queued        bool  `bun:"-" json:"queued"`
+	QueuePosition int   `bun:"-" json:"queue_position,omitempty"`
 }
 
 func (s *argoWorkFlowStoreImpl) FindByID(ctx context.Context, id int64) (WorkFlow ArgoWorkflow, err error) {
@@ -171,10 +189,103 @@ func (s *argoWorkFlowStoreImpl) CreateWorkFlow(ctx context.Context, workFlow Arg
 	return &workFlow, nil
 }
 
+// workflowStatusTerminal reports whether a status ends the workflow's active
+// life. A terminal transition removes settled reservations of the workflow;
+// in-flight reservations stay until the request that owns them settles.
+func workflowStatusTerminal(status v1alpha1.WorkflowPhase) bool {
+	return status.Completed() || status == v1alpha1.WorkflowPhase(types.DFCancelled)
+}
+
 // mainly for update status
 func (s *argoWorkFlowStoreImpl) UpdateWorkFlow(ctx context.Context, workFlow ArgoWorkflow) (*ArgoWorkflow, error) {
-	_, err := s.db.Core.NewUpdate().Model(&workFlow).WherePK().Exec(ctx)
-	return &workFlow, err
+	// The workflow update takes the workflow row lock and keeps it until the
+	// reservation cleanup commits, so a concurrent UnsettlePriorityReservation
+	// (which locks the same row first) cannot mark a reservation settled after
+	// the terminal cleanup already ran.
+	err := s.db.Operator.Core.RunInTx(ctx, &sql.TxOptions{}, func(ctx context.Context, tx bun.Tx) error {
+		if _, err := tx.NewUpdate().Model(&workFlow).WherePK().Exec(ctx); err != nil {
+			return err
+		}
+		// An Argo-derived status update confirms the workflow object exists, so
+		// an unknown creation reservation for it is no longer needed: the object
+		// and its status now carry the protection.
+		if workFlow.Status != "" {
+			if _, err := tx.NewDelete().Model((*ArgoWorkflowPriorityReservation)(nil)).
+				Where("workflow_id = ?", workFlow.ID).
+				Where("is_creation = TRUE").
+				Where("needs_confirmation = TRUE").
+				Exec(ctx); err != nil {
+				return errorx.HandleDBError(err, errorx.Ctx().Set("id", workFlow.ID))
+			}
+		}
+		if workflowStatusTerminal(workFlow.Status) {
+			// A settled change reservation ends with the workflow. An in-flight
+			// one stays counted until its owner releases or unsettles it; that
+			// owner serializes on the workflow row lock taken above.
+			if _, err := tx.NewDelete().Model((*ArgoWorkflowPriorityReservation)(nil)).
+				Where("workflow_id = ?", workFlow.ID).
+				Where("is_creation = FALSE").
+				Where("in_flight = FALSE").
+				Exec(ctx); err != nil {
+				return errorx.HandleDBError(err, errorx.Ctx().Set("id", workFlow.ID))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return &workFlow, err
+	}
+	return &workFlow, nil
+}
+
+// MarkWorkflowFailed persists a failure fallback from reconciliation only when
+// the workflow has no in-flight priority reservation. A creation or priority
+// change that is still in flight may create or patch the Argo object later, so
+// the row must stay active until that request settles. It removes settled
+// reservations of the workflow in the same transaction.
+func (s *argoWorkFlowStoreImpl) MarkWorkflowFailed(ctx context.Context, workFlow ArgoWorkflow) (bool, error) {
+	marked := false
+	err := s.db.Operator.Core.RunInTx(ctx, &sql.TxOptions{}, func(ctx context.Context, tx bun.Tx) error {
+		var row struct {
+			ID int64 `bun:"id"`
+		}
+		if err := tx.NewSelect().Model((*ArgoWorkflow)(nil)).
+			Column("id").
+			Where("id = ?", workFlow.ID).
+			For("UPDATE").
+			Scan(ctx, &row); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			return errorx.HandleDBError(err, errorx.Ctx().Set("id", workFlow.ID))
+		}
+		inFlight, err := tx.NewSelect().Model((*ArgoWorkflowPriorityReservation)(nil)).
+			Where("workflow_id = ?", workFlow.ID).
+			Where("in_flight = TRUE").
+			Exists(ctx)
+		if err != nil {
+			return errorx.HandleDBError(err, errorx.Ctx().Set("id", workFlow.ID))
+		}
+		if inFlight {
+			return nil
+		}
+		if _, err := tx.NewUpdate().Model(&workFlow).WherePK().Exec(ctx); err != nil {
+			return err
+		}
+		// Settled change reservations end with the terminal transition. A
+		// creation reservation whose outcome is unknown keeps blocking the tier
+		// delete until Argo confirms the workflow exists.
+		if _, err := tx.NewDelete().Model((*ArgoWorkflowPriorityReservation)(nil)).
+			Where("workflow_id = ?", workFlow.ID).
+			Where("is_creation = FALSE").
+			Where("in_flight = FALSE").
+			Exec(ctx); err != nil {
+			return err
+		}
+		marked = true
+		return nil
+	})
+	return marked, err
 }
 
 // UpdateWorkFlowByTaskID

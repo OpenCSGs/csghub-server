@@ -33,6 +33,7 @@ func (c *userEdition) initEdition(*config.Config) error                         
 func (c *userEdition) enrichProfile(context.Context, *types.User)               {}
 func (c *userComponentImpl) afterUserCreated(*database.User)                    {}
 func (c *userComponentImpl) afterSSOUserCreated(*database.User)                 {}
+func (c *userComponentImpl) afterSSOUserLogin(*database.User)                   {}
 func (c *userComponentImpl) afterProfileUpdated(*database.User, *database.User) {}
 func (c *userComponentImpl) checkContactUpdateRisk(context.Context, string, string, string) error {
 	return nil
@@ -50,6 +51,14 @@ func (c *userComponentImpl) OAuthExchangeToken(ctx context.Context, req *types.O
 
 // ChangeAccountStatus leaves account restrictions unavailable in CE.
 func (c *userComponentImpl) ChangeAccountStatus(context.Context, types.ChangeUserAccountStatusReq) (*types.UserAccountStatusResult, error) {
+	return nil, errorx.ErrNotFound
+}
+
+func (*userComponentImpl) RevokeTokens(context.Context, types.UserTokenRevocationRequest) (*types.UserTokenRevocation, error) {
+	return nil, errorx.ErrNotFound
+}
+
+func (*userComponentImpl) SyncCasdoorFreeze(context.Context, types.UserTokenRevocationRequest) (*types.CasdoorFreezeResult, error) {
 	return nil, errorx.ErrNotFound
 }
 

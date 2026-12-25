@@ -10,6 +10,7 @@ import (
 )
 
 func TestSpaceSDKStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesSpaceSdk)
 	ctx := context.TODO()
 

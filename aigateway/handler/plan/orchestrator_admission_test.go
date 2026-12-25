@@ -1,7 +1,9 @@
 package plan
 
 import (
+	"context"
 	"errors"
+	"net/http"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -48,12 +50,7 @@ func TestOrchestrator_NoReleaseWithoutLease(t *testing.T) {
 	c, _ := gin.CreateTestContext(nil)
 	orch.Dispatch(c, &stubExtractor{meta: &types.RequestMetadata{}}, &stubHandler{})
 
-	// The safety net is registered unconditionally and reads the lease at
-	// defer execution time; for a plan without a lease it observes nothing
-	// to release (the real releaser is a no-op on a nil lease).
-	require.Equal(t, 1, releaser.released)
-	require.NotNil(t, releaser.lastPlan)
-	assert.Nil(t, releaser.lastPlan.Admission)
+	require.Zero(t, releaser.released)
 }
 
 func TestOrchestrator_ReleasesLeaseAcquiredDuringFallback(t *testing.T) {
@@ -112,15 +109,54 @@ func TestOrchestrator_ReleasesLeaseOnPlanRejection(t *testing.T) {
 	c, _ := gin.CreateTestContext(nil)
 	orch.Dispatch(c, &stubExtractor{meta: &types.RequestMetadata{}}, &stubHandler{})
 
-	// The safety net always runs and reads the lease at execution time; for
-	// a rejected decision (no lease) it observes nothing to release.
-	assert.Equal(t, 1, releaser.released)
-	assert.Nil(t, releaser.lastPlan.Admission)
+	require.Zero(t, releaser.released)
 
 	// When the planner acquired a lease before rejecting (re-selection
 	// routing failure), the safety net must still release it.
 	orch = NewOrchestrator(&stubPlanner{plan: admittedPlan(), err: errors.New("routing failed")}, nil, releaser)
 	orch.Dispatch(c, &stubExtractor{meta: &types.RequestMetadata{}}, &stubHandler{})
-	assert.Equal(t, 2, releaser.released)
+	assert.Equal(t, 1, releaser.released)
 	require.NotNil(t, releaser.lastPlan.Admission.Lease)
+}
+
+func TestOrchestrator_AdmissionLeaseOwnershipAfterExecute(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		status      int
+		cancelled   bool
+		transferred bool
+	}{
+		{name: "success", status: http.StatusOK, transferred: true},
+		{name: "upstream error", status: http.StatusBadGateway},
+		{name: "client cancellation", status: http.StatusOK, cancelled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.cancelled {
+				cancel()
+			}
+			releaser := &stubAdmissionReleaser{}
+			p := admittedPlan()
+			want := p.Admission.Lease
+			var transferred *types.AdmissionLease
+			handler := &stubHandler{executeOverride: func(p *types.RequestPlan) {
+				transferred = p.TakeSuccessfulAdmissionLease(ctx, tc.status)
+				if transferred != nil {
+					require.Nil(t, p.TakeSuccessfulAdmissionLease(ctx, tc.status))
+				}
+			}}
+			c, _ := gin.CreateTestContext(nil)
+			orch := NewOrchestrator(&stubPlanner{plan: p}, nil, releaser)
+			orch.Dispatch(c, &stubExtractor{meta: &types.RequestMetadata{}}, handler)
+			if tc.transferred {
+				require.Same(t, want, transferred)
+				require.Zero(t, releaser.released)
+				return
+			}
+			require.Nil(t, transferred)
+			require.Equal(t, 1, releaser.released)
+			require.Same(t, want, releaser.lastPlan.Admission.Lease)
+		})
+	}
 }

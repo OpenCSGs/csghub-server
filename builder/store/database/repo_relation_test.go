@@ -11,6 +11,7 @@ import (
 )
 
 func TestRepoRelationStore_FromTo(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesRepoRelation)
 	ctx := context.TODO()
 
@@ -57,6 +58,7 @@ func TestRepoRelationStore_FromTo(t *testing.T) {
 
 // TestRepoRelationStore_Override owns setup and SQL expectations for each selected scenario.
 func TestRepoRelationStore_Override(t *testing.T) {
+	t.Parallel()
 	sqlFixturesRepoRelation.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 

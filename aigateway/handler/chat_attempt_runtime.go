@@ -241,9 +241,11 @@ func rewriteResponsesURLToChatCompletions(rawURL string) (string, bool) {
 // chatFallbackAttempt bundles one fallback attempt's inputs so
 // applyChatFallbackTarget's signature stays stable as fields are added.
 type chatFallbackAttempt struct {
-	// ctx and headers come from the inbound chat request.
-	ctx     context.Context
-	headers http.Header
+	// ctx and req come from the inbound chat request. Model auth headers
+	// (including hop-by-hop Proxy-Authorization carried via request context)
+	// are always applied directly to req as the single source of truth.
+	ctx context.Context
+	req *http.Request
 	// modelTarget is mutated in place: Target/Model.Endpoint/Upstream/
 	// ModelName/Model overrides all move to the attempted upstream.
 	modelTarget *resolvedModelTarget
@@ -258,7 +260,9 @@ type chatFallbackAttempt struct {
 
 func applyChatFallbackTarget(p chatFallbackAttempt) {
 	ctx := p.ctx
-	headers := p.headers
+	if ctx == nil && p.req != nil {
+		ctx = p.req.Context()
+	}
 	modelTarget := p.modelTarget
 	upstream := p.upstream
 	clientProtocol := p.clientProtocol
@@ -278,14 +282,22 @@ func applyChatFallbackTarget(p chatFallbackAttempt) {
 	}); err == nil && decision.BackendURL != "" {
 		targetURL = decision.BackendURL
 	}
+	prevAuth := strings.TrimSpace(modelTarget.Upstream.AuthHeader)
+	if modelTarget.Model != nil && strings.TrimSpace(upstream.AuthHeader) == "" && prevAuth != "" {
+		modelTarget.Model.AuthHead = ""
+	}
 	modelTarget.Target = targetURL
+	modelTarget.TokenizerTarget = targetURL
+	modelTarget.Host = upstreamHostOverride(upstream)
 	modelTarget.Model.Endpoint = targetURL
 	modelTarget.Upstream = upstream
 	modelTarget.ModelName = resolveEndpointModelName(modelTarget.Model.ID, upstream)
 	// orverride models's AuthHead, Provider with upstream
 	applyEndpointOverrides(modelTarget.Model, modelTarget.Upstream)
-	if err := applyModelAuthHeaders(headers, modelTarget.Model); err != nil {
-		slog.WarnContext(ctx, "invalid fallback auth head", slog.String("model", modelTarget.ModelName), slog.Any("error", err))
+	if p.req != nil {
+		if authErr := applyModelAuthHeadersToRequest(p.req, modelTarget.Model); authErr != nil {
+			slog.WarnContext(ctx, "invalid fallback auth head", slog.String("model", modelTarget.ModelName), slog.Any("error", authErr))
+		}
 	}
 	applyChatCompletionsEndpointCompatibility(ctx, modelTarget)
 	updateChatAttemptRuntime(tokenCounter, logCapture, modelTarget)

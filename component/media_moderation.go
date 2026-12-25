@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"opencsg.com/csghub-server/api/httpbase"
 	"opencsg.com/csghub-server/builder/rpc"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/config"
@@ -94,7 +95,7 @@ func NewMediaModerationComponent(store database.MediaModerationStore, rpc rpc.Mo
 
 func NewMediaModerationComponentFromConfig(cfg *config.Config) (MediaModerationComponent, error) {
 	store := database.NewMediaModerationStore()
-	client := rpc.NewModerationSvcHttpClient(fmt.Sprintf("%s:%d", cfg.Moderation.Host, cfg.Moderation.Port))
+	client := rpc.NewModerationSvcHttpClient(fmt.Sprintf("%s:%d", cfg.Moderation.Host, cfg.Moderation.Port), cfg.APIToken)
 	return NewMediaModerationComponent(store, client), nil
 }
 
@@ -318,6 +319,7 @@ func (c *mediaModerationComponentImpl) tryResubmit(ctx context.Context, record d
 func (c *mediaModerationComponentImpl) submitAndMark(ctx context.Context, record database.MediaModeration, ref types.MediaRef, leaseAt time.Time) (types.CommentMediaItem, error) {
 	submission, submitErr := c.rpc.SubmitMediaModeration(ctx, types.MediaModerationRequest{
 		URL: ref.URL, Type: ref.Type, DataID: record.DataID, Seed: record.Seed,
+		Submitter: httpbase.GetCurrentUserFromContext(ctx),
 	})
 	if submitErr != nil {
 		slog.ErrorContext(ctx, "submit media moderation failed", slog.String("data_id", record.DataID), slog.Any("error", submitErr))

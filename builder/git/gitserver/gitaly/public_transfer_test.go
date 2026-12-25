@@ -32,6 +32,7 @@ func TestPublicGitTransferMirror(t *testing.T) {
 	}
 	git("init", "-b", "main", "source")
 	git("-C", "source", "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "base")
+	git("-C", "source", "update-ref", mirrorStagingRefPrefix+"/heads/pending-readme-review", "HEAD")
 	const key = "01234567890123456789012345678901"
 	const repoID = 7
 	legacy := commitsession.NewBranch(key, types.ModelRepo, "ns/r", time.Now())
@@ -75,8 +76,12 @@ func TestPublicGitTransferMirror(t *testing.T) {
 		git("-c", "protocol.version="+protocol, "clone", "--mirror", remote, "mirror-"+protocol+".git")
 	}
 	git("-C", "source", "branch", "-D", staged)
+	wantRefs := "refs/heads/__staging_123_user\nrefs/heads/__staging_release\nrefs/heads/main"
+	if !quarantineModels {
+		wantRefs += "\n" + mirrorStagingRefPrefix + "/heads/pending-readme-review"
+	}
 	for _, protocol := range []string{"0", "2"} {
-		require.Equal(t, "refs/heads/__staging_123_user\nrefs/heads/__staging_release\nrefs/heads/main",
+		require.Equal(t, wantRefs,
 			git("-C", "mirror-"+protocol+".git", "for-each-ref", "--format=%(refname)"))
 	}
 }

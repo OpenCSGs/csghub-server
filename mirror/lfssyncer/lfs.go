@@ -26,21 +26,24 @@ import (
 	"opencsg.com/csghub-server/builder/store/s3"
 	"opencsg.com/csghub-server/builder/temporal"
 	"opencsg.com/csghub-server/common/config"
+	"opencsg.com/csghub-server/common/modelmirror"
 	"opencsg.com/csghub-server/common/types"
 	"opencsg.com/csghub-server/common/utils/common"
 	sharedcomponent "opencsg.com/csghub-server/component"
+	"opencsg.com/csghub-server/mirror/admission"
 	"opencsg.com/csghub-server/mirror/cache"
 	"opencsg.com/csghub-server/mirror/hook"
 	"opencsg.com/csghub-server/mirror/reposyncer"
 )
 
 type (
-	repoPathKey          string
-	sourceUrlKey         string
-	defaultBranchKey     string
-	sourceUsernameKey    string
-	sourceAccessTokenKey string
-	lfsLoggerKey         struct{}
+	repoPathKey            string
+	sourceUrlKey           string
+	defaultBranchKey       string
+	sourceUsernameKey      string
+	sourceAccessTokenKey   string
+	lfsLoggerKey           struct{}
+	lfsAdmittedSnapshotKey struct{}
 )
 
 // unexpectedHTTPStatusError preserves a rejected response status after its body is closed.
@@ -67,6 +70,8 @@ var (
 
 // LfsSyncWorker synchronizes Git LFS objects for mirror tasks.
 type LfsSyncWorker struct {
+	scanModel       types.ModelSafetyScan
+	withCurrentTask reposyncer.WithCurrentMirrorTask
 	recordLatestLFS func(context.Context, int64, int64, string, []string) error
 
 	mirrorTaskStore    database.MirrorTaskStore
@@ -207,9 +212,10 @@ func NewLfsSyncWorker(config *config.Config) (*LfsSyncWorker, error) {
 		return nil, fmt.Errorf("LFS source proxy is not supported: direct connections are required for destination IP validation")
 	}
 	var err error
-	w := &LfsSyncWorker{}
+	w := &LfsSyncWorker{withCurrentTask: database.GetDB().WithMirrorTaskPublication}
 	w.initLatestLFS()
 	w.config = config
+	w.scanModel = rpc.NewModelSafetyScan(config)
 	w.mirrorTaskStore = database.NewMirrorTaskStore()
 	w.lfsMetaObjectStore = database.NewLfsMetaObjectStore()
 	w.config = config
@@ -260,58 +266,124 @@ func NewLfsSyncWorker(config *config.Config) (*LfsSyncWorker, error) {
 // SyncLFS refreshes LFS metadata for the synced commit, then downloads missing
 // objects and publishes the repository head.
 func (w *LfsSyncWorker) SyncLFS(ctx context.Context, mt *database.MirrorTask) error {
-	sharedcomponent.MirrorMetricsOperation(ctx, "scan_lfs")
-	ctx = w.withLFSContext(ctx, mt)
-	if err := w.refreshLfsMetaObjects(ctx, mt); err != nil {
-		return err
-	}
-	return w.SyncLfs(ctx, mt)
-}
-
-// refreshLfsMetaObjects scans the repository at the repo-sync result commit and
-// atomically replaces local LFS metadata for this repository.
-func (w *LfsSyncWorker) refreshLfsMetaObjects(ctx context.Context, mt *database.MirrorTask) error {
 	if mt == nil || mt.Mirror == nil || mt.Mirror.Repository == nil {
 		return fmt.Errorf("invalid mirror task")
 	}
+	repo := mt.Mirror.Repository
+	metadataReview, err := admission.CheckMetadata(ctx, w.scanModel, repo.RepositoryType, types.ModelSafetyRequest{SourcePath: mt.Mirror.SourceUrl, Path: repo.Path, Description: repo.Description})
+	if err != nil {
+		return err
+	}
+	if metadataReview != "" {
+		if err := admission.RequireMetadataApproval(mt.AfterLastCommitID, metadataReview, w.config.Mirror.ApprovedREADMECommits); err != nil {
+			return err
+		}
+	}
+	if err := admission.RequireApproval(repo.RepositoryType, mt.AfterLastCommitID, mt.Payload); err != nil {
+		return err
+	}
+	sharedcomponent.MirrorMetricsOperation(ctx, "scan_lfs")
+	ctx = w.withLFSContext(ctx, mt)
+	approvedObjects, err := w.refreshLfsMetaObjects(ctx, mt)
+	if err != nil {
+		return err
+	}
+	return w.syncLfsObjects(ctx, mt, approvedObjects, metadataReview)
+}
+
+// refreshLfsMetaObjects persists pointer metadata and returns the exact transfer
+// scope for SaaS model mirrors. A nil slice preserves the legacy unscoped path.
+func (w *LfsSyncWorker) refreshLfsMetaObjects(ctx context.Context, mt *database.MirrorTask) ([]database.LfsMetaObject, error) {
+	if mt == nil || mt.Mirror == nil || mt.Mirror.Repository == nil {
+		return nil, fmt.Errorf("invalid mirror task")
+	}
 	if mt.AfterLastCommitID == "" {
-		return fmt.Errorf("mirror task %d has empty after commit id", mt.ID)
+		return nil, fmt.Errorf("mirror task %d has empty after commit id", mt.ID)
 	}
 
 	repo := mt.Mirror.Repository
 	namespace, name, err := common.GetNamespaceAndNameFromPath(repo.Path)
 	if err != nil {
-		return fmt.Errorf("failed to get namespace and name from mirror repository path: %w", err)
+		return nil, fmt.Errorf("failed to get namespace and name from mirror repository path: %w", err)
 	}
-	relativePath := repo.GitalyPath()
+	scope := admission.Applies(repo.RepositoryType)
+	var revisions []string
+	if scope {
+		snapshot, err := modelmirror.ReadSnapshot(mt.AfterLastCommitID, mt.Payload)
+		if err != nil {
+			return nil, err
+		}
+		revisions = snapshot.Revisions()
+	}
 	lfsPointers, err := w.git.GetRepoAllLfsPointers(ctx, gitserver.GetRepoAllFilesReq{
 		Namespace:    namespace,
 		Name:         name,
 		RepoType:     repo.RepositoryType,
-		RelativePath: relativePath,
+		RelativePath: repo.GitalyPath(),
+		LFSRevisions: revisions,
 	})
 	if err != nil {
-		return fmt.Errorf("failed to get all lfs pointers: %w", err)
+		return nil, fmt.Errorf("failed to get lfs pointers: %w", err)
 	}
 
 	lfsMetaObjects, totalSize := lfsPointersToMetaObjects(repo.ID, lfsPointers)
 	if err := w.markLatestLFS(ctx, mt, lfsMetaObjects); err != nil {
-		return err
+		return nil, err
+	}
+	persistedObjects := lfsMetaObjects
+	if scope {
+		history, historySize, err := w.existingHistoricalLFS(ctx, repo.ID, lfsMetaObjects)
+		if err != nil {
+			return nil, err
+		}
+		persistedObjects = append(lfsMetaObjects, history...)
+		totalSize += historySize
 	}
 	repo.LFSObjectsSize = totalSize
-	if err := w.lfsMetaObjectStore.BulkUpdateOrCreate(ctx, repo.ID, lfsMetaObjects); err != nil {
-		return fmt.Errorf("failed to bulk update or create lfs meta objects: %w", err)
+	if err := w.lfsMetaObjectStore.BulkUpdateOrCreate(ctx, repo.ID, persistedObjects); err != nil {
+		return nil, fmt.Errorf("failed to bulk update or create lfs meta objects: %w", err)
 	}
 
 	if err := w.persistLatestLFS(ctx, mt, lfsMetaObjects); err != nil {
-		return err
+		return nil, err
 	}
 	loggerFromLFSContext(ctx).InfoContext(ctx, "refreshed lfs meta objects",
 		slog.String("afterCommitID", mt.AfterLastCommitID),
 		slog.Int("lfsCount", len(lfsMetaObjects)),
 		slog.Int64("lfsObjectsSize", totalSize),
 	)
-	return nil
+	if scope {
+		return lfsMetaObjects, nil
+	}
+	return nil, nil
+}
+
+// existingHistoricalLFS preserves download metadata for objects already stored
+// by a previous sync. These rows never enter the current task's transfer list.
+func (w *LfsSyncWorker) existingHistoricalLFS(ctx context.Context, repoID int64, current []database.LfsMetaObject) ([]database.LfsMetaObject, int64, error) {
+	stored, err := w.lfsMetaObjectStore.FindByRepoID(ctx, repoID)
+	if err != nil {
+		return nil, 0, fmt.Errorf("get existing historical LFS metadata: %w", err)
+	}
+	currentOIDs := make(map[string]int, len(current))
+	for i, object := range current {
+		currentOIDs[object.Oid] = i
+	}
+	var history []database.LfsMetaObject
+	var size int64
+	for _, object := range stored {
+		if index, ok := currentOIDs[object.Oid]; ok {
+			current[index].Existing = object.Existing
+			continue
+		}
+		if !object.Existing {
+			continue
+		}
+		object.LatestCommitID = ""
+		history = append(history, object)
+		size += object.Size
+	}
+	return history, size, nil
 }
 
 // withLFSContext attaches task logging fields and legacy values required by the LFS sync code.
@@ -327,6 +399,9 @@ func (w *LfsSyncWorker) withLFSContext(ctx context.Context, mt *database.MirrorT
 		slog.String("repo_path", fmt.Sprintf("%ss/%s", repo.RepositoryType, repo.Path)),
 	)
 	ctx = context.WithValue(ctx, lfsLoggerKey{}, logger)
+	if admission.Applies(repo.RepositoryType) {
+		ctx = context.WithValue(ctx, lfsAdmittedSnapshotKey{}, true)
+	}
 	ctx = context.WithValue(ctx, rk, fmt.Sprintf("%ss/%s", repo.RepositoryType, repo.Path))
 	ctx = context.WithValue(ctx, suk, mt.Mirror.SourceUrl)
 	ctx = context.WithValue(ctx, sunk, mt.Mirror.Username)
@@ -380,12 +455,16 @@ func lfsPointersToMetaObjects(repoID int64, lfsPointers []*types.LFSPointer) ([]
 
 // SyncLfs transfers missing LFS objects and publishes the commit produced by the Repo stage.
 func (w *LfsSyncWorker) SyncLfs(ctx context.Context, mt *database.MirrorTask) error {
-	var pointers []*types.Pointer
-
-	if mt.Mirror == nil || mt.Mirror.Repository == nil {
+	if mt == nil || mt.Mirror == nil || mt.Mirror.Repository == nil {
 		return fmt.Errorf("invalid mirror task")
 	}
+	if admission.Applies(mt.Mirror.Repository.RepositoryType) {
+		return w.SyncLFS(ctx, mt)
+	}
+	return w.syncLfsObjects(ctx, mt, nil, "")
+}
 
+func (w *LfsSyncWorker) syncLfsObjects(ctx context.Context, mt *database.MirrorTask, approvedObjects []database.LfsMetaObject, approvedMetadata string) error {
 	mirror := mt.Mirror
 	repo := mt.Mirror.Repository
 
@@ -399,7 +478,7 @@ func (w *LfsSyncWorker) SyncLfs(ctx context.Context, mt *database.MirrorTask) er
 		)
 	}
 
-	pointers, err = w.getSyncPointers(ctx, mt)
+	pointers, err := w.getSyncPointers(ctx, mt, approvedObjects)
 	if err != nil {
 		loggerFromLFSContext(ctx).ErrorContext(ctx, "fail to get sync pointers",
 			slog.Any("error", err),
@@ -422,15 +501,9 @@ func (w *LfsSyncWorker) SyncLfs(ctx context.Context, mt *database.MirrorTask) er
 	sharedcomponent.MirrorMetricsOperation(ctx, "publish")
 	// Publish the synced commit and trigger the git push callback so
 	// downstream handlers run. Shared with the repo-sync no-LFS fast path.
-	namespace, name, err := common.GetNamespaceAndNameFromPath(repo.Path)
-	if err != nil {
-		return fmt.Errorf("failed to get namespace and name from mirror repository path: %w", err)
-	}
-	relativePath := repo.GitalyPath()
-
 	if err := reposyncer.PublishCommitAndTriggerCallback(
 		ctx, w.git, w.workflowClient,
-		repo, namespace, name, relativePath, mt.AfterLastCommitID,
+		reposyncer.PublicationInput{Task: mt, ApprovedMetadata: approvedMetadata}, w.withCurrentTask,
 	); err != nil {
 		return fmt.Errorf("failed to publish commit and trigger callback: %w", err)
 	}
@@ -441,17 +514,16 @@ func (w *LfsSyncWorker) SyncLfs(ctx context.Context, mt *database.MirrorTask) er
 func (w *LfsSyncWorker) getSyncPointers(
 	ctx context.Context,
 	mt *database.MirrorTask,
+	lfsMetaObjects []database.LfsMetaObject,
 ) ([]*types.Pointer, error) {
 	sharedcomponent.MirrorMetricsOperation(ctx, "check_objects")
 	var pointers []*types.Pointer
-	// Query all lfsMetaObjects to generate the &types.Pointer slice
-	lfsMetaObjects, err := w.lfsMetaObjectStore.FindByRepoID(ctx, mt.Mirror.Repository.ID)
-	if err != nil {
-		loggerFromLFSContext(ctx).ErrorContext(ctx,
-			"fail to get lfs meta objects",
-			slog.Any("error", err),
-		)
-		return pointers, fmt.Errorf("fail to get lfs meta objects: %w", err)
+	if lfsMetaObjects == nil {
+		var err error
+		lfsMetaObjects, err = w.lfsMetaObjectStore.FindByRepoID(ctx, mt.Mirror.Repository.ID)
+		if err != nil {
+			return nil, fmt.Errorf("fail to get lfs meta objects: %w", err)
+		}
 	}
 	repo := mt.Mirror.Repository
 	prioritizeLatestLFS(lfsMetaObjects, mt.AfterLastCommitID)
@@ -504,7 +576,7 @@ func (w *LfsSyncWorker) getSyncPointers(
 		slog.Int("missingCount", len(missingOIDs)),
 	)
 
-	if err = w.lfsMetaObjectStore.BulkUpdateExistingByOIDs(ctx, repo.ID, existingOIDs, missingOIDs); err != nil {
+	if err := w.lfsMetaObjectStore.BulkUpdateExistingByOIDs(ctx, repo.ID, existingOIDs, missingOIDs); err != nil {
 		loggerFromLFSContext(ctx).ErrorContext(ctx,
 			"failed to update lfs meta objects",
 			slog.Any("error", err),
@@ -1468,8 +1540,10 @@ func (w *LfsSyncWorker) GetLFSDownloadURLs(
 
 	requestPayload.HashAlog = "sha256"
 	requestPayload.Transfers = []string{"lfs-standalone-file", "basic", "bash"}
-	requestPayload.Ref = types.LFSBatchObjectRef{
-		Name: fmt.Sprintf("refs/heads/%s", branch),
+	if ctx.Value(lfsAdmittedSnapshotKey{}) != true {
+		requestPayload.Ref = &types.LFSBatchObjectRef{
+			Name: fmt.Sprintf("refs/heads/%s", branch),
+		}
 	}
 
 	if strings.HasSuffix(repoCloneURL, ".git") {
@@ -1521,6 +1595,11 @@ func (w *LfsSyncWorker) GetLFSDownloadURLs(
 	if len(batchResp.Objects) == 0 {
 		return nil, fmt.Errorf("no objects returned in batch response")
 	}
+	if ctx.Value(lfsAdmittedSnapshotKey{}) == true {
+		if err := validateApprovedLFSBatch(requestPayload.Objects, batchResp.Objects); err != nil {
+			return nil, err
+		}
+	}
 
 	for _, obj := range batchResp.Objects {
 		var (
@@ -1529,6 +1608,9 @@ func (w *LfsSyncWorker) GetLFSDownloadURLs(
 		)
 		// Some objects may be unreachable or been removed
 		downloadAction := obj.Actions["download"]
+		if ctx.Value(lfsAdmittedSnapshotKey{}) == true && (downloadAction == nil || downloadAction.Href == "") {
+			return nil, fmt.Errorf("missing LFS download action for admitted object %s: check upstream access or restore the object before retrying", obj.Oid)
+		}
 		if downloadAction == nil {
 			loggerFromLFSContext(ctx).WarnContext(ctx, "download URL not found for object", slog.Any("obj", obj.Oid))
 			downloadURL = ""
@@ -1552,6 +1634,27 @@ func (w *LfsSyncWorker) GetLFSDownloadURLs(
 	}
 
 	return resPointers, nil
+}
+
+func validateApprovedLFSBatch(requested []types.LFSBatchObject, resolved []*types.ObjectResponse) error {
+	remaining := make(map[string]int64, len(requested))
+	for _, object := range requested {
+		remaining[object.Oid] = object.Size
+	}
+	for _, object := range resolved {
+		if object == nil {
+			return fmt.Errorf("missing object in approved LFS batch response")
+		}
+		size, ok := remaining[object.Oid]
+		if !ok || object.Size != size {
+			return fmt.Errorf("unexpected object %s or size in approved LFS batch response", object.Oid)
+		}
+		delete(remaining, object.Oid)
+	}
+	if len(remaining) != 0 {
+		return fmt.Errorf("approved LFS batch response omitted %d requested objects", len(remaining))
+	}
+	return nil
 }
 
 func SplitPointersBySizeAndCount(pointers []*types.Pointer) [][]*types.Pointer {

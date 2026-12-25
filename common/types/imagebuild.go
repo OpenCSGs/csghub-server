@@ -1,5 +1,10 @@
 package types
 
+import (
+	"fmt"
+	"strings"
+)
+
 type ImageBuilderRequest struct {
 	ClusterID      string     `json:"cluster_id"`
 	SpaceName      string     `json:"space_name"`
@@ -22,11 +27,23 @@ type ImageBuilderRequest struct {
 }
 
 type ImageBuilderEvent struct {
-	DeployId   string `json:"deploy_id,omitempty"`
-	TaskId     int64  `json:"task_id,omitempty"`
-	Status     string `json:"status,omitempty"`
-	Message    string `json:"message,omitempty"`
-	ImagetPath string `json:"imaget_path"`
+	DeployId    string `json:"deploy_id,omitempty"`
+	TaskId      int64  `json:"task_id,omitempty"`
+	Status      string `json:"status,omitempty"`
+	Message     string `json:"message,omitempty"`
+	ImagetPath  string `json:"imaget_path"`
+	ImageDigest string `json:"image_digest,omitempty"`
+	CommitSHA   string `json:"commit_sha,omitempty"`
+	RepoId      int64  `json:"repo_id,omitempty"`
+}
+
+// SpaceBuildImageName is the registry-relative tag shared by the task creator
+// and the builder. Its shortened commit is for display, not release identity.
+func SpaceBuildImageName(orgName, spaceName string, repoID int64, commitID string) string {
+	if len(commitID) > 10 {
+		commitID = commitID[:10]
+	}
+	return fmt.Sprintf("%s-%s-%d:%s", strings.ToLower(orgName), strings.ToLower(spaceName), repoID, commitID)
 }
 
 type ImageBuildStopReq struct {

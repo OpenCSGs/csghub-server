@@ -315,4 +315,87 @@ func TestMCPHandler_ProxyToApi_AuthCases(t *testing.T) {
 		require.Equal(t, http.StatusOK, resp.StatusCode)
 		require.True(t, hit)
 	})
+
+	t.Run("multisync account rejected regardless of auth type", func(t *testing.T) {
+		for _, authType := range []httpbase.AuthType{httpbase.AuthTypeAccessToken, httpbase.AuthTypeJwt} {
+			mockSpaceComp := apicomp.NewMockSpaceComponent(t)
+			mockMCPResComp := gwmockcomp.NewMockMCPResourceComponent(t)
+			handler, err := NewTestMCPProxyHandler(mockSpaceComp, mockMCPResComp)
+			require.NoError(t, err)
+
+			router := gin.New()
+			router.Any("/v1/mcp/:servicename/*any", func(c *gin.Context) {
+				httpbase.SetCurrentUser(c, "multisync")
+				httpbase.SetAuthType(c, authType)
+				handler.ProxyToApi("")(c)
+			})
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/mcp/"+svcName+"/mcp", nil))
+			require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+		}
+	})
+}
+
+func TestMCPHandler_ProxyToApi_StripsCallerCredentialsAndJWTQuery(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	var gotHeaders http.Header
+	var gotQuery string
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHeaders = r.Header.Clone()
+		gotQuery = r.URL.RawQuery
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(backend.Close)
+
+	mockSpaceComp := apicomp.NewMockSpaceComponent(t)
+	mockMCPResComp := gwmockcomp.NewMockMCPResourceComponent(t)
+	svcName := "mcp-space-1"
+	mockSpaceComp.EXPECT().
+		GetMCPServiceBySvcName(mock.Anything, svcName, "alice").
+		Return(&comType.MCPService{SvcName: svcName, Endpoint: backend.URL}, nil).
+		Once()
+
+	handler, err := NewTestMCPProxyHandler(mockSpaceComp, mockMCPResComp)
+	require.NoError(t, err)
+
+	router := gin.New()
+	router.Any("/v1/mcp/:servicename/*any", func(c *gin.Context) {
+		httpbase.SetCurrentUser(c, "alice")
+		httpbase.SetAuthType(c, httpbase.AuthTypeJwt)
+		handler.ProxyToApi("")(c)
+	})
+	gateway := httptest.NewServer(router)
+	t.Cleanup(gateway.Close)
+
+	req, err := http.NewRequest(http.MethodPost, gateway.URL+"/v1/mcp/"+svcName+"/sse?jwt=secret&jwt_token=secret2&keep=1", nil)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer user-jwt")
+	req.Header.Set("Proxy-Authorization", "Basic secret")
+	req.Header.Set("Cookie", "opencsg_jwt_session=secret")
+	req.Header.Set("X-Api-Key", "secret-x-key")
+	req.Header.Set("Api-Key", "secret-api-key")
+	req.Header.Set("X-Admin-Role", "superadmin")
+	req.Header.Set("X-Admin-User", "root")
+	req.Header.Set("X-CSGHub-Role", "admin")
+	req.Header.Set("X-CSGHub-Agent-Auth-Mode", "user-token")
+	req.Header.Set("X-CSG-Agent-Name", "forged-agent")
+	req.Header.Set("X-CSG-Agent-Execution-ID", "forged-exec")
+	req.Header.Set("X-CSG-Session-Id", "forged-session")
+	req.Header.Set(comType.CSGHubGuestIDHeader, "550e8400-e29b-41d4-a716-446655440000")
+	req.Header.Set("X-MCP-Custom", "preserved")
+
+	resp, err := gateway.Client().Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	for _, key := range []string{
+		"Authorization", "Proxy-Authorization", "Cookie", "X-Api-Key", "Api-Key",
+		"X-Admin-Role", "X-Admin-User", "X-CSGHub-Role", "X-CSGHub-Agent-Auth-Mode",
+		"X-CSG-Agent-Name", "X-CSG-Agent-Execution-ID", "X-CSG-Session-Id", comType.CSGHubGuestIDHeader,
+	} {
+		require.Empty(t, gotHeaders.Get(key), key)
+	}
+	require.Equal(t, "preserved", gotHeaders.Get("X-MCP-Custom"))
+	require.Equal(t, "keep=1", gotQuery)
 }

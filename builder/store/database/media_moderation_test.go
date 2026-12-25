@@ -14,6 +14,7 @@ import (
 
 // TestMediaModerationStore checks media Moderation Store with isolated SQL expectations.
 func TestMediaModerationStore(t *testing.T) {
+	t.Parallel()
 	sqlFixturesMediaModeration.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 

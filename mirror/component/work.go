@@ -15,6 +15,7 @@ import (
 	"opencsg.com/csghub-server/builder/workhub"
 	"opencsg.com/csghub-server/common/types"
 	sharedcomponent "opencsg.com/csghub-server/component"
+	"opencsg.com/csghub-server/mirror/admission"
 )
 
 const (
@@ -309,4 +310,23 @@ func metricTaskDetails(task *database.MirrorTask) types.MirrorMetricsTask {
 		result.RepoPath = string(repo.RepositoryType) + "s/" + repo.Path
 	}
 	return result
+}
+
+func recordMirrorSyncFailure(ctx context.Context, store mirrorTaskStore, stage string, task *database.MirrorTask, syncErr error) (*database.MirrorTask, error) {
+	task.ErrorMessage = syncErr.Error()
+	policyHold := admission.IsPolicyHold(syncErr)
+	action := database.MirrorFail
+	if policyHold {
+		action = database.MirrorFatal
+	}
+	updated, err := store.UpdateStatusAndRepoSyncStatus(ctx, *task, action)
+	if err != nil {
+		// Keep the sync error so a canceled status update cannot turn it into a queue pause.
+		return task, errors.Join(syncErr, fmt.Errorf("mark %s sync failed: %w", stage, err))
+	}
+	if policyHold {
+		// The task already records the policy decision and needs no automatic retry.
+		return &updated, river.JobCancel(syncErr)
+	}
+	return task, syncErr
 }

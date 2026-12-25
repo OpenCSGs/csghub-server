@@ -23,6 +23,12 @@ func (s *asyncGenerationService) publishMeteringEvent(ctx context.Context, gener
 	if err != nil {
 		return fmt.Errorf("apply upstream input media to generation %d: %w", generation.ID, err)
 	}
+	if generation.ResourceType == database.AIGenerationResourceTypeVideo {
+		extra, err = applyVideoOutput(extra, generation.ProviderMetadata)
+		if err != nil {
+			return fmt.Errorf("apply video output to generation %d: %w", generation.ID, err)
+		}
+	}
 	meteringEvent.Extra = extra
 	eventData, err := json.Marshal(meteringEvent)
 	if err != nil {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"opencsg.com/csghub-server/aigateway/handler/plan"
 	"opencsg.com/csghub-server/aigateway/types"
 )
 
@@ -59,7 +60,7 @@ func messagesToChatMessages(req *types.AnthropicMessagesRequest, includeReasonin
 	}
 
 	for _, msg := range req.Messages {
-		blocks, err := types.ParseAnthropicContentBlocks(msg.Content)
+		blocks, err := adapterContentBlocks(msg)
 		if err != nil {
 			return nil, fmt.Errorf("parse message content: %w", err)
 		}
@@ -188,7 +189,7 @@ func anthropicUserBlocksToChat(blocks []types.AnthropicContentBlock) ([]map[stri
 				"image_url": imageURL,
 			})
 		case "tool_result":
-			resultContent := extractToolResultContent(block)
+			resultContent := adaptedToolResultText(block.Content)
 			toolResults = append(toolResults, map[string]any{
 				"role":         "tool",
 				"tool_call_id": block.ToolUseID,
@@ -292,19 +293,6 @@ func anthropicImageToChatURL(source *types.AnthropicImageSource) (map[string]any
 	default:
 		return nil, fmt.Errorf("unsupported image source type: %s", source.Type)
 	}
-}
-
-func extractToolResultContent(block types.AnthropicContentBlock) string {
-	if len(block.Content) == 0 {
-		return ""
-	}
-	// Try string first.
-	var asString string
-	if err := json.Unmarshal(block.Content, &asString); err == nil {
-		return asString
-	}
-	// Fall back to extracting text from content blocks.
-	return types.AnthropicMessageContentText(block.Content)
 }
 
 // messagesToolsToChatTools converts Anthropic tools to OpenAI Chat tools.
@@ -833,46 +821,34 @@ func messagesToResponsesInput(req *types.AnthropicMessagesRequest) ([]map[string
 	var items []map[string]any
 
 	for _, msg := range req.Messages {
-		blocks, err := types.ParseAnthropicContentBlocks(msg.Content)
+		blocks, err := adapterContentBlocks(msg)
 		if err != nil {
 			return nil, fmt.Errorf("parse message content: %w", err)
 		}
 
 		switch msg.Role {
 		case "user":
-			// Group text and image blocks into a single message with multipart
-			// content, then append tool_result blocks as separate items.
+			// Tool outputs precede the multipart user message.
 			var contentParts []map[string]any
 			for _, block := range blocks {
 				switch block.Type {
-				case "text":
-					contentParts = append(contentParts, map[string]any{
-						"type": "input_text",
-						"text": block.Text,
-					})
-				case "image":
-					if block.Source != nil {
-						switch block.Source.Type {
-						case "base64":
-							contentParts = append(contentParts, map[string]any{
-								"type": "input_image",
-								"image_url": fmt.Sprintf("data:%s;base64,%s",
-									block.Source.MediaType, block.Source.Data),
-							})
-						case "url":
-							contentParts = append(contentParts, map[string]any{
-								"type":      "input_image",
-								"image_url": block.Source.URL,
-							})
-						}
+				case "text", "image", "document":
+					if part := responsesInputPart(block); part != nil {
+						contentParts = append(contentParts, part)
+					} else if block.Type == "image" && block.Source != nil && plan.CandidateFilteringEnabled {
+						return nil, unsupportedFeature("content.image.source." + block.Source.Type)
 					}
 				case "tool_result":
-					outputContent := extractToolResultContent(block)
+					outputContent := responsesToolResult(block.Content)
 					items = append(items, map[string]any{
 						"type":    "function_call_output",
 						"call_id": block.ToolUseID,
 						"output":  outputContent,
 					})
+				default:
+					if plan.CandidateFilteringEnabled {
+						return nil, unsupportedFeature("content." + block.Type)
+					}
 				}
 			}
 			if len(contentParts) > 0 {
@@ -915,7 +891,15 @@ func messagesToResponsesInput(req *types.AnthropicMessagesRequest) ([]map[string
 							}},
 						})
 					}
+				default:
+					if plan.CandidateFilteringEnabled {
+						return nil, unsupportedFeature("content." + block.Type)
+					}
 				}
+			}
+		default:
+			if plan.CandidateFilteringEnabled {
+				return nil, unsupportedFeature("role." + msg.Role)
 			}
 		}
 	}

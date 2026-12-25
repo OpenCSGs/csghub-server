@@ -109,6 +109,12 @@ const (
 	ProviderTypeExternalLLM = "external_llm"
 )
 
+// InferenceDeploymentAccess is the live routing and visibility state of a deployment.
+type InferenceDeploymentAccess struct {
+	Enabled bool
+	Info    InternalModelInfo
+}
+
 // InternalModelInfo carries deploy-derived fields for an internal (csghub) upstream.
 // It is stored as part of UpstreamMetadata in the upstream's metadata JSONB column.
 type InternalModelInfo struct {

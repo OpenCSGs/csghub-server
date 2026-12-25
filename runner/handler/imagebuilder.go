@@ -25,8 +25,7 @@ func NewImagebuilderHandler(
 	config *config.Config,
 	clusterPool cluster.Pool,
 	logReporter reporter.LogCollector) (*ImagebuilderHandler, error) {
-	clusters := clusterPool.GetAllCluster()
-	if clusterPool == nil || len(clusters) == 0 {
+	if clusterPool == nil || len(clusterPool.GetAllCluster()) == 0 {
 		slog.ErrorContext(ctx, "cluster pool is nil")
 		return nil, errors.New("cluster pool is nil")
 	}
@@ -60,7 +59,7 @@ func (ibh *ImagebuilderHandler) Build(ctx *gin.Context) {
 	}
 	err := ibh.ibc.Build(ctx.Request.Context(), req)
 	if err != nil {
-		slog.ErrorContext(ctx, "fail to image builder", slog.Any("error", err), slog.Any("req", req))
+		slog.ErrorContext(ctx, "fail to image builder", slog.Int64("task_id", req.TaskId), slog.Int64("repo_id", req.RepoId))
 		ctx.JSON(http.StatusInternalServerError, gin.H{"error": "fail to imagebuilder build:" + err.Error()})
 		return
 	}

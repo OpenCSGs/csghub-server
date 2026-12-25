@@ -12,6 +12,7 @@ import (
 
 // TestGitServerAccessTokenStore_Create checks token/type serialization and returned fields.
 func TestGitServerAccessTokenStore_Create(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewGitServerAccessTokenStoreWithDB(db)
 	mock.ExpectQuery(mockSQLPattern(
@@ -29,6 +30,7 @@ func TestGitServerAccessTokenStore_Create(t *testing.T) {
 
 // TestGitServerAccessTokenStore_Index checks listing and query failure propagation.
 func TestGitServerAccessTokenStore_Index(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewGitServerAccessTokenStoreWithDB(db)
 	query := mockSQLPattern("SELECT", `FROM "git_server_access_tokens" AS "git_server_access_token"`)
@@ -47,6 +49,7 @@ func TestGitServerAccessTokenStore_Index(t *testing.T) {
 
 // TestGitServerAccessTokenStore_FindByType checks type predicates and empty results.
 func TestGitServerAccessTokenStore_FindByType(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewGitServerAccessTokenStoreWithDB(db)
 	for _, serverType := range []string{"mirror", "git", "unknown"} {

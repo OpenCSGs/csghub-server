@@ -15,6 +15,7 @@ import (
 
 // TestInferenceArchStore_GetInferenceArch verifies latest-row mapping and the existing fallback behavior.
 func TestInferenceArchStore_GetInferenceArch(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		rows     *sqlmock.Rows
@@ -48,6 +49,7 @@ func TestInferenceArchStore_GetInferenceArch(t *testing.T) {
 
 // TestInferenceArchStore_UpdateInferenceArch checks insert/update selection, values, and write failures.
 func TestInferenceArchStore_UpdateInferenceArch(t *testing.T) {
+	t.Parallel()
 	writeErr := errors.New("write failed")
 	for _, tc := range []struct {
 		name       string

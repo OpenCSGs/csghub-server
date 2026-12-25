@@ -101,3 +101,25 @@ func AgentExecutionAdmissionTerminalStatuses() []AgentExecutionAdmissionStatus {
 		AgentExecutionAdmissionStatusCanceled, AgentExecutionAdmissionStatusInterrupted,
 	}
 }
+
+// AgentAllocationRuntime is the runtime an allocation operation accepts.
+// Exactly one field is set: DeployID for providers that keep a deploy row,
+// RuntimeRef for providers that name their runtime themselves (for Agent
+// Substrate, the actor uid).
+type AgentAllocationRuntime struct {
+	DeployID   int64
+	RuntimeRef string
+}
+
+// Valid reports whether exactly one runtime identity is set.
+func (r AgentAllocationRuntime) Valid() bool {
+	return (r.DeployID > 0) != (r.RuntimeRef != "")
+}
+
+// Matches reports whether the allocation's stored runtime is r.
+func (r AgentAllocationRuntime) Matches(deployID *int64, runtimeRef *string) bool {
+	if r.DeployID > 0 {
+		return deployID != nil && *deployID == r.DeployID
+	}
+	return r.RuntimeRef != "" && runtimeRef != nil && *runtimeRef == r.RuntimeRef
+}

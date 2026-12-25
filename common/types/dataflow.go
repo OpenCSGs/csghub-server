@@ -52,6 +52,10 @@ type DataflowArgoJobReq struct {
 	Nodes       []Node     `json:"nodes"`
 	Scheduler   *Scheduler `json:"scheduler,omitempty"`
 	AccessToken string     `json:"access_token,omitempty"` // user's access token for pod env
+	// PriorityTierID selects a priority tier of the job's cluster. The server
+	// resolves it into Priority; a client-sent Priority is overwritten.
+	PriorityTierID int64 `json:"priority_tier_id,omitempty"`
+	Priority       int32 `json:"priority,omitempty"`
 	DeployExtend
 }
 
@@ -74,15 +78,17 @@ type ArgoDagTaskParam struct {
 
 // DataflowJobStatusResp - Response for job status query
 type DataflowArgoJobResp struct {
-	ID         int64  `json:"id"`
-	ArgoTaskID string `json:"argo_task_id"`
-	JobID      string `json:"job_id"`
-	JobName    string `json:"job_name"`
-	Status     string `json:"status"`
-	Message    string `json:"message"`
-	CreatedAt  int64  `json:"created_at"`
-	DagTasks   string `json:"dag_tasks"`
-	DeleteAt   int64  `json:"delete_at"`
+	ID             int64  `json:"id"`
+	ArgoTaskID     string `json:"argo_task_id"`
+	JobID          string `json:"job_id"`
+	JobName        string `json:"job_name"`
+	Status         string `json:"status"`
+	Message        string `json:"message"`
+	CreatedAt      int64  `json:"created_at"`
+	DagTasks       string `json:"dag_tasks"`
+	DeleteAt       int64  `json:"delete_at"`
+	Priority       int32  `json:"priority,omitempty"`
+	PriorityTierID int64  `json:"priority_tier_id,omitempty"`
 }
 
 // DataflowLogsResp - Response for job logs query

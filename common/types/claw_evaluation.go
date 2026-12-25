@@ -30,6 +30,8 @@ func (req EvaluationReq) ToClawEvaluationReq() ClawEvaluationReq {
 		ResourceName:       req.ResourceName,
 		Nodes:              req.Nodes,
 		DeployExtend:       req.DeployExtend,
+		Priority:           req.Priority,
+		PriorityTierID:     req.PriorityTierID,
 	}
 }
 
@@ -66,5 +68,9 @@ type ClawEvaluationReq struct {
 	TaskType     TaskType `json:"-"`
 	ResourceName string   `json:"-"`
 	Nodes        []Node   `json:"-"`
+	Priority     int32    `json:"-"`
+	// PriorityTierID is the tier Priority was resolved from. It is retained
+	// for future use; the runner applies Priority and does not look up the tier.
+	PriorityTierID int64 `json:"-"`
 	DeployExtend
 }

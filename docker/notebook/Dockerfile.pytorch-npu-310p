@@ -1,0 +1,80 @@
+# Notebook image for Ascend 310P (Atlas 300I Duo), linux/amd64 only.
+# The CUDA/ROCm notebook images cannot run on 310P hardware, and the 910b CANN
+# base used by the other Ascend images does not run on 310P either.
+# More CANN versions can be found at https://hub.docker.com/r/ascendai/cann
+ARG BASE_IMAGE=ascendai/cann:9.0.1-310p-ubuntu22.04-py3.11-devel
+FROM ${BASE_IMAGE}
+
+LABEL maintainer="xzgan@opencsg.com"
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    SHELL=/bin/bash \
+    TZ=Asia/Shanghai
+
+USER root
+
+# csghub-sdk uploads files >= 1MB through git-lfs, so the image must provide it.
+# tzdata is not part of the CANN base, so TZ alone does not change the container
+# clock.
+RUN apt-get update && apt-get -y install vim dumb-init git-lfs tzdata \
+    && git lfs install --system \
+    && git lfs version \
+    && ln -snf /usr/share/zoneinfo/$TZ /etc/localtime \
+    && echo $TZ > /etc/timezone \
+    && dpkg-reconfigure -f noninteractive tzdata \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
+
+RUN python3 -m pip config set global.index-url https://mirrors.aliyun.com/pypi/simple
+
+# torch-npu x86_64 wheels are built against the torch +cpu build, which is only
+# published on the PyTorch CPU index; the plain PyPI torch is the CUDA build and
+# conflicts with the torch-npu pin. The versions match the verified 310P
+# evaluation image.
+# httpx is pinned below 0.28: JupyterLab 4.2.4 still passes the removed
+# `proxies` argument to httpx.AsyncClient, which breaks the extension manager.
+RUN python3 -m pip install --no-cache-dir --upgrade pip setuptools wheel && \
+    python3 -m pip install --no-cache-dir \
+        --extra-index-url https://download.pytorch.org/whl/cpu \
+        jupyterlab==4.2.4 \
+        httpx==0.27.2 \
+        torch==2.7.1+cpu \
+        torchvision==0.22.1+cpu \
+        torchaudio==2.7.1+cpu \
+        torch-npu==2.7.1.post4 \
+        decorator
+
+# The CANN base only ships numpy and scipy, so the data stack shipped by the
+# other notebook images is installed explicitly. numpy is pinned to the version
+# verified in the 310P evaluation image; pandas 3.x otherwise resolves to the
+# newest numpy.
+RUN python3 -m pip install --no-cache-dir \
+        numpy==2.4.6 \
+        pandas==3.1.2 \
+        matplotlib==3.11.2 \
+        seaborn==0.13.2 \
+        ipympl==0.10.0 \
+        scikit-learn==1.9.1 \
+        h5py==3.16.0 \
+        pyarrow==26.0.1 \
+        openpyxl==3.1.5 \
+        ipywidgets==8.1.9
+
+RUN python3 -m pip install --no-cache-dir csghub-sdk==0.9.3
+
+#ATTENTION: need copy /usr/local/bin/npu-smi and /usr/local/Ascend/driver from an amd64 310P node
+COPY local/npu-smi /usr/local/bin/npu-smi
+COPY local/driver /usr/local/Ascend/driver
+
+RUN ln -sf "$(command -v python3)" /usr/local/bin/python && \
+    chmod +x /usr/local/bin/npu-smi && \
+    mkdir -p /root/.jupyter/lab/user-settings/@jupyterlab/apputils-extension && \
+    echo '{"theme":"JupyterLab Dark"}' > /root/.jupyter/lab/user-settings/@jupyterlab/apputils-extension/themes.jupyterlab-settings && \
+    mkdir -p /root/.jupyter/lab/user-settings/@jupyterlab/notebook-extension && \
+    echo '{"codeCellConfig":{"lineNumbers":true }}' > /root/.jupyter/lab/user-settings/@jupyterlab/notebook-extension/tracker.jupyterlab-settings
+
+WORKDIR /workspace/
+
+ENTRYPOINT ["/usr/bin/dumb-init", "--"]
+CMD ["bash", "-c", "jupyter-lab --ip=0.0.0.0 --port=8000 --no-browser --ServerApp.allow_origin='*' --allow-root --NotebookApp.token='' --ServerApp.base_url=\"${CONTEXT_PATH:-/}\""]

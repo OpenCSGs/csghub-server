@@ -82,8 +82,82 @@ type sqlFixtureContract struct {
 	mu        sync.Mutex
 	values    map[string]string
 	callbacks map[string]*sqlFixtureExpectation
+	matchers  map[string]*sqlFixtureMatcher
 	groups    map[string]*sqlFixtureGroup
 	call      *sqlFixtureCall
+}
+
+// sqlFixtureMatcher avoids recompiling identical SQL regular expressions on every driver call.
+type sqlFixtureMatcher struct {
+	exact    string
+	hasExact bool
+	rawExpr  string
+	once     sync.Once
+	re       *regexp.Regexp
+	compileE error
+}
+
+// match evaluates an expected fixture pattern against normalized actual SQL with
+// identical semantics and error text to sqlmock.QueryMatcherRegexp.
+func (m *sqlFixtureMatcher) match(actualNorm string) error {
+	if m.hasExact {
+		if actualNorm != m.exact {
+			return fmt.Errorf(`could not match actual sql: "%s" with expected regexp "%s"`, actualNorm, m.rawExpr)
+		}
+		return nil
+	}
+	m.once.Do(func() {
+		m.re, m.compileE = regexp.Compile(m.rawExpr)
+	})
+	if m.compileE != nil {
+		return m.compileE
+	}
+	if !m.re.MatchString(actualNorm) {
+		return fmt.Errorf(`could not match actual sql: "%s" with expected regexp "%s"`, actualNorm, m.re.String())
+	}
+	return nil
+}
+
+// normalizeSQLWhitespace collapses whitespace identically to sqlmock's stripQuery
+// without allocating when the query is already normalized.
+func normalizeSQLWhitespace(q string) string {
+	trimmed := strings.TrimSpace(q)
+	prevSpace := false
+	clean := true
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if c == ' ' {
+			if prevSpace {
+				clean = false
+				break
+			}
+			prevSpace = true
+		} else if c == '\t' || c == '\n' || c == '\f' || c == '\r' {
+			clean = false
+			break
+		} else {
+			prevSpace = false
+		}
+	}
+	if clean {
+		return trimmed
+	}
+	var b strings.Builder
+	b.Grow(len(trimmed))
+	inSpace := false
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r' {
+			if !inSpace {
+				b.WriteByte(' ')
+				inSpace = true
+			}
+			continue
+		}
+		inSpace = false
+		b.WriteByte(c)
+	}
+	return b.String()
 }
 
 // sqlFixtureCall stages one driver's accepted match without changing fixture state.
@@ -123,7 +197,12 @@ func (c *sqlFixtureContract) groupStep(step storeSQLFixtureStep, actual string) 
 // newSQLFixtureContract validates independent ranges without relaxing transaction order.
 func newSQLFixtureContract(t *testing.T, steps []storeSQLFixtureStep) *sqlFixtureContract {
 	t.Helper()
-	contract := &sqlFixtureContract{values: make(map[string]string), callbacks: make(map[string]*sqlFixtureExpectation), groups: make(map[string]*sqlFixtureGroup)}
+	contract := &sqlFixtureContract{
+		values:    make(map[string]string),
+		callbacks: make(map[string]*sqlFixtureExpectation),
+		matchers:  make(map[string]*sqlFixtureMatcher, len(steps)),
+		groups:    make(map[string]*sqlFixtureGroup),
+	}
 	last := make(map[string]int)
 	for i, step := range steps {
 		contract.dynamic = contract.dynamic || len(step.Bindings) > 0 || step.Group != ""
@@ -152,7 +231,12 @@ func newSQLFixtureContract(t *testing.T, steps []storeSQLFixtureStep) *sqlFixtur
 // Match probes SQL, arguments and identities without consuming a fixture step.
 // sqlmock can probe an unordered expectation more than once for one driver call.
 func (c *sqlFixtureContract) Match(expected, actual string) error {
-	if err := sqlmock.QueryMatcherRegexp.Match(expected, actual); err != nil {
+	actualNorm := normalizeSQLWhitespace(actual)
+	if matcher := c.matchers[expected]; matcher != nil {
+		if err := matcher.match(actualNorm); err != nil {
+			return err
+		}
+	} else if err := sqlmock.QueryMatcherRegexp.Match(expected, actual); err != nil {
 		return err
 	}
 	c.mu.Lock()
@@ -165,7 +249,7 @@ func (c *sqlFixtureContract) Match(expected, actual string) error {
 		return errors.New("dynamic SQL fixture requires a scoped driver call")
 	}
 	// Each registration has a unique pattern, including repeated literal SQL.
-	c.call.pattern, c.call.actual = "", strings.Join(strings.Fields(actual), " ")
+	c.call.pattern, c.call.actual = "", actualNorm
 	if err := expectation.validate(c.call.actual, c.call.args); err != nil {
 		return err
 	}
@@ -301,10 +385,9 @@ func (c *sqlFixtureContract) bind(step storeSQLFixtureStep, actual string) error
 			break
 		}
 	}
-	slots := regexp.MustCompile(`\{\{[a-z0-9_]+\}\}`)
 	var expression strings.Builder
 	last := 0
-	for i, slot := range slots.FindAllStringIndex(step.SQL, -1) {
+	for i, slot := range sqlFixtureSlotPattern.FindAllStringIndex(step.SQL, -1) {
 		expression.WriteString(regexp.QuoteMeta(step.SQL[last:slot[0]]))
 		_, _ = fmt.Fprintf(&expression, "(?P<fixture%d>%s)", i, sqlFixturePattern(step.SQL[slot[0]:slot[1]]))
 		last = slot[1]
@@ -632,6 +715,12 @@ func (step storeSQLFixtureStep) expect(t *testing.T, mock sqlmock.Sqlmock, clock
 		patterns = append(patterns, sqlFixturePattern(alternate))
 	}
 	pattern := fmt.Sprintf("^(?P<fixture%d>)(?:%s)$", len(contract.callbacks), strings.Join(patterns, "|"))
+	matcher := &sqlFixtureMatcher{rawExpr: normalizeSQLWhitespace(pattern)}
+	if step.Group == "" && len(step.Alternates) == 0 && !strings.Contains(step.SQL, "{{") && strings.TrimSpace(step.SQL) == step.SQL {
+		matcher.exact = normalizeSQLWhitespace(step.SQL)
+		matcher.hasExact = true
+	}
+	contract.matchers[pattern] = matcher
 
 	for i, arg := range step.Args {
 		step.Args[i] = storeFixtureDriverValue(t, arg, clock)
@@ -675,21 +764,29 @@ func (step storeSQLFixtureStep) expect(t *testing.T, mock sqlmock.Sqlmock, clock
 	expected.WillReturnRows(rows).RowsWillBeClosed()
 }
 
+var (
+	sqlFixtureSlotPattern      = regexp.MustCompile(`\{\{[a-z0-9_]+\}\}`)
+	sqlFixturePlaceholderRegex = strings.NewReplacer(
+		regexp.QuoteMeta("{{timestamp}}"), `[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})?`,
+		regexp.QuoteMeta("{{date}}"), `[0-9]{4}-[0-9]{2}-[0-9]{2}`,
+		regexp.QuoteMeta("{{unix}}"), `[0-9]{10}`,
+		regexp.QuoteMeta("{{unixnano}}"), `[0-9]{19}`,
+		regexp.QuoteMeta("{{http_port}}"), `[0-9]{1,5}`,
+		regexp.QuoteMeta("{{savepoint}}"), `SP_[0-9a-f]{28}`,
+		regexp.QuoteMeta("{{node_token_hash}}"), `[0-9a-f]{64}`,
+		regexp.QuoteMeta("{{uuid4}}"), `[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}`,
+		regexp.QuoteMeta("{{ciphertext}}"), `(?:v1|v2:[A-Za-z0-9._-]+):[A-Za-z0-9_-]{32,}`,
+		regexp.QuoteMeta("{{allocation_suffix}}"), `[a-z0-9]{12}`,
+	)
+)
+
 // sqlFixturePattern keeps statement text literal except for explicit fixture placeholders.
 func sqlFixturePattern(sql string) string {
 	pattern := regexp.QuoteMeta(sql)
-	pattern = strings.ReplaceAll(pattern, regexp.QuoteMeta("{{timestamp}}"), `[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})?`)
-	pattern = strings.ReplaceAll(pattern, regexp.QuoteMeta("{{date}}"), `[0-9]{4}-[0-9]{2}-[0-9]{2}`)
-	pattern = strings.ReplaceAll(pattern, regexp.QuoteMeta("{{unix}}"), `[0-9]{10}`)
-	pattern = strings.ReplaceAll(pattern, regexp.QuoteMeta("{{unixnano}}"), `[0-9]{19}`)
-
-	pattern = strings.ReplaceAll(pattern, regexp.QuoteMeta("{{http_port}}"), `[0-9]{1,5}`)
-	pattern = strings.ReplaceAll(pattern, regexp.QuoteMeta("{{savepoint}}"), `SP_[0-9a-f]{28}`)
-	pattern = strings.ReplaceAll(pattern, regexp.QuoteMeta("{{node_token_hash}}"), `[0-9a-f]{64}`)
-	pattern = strings.ReplaceAll(pattern, regexp.QuoteMeta("{{uuid4}}"), `[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}`)
-	pattern = strings.ReplaceAll(pattern, regexp.QuoteMeta("{{ciphertext}}"), `v1:[A-Za-z0-9_-]{32,}`)
-	pattern = strings.ReplaceAll(pattern, regexp.QuoteMeta("{{allocation_suffix}}"), `[a-z0-9]{12}`)
-	return pattern
+	if !strings.Contains(sql, "{{") {
+		return pattern
+	}
+	return sqlFixturePlaceholderRegex.Replace(pattern)
 }
 
 // expectTransaction verifies transaction boundaries in their recorded order.
@@ -719,7 +816,7 @@ func (step storeSQLFixtureStep) expectTransaction(t *testing.T, mock sqlmock.Sql
 
 // sqlFixtureEncryptedArgument validates randomized ciphertext against its plaintext and key scope.
 type sqlFixtureEncryptedArgument struct {
-	cipher    *cryptox.Cipher
+	ring      *cryptox.KeyRing
 	plaintext string
 	scope     []string
 }
@@ -730,7 +827,7 @@ func (a sqlFixtureEncryptedArgument) Match(value driver.Value) bool {
 	if !ok {
 		return false
 	}
-	plaintext, err := a.cipher.DecryptString(ciphertext, a.scope...)
+	plaintext, err := a.ring.DecryptString(ciphertext, a.scope...)
 	return err == nil && plaintext == a.plaintext
 }
 
@@ -739,9 +836,32 @@ func fixtureEncryptedArgument(t *testing.T, source map[string]any) sqlFixtureEnc
 	t.Helper()
 	cfg, err := config.LoadConfig()
 	require.NoError(t, err)
-	key, err := base64.StdEncoding.DecodeString(cfg.Credential.MasterKeyBase64)
-	require.NoError(t, err)
-	cipher, err := cryptox.NewCipher(cryptox.Config{MasterKey: key, Salt: []byte("csghub/credentials/storage/v1/salt"), InfoPrefix: "csghub/credentials/storage/"})
+	var keyRing *config.CredentialKeyRing
+	if strings.TrimSpace(cfg.Credential.MasterKeyBase64) == SQLFixtureCredentialMasterKey && len(cfg.Credential.PreviousMasterKeys) == 0 {
+		decoded, decErr := base64.StdEncoding.DecodeString(SQLFixtureCredentialMasterKey)
+		require.NoError(t, decErr)
+		activeID := strings.TrimSpace(cfg.Credential.MasterKeyID)
+		if activeID == "" {
+			activeID = config.DefaultCredentialMasterKeyID
+		}
+		keyRing = &config.CredentialKeyRing{
+			ActiveKeyID: activeID,
+			ActiveKey:   decoded,
+			Keys:        map[string][]byte{activeID: append([]byte(nil), decoded...)},
+			OrderedIDs:  []string{activeID},
+		}
+	} else {
+		keyRing, err = cfg.Credential.MasterKeyRing()
+		require.NoError(t, err)
+	}
+	defer keyRing.Zero()
+	ring, err := cryptox.NewKeyRing(cryptox.KeyRingConfig{
+		ActiveKeyID: keyRing.ActiveKeyID,
+		Keys:        keyRing.Keys,
+		OrderedIDs:  keyRing.OrderedIDs,
+		Salt:        []byte("csghub/credentials/storage/v1/salt"),
+		InfoPrefix:  "csghub/credentials/storage/",
+	})
 	require.NoError(t, err)
 	rawScope, ok := source["scope"].([]any)
 	require.True(t, ok, "encrypted SQL argument requires a scope list")
@@ -753,19 +873,51 @@ func fixtureEncryptedArgument(t *testing.T, source map[string]any) sqlFixtureEnc
 	}
 	ciphertext, ok := source["value"].(string)
 	require.True(t, ok)
-	plaintext, err := cipher.DecryptString(ciphertext, scope...)
+	plaintext, err := ring.DecryptString(ciphertext, scope...)
 	require.NoError(t, err, "the encrypted fixture must use the configured key and declared scope")
-	return sqlFixtureEncryptedArgument{cipher: cipher, plaintext: plaintext, scope: scope}
+	return sqlFixtureEncryptedArgument{ring: ring, plaintext: plaintext, scope: scope}
 }
 
 // SQLFixtureCredentialMasterKey is the non-secret development key used to record SQL fixtures.
 const SQLFixtureCredentialMasterKey = "b3BlbmNzZy1jcmVkZW50aWFsLWRldi1rZXktMDAwMDE="
 
-// UseSQLFixtureCredentials isolates serial fixture tests from deployment credentials.
-// Call this before creating credential expectations; t.Setenv restores the caller's environment.
+const (
+	sqlFixtureCredentialMasterKeyEnv    = "OPENCSG_CREDENTIAL_MASTER_KEY_BASE64"
+	sqlFixtureCredentialMasterKeyIDEnv  = "OPENCSG_CREDENTIAL_MASTER_KEY_ID"
+	sqlFixtureCredentialPreviousKeysEnv = "OPENCSG_CREDENTIAL_PREVIOUS_MASTER_KEYS"
+)
+
+// PinSQLFixtureCredentialsForTestMain pins the single-key SQL fixture env vars before
+// parallel tests start and clears inherited rotation keys that would disable fixture mode.
+func PinSQLFixtureCredentialsForTestMain() {
+	if err := os.Setenv(sqlFixtureCredentialMasterKeyEnv, SQLFixtureCredentialMasterKey); err != nil {
+		panic(err)
+	}
+	if err := os.Unsetenv(sqlFixtureCredentialMasterKeyIDEnv); err != nil {
+		panic(err)
+	}
+	if err := os.Unsetenv(sqlFixtureCredentialPreviousKeysEnv); err != nil {
+		panic(err)
+	}
+}
+
+// UseSQLFixtureCredentials isolates fixture tests from deployment credentials.
+// When the fixture key is already pinned (for example by TestMain) with default key ID
+// and no previous keys set, it skips t.Setenv so parallel tests remain safe; otherwise
+// t.Setenv pins and restores the caller's environment.
 func UseSQLFixtureCredentials(t testing.TB) {
 	t.Helper()
-	t.Setenv("OPENCSG_CREDENTIAL_MASTER_KEY_BASE64", SQLFixtureCredentialMasterKey)
+	current, ok := os.LookupEnv(sqlFixtureCredentialMasterKeyEnv)
+	keyID, keyIDOK := os.LookupEnv(sqlFixtureCredentialMasterKeyIDEnv)
+	prev, prevOK := os.LookupEnv(sqlFixtureCredentialPreviousKeysEnv)
+	if ok && current == SQLFixtureCredentialMasterKey &&
+		(!keyIDOK || strings.TrimSpace(keyID) == "" || strings.TrimSpace(keyID) == config.DefaultCredentialMasterKeyID) &&
+		(!prevOK || strings.TrimSpace(prev) == "") {
+		return
+	}
+	t.Setenv(sqlFixtureCredentialMasterKeyEnv, SQLFixtureCredentialMasterKey)
+	t.Setenv(sqlFixtureCredentialMasterKeyIDEnv, config.DefaultCredentialMasterKeyID)
+	t.Setenv(sqlFixtureCredentialPreviousKeysEnv, "")
 }
 
 // storeFixtureDriverValue preserves the SQL driver's numeric, timestamp, and byte types.

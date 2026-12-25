@@ -246,7 +246,7 @@ func (w *testCommonResponseWriter) Flush() {}
 func (w *testCommonResponseWriter) ClearBuffer() {}
 
 func TestApplyChatFallbackTarget(t *testing.T) {
-	headers := make(http.Header)
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 	modelTarget := &resolvedModelTarget{
 		Model: &types.Model{
 			BaseModel:         types.BaseModel{ID: "test-model"},
@@ -269,7 +269,7 @@ func TestApplyChatFallbackTarget(t *testing.T) {
 
 	applyChatFallbackTarget(chatFallbackAttempt{
 		ctx:         context.Background(),
-		headers:     headers,
+		req:         req,
 		modelTarget: modelTarget,
 		upstream: commontypes.UpstreamConfig{
 			ID:         77,
@@ -289,7 +289,7 @@ func TestApplyChatFallbackTarget(t *testing.T) {
 	require.Equal(t, "fallback-model", modelTarget.ModelName)
 	require.Equal(t, "fallback-provider", modelTarget.Model.Provider)
 	require.Equal(t, `{"Authorization":"Bearer fallback-token"}`, modelTarget.Model.AuthHead)
-	require.Equal(t, "Bearer fallback-token", headers.Get("Authorization"))
+	require.Equal(t, "Bearer fallback-token", req.Header.Get("Authorization"))
 }
 
 func TestExecuteChatProxyAttempt_ProxiesRequest(t *testing.T) {
@@ -1082,7 +1082,7 @@ func TestExecuteChatProxyAttempt_ResponsesCompatRewritePreservesPrefix(t *testin
 }
 
 func TestApplyChatFallbackTarget_ResolvesBaseUrlProtocolPath(t *testing.T) {
-	headers := http.Header{}
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 	modelTarget := &resolvedModelTarget{
 		Model: &types.Model{
 			BaseModel:         types.BaseModel{ID: "test-model"},
@@ -1097,7 +1097,7 @@ func TestApplyChatFallbackTarget_ResolvesBaseUrlProtocolPath(t *testing.T) {
 	// way the planner resolves the primary attempt.
 	applyChatFallbackTarget(chatFallbackAttempt{
 		ctx:         context.Background(),
-		headers:     headers,
+		req:         req,
 		modelTarget: modelTarget,
 		upstream: commontypes.UpstreamConfig{
 			ID:                 88,
@@ -1118,7 +1118,7 @@ func TestApplyChatFallbackTarget_ResolvesBaseUrlProtocolPath(t *testing.T) {
 }
 
 func TestApplyChatFallbackTarget_FullURLPassesThrough(t *testing.T) {
-	headers := http.Header{}
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 	modelTarget := &resolvedModelTarget{
 		Model:     &types.Model{BaseModel: types.BaseModel{ID: "test-model"}},
 		Target:    "https://primary.example.com/v1/chat/completions",
@@ -1126,7 +1126,7 @@ func TestApplyChatFallbackTarget_FullURLPassesThrough(t *testing.T) {
 	}
 
 	applyChatFallbackTarget(chatFallbackAttempt{
-		ctx: context.Background(), headers: headers, modelTarget: modelTarget,
+		ctx: context.Background(), req: req, modelTarget: modelTarget,
 		upstream: commontypes.UpstreamConfig{
 			ID:        89,
 			URL:       "https://fallback.example.com/v1/chat/completions",
@@ -1138,4 +1138,71 @@ func TestApplyChatFallbackTarget_FullURLPassesThrough(t *testing.T) {
 
 	require.Equal(t, "https://fallback.example.com/v1/chat/completions", modelTarget.Target)
 	require.Equal(t, "https://fallback.example.com/v1/chat/completions", modelTarget.Model.Endpoint)
+}
+
+func TestApplyChatFallbackTarget_UpdatesUpstreamAuthHeadersContext(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	modelTarget := &resolvedModelTarget{
+		Model: &types.Model{
+			BaseModel: types.BaseModel{ID: "test-model"},
+			ExternalModelInfo: types.ExternalModelInfo{
+				AuthHead: `{"Authorization":"Bearer primary-token","Proxy-Authorization":"Basic primary-proxy","X-Custom-Auth":"primary-custom"}`,
+				Provider: "primary-provider",
+			},
+		},
+		Upstream: commontypes.UpstreamConfig{
+			URL:        "https://primary.example.com/v1/chat/completions",
+			AuthHeader: `{"Authorization":"Bearer primary-token","Proxy-Authorization":"Basic primary-proxy","X-Custom-Auth":"primary-custom"}`,
+		},
+		Target:    "https://primary.example.com/v1/chat/completions",
+		ModelName: "test-model",
+	}
+
+	require.NoError(t, applyModelAuthHeadersToRequest(req, modelTarget.Model))
+	primaryAuth := types.UpstreamAuthHeaders(req.Context())
+	require.Equal(t, "Bearer primary-token", primaryAuth.Get("Authorization"))
+	require.Equal(t, "Basic primary-proxy", primaryAuth.Get("Proxy-Authorization"))
+	require.Equal(t, "primary-custom", primaryAuth.Get("X-Custom-Auth"))
+
+	// Fallback with its own Proxy-Authorization and custom header replaces the trusted context map.
+	applyChatFallbackTarget(chatFallbackAttempt{
+		ctx:         req.Context(),
+		req:         req,
+		modelTarget: modelTarget,
+		upstream: commontypes.UpstreamConfig{
+			ID:         91,
+			URL:        "https://fallback-1.example.com/v1/chat/completions",
+			Enabled:    true,
+			IsFullURL:  true,
+			AuthHeader: `{"Authorization":"Bearer fb1-token","Proxy-Authorization":"Basic fb1-proxy","X-Fallback-Auth":"fb1-custom"}`,
+		},
+		clientProtocol: "chat",
+	})
+	fb1Auth := types.UpstreamAuthHeaders(req.Context())
+	require.Equal(t, "Bearer fb1-token", fb1Auth.Get("Authorization"))
+	require.Equal(t, "Basic fb1-proxy", fb1Auth.Get("Proxy-Authorization"))
+	require.Equal(t, "fb1-custom", fb1Auth.Get("X-Fallback-Auth"))
+	require.Empty(t, fb1Auth.Get("X-Custom-Auth"))
+	require.Empty(t, req.Header.Get("X-Custom-Auth"))
+
+	// Fallback without Proxy-Authorization or custom headers clears prior trusted values.
+	applyChatFallbackTarget(chatFallbackAttempt{
+		ctx:         req.Context(),
+		req:         req,
+		modelTarget: modelTarget,
+		upstream: commontypes.UpstreamConfig{
+			ID:         92,
+			URL:        "https://fallback-2.example.com/v1/chat/completions",
+			Enabled:    true,
+			IsFullURL:  true,
+			AuthHeader: `{"Authorization":"Bearer fb2-token"}`,
+		},
+		clientProtocol: "chat",
+	})
+	require.Equal(t, "Bearer fb2-token", req.Header.Get("Authorization"))
+	require.Empty(t, req.Header.Get("Proxy-Authorization"))
+	require.Empty(t, req.Header.Get("X-Fallback-Auth"))
+	fb2Auth := types.UpstreamAuthHeaders(req.Context())
+	require.Len(t, fb2Auth, 1)
+	require.Equal(t, "Bearer fb2-token", fb2Auth.Get("Authorization"))
 }

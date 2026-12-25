@@ -28,5 +28,8 @@ func NewDefaultRegistry() *Registry {
 		// Realtime is a WebSocket protocol: its inference probe performs the
 		// handshake instead of posting an HTTP body.
 		newRealtimeProvider(),
+		// DashScope Qwen3-TTS Flash uses the native multimodal-generation
+		// endpoint instead of the OpenAI speech shape.
+		newDashScopeTTSProvider(),
 	)
 }

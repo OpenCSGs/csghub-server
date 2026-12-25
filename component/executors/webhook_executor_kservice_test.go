@@ -587,7 +587,7 @@ func TestKServiceExecutor_updateDeployStatus_triggerHandleDeployRunningOnSleepin
 	dts.EXPECT().UpdateDeployStatusCAS(ctx, mock.Anything, common.Deploying).Return(true, nil)
 
 	orchestratorStore := mockdb.NewMockAgentOrchestratorStore(t)
-	orchestratorStore.EXPECT().RecordAllocationSuspended(mock.Anything, int64(1)).Return(nil)
+	orchestratorStore.EXPECT().RecordAllocationSuspended(mock.Anything, types.AgentAllocationRuntime{DeployID: 1}).Return(nil)
 
 	// handleDeployRunning runs in a goroutine and calls GetDeployByIDWithRelations
 	var goroutineDone sync.WaitGroup
@@ -646,7 +646,7 @@ func TestKServiceExecutor_updateDeployStatus_noHandleDeployRunningWhenAlreadySle
 	dts.EXPECT().UpdateDeployStatusCAS(ctx, mock.Anything, common.Sleeping).Return(true, nil)
 
 	orchestratorStore := mockdb.NewMockAgentOrchestratorStore(t)
-	orchestratorStore.EXPECT().RecordAllocationSuspended(mock.Anything, int64(1)).Return(nil)
+	orchestratorStore.EXPECT().RecordAllocationSuspended(mock.Anything, types.AgentAllocationRuntime{DeployID: 1}).Return(nil)
 
 	exec := &kserviceExecutorImpl{cfg: cfg, deployTaskStore: dts, orchestratorStore: orchestratorStore}
 	err = exec.updateDeployStatus(ctx, event)
@@ -1570,7 +1570,7 @@ func TestKServiceExecutor_updateDeployStatus_recordsSuspensionOnEverySleepingEve
 	dts.EXPECT().UpdateDeployStatusCAS(ctx, mock.Anything, common.Sleeping).Return(true, nil)
 
 	orchestratorStore := mockdb.NewMockAgentOrchestratorStore(t)
-	orchestratorStore.EXPECT().RecordAllocationSuspended(mock.Anything, int64(1)).Return(nil)
+	orchestratorStore.EXPECT().RecordAllocationSuspended(mock.Anything, types.AgentAllocationRuntime{DeployID: 1}).Return(nil)
 
 	exec := &kserviceExecutorImpl{cfg: cfg, deployTaskStore: dts, orchestratorStore: orchestratorStore}
 	require.NoError(t, exec.updateDeployStatus(ctx, event))
@@ -1592,7 +1592,7 @@ func TestKServiceExecutor_updateDeployStatus_doesNotPersistSleepingWhenSuspensio
 
 	recordErr := errors.New("record suspension")
 	orchestratorStore := mockdb.NewMockAgentOrchestratorStore(t)
-	orchestratorStore.EXPECT().RecordAllocationSuspended(mock.Anything, int64(1)).Return(recordErr)
+	orchestratorStore.EXPECT().RecordAllocationSuspended(mock.Anything, types.AgentAllocationRuntime{DeployID: 1}).Return(recordErr)
 
 	exec := &kserviceExecutorImpl{cfg: cfg, deployTaskStore: dts, orchestratorStore: orchestratorStore}
 	err := exec.updateDeployStatus(ctx, event)
@@ -1617,7 +1617,7 @@ func TestKServiceExecutor_updateDeployStatus_retriesSleepingAfterDeployUpdateFai
 	dts.EXPECT().UpdateDeployStatusCAS(ctx, mock.Anything, common.Sleeping).Return(true, nil).Once()
 
 	orchestratorStore := mockdb.NewMockAgentOrchestratorStore(t)
-	orchestratorStore.EXPECT().RecordAllocationSuspended(mock.Anything, int64(1)).Return(nil).Twice()
+	orchestratorStore.EXPECT().RecordAllocationSuspended(mock.Anything, types.AgentAllocationRuntime{DeployID: 1}).Return(nil).Twice()
 
 	exec := &kserviceExecutorImpl{cfg: cfg, deployTaskStore: dts, orchestratorStore: orchestratorStore}
 	err := exec.updateDeployStatus(ctx, event)

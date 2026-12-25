@@ -34,17 +34,35 @@ func createForwardRoutes(apiGroup *gin.RouterGroup, middlewareCollection middlew
 		return err
 	}
 
-	dataflowGrp := apiGroup.Group("/dataflow")
-	dataflowGrp.Use(middleware.MustLogin())
-	dataflowGrp.Any("/*any", dataflowHandler.Proxy)
-
-	createAcademyForwardRoutes(apiGroup, academyHandler.Proxy)
-	createAdminAcademyRoutes(apiGroup, middlewareCollection, academyHandler.AcademyProxyToAPI)
-
-	supplydemandGrp := apiGroup.Group("/supplydemand")
-	supplydemandGrp.Any("/*any", supplydemandHandler.Proxy)
+	registerForwardProxyRoutes(
+		apiGroup,
+		middlewareCollection,
+		dataflowHandler.Proxy,
+		academyHandler.Proxy,
+		academyHandler.AcademyProxyToAPI,
+		supplydemandHandler.Proxy,
+	)
 
 	return nil
+}
+
+func registerForwardProxyRoutes(
+	apiGroup *gin.RouterGroup,
+	middlewareCollection middleware.MiddlewareCollection,
+	dataflowForward gin.HandlerFunc,
+	academyForward gin.HandlerFunc,
+	academyAdminProxy func(api string, originParams ...string) gin.HandlerFunc,
+	supplydemandForward gin.HandlerFunc,
+) {
+	dataflowGrp := apiGroup.Group("/dataflow")
+	dataflowGrp.Use(middleware.MustLogin())
+	dataflowGrp.Any("/*any", dataflowForward)
+
+	createAcademyForwardRoutes(apiGroup, academyForward)
+	createAdminAcademyRoutes(apiGroup, middlewareCollection, academyAdminProxy)
+
+	supplydemandGrp := apiGroup.Group("/supplydemand")
+	supplydemandGrp.Any("/*any", supplydemandForward)
 }
 
 // createAIGatewayPlaygroundRoutes registers the generic model playground proxy.
@@ -56,7 +74,7 @@ func createAIGatewayPlaygroundRoutes(apiGroup *gin.RouterGroup, config *config.C
 		return fmt.Errorf("error creating aigateway playground proxy handler:%w", err)
 	}
 	playgroundGrp := apiGroup.Group("/aigateway/playground")
-	playgroundGrp.Use(middleware.MustLogin())
+	playgroundGrp.Use(middleware.MustLogin(), middleware.ForbidMultiSyncReadOnlyAccount(config))
 	playgroundGrp.Any("/*path", playgroundHandler.Proxy())
 	return nil
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -386,5 +387,161 @@ func TestPlanAutoReasoningResolvesChatFallbackWireProtocol(t *testing.T) {
 		wire, ok := selector.gotInput.ResolveUpstreamProtocol(types.Model{}, common.UpstreamConfig{URL: endpoint, IsFullURL: true})
 		require.True(t, ok)
 		require.Equal(t, "chat", wire)
+	}
+}
+
+type rankedTestResolver struct {
+	models  []string
+	results map[string]error
+}
+
+func (r *rankedTestResolver) ResolveModelTarget(_ context.Context, _, modelID string, _ http.Header, _ ResolveOptions) (*types.ModelTarget, error) {
+	r.models = append(r.models, modelID)
+	if err := r.results[modelID]; err != nil {
+		return nil, err
+	}
+	return makeResolvedTarget("https://upstream.example/v1/chat/completions", ""), nil
+}
+
+func TestPlan_RankedFallbacksSkipModelsWithNoAvailableUpstream(t *testing.T) {
+	decision := &types.AutoRouteDecision{
+		ModelID: "A",
+		RankedCandidates: []types.AutoRouteCandidate{
+			{ModelID: "A"},
+			{ModelID: "B", Unavailable: true},
+			{ModelID: "C", Unavailable: true},
+			{ModelID: "D"},
+			{ModelID: "E", Unavailable: true},
+			{ModelID: "F"},
+		},
+	}
+	selector := &mockAutoModelSelector{autoID: "auto", decision: decision}
+	resolver := &rankedTestResolver{}
+	deps := autoPlannerDeps(selector)
+	deps.ModelResolver = resolver
+	meta := autoRouteMeta("auto")
+	meta.CandidateFilter = func(context.Context, types.Model, common.UpstreamConfig) error { return nil }
+
+	result, err := NewPlanner(deps).Plan(newTestGinContext(), meta)
+
+	require.NoError(t, err)
+	require.Equal(t, []string{"A"}, resolver.models)
+	require.Equal(t, []types.AutoRouteCandidate{{ModelID: "D"}, {ModelID: "F"}}, result.AutoRoute.Alternates)
+}
+
+func TestPlan_RankedCandidatesSkipModelRemovedFromCatalog(t *testing.T) {
+	decision := &types.AutoRouteDecision{
+		ModelID: "A",
+		RankedCandidates: []types.AutoRouteCandidate{
+			{ModelID: "A"},
+			{ModelID: "B", BenchmarkID: "router-B", Rank: 2},
+		},
+	}
+	selector := &mockAutoModelSelector{autoID: "auto", decision: decision}
+	resolver := &rankedTestResolver{results: map[string]error{
+		"A": &codedErrStub{code: types.ErrCodeModelNotFound},
+	}}
+	deps := autoPlannerDeps(selector)
+	deps.ModelResolver = resolver
+	meta := autoRouteMeta("auto")
+	meta.CandidateFilter = func(context.Context, types.Model, common.UpstreamConfig) error { return nil }
+
+	result, err := NewPlanner(deps).Plan(newTestGinContext(), meta)
+
+	require.NoError(t, err)
+	require.Equal(t, []string{"A", "B"}, resolver.models)
+	require.Equal(t, "B", meta.Model)
+	require.Equal(t, "router-B", result.AutoRoute.BenchmarkID)
+	require.Equal(t, 2, result.AutoRoute.Rank)
+}
+
+func TestPlan_RankedCandidatesAllRemovedFromCatalogKeepNotFound(t *testing.T) {
+	decision := &types.AutoRouteDecision{
+		ModelID: "A",
+		RankedCandidates: []types.AutoRouteCandidate{
+			{ModelID: "A"},
+			{ModelID: "B"},
+		},
+	}
+	selector := &mockAutoModelSelector{autoID: "auto", decision: decision}
+	resolver := &rankedTestResolver{results: map[string]error{
+		"A": &codedErrStub{code: types.ErrCodeModelNotFound},
+		"B": &codedErrStub{code: types.ErrCodeModelNotFound},
+	}}
+	deps := autoPlannerDeps(selector)
+	deps.ModelResolver = resolver
+	meta := autoRouteMeta("auto")
+	meta.CandidateFilter = func(context.Context, types.Model, common.UpstreamConfig) error { return nil }
+
+	result, err := NewPlanner(deps).Plan(newTestGinContext(), meta)
+
+	require.Error(t, err)
+	require.Equal(t, []string{"A", "B"}, resolver.models)
+	require.Equal(t, types.PlanErrModelNotFound, result.ErrorCode)
+}
+
+func TestPlan_RankedCandidatesStopAtFirstCompatibleTarget(t *testing.T) {
+	candidateFailure := func(code string) error {
+		return &CandidateFailure{Err: &codedErrStub{code: code}}
+	}
+	for _, tt := range []struct {
+		name         string
+		candidates   []types.AutoRouteCandidate
+		failures     map[string]error
+		wantModels   []string
+		wantCategory types.PlanErrorCategory
+	}{
+		{
+			name: "first three rejected fourth serves request",
+			candidates: []types.AutoRouteCandidate{
+				{ModelID: "A"}, {ModelID: "B"}, {ModelID: "C"}, {ModelID: "D", BenchmarkID: "router-D", Rank: 4}, {ModelID: "E"},
+			},
+			failures: map[string]error{
+				"A": candidateFailure(types.ErrCodeUpstreamPriorityDenied),
+				"B": candidateFailure(types.ErrCodeUnsupportedFeature),
+				"C": candidateFailure(types.ErrCodeModelUnavailable),
+			},
+			wantModels: []string{"A", "B", "C", "D"},
+		},
+		{
+			name:       "compatible unavailable beats incompatible",
+			candidates: []types.AutoRouteCandidate{{ModelID: "A"}, {ModelID: "B"}},
+			failures: map[string]error{
+				"A": candidateFailure(types.ErrCodeUnsupportedFeature),
+				"B": candidateFailure(types.ErrCodeModelUnavailable),
+			},
+			wantModels:   []string{"A", "B"},
+			wantCategory: types.PlanErrModelUnavailable,
+		},
+		{
+			name:         "infrastructure failure stops evaluation",
+			candidates:   []types.AutoRouteCandidate{{ModelID: "A"}, {ModelID: "B"}},
+			failures:     map[string]error{"A": &codedErrStub{code: types.ErrCodeInternal}},
+			wantModels:   []string{"A"},
+			wantCategory: types.PlanErrInternal,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			decision := &types.AutoRouteDecision{ModelID: "A", RankedCandidates: tt.candidates, Alternates: tt.candidates[1:]}
+			selector := &mockAutoModelSelector{autoID: "auto", decision: decision}
+			resolver := &rankedTestResolver{results: tt.failures}
+			deps := autoPlannerDeps(selector)
+			deps.ModelResolver = resolver
+			meta := autoRouteMeta("auto")
+			meta.CandidateFilter = func(context.Context, types.Model, common.UpstreamConfig) error { return nil }
+			result, err := NewPlanner(deps).Plan(newTestGinContext(), meta)
+			require.Equal(t, tt.wantModels, resolver.models)
+			require.True(t, selector.gotInput.ResolveRankedCandidates)
+			if tt.wantCategory != types.PlanErrUnknown {
+				require.Error(t, err)
+				require.Equal(t, tt.wantCategory, result.ErrorCode)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, "D", meta.Model)
+			require.Equal(t, "router-D", result.AutoRoute.BenchmarkID)
+			require.Equal(t, 4, result.AutoRoute.Rank)
+			require.Equal(t, []types.AutoRouteCandidate{{ModelID: "E"}}, result.AutoRoute.Alternates)
+		})
 	}
 }

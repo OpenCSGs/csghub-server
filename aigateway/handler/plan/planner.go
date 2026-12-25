@@ -100,6 +100,7 @@ func NewPlanner(deps PlannerDeps, opts ...PlannerOption) Planner {
 
 // Plan produces a RequestPlan from the RequestMetadata.
 func (p *plannerImpl) Plan(c *gin.Context, meta *types.RequestMetadata) (*types.RequestPlan, error) {
+	meta.EdgeFormat = commontypes.EdgeInferenceFormat(c.Request)
 	// 0. Automatic model selection.  It runs once for the request, ahead
 	// of any re-plan: a reroute is about an upstream of the chosen model
 	// going away, not about the choice itself, and by then the model has
@@ -126,14 +127,23 @@ func (p *plannerImpl) Plan(c *gin.Context, meta *types.RequestMetadata) (*types.
 	// the re-plan loop below.
 	meta.UserPriority = httpbase.GetCurrentUserPriority(c)
 
+	if provider, ok := meta.ParsedBody.(types.UpstreamFilterProvider); ok && CandidateFilteringEnabled && meta.CandidateFilter == nil {
+		meta.CandidateFilter = provider.UpstreamCandidateFilter()
+	}
+
 	routed := &types.RequestPlan{}
 	if err := p.applyAutoModel(c, meta, routed); err != nil {
 		return routed, err
 	}
 
 	for attempt := 0; ; attempt++ {
-		attachUpstreamRoutingFacts(c, meta)
-		pl, err, reroute := p.planOnce(c, meta, attempt)
+		if attempt != 0 || routed.ModelTarget == nil {
+			_ = WithGinStageSpan(c, "upstream_routing_facts", func() error {
+				attachUpstreamRoutingFacts(c, meta)
+				return nil
+			})
+		}
+		pl, err, reroute := p.planOnce(c, meta, attempt, routed.ModelTarget)
 		// planOnce builds a fresh plan each time, so the decision taken
 		// above is carried onto whichever plan is returned.
 		if pl != nil {
@@ -155,9 +165,13 @@ func (p *plannerImpl) Plan(c *gin.Context, meta *types.RequestMetadata) (*types.
 	}
 }
 
-func (p *plannerImpl) planOnce(c *gin.Context, meta *types.RequestMetadata, attempt int) (pl *types.RequestPlan, err error, reroute bool) {
+func (p *plannerImpl) planOnce(c *gin.Context, meta *types.RequestMetadata, attempt int, initialTarget *types.ModelTarget) (pl *types.RequestPlan, err error, reroute bool) {
 	ctx := c.Request.Context()
-	pl = &types.RequestPlan{}
+	pl = &types.RequestPlan{
+		CandidateFilter:    protocolCandidateFilter(meta),
+		EdgeFormat:         meta.EdgeFormat,
+		RequiredUpstreamID: meta.RequiredUpstreamID,
+	}
 
 	// 1. Model Resolution.  Automatic model selection already ran in Plan,
 	// so meta.Model names a concrete model here and ctx carries whichever
@@ -170,11 +184,12 @@ func (p *plannerImpl) planOnce(c *gin.Context, meta *types.RequestMetadata, atte
 		}
 		return pl, rejectUnknownModel(pl, meta.Model), false
 	}
-	mt, err := p.modelResolver.ResolveModelTarget(ctx, meta.TenantID, meta.Model, meta.Headers, ResolveOptions{
-		RequiredUpstreamID: meta.RequiredUpstreamID,
-		ClientProtocol:     commontypes.ApiFormat(meta.Protocol),
-		Caller:             ModelCallerFromGin(c),
-	})
+	mt := initialTarget
+	if attempt != 0 || mt == nil {
+		resolveCtx, endResolve := StartPreflightStage(ctx, "resolve_model")
+		mt, err = p.modelResolver.ResolveModelTarget(resolveCtx, meta.TenantID, meta.Model, meta.Headers, modelResolveOptions(c, meta))
+		endResolve(err)
+	}
 	// Enrich metrics with the resolved model target right after resolution,
 	// before error checking.  When resolution fails (mt == nil) the enricher
 	// falls back to the requested model ID so the error is still attributed.
@@ -201,21 +216,9 @@ func (p *plannerImpl) planOnce(c *gin.Context, meta *types.RequestMetadata, atte
 		return pl, err, false
 	}
 
-	// 3.5 Token plan quota. Enforced for the plan's resolved target so that
-	// aliases, legacy IDs and the automatic-routing choice all resolve to the
-	// model that will actually serve the request; see checkTokenPlanQuota.
-	if err := p.checkTokenPlanQuota(ctx, pl, meta); err != nil {
+	if err := p.checkBilling(ctx, pl, meta); err != nil {
 		return pl, err, false
 	}
-
-	// 4. Balance check (respects SkipBalance).
-	if !mt.Model.SkipBalance() {
-		if err := p.balanceChecker.CheckBalance(ctx, meta.TenantID, mt.Model); err != nil {
-			pl.ErrorCode = categorizePlanError(err)
-			return pl, err, false
-		}
-	}
-	pl.BalanceOK = true
 
 	// 5. Per-user rate limit (RPM/TPM) — only on the FIRST plan round, so an
 	// admission-queue reroute re-plan never double-counts the request. The
@@ -247,8 +250,10 @@ func (p *plannerImpl) planOnce(c *gin.Context, meta *types.RequestMetadata, atte
 	// policy-blocked request never queues on upstream capacity. The RPM
 	// counter keeps its one immutable increment — the attempt genuinely
 	// reached the upstream's admission gate.
-	if p.admissionChecker != nil && shouldAdmitCapacity(meta.Task) {
-		outcome, admissionErr := p.admissionChecker.CheckAdmission(ctx, meta, mt)
+	if p.admissionChecker != nil && (shouldAdmitCapacity(meta.Task) || mt.Upstream.Source == commontypes.UpstreamSourceLite) {
+		admissionCtx, endAdmission := StartPreflightStage(ctx, "capacity_admission")
+		outcome, admissionErr := p.admissionChecker.CheckAdmission(admissionCtx, meta, mt)
+		endAdmission(admissionErr)
 		if admissionErr != nil {
 			// Checker programming errors surface as internal errors; the
 			// checker itself never fails on Redis issues (fail-open).
@@ -273,9 +278,14 @@ func (p *plannerImpl) planOnce(c *gin.Context, meta *types.RequestMetadata, atte
 	// whitelist targets), and only for requests that passed admission, so
 	// the expensive moderation RPC is never paid for requests that had no
 	// capacity to run anyway.
-	promptText := meta.PromptText()
-	if promptText != "" {
-		isSensitive, message, checkErr := p.contentSafety.Check(ensureModerationSessionID(c), ContentSafetyCheckRequest{
+	// Gate on model enrollment before calling meta.PromptText() so disabled
+	// models never pay for flattening large JSON inputs into a prompt string.
+	if !p.shouldCheckContentSafety(mt.Model, meta.Task) {
+		pl.InputSafetyVerdict = types.InputSafetyVerdictNotRequired
+	} else if promptText := meta.PromptText(); promptText == "" {
+		pl.InputSafetyVerdict = types.InputSafetyVerdictNotRequired
+	} else {
+		safetyReq := ContentSafetyCheckRequest{
 			Model:        mt.Model,
 			PromptText:   promptText,
 			TenantID:     meta.TenantID,
@@ -286,17 +296,110 @@ func (p *plannerImpl) planOnce(c *gin.Context, meta *types.RequestMetadata, atte
 			Task:         meta.Task,
 			Streaming:    meta.Streaming,
 			Provider:     mt.Upstream.Provider,
-		})
+		}
+		var (
+			verdict  types.InputSafetyVerdict
+			message  string
+			checkErr error
+		)
+		safetyCtx, endSafety := StartPreflightStage(ensureModerationSessionID(c), "content_safety")
+		if detailed, ok := p.contentSafety.(detailedContentSafetyChecker); ok {
+			verdict, message, checkErr = detailed.CheckDetailed(safetyCtx, safetyReq)
+		} else {
+			var isSensitive bool
+			isSensitive, message, checkErr = p.contentSafety.Check(safetyCtx, safetyReq)
+			switch {
+			case checkErr != nil:
+				verdict = types.InputSafetyVerdictUnavailable
+			case isSensitive:
+				verdict = types.InputSafetyVerdictBlock
+			default:
+				verdict = types.InputSafetyVerdictAllow
+			}
+		}
+		endSafety(checkErr)
 		if checkErr != nil {
 			slog.WarnContext(ctx, "planner sensitive check error", slog.Any("error", checkErr))
-		} else if isSensitive {
+			pl.InputSafetyVerdict = types.InputSafetyVerdictUnavailable
+		} else if verdict == types.InputSafetyVerdictBlock {
 			pl.Safety = &types.SafetyDecision{IsSensitive: true, Message: message}
+			pl.InputSafetyVerdict = types.InputSafetyVerdictBlock
 			pl.ErrorCode = types.PlanErrSensitive
 			return pl, fmt.Errorf(types.MsgContentBlocked), false
+		} else {
+			pl.InputSafetyVerdict = verdict
 		}
 	}
 
 	return pl, nil, false
+}
+
+// shouldCheckContentSafety performs an in-memory fast gate before extracting
+// meta.PromptText(). Models with NeedSensitiveCheck == false (and tasks
+// exempted by the safety adapter, such as speech) skip prompt flattening.
+func (p *plannerImpl) shouldCheckContentSafety(model *types.Model, task string) bool {
+	if p.contentSafety == nil || model == nil || !model.NeedSensitiveCheck {
+		return false
+	}
+	if gate, ok := p.contentSafety.(interface {
+		NeedsCheck(model *types.Model, task string) bool
+	}); ok {
+		return gate.NeedsCheck(model, task)
+	}
+	return true
+}
+
+// checkBilling overlaps independent reads while preserving quota error
+// precedence. A balance error alone cannot cancel the quota read because
+// that would mask exhausted allowances and quota infrastructure failures.
+func (p *plannerImpl) checkBilling(ctx context.Context, pl *types.RequestPlan, meta *types.RequestMetadata) error {
+	model := pl.ModelTarget.Model
+	tenant := meta.TenantID
+	if model.SkipBalance() {
+		err := p.checkTokenPlanQuota(ctx, pl, meta)
+		pl.BalanceOK = err == nil
+		return err
+	}
+	checkBalance := func(ctx context.Context) error {
+		balanceCtx, endBalance := StartPreflightStage(ctx, "balance_check")
+		err := p.balanceChecker.CheckBalance(balanceCtx, tenant, model)
+		endBalance(err)
+		return err
+	}
+	var balanceErr error
+	if p.tokenPlanQuotaChecker == nil || tenant == "" {
+		balanceErr = checkBalance(ctx)
+	} else {
+		type outcome struct {
+			err        error
+			panicValue any
+		}
+		balanceCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		done := make(chan outcome, 1)
+		go func() {
+			result := outcome{}
+			defer func() {
+				result.panicValue = recover()
+				done <- result
+			}()
+			result.err = checkBalance(balanceCtx)
+		}()
+		if err := p.checkTokenPlanQuota(ctx, pl, meta); err != nil {
+			return err
+		}
+		result := <-done
+		if result.panicValue != nil {
+			panic(result.panicValue)
+		}
+		balanceErr = result.err
+	}
+	if balanceErr != nil {
+		pl.ErrorCode = categorizePlanError(balanceErr)
+		return balanceErr
+	}
+	pl.BalanceOK = true
+	return nil
 }
 
 // checkTokenPlanQuota enforces the per-model token allowance of the tenant's
@@ -323,10 +426,12 @@ func (p *plannerImpl) checkTokenPlanQuota(ctx context.Context, pl *types.Request
 		quotaModelID = mt.Model.ID
 	}
 
-	err := p.tokenPlanQuotaChecker.CheckTokenPlanQuota(ctx, commontypes.TokenPlanQuotaReq{
+	quotaCtx, endQuota := StartPreflightStage(ctx, "token_plan_quota")
+	err := p.tokenPlanQuotaChecker.CheckTokenPlanQuota(quotaCtx, commontypes.TokenPlanQuotaReq{
 		NsUUID:  meta.TenantID,
 		ModelID: quotaModelID,
 	})
+	endQuota(err)
 	if err == nil {
 		return nil
 	}
@@ -350,7 +455,9 @@ func (p *plannerImpl) checkUserRateLimit(ctx context.Context, pl *types.RequestP
 	if p.userRateLimitChecker == nil {
 		return nil
 	}
-	err := p.userRateLimitChecker.CheckUserRateLimit(ctx, meta, mt)
+	rateLimitCtx, endRateLimit := StartPreflightStage(ctx, "user_rate_limit")
+	err := p.userRateLimitChecker.CheckUserRateLimit(rateLimitCtx, meta, mt)
+	endRateLimit(err)
 	if err == nil {
 		return nil
 	}
@@ -444,6 +551,21 @@ func shouldAdmitCapacity(task string) bool {
 	}
 }
 
+// ApplyProtocolRouting resolves the client protocol against mt and populates
+// pl's routing fields (RouteMode, AdapterKind, UpstreamProtocol, UpstreamCap,
+// BackendURL). Exported so execution-time fallback paths reuse the planner's
+// exact routing rules without duplicating them.
+func ApplyProtocolRouting(pl *types.RequestPlan, meta *types.RequestMetadata, mt *types.ModelTarget) error {
+	return applyProtocolRouting(pl, meta, mt)
+}
+
+// ProtocolCandidateFilter wraps meta.CandidateFilter with generic protocol
+// routing checks so execution-time alternate resolution enforces the same
+// compatibility gate as initial planning.
+func ProtocolCandidateFilter(meta *types.RequestMetadata) types.UpstreamCandidateFilter {
+	return protocolCandidateFilter(meta)
+}
+
 // applyProtocolRouting resolves the client protocol against the upstream,
 // stores the routing decision and the backend URL on the plan, and rejects
 // disabled protocol/upstream combinations. It runs once for the
@@ -451,16 +573,10 @@ func shouldAdmitCapacity(task string) bool {
 // different upstream, whose protocol may differ.
 func applyProtocolRouting(pl *types.RequestPlan, meta *types.RequestMetadata, mt *types.ModelTarget) error {
 	pl.ClientProtocol = meta.Protocol
-	decision, err := protocol.ResolveRouting(types.Protocol(meta.Protocol), protocol.RoutingTarget{
-		ModelID:            mt.Model.ID,
-		Target:             mt.Target,
-		CSGHubHosted:       mt.Model.SvcName != "",
-		RuntimeFramework:   mt.Model.RuntimeFramework,
-		ImageID:            mt.Model.ImageID,
-		ProtocolOverride:   mt.Upstream.MetadataProtocol(),
-		SupportedEndpoints: mt.Upstream.SupportedEndpoints,
-		IsFullURL:          mt.Upstream.IsFullURL,
-	})
+	if mt.Upstream.Source == commontypes.UpstreamSourceLite {
+		return applyEdgeProtocolRouting(pl, meta.EdgeFormat, mt)
+	}
+	decision, err := ResolveCandidateProtocol(types.Protocol(meta.Protocol), *mt.Model, mt.Upstream, mt.Target)
 	if err != nil {
 		return err
 	}
@@ -485,11 +601,152 @@ func applyProtocolRouting(pl *types.RequestPlan, meta *types.RequestMetadata, mt
 	return nil
 }
 
+// ResolveCandidateProtocol shares the generic route rule between candidate
+// validation and the final proxy plan.
+func ResolveCandidateProtocol(client types.Protocol, model types.Model, upstream commontypes.UpstreamConfig, endpoint string) (protocol.RoutingDecision, error) {
+	return protocol.ResolveRouting(client, protocol.RoutingTarget{
+		ModelID: model.ID, Target: endpoint, CSGHubHosted: model.SvcName != "",
+		RuntimeFramework: model.RuntimeFramework, ImageID: model.ImageID,
+		ProtocolOverride: upstream.MetadataProtocol(), SupportedEndpoints: upstream.SupportedEndpoints,
+		IsFullURL: upstream.IsFullURL,
+	})
+}
+
+// Edge applications approve an explicit set of operations. Resolve the endpoint
+// again after admission re-selection so the proxy and billing use the same node.
+func applyEdgeProtocolRouting(pl *types.RequestPlan, format commontypes.ApiFormat, mt *types.ModelTarget) error {
+	endpoint := mt.Upstream.DeclaredProtocolEndpoint(format)
+	if endpoint == "" {
+		pl.ErrorCode = types.PlanErrDisabled
+		return fmt.Errorf("operation %s is not available for this shared model", format)
+	}
+	model := *mt.Model
+	model.Endpoint = endpoint
+	mt.Model = &model
+	mt.Target = endpoint
+	pl.BackendURL = endpoint
+	pl.RouteMode = string(protocol.ModeNative)
+	pl.AdapterKind = ""
+	pl.UpstreamProtocol = string(format)
+	pl.UpstreamCap = types.ProtocolCapability{}
+	return nil
+}
+
 // Ensure plannerImpl satisfies the Planner interface.
 var _ Planner = (*plannerImpl)(nil)
 
 // categorizePlanError inspects a Plan-phase error and returns its category.
 // Protocol handlers use this to select the correct HTTP status and error type.
+func modelResolveOptions(c *gin.Context, meta *types.RequestMetadata) ResolveOptions {
+	return ResolveOptions{
+		RequiredUpstreamID: meta.RequiredUpstreamID,
+		ClientProtocol:     commontypes.ApiFormat(meta.Protocol),
+		EdgeFormat:         meta.EdgeFormat,
+		CandidateFilter:    protocolCandidateFilter(meta),
+		Caller:             ModelCallerFromGin(c),
+	}
+}
+
+func protocolCandidateFilter(meta *types.RequestMetadata) types.UpstreamCandidateFilter {
+	validate := meta.CandidateFilter
+	if validate == nil {
+		return nil
+	}
+	return func(ctx context.Context, model types.Model, upstream commontypes.UpstreamConfig) error {
+		target := &types.ModelTarget{Model: &model, Upstream: upstream, Target: upstream.URL}
+		if err := applyProtocolRouting(&types.RequestPlan{}, meta, target); err != nil {
+			return err
+		}
+		return validate(ctx, model, upstream)
+	}
+}
+
+// maxRankedRuntimeFallbacks mirrors the component layer's remaining
+// maxAutoRouteModelAttempts after the selected model: execution-time fallback
+// may try at most two more ranked models when the first one fails.
+const maxRankedRuntimeFallbacks = 2
+
+// nextAvailableCandidates fills the bounded execution-time fallback slots from
+// the ranked models after the selected one.  Static selection deliberately
+// walks the full ranking, unhealthy models included, so a temporary outage is
+// reported as such; the runtime slots keep the availability filter, because an
+// unhealthy model would otherwise consume a slot that a healthy lower-ranked
+// model needs.
+func nextAvailableCandidates(ranked []types.AutoRouteCandidate, limit int) []types.AutoRouteCandidate {
+	alternates := make([]types.AutoRouteCandidate, 0, limit)
+	for _, candidate := range ranked {
+		if candidate.Unavailable {
+			continue
+		}
+		alternates = append(alternates, candidate)
+		if len(alternates) == limit {
+			break
+		}
+	}
+	return alternates
+}
+
+func (p *plannerImpl) resolveRankedTarget(c *gin.Context, meta *types.RequestMetadata, decision *types.AutoRouteDecision) (*types.ModelTarget, error) {
+	ctx := c.Request.Context()
+	opts := modelResolveOptions(c, meta)
+	scope := types.ParseModelScope(httpbase.GetAPIKeyModelScope(c))
+	var unavailable, incompatible, denied, missing error
+	for i, ranked := range decision.RankedCandidates {
+		if len(scope) > 0 && !types.ModelInScope(scope, ranked.ModelID) {
+			continue
+		}
+		mt, err := p.modelResolver.ResolveModelTarget(ctx, meta.TenantID, ranked.ModelID, meta.Headers, opts)
+		if err == nil && mt != nil {
+			decision.ModelID, decision.BenchmarkID, decision.Rank = ranked.ModelID, ranked.BenchmarkID, ranked.Rank
+			decision.Alternates = nextAvailableCandidates(decision.RankedCandidates[i+1:], maxRankedRuntimeFallbacks)
+			decision.RankedCandidates = nil
+			return mt, nil
+		}
+		if err == nil {
+			// The resolver reported neither a target nor an error; try the next
+			// ranked model.
+			continue
+		}
+		var candidate *CandidateFailure
+		if !errors.As(err, &candidate) {
+			// The model disappeared from the live catalog between the ranking
+			// snapshot and this lookup. That is a candidate miss, not a
+			// request failure: a lower-ranked model may still serve the turn.
+			// Every other unclassified error is an infrastructure failure and
+			// stays terminal.
+			if categorizePlanError(err) == types.PlanErrModelNotFound {
+				if missing == nil {
+					missing = err
+				}
+				continue
+			}
+			return nil, err
+		}
+		switch categorizePlanError(err) {
+		case types.PlanErrModelUnavailable:
+			if unavailable == nil {
+				unavailable = err
+			}
+		case types.PlanErrDisabled:
+			if incompatible == nil {
+				incompatible = err
+			}
+		case types.PlanErrUpstreamPriorityDenied:
+			if denied == nil {
+				denied = err
+			}
+		default:
+			return nil, err
+		}
+	}
+	for _, err := range []error{unavailable, incompatible, denied, missing} {
+		if err != nil {
+			return nil, err
+		}
+	}
+	return nil, fmt.Errorf("automatic routing has no resolvable ranked model")
+}
+
 // applyAutoModel replaces the virtual model ID with the model the ranking
 // service chose for this turn.  It is a no-op for every other model ID.
 // A failure here is reported as a model resolution failure: the caller
@@ -512,11 +769,13 @@ func (p *plannerImpl) applyAutoModel(c *gin.Context, meta *types.RequestMetadata
 	}
 	input := meta.AutoRouteContext()
 	input.RequestedProfile = requestedProfile
+	input.ResolveRankedCandidates = meta.CandidateFilter != nil && meta.RequiredUpstreamID == 0
 	input.ResolveUpstreamProtocol = func(model types.Model, upstream commontypes.UpstreamConfig) (string, bool) {
-		route, err := protocol.ResolveRouting(types.Protocol(meta.Protocol), protocol.RoutingTarget{ModelID: model.ID, Target: upstream.URL, CSGHubHosted: model.SvcName != "", RuntimeFramework: model.RuntimeFramework, ImageID: model.ImageID, ProtocolOverride: upstream.MetadataProtocol(), SupportedEndpoints: upstream.SupportedEndpoints, IsFullURL: upstream.IsFullURL})
+		route, err := ResolveCandidateProtocol(types.Protocol(meta.Protocol), model, upstream, upstream.URL)
 		return string(route.WireProtocol()), err == nil && route.Mode != protocol.ModeDisabled
 	}
-	decision, err := p.autoModelSelector.ResolveAutoModel(ctx, types.AutoRouteRequest{
+	autoRouteCtx, endAutoRoute := StartPreflightStage(ctx, "auto_model")
+	decision, err := p.autoModelSelector.ResolveAutoModel(autoRouteCtx, types.AutoRouteRequest{
 		RequestedModel:     meta.Model,
 		TenantID:           meta.TenantID,
 		Input:              input,
@@ -524,6 +783,7 @@ func (p *plannerImpl) applyAutoModel(c *gin.Context, meta *types.RequestMetadata
 		ModelScope:         types.ParseModelScope(httpbase.GetAPIKeyModelScope(c)),
 		Caller:             ModelCallerFromGin(c),
 	})
+	endAutoRoute(err)
 	if err != nil {
 		// The plan-error path only renders an HTTP response, so without
 		// this the request would be rejected with no trace of why.  The
@@ -541,6 +801,26 @@ func (p *plannerImpl) applyAutoModel(c *gin.Context, meta *types.RequestMetadata
 		// codes its errors so the shared categorization decides.
 		pl.ErrorCode = categorizePlanError(err)
 		return fmt.Errorf("automatic model routing failed: %w", err)
+	}
+
+	if len(decision.RankedCandidates) > 0 && !decision.Shadowed && !decision.Pinned {
+		c.Request = c.Request.WithContext(types.WithAutoRouteDecision(ctx, decision))
+		_ = WithGinStageSpan(c, "upstream_routing_facts", func() error {
+			attachUpstreamRoutingFacts(c, meta)
+			return nil
+		})
+		var mt *types.ModelTarget
+		err := WithGinStageSpan(c, "resolve_model", func() error {
+			var resolveErr error
+			mt, resolveErr = p.resolveRankedTarget(c, meta, decision)
+			return resolveErr
+		})
+		if err != nil {
+			pl.ErrorCode = categorizePlanError(err)
+			return err
+		}
+		pl.ModelTarget = mt
+		ctx = c.Request.Context()
 	}
 
 	// The decision always names a model, and naming it here is what keeps
@@ -601,6 +881,8 @@ func categorizePlanError(err error) types.PlanErrorCategory {
 			return types.PlanErrModelUnavailable
 		case types.ErrCodeUpstreamPriorityDenied:
 			return types.PlanErrUpstreamPriorityDenied
+		case types.ErrCodeModelTaskMismatch, types.ErrCodeUnsupportedFeature:
+			return types.PlanErrDisabled
 		case types.ErrCodeInternal, types.ErrCodeClusterNotFound:
 			return types.PlanErrInternal
 		}

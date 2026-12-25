@@ -16,6 +16,7 @@ import (
 
 // TestFederationOAuthPersistedStatusValues preserves the values stored by all editions.
 func TestFederationOAuthPersistedStatusValues(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		status types.OAuthAuthorizationStatus
 		value  int
@@ -30,6 +31,7 @@ func TestFederationOAuthPersistedStatusValues(t *testing.T) {
 }
 
 func TestFederationAdapterOAuthTokenStore_UpsertAndUpdateStatus(t *testing.T) {
+	t.Parallel()
 	db, sql := newMockStoreDB(t)
 
 	ctx := context.Background()
@@ -77,6 +79,7 @@ func TestFederationAdapterOAuthTokenStore_UpsertAndUpdateStatus(t *testing.T) {
 }
 
 func TestFederationAdapterOAuthTokenStore_ListByUser_ReturnsAllRecords(t *testing.T) {
+	t.Parallel()
 	db, sql := newMockStoreDB(t)
 
 	ctx := context.Background()
@@ -148,6 +151,7 @@ func oauthVersionPredicate(token *database.FederationAdapterOAuthToken) string {
 
 // TestFederationOAuthVersionFencesStaleWrites verifies guarded SQL and zero-row handling without a database server.
 func TestFederationOAuthVersionFencesStaleWrites(t *testing.T) {
+	t.Parallel()
 	db, sql := newMockStoreDB(t)
 	ctx := context.Background()
 	store := database.NewFederationAdapterOAuthTokenStoreWithDB(db)
@@ -186,6 +190,7 @@ func TestFederationOAuthVersionFencesStaleWrites(t *testing.T) {
 
 // TestFederationOAuthVersionedUpdateResults verifies success, stale results and database failures for both guarded writes.
 func TestFederationOAuthVersionedUpdateResults(t *testing.T) {
+	t.Parallel()
 	for _, credentials := range []bool{false, true} {
 		for _, outcome := range []string{"updated", "stale", "execution error", "affected rows error"} {
 			t.Run(fmt.Sprintf("credentials=%t/%s", credentials, outcome), func(t *testing.T) {

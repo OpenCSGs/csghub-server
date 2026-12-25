@@ -10,6 +10,7 @@ import (
 )
 
 func TestLfsLockStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLfsLock)
 	ctx := context.TODO()
 

@@ -14,6 +14,7 @@ import (
 
 // TestAgentConfigStore_Get checks lookup predicates, JSON mapping, and empty/error results.
 func TestAgentConfigStore_Get(t *testing.T) {
+	t.Parallel()
 	for _, outcome := range []string{"found", "empty", "error"} {
 		t.Run(outcome, func(t *testing.T) {
 			db, mock := newMockStoreDB(t)
@@ -48,6 +49,7 @@ func TestAgentConfigStore_Get(t *testing.T) {
 
 // TestAgentConfigStore_GetByID checks lookup predicates, JSON mapping, and empty/error results.
 func TestAgentConfigStore_GetByID(t *testing.T) {
+	t.Parallel()
 	for _, outcome := range []string{"found", "empty", "error"} {
 		t.Run(outcome, func(t *testing.T) {
 			db, mock := newMockStoreDB(t)
@@ -82,6 +84,7 @@ func TestAgentConfigStore_GetByID(t *testing.T) {
 
 // TestAgentConfigStore_Create checks JSON serialization and generated columns.
 func TestAgentConfigStore_Create(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewAgentConfigStoreWithDB(db)
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -99,6 +102,7 @@ func TestAgentConfigStore_Create(t *testing.T) {
 
 // TestAgentConfigStore_Update checks updated values, ID scope, and affected-row validation.
 func TestAgentConfigStore_Update(t *testing.T) {
+	t.Parallel()
 	for _, affected := range []int64{1, 0} {
 		t.Run(fmt.Sprint(affected), func(t *testing.T) {
 			db, mock := newMockStoreDB(t)
@@ -122,6 +126,7 @@ func TestAgentConfigStore_Update(t *testing.T) {
 
 // TestAgentConfigStore_GetConfigValue checks present keys, missing keys, and missing configuration.
 func TestAgentConfigStore_GetConfigValue(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, key        string
 		found, wantError bool
@@ -150,6 +155,7 @@ func TestAgentConfigStore_GetConfigValue(t *testing.T) {
 
 // TestAgentConfigStore_CRUD checks write and delete failures without a database.
 func TestAgentConfigStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewAgentConfigStoreWithDB(db)
 	failure := errors.New("write failed")
@@ -166,6 +172,7 @@ func TestAgentConfigStore_CRUD(t *testing.T) {
 
 // TestAgentConfigStore_ComplexConfigStructure checks nested JSON values are decoded without type loss.
 func TestAgentConfigStore_ComplexConfigStructure(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewAgentConfigStoreWithDB(db)
 	mock.ExpectQuery(mockSQLPattern(
@@ -180,6 +187,7 @@ func TestAgentConfigStore_ComplexConfigStructure(t *testing.T) {
 
 // TestAgentConfigStore_List checks ordering and list mapping.
 func TestAgentConfigStore_List(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewAgentConfigStoreWithDB(db)
 	mock.ExpectQuery(mockSQLPattern(
@@ -196,6 +204,7 @@ func TestAgentConfigStore_List(t *testing.T) {
 
 // TestAgentConfigStore_Delete checks ID scope and missing-row rejection.
 func TestAgentConfigStore_Delete(t *testing.T) {
+	t.Parallel()
 	for _, affected := range []int64{1, 0} {
 		t.Run(fmt.Sprint(affected), func(t *testing.T) {
 			db, mock := newMockStoreDB(t)

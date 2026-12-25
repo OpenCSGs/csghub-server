@@ -9,6 +9,7 @@ import (
 
 func SetInfraMiddleware(r *gin.Engine, config *config.Config, serviceName string) {
 	r.Use(Recovery())
+	r.Use(stripSystemIdentityQuery)
 	instrumentation.SetupOtelMiddleware(r, config, serviceName)
 	r.Use(Log())
 	r.Use(Request())

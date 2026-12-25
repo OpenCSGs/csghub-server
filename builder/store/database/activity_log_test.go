@@ -13,6 +13,7 @@ import (
 
 // TestActivityLogStore_BatchCreateAndFind owns setup and SQL expectations for each selected scenario.
 func TestActivityLogStore_BatchCreateAndFind(t *testing.T) {
+	t.Parallel()
 	sqlFixturesActivityLog.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 

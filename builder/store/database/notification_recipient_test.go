@@ -13,6 +13,7 @@ import (
 )
 
 func TestUserStore_FindByNamespaceID(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewUserStoreWithDB(db)
 
@@ -44,6 +45,7 @@ func TestUserStore_FindByNamespaceID(t *testing.T) {
 }
 
 func TestOrgStore_FindByNamespaceID(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewOrgStoreWithDB(db, false)
 
@@ -63,6 +65,7 @@ func TestOrgStore_FindByNamespaceID(t *testing.T) {
 }
 
 func TestMemberStore_AdminUserUUIDsByOrganizationID(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewMemberStoreWithDB(db)
 
@@ -87,6 +90,7 @@ func TestMemberStore_AdminUserUUIDsByOrganizationID(t *testing.T) {
 }
 
 func TestMemberStore_IsActiveMemberByUserUUID(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewMemberStoreWithDB(db)
 
@@ -113,6 +117,7 @@ func TestMemberStore_IsActiveMemberByUserUUID(t *testing.T) {
 }
 
 func TestAccountUserStore_ClaimBalanceWarns(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewAccountUserStoreWithDB(db)
 	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)

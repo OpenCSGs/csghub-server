@@ -32,6 +32,7 @@ const (
 type localModelFilterPageResult struct {
 	models            []*types.Model
 	total             int
+	totalExact        bool
 	dataHasMore       bool
 	queryTimeout      bool
 	pageLimitExceeded bool
@@ -66,7 +67,7 @@ func (c *modelComponentImpl) ListLocalModelFilter(ctx context.Context, req *type
 	if !applyLocalModelFilterPage(resp, pageResult) {
 		return resp, nil
 	}
-	resp.TotalExact = filter.Search == ""
+	resp.TotalExact = pageResult.totalExact
 
 	if localModelFilterNeedsCandidates(len(resp.Data), per, pageResult.dataHasMore) {
 		if err := c.loadLocalModelFilterCandidates(ctx, resp, filter, currentUser, req.ExcludePaths); err != nil {
@@ -99,14 +100,19 @@ func buildLocalModelFilterRepoFilter(req *types.LocalModelFilterRequest, criteri
 	if sortName == "" {
 		sortName = types.LocalModelFilterDefaultSort
 	}
+	search := strings.TrimSpace(req.Filters.Search)
 	return &types.RepoFilter{
 		Tags:             req.Filters.Tags,
 		Sort:             sortName,
-		Search:           strings.TrimSpace(req.Filters.Search),
+		Search:           search,
 		Username:         currentUser,
 		ModelParamsMin:   req.Filters.ModelParamsMin,
 		ModelParamsMax:   req.Filters.ModelParamsMax,
 		LocalModelFilter: criteria,
+		// The data page only needs has_more, so skip COUNT and let the store
+		// fetch one extra row. The search path keeps its existing exact-count
+		// behavior.
+		SkipCount: search == "",
 	}
 }
 
@@ -114,24 +120,27 @@ func buildLocalModelFilterRepoFilter(req *types.LocalModelFilterRequest, criteri
 // on the result instead of as an error because the endpoint still renders an
 // empty page with query_timeout set.
 func (c *modelComponentImpl) loadLocalModelFilterPage(ctx context.Context, filter *types.RepoFilter, currentUser string, per, page, offset int, pageLimitExceeded bool) (*localModelFilterPageResult, error) {
-	result := &localModelFilterPageResult{models: []*types.Model{}, pageLimitExceeded: pageLimitExceeded}
+	result := &localModelFilterPageResult{
+		models:            []*types.Model{},
+		pageLimitExceeded: pageLimitExceeded,
+	}
 	if pageLimitExceeded {
-		countCtx, cancel := context.WithTimeout(ctx, localModelFilterDataTimeout)
-		_, total, err := c.repoComponent.PublicToUser(countCtx, types.ModelRepo, currentUser, filter, 1, 1)
-		cancel()
+		// This branch only reports the exact total, so keep COUNT even when the
+		// data page asked to skip it.
+		total, timedOut, err := c.countLocalModelFilterTotal(ctx, filter, currentUser)
 		if err != nil {
-			if localModelFilterDeadlineHit(ctx, err) {
-				result.queryTimeout = true
-				return result, nil
-			}
 			return nil, err
 		}
-		result.total = total
+		if timedOut {
+			result.queryTimeout = true
+			return result, nil
+		}
+		setLocalModelFilterExactTotal(result, filter, total)
 		return result, nil
 	}
 
 	dataCtx, cancel := context.WithTimeout(ctx, localModelFilterDataTimeout)
-	models, repos, total, err := c.indexReposAndModels(dataCtx, filter, per, page, false)
+	repoPage, err := c.indexReposAndModels(dataCtx, filter, per, page, false)
 	cancel()
 	if err != nil {
 		if localModelFilterDeadlineHit(ctx, err) {
@@ -140,18 +149,34 @@ func (c *modelComponentImpl) loadLocalModelFilterPage(ctx context.Context, filte
 		}
 		return nil, err
 	}
-	if err := c.fillLocalModelFilterRepoSize(ctx, repos, models); err != nil {
+	if filter.SkipCount {
+		// The store reported has_more and whether the total is exact; it trimmed
+		// the extra row before loading models, so the page already matches.
+		result.dataHasMore = repoPage.hasMore
+		result.total = repoPage.total
+		result.totalExact = repoPage.totalExact
+	} else {
+		setLocalModelFilterExactTotal(result, filter, repoPage.total)
+		result.dataHasMore = offset+len(repoPage.models) < repoPage.total
+	}
+	if err := c.fillLocalModelFilterRepoSize(ctx, repoPage.repos, repoPage.models); err != nil {
 		slog.WarnContext(ctx, "failed to fill local model filter repo size", "error", err)
 	}
+	models := repoPage.models
 	if models == nil {
 		// The response contract is `data: []`, and a nil slice serialises as
 		// null.
 		models = []*types.Model{}
 	}
 	result.models = models
-	result.total = total
-	result.dataHasMore = offset+len(models) < total
 	return result, nil
+}
+
+// setLocalModelFilterExactTotal records a COUNT-derived total. Search totals
+// stay non-exact to preserve the endpoint's existing contract.
+func setLocalModelFilterExactTotal(result *localModelFilterPageResult, filter *types.RepoFilter, total int) {
+	result.total = total
+	result.totalExact = filter.Search == ""
 }
 
 // applyLocalModelFilterPage copies the page onto the response. It returns false
@@ -168,6 +193,23 @@ func applyLocalModelFilterPage(resp *types.LocalModelFilterResponse, page *local
 	resp.Data = page.models
 	resp.TotalConfirmed = page.total
 	return true
+}
+
+// countLocalModelFilterTotal runs the exact COUNT path for the branches that
+// must report a real total instead of the page-derived lower bound.
+func (c *modelComponentImpl) countLocalModelFilterTotal(ctx context.Context, filter *types.RepoFilter, currentUser string) (int, bool, error) {
+	countFilter := *filter
+	countFilter.SkipCount = false
+	countCtx, cancel := context.WithTimeout(ctx, localModelFilterDataTimeout)
+	defer cancel()
+	_, total, err := c.repoComponent.PublicToUser(countCtx, types.ModelRepo, currentUser, &countFilter, 1, 1)
+	if err != nil {
+		if localModelFilterDeadlineHit(ctx, err) {
+			return 0, true, nil
+		}
+		return 0, false, err
+	}
+	return total, false, nil
 }
 
 // localModelFilterNeedsCandidates skips the candidate query only when the data

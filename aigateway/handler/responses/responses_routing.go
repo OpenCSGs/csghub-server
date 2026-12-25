@@ -211,6 +211,54 @@ func resolveHostedRouting(modelTarget RoutingTarget, parsed *url.URL) (RoutingDe
 	}
 }
 
+// RejectsReasoningInput reports whether the upstream would serve this request
+// natively through an engine that refuses replayed reasoning items.
+//
+// OpenAI encodes prior reasoning as opaque encrypted_content that only the
+// provider that produced it can read.  Self-hosted OSS engines expose
+// /v1/responses without that envelope and reject any input item carrying the
+// field, so a request that replays encrypted reasoning can only fail there.
+// External upstreams that declare Responses support are assumed to mirror the
+// provider contract and are never dropped.
+//
+// The decision keys on the target's own hosted identity and on the execution
+// mode it resolves to, never on the resolver's reason string: a hosted vLLM
+// whose URL already ends in /v1/responses resolves through the URL shape check
+// and is still the same refusing engine.
+//
+// Only the vLLM runtime is listed: its Responses parser rejects the field
+// explicitly, and the same refusal is reproducible on the deployed image. The
+// SGLang runtime is left out until the same behaviour is verified there, since
+// dropping a capable upstream costs routing quality for every request.
+//
+// Upstream treats the refusal as a defect and replaces it with a decode path
+// that falls back to summary for foreign blobs (vllm-project/vllm#57323, part
+// of the Codex compatibility work in vllm-project/vllm#56285). Once a released
+// image carries that change this rule has to become version-aware, otherwise
+// capable deployments keep being dropped.
+//
+// Exit criteria: when the lowest vLLM image among hosted deployments is at or
+// above the release carrying #57323, gate this rule on the image version and
+// keep dropping only older images; when no older deployment remains, delete
+// the rule. Until then every hosted vLLM image rejects the field, so dropping
+// them all is the accurate rule.
+//
+// A target that cannot be resolved is reported as capable: the request will
+// fail later with the resolver's own error, which names the real problem, and
+// guessing here could drop a healthy upstream.
+func RejectsReasoningInput(target RoutingTarget) bool {
+	runtime := strings.ToLower(strings.TrimSpace(target.RuntimeFramework))
+	image := strings.ToLower(strings.TrimSpace(target.ImageID))
+	if !target.CSGHubHosted || !isHostedVLLM(runtime, image) {
+		return false
+	}
+	decision, err := ResolveRouting(target)
+	if err != nil {
+		return false
+	}
+	return decision.Mode == ResponsesModeNative
+}
+
 func isHostedLlamaCpp(runtime, image string) bool {
 	return strings.Contains(runtime, "llama.cpp") || strings.Contains(image, "llama.cpp")
 }

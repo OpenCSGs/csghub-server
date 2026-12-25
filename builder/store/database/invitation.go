@@ -21,6 +21,15 @@ type InvitationStore interface {
 	ListInvitationActivities(ctx context.Context, req types.InvitationActivityFilter) ([]InvitationActivity, int, error)
 	GetInvitationActivityByInviteeUUID(ctx context.Context, inviteeUUID string) (*InvitationActivity, error)
 	CreateInvitationActivity(ctx context.Context, req types.CreateInvitationActivityReq) (types.CreateInvitationActivityResult, error)
+	// EnsureInvitationActivity records an invitation at registration time,
+	// before the invitee is reward-eligible. The row uses the 'invited' status,
+	// which is excluded from reward-slot counting and the inviter reward sweep.
+	// It is idempotent on the unique invitee_uuid and does not touch counters.
+	EnsureInvitationActivity(ctx context.Context, req types.CreateInvitationActivityReq) error
+	// ActivateInvitationActivity promotes a row previously recorded as 'invited'
+	// into the reward flow. It applies the same slot/activity decisions as
+	// CreateInvitationActivity and increments the inviter counters exactly once.
+	ActivateInvitationActivity(ctx context.Context, req types.CreateInvitationActivityReq) (types.CreateInvitationActivityResult, error)
 	UpdateInviteeStatus(ctx context.Context, inviteeUUID string, status types.InvitationActivityStatus) (bool, error)
 	AwardCreditToInviter(ctx context.Context, activityID int64) error
 	ExpireStaleInviterAward(ctx context.Context, activityID int64) error
@@ -242,6 +251,117 @@ func (s *InvitationStoreImpl) CreateInvitationActivity(ctx context.Context, req 
 			return err
 		}
 
+		return nil
+	})
+	if err != nil {
+		return types.CreateInvitationActivityResult{}, err
+	}
+	result.Activated = true
+	return result, nil
+}
+
+// EnsureInvitationActivity records the invitee at registration time, before
+// real-name eligibility is known. It inserts one row (unique on invitee_uuid)
+// with inviter_status='invited' — excluded from reward-slot counting and the
+// inviter reward sweep — and invitee_status='pending' so the invitee reward can
+// move straight to awarded once granted. It never touches invitation counters.
+// Repeated calls are no-ops, so registration and verification callbacks can
+// both call it safely.
+func (s *InvitationStoreImpl) EnsureInvitationActivity(ctx context.Context, req types.CreateInvitationActivityReq) error {
+	_, err := s.db.Core.NewInsert().Model(&InvitationActivity{
+		InviterUUID:         req.InviterUUID,
+		InviteCode:          req.InviteCode,
+		InviteeUUID:         req.InviteeUUID,
+		InviteeName:         req.InviteeName,
+		RegisterAt:          req.RegisterAt,
+		InviterCreditAmount: req.InviterCreditAmount,
+		InviteeCreditAmount: req.InviteeCreditAmount,
+		InviterStatus:       types.InvitationActivityStatusInvited,
+		InviteeStatus:       types.InvitationActivityStatusPending,
+		AwardAt:             req.AwardAt,
+	}).On("CONFLICT (invitee_uuid) DO NOTHING").Exec(ctx)
+	if err != nil {
+		return errorx.HandleDBError(err, nil)
+	}
+	return nil
+}
+
+// ActivateInvitationActivity promotes a previously recorded 'invited' row into
+// the reward flow. It applies the same inviter slot/activity decisions as
+// CreateInvitationActivity and increments invitations.invites/pending_credit
+// exactly once. If there is no 'invited' row (e.g. the invitee was recorded by
+// the legacy direct-create path), it is a no-op and CreateInvitationActivity
+// remains the creator.
+func (s *InvitationStoreImpl) ActivateInvitationActivity(ctx context.Context, req types.CreateInvitationActivityReq) (types.CreateInvitationActivityResult, error) {
+	var result types.CreateInvitationActivityResult
+	err := s.db.RunInTx(ctx, func(ctx context.Context, tx Operator) error {
+		var inv Invitation
+		if err := tx.Core.NewSelect().Model(&inv).
+			Where("user_uuid = ?", req.InviterUUID).
+			For("UPDATE NOWAIT").
+			Scan(ctx); err != nil {
+			return err
+		}
+
+		// Only an existing 'invited' row is activated. Use FOR UPDATE to
+		// serialize with a concurrent activation of the same invitee.
+		var activity InvitationActivity
+		if err := tx.Core.NewSelect().Model(&activity).
+			Where("invitee_uuid = ?", req.InviteeUUID).
+			Where("inviter_status = ?", types.InvitationActivityStatusInvited).
+			For("UPDATE NOWAIT").
+			Scan(ctx); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+
+		inviterStatus := types.InvitationActivityStatusPending
+		pendingCredit := req.InviterCreditAmount
+		inviteeStatus := types.InvitationActivityStatusPending
+		if req.SkipInviterReward {
+			inviterStatus = types.InvitationActivityStatusNoActivity
+			pendingCredit = 0
+		} else {
+			allowed, err := inviterRewardSlotAvailable(ctx, tx.Core, req.InviterUUID)
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				result.InviterRewardLimitReached = true
+				inviterStatus = types.InvitationActivityStatusLimitReached
+				pendingCredit = 0
+			}
+		}
+		if req.SkipInviteeReward {
+			inviteeStatus = types.InvitationActivityStatusNoActivity
+		}
+
+		if err := assertAffectedOneRow(tx.Core.NewUpdate().Model((*InvitationActivity)(nil)).
+			Where("id = ?", activity.ID).
+			Set("invite_code = ?", req.InviteCode).
+			Set("invitee_name = ?", req.InviteeName).
+			Set("register_at = ?", req.RegisterAt).
+			Set("inviter_credit_amount = ?", pendingCredit).
+			Set("invitee_credit_amount = ?", req.InviteeCreditAmount).
+			Set("inviter_status = ?", inviterStatus).
+			Set("invitee_status = ?", inviteeStatus).
+			Set("award_at = ?", req.AwardAt).
+			Set("updated_at = now()").
+			Exec(ctx)); err != nil {
+			return err
+		}
+		result.Activated = true
+
+		if err := assertAffectedOneRow(tx.Core.NewUpdate().Model((*Invitation)(nil)).
+			Where("id = ?", inv.ID).
+			Set("invites = invites + 1").
+			Set("pending_credit = pending_credit + ?", pendingCredit).
+			Set("updated_at = now()").
+			Exec(ctx)); err != nil {
+			return err
+		}
 		return nil
 	})
 	if err != nil {

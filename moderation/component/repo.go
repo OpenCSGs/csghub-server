@@ -11,7 +11,6 @@ import (
 	"go.temporal.io/sdk/client"
 	"opencsg.com/csghub-server/builder/git"
 	"opencsg.com/csghub-server/builder/git/gitserver"
-
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/builder/temporal"
 	"opencsg.com/csghub-server/common/config"
@@ -23,6 +22,7 @@ import (
 )
 
 type repoComponentImpl struct {
+	revisions        *database.RepoModerationStore
 	checker          ss_type.SensitiveChecker
 	rs               database.RepoStore
 	rfs              database.RepoFileStore
@@ -37,13 +37,25 @@ type repoComponentImpl struct {
 }
 
 func NewRepoComponent(cfg *config.Config) (RepoComponent, error) {
+	return NewRepoComponentForCheck(cfg, nil)
+}
+
+func NewRepoComponentForCheck(cfg *config.Config, repo *database.Repository) (RepoComponent, error) {
+	return newRepoComponentForCheck(cfg, repo)
+}
+
+func newRepoChecker(cfg *config.Config) (*repoComponentImpl, error) {
+	return newRepoComponentForCheck(cfg, nil)
+}
+
+func newRepoComponentForCheck(cfg *config.Config, repo *database.Repository) (*repoComponentImpl, error) {
 	c := &repoComponentImpl{checker: checker.Initial(cfg)}
 	gs, err := git.NewGitServer(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create git server for sensitive component: %w", err)
 	}
-	c.rs = database.NewRepoStore()
-	c.rfs = database.NewRepoFileStore()
+	c.rs, c.rfs = checkStores(repo)
+	c.revisions = database.NewRepoModerationStore(database.GetDB())
 	c.rfcs = database.NewRepoFileCheckStore()
 	c.whitelistRule = database.NewRepositoryFileCheckRuleStore()
 	c.git = gs
@@ -64,11 +76,9 @@ type CheckOption struct {
 	// MaxConcurrent  int
 }
 
-type RepoFullCheckRequest struct {
-	Namespace string
-	Name      string
-	RepoType  types.RepositoryType
-}
+var errUploadRetryDeferred = errors.New("automatic upload retry deferred")
+
+type RepoFullCheckRequest types.RepoModerationRequest
 
 func (c *repoComponentImpl) GetRepo(ctx context.Context, repoType types.RepositoryType, namespace string, name string) (*database.Repository, error) {
 	return c.rs.FindByPath(ctx, repoType, namespace, name)
@@ -89,7 +99,10 @@ func (c *repoComponentImpl) SkipSensitiveCheckForWhiteList(ctx context.Context, 
 		if err != nil {
 			return false, fmt.Errorf("failed to get repo for skip sensitive check, namespace: %s, name: %s, error: %w", req.Namespace, req.Name, err)
 		}
-		err = c.UpdateRepoSensitiveCheckStatus(ctx, repo.ID, types.SensitiveCheckSkip)
+		err = c.markWhitelisted(ctx, repo, req.Automatic)
+		if errors.Is(err, errUploadRetryDeferred) {
+			return true, nil
+		}
 		if err != nil {
 			return false, fmt.Errorf("failed to update repo sensitive check status to skip, repo_id: %d, error: %w", repo.ID, err)
 		}
@@ -119,23 +132,58 @@ func (c *repoComponentImpl) RepoFullCheck(ctx context.Context, req RepoFullCheck
 		}, nil
 	}
 
+	workflowOptions := client.StartWorkflowOptions{TaskQueue: wfCommon.RepoFullCheckQueue}
+	review, err := c.prepareUploadWorkflow(ctx, req, &workflowOptions)
+	if errors.Is(err, errUploadRetryDeferred) {
+		return &types.RepoFullCheckResult{Skipped: true}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
 	workflowClient := temporal.GetClient()
-	workflowOptions := client.StartWorkflowOptions{
-		TaskQueue: wfCommon.RepoFullCheckQueue,
+	if review != nil && review.Version != "" {
+		we, err := workflowClient.ExecuteWorkflow(context.Background(), workflowOptions, wfCommon.RepoFullCheckWorkflow,
+			wfCommon.Repo{
+				UploadCheck: review,
+				Namespace:   req.Namespace,
+				Name:        req.Name,
+				RepoType:    req.RepoType,
+			}, c.config)
+		if err != nil {
+			return nil, fmt.Errorf("failed to start repository moderation workflow: %w", err)
+		}
+		WorkflowID := we.GetID()
+		slog.InfoContext(ctx, "start repository moderation workflow",
+			slog.String("namespace", req.Namespace),
+			slog.String("name", req.Name),
+			slog.String("workflow_id", WorkflowID))
+		return &types.RepoFullCheckResult{
+			Skipped:    false,
+			WorkflowID: WorkflowID,
+		}, nil
 	}
 
-	we, err := workflowClient.ExecuteWorkflow(context.Background(), workflowOptions, wfCommon.RepoFullCheckWorkflow,
-		wfCommon.Repo{
-			Namespace: req.Namespace,
-			Name:      req.Name,
-			RepoType:  req.RepoType,
-		}, c.config)
+	repo, err := c.GetRepo(ctx, req.RepoType, req.Namespace, req.Name)
 	if err != nil {
-		return nil, fmt.Errorf("failed to start repo full check workflow, error: %w", err)
+		return nil, err
+	}
+	if req.Branch != "" && req.Branch != repo.DefaultBranch {
+		return &types.RepoFullCheckResult{Skipped: true}, nil
+	}
+	req.Branch = repo.DefaultBranch
+	base, err := c.revisions.Claim(ctx, repo.ID, req.Branch)
+	if err != nil {
+		return nil, err
+	}
+	job := wfCommon.RepoRevision{Request: types.RepoModerationRequest(req), RepoID: repo.ID, Generation: base.Generation, BaseBranch: base.Branch, BaseRevision: base.Revision}
+	we, err := workflowClient.ExecuteWorkflow(ctx, workflowOptions, wfCommon.RepoRevisionWorkflowName, job)
+	if err != nil {
+		abortErr := abortModeration(ctx, c.revisions, revisionSnapshot(job))
+		return nil, fmt.Errorf("failed to start repository moderation workflow: %w", errors.Join(err, abortErr))
 	}
 
 	WorkflowID := we.GetID()
-	slog.InfoContext(ctx, "start repo full check workflow",
+	slog.InfoContext(ctx, "start repository moderation workflow",
 		slog.String("namespace", req.Namespace),
 		slog.String("name", req.Name),
 		slog.String("workflow_id", WorkflowID))
@@ -189,8 +237,9 @@ func (c *repoComponentImpl) CheckRepoFiles(ctx context.Context, repoID int64, op
 	return nil
 }
 
-func (c *repoComponentImpl) processFile(ctx context.Context, file *database.RepositoryFile) {
+func (c *repoComponentImpl) checkFileContent(ctx context.Context, file *database.RepositoryFile, revision string) (types.SensitiveCheckStatus, string) {
 	reader := NewRepoFileContentReader(ctx, file, c.git)
+	reader.revision = revision
 	defer reader.Close()
 	fc := checker.GetFileChecker(file.FileType, file.Path, file.LfsRelativePath)
 	// Datasets (even public ones) require authentication to access their files,
@@ -198,7 +247,11 @@ func (c *repoComponentImpl) processFile(ctx context.Context, file *database.Repo
 	// (it gets a 401). Therefore we only pass the Reader so that
 	// ImageFileChecker checks image content by stream (upload to S3 +
 	// presigned URL).
-	status, msg := fc.Run(ctx, checker.FileCheckContext{Reader: reader})
+	return fc.Run(ctx, checker.FileCheckContext{Reader: reader})
+}
+
+func (c *repoComponentImpl) processFile(ctx context.Context, file *database.RepositoryFile) {
+	status, msg := c.checkFileContent(ctx, file, "")
 	if status == types.SensitiveCheckException {
 		slog.ErrorContext(ctx, "failed to check repo file content", slog.Int64("repo_id", file.RepositoryID), slog.Int64("repo_file_id", file.ID), slog.String("file", file.Path),
 			slog.String("err", msg))

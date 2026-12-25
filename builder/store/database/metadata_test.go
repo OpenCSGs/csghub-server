@@ -14,6 +14,7 @@ import (
 
 // TestMetadata_FindByRepoID checks repository joins and nested field mapping.
 func TestMetadata_FindByRepoID(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	db.BunDB.RegisterModel((*database.RepositoryTag)(nil))
 	mock.ExpectQuery(mockSQLPattern(
@@ -34,6 +35,7 @@ func TestMetadata_FindByRepoID(t *testing.T) {
 
 // TestMetadata_UpdatePDRecommendation checks replacement JSON fields and repository-scoped updates.
 func TestMetadata_UpdatePDRecommendation(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewMetadataStoreWithDB(db)
 	for _, tp := range []int{8, 4} {
@@ -55,6 +57,7 @@ func TestMetadata_UpdatePDRecommendation(t *testing.T) {
 
 // TestMetadata_UpdateModelArchType checks both architecture values and database error propagation.
 func TestMetadata_UpdateModelArchType(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewMetadataStoreWithDB(db)
 	for _, arch := range []types.ModelArchType{types.ModelArchTypeMoE, types.ModelArchTypeDense} {
@@ -71,6 +74,7 @@ func TestMetadata_UpdateModelArchType(t *testing.T) {
 // non-array jsonb values do not fail the batch metadata query used by the
 // local model filter.
 func TestMetadata_FindByRepoIDs_ToleratesMalformedQuantizations(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	mock.ExpectQuery(mockSQLPattern(
 		`SELECT`,

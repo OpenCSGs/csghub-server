@@ -5,10 +5,13 @@ import "time"
 // loki max limit
 const MaxLimit int = 5000
 
-// LokiStream represents a Loki log stream
+// LokiStream represents a Loki log stream. Loki 3.x can return structured
+// metadata next to the stream labels; keeping it separate lets query
+// consumers merge both without losing attribution fields.
 type LokiStream struct {
-	Stream map[string]string `json:"stream"`
-	Values [][]string        `json:"values"`
+	Stream             map[string]string `json:"stream"`
+	Values             [][]string        `json:"values"`
+	StructuredMetadata map[string]string `json:"structuredMetadata,omitempty"`
 }
 
 // DroppedEntry represents a dropped log entry indicator from Loki tail API

@@ -18,6 +18,14 @@ type InvitationComponent interface {
 	// then attempts it with the user as stored at that time; a failed attempt
 	// stays pending and is retried by RetryDueInviteeAwards.
 	RequestInviteeAward(ctx context.Context, inviteeUUID string) error
+	// RequestInviteeAwardOnLogin backfills the invitation record of a login
+	// user who was invited at registration before invitation rows were
+	// recorded at registration time. It is a no-op when the user's invitation
+	// row already exists; otherwise it records the award request durably like
+	// any other trigger. Reward eligibility is unchanged: the attempt still
+	// requires the SSO invitation code, the eligibility window and the reward
+	// gates, so a login never grants a reward by itself.
+	RequestInviteeAwardOnLogin(ctx context.Context, inviteeUUID string) error
 	// RetryDueInviteeAwards attempts one page of pending invitee awards whose
 	// next attempt is due.
 	RetryDueInviteeAwards(ctx context.Context, req types.RetryInviteeAwardsReq) (types.RetryInviteeAwardsResult, error)

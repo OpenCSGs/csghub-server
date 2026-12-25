@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/store/cache"
 	"opencsg.com/csghub-server/common/config"
+	commonlog "opencsg.com/csghub-server/common/log"
 	"opencsg.com/csghub-server/common/types"
 )
 
@@ -47,7 +49,7 @@ func TestBuildJWTSessionDoesNotLogInvalidToken(t *testing.T) {
 func TestBlacklistedJWTDoesNotLogToken(t *testing.T) {
 	const signingKey = "signing-key"
 	claims := &types.JWTClaims{
-		CurrentUser: "alice",
+		UUID: "alice-uuid", CurrentUser: "alice",
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
 		},
@@ -64,7 +66,7 @@ func TestBlacklistedJWTDoesNotLogToken(t *testing.T) {
 	cfg.JWT.SigningKey = signingKey
 
 	valid, err := isValidJWTToken(context, cfg, token, redisClient)
-	require.NoError(t, err)
+	require.Error(t, err)
 
 	require.False(t, valid)
 	require.NotContains(t, logs.String(), token)
@@ -108,8 +110,17 @@ func TestGitHTTPMiddlewareDoesNotLogBasicHeader(t *testing.T) {
 
 func TestAccessLogDoesNotExposePathOrOAuthCredentials(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	for _, route := range []string{"/jwt/:token", "/token/:token_value", "/token/:token_value/quotas", "/api/v1/fedap/oauth/callback", "/api/v1/callback/casdoor"} {
-		for _, status := range []int{http.StatusOK, http.StatusUnauthorized} {
+	for _, route := range []string{
+		"/jwt/:token",
+		"/token/:token_value",
+		"/token/:token_value/quotas",
+		"/api/v1/fedap/oauth/callback",
+		"/api/v1/callback/casdoor",
+		"/api/v1/callback/portico",
+		"/api/v1/signin/casdoor",
+		"/api/v1/signin/portico",
+	} {
+		for _, status := range []int{http.StatusOK, http.StatusFound, http.StatusBadRequest, http.StatusUnauthorized} {
 			t.Run(route+http.StatusText(status), func(t *testing.T) {
 				logs := captureDefaultLogs(t)
 				router := gin.New()
@@ -121,7 +132,11 @@ func TestAccessLogDoesNotExposePathOrOAuthCredentials(t *testing.T) {
 				router.ServeHTTP(response, request)
 				require.Equal(t, status, response.Code)
 				require.NotContains(t, logs.String(), "path-secret")
-				if strings.HasSuffix(route, "/oauth/callback") || strings.HasSuffix(route, "/callback/casdoor") {
+				if strings.HasSuffix(route, "/oauth/callback") ||
+					strings.HasSuffix(route, "/callback/casdoor") ||
+					strings.HasSuffix(route, "/callback/portico") ||
+					strings.HasSuffix(route, "/signin/casdoor") ||
+					strings.HasSuffix(route, "/signin/portico") {
 					require.NotContains(t, logs.String(), "code-secret")
 					require.NotContains(t, logs.String(), "state-secret")
 				}
@@ -129,5 +144,38 @@ func TestAccessLogDoesNotExposePathOrOAuthCredentials(t *testing.T) {
 				require.Contains(t, logs.String(), route)
 			})
 		}
+	}
+}
+
+func TestAccessLogRedactsSigninStateBusinessCallbackURL(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	businessCallback := "https://biz.example.com/callback?next=/private/project&ticket=state-secret"
+	for _, route := range []string{"/api/v1/signin/casdoor", "/api/v1/signin/portico"} {
+		t.Run(route, func(t *testing.T) {
+			var output bytes.Buffer
+			orig := slog.Default()
+			slog.SetDefault(slog.New(commonlog.NewRedactingHandler(slog.NewJSONHandler(&output, &slog.HandlerOptions{Level: slog.LevelInfo}))))
+			t.Cleanup(func() { slog.SetDefault(orig) })
+
+			router := gin.New()
+			router.Use(Log())
+			router.GET(route, func(c *gin.Context) {
+				c.Redirect(http.StatusFound, "https://idp.example.com/authorize")
+			})
+
+			req := httptest.NewRequest(http.MethodGet, route+"?state="+url.QueryEscape(businessCallback)+"&plain=visible", nil)
+			resp := httptest.NewRecorder()
+			router.ServeHTTP(resp, req)
+
+			require.Equal(t, http.StatusFound, resp.Code)
+			logOutput := output.String()
+			for _, sensitive := range []string{"biz.example.com", "private", "project", "ticket", "state-secret"} {
+				require.NotContains(t, logOutput, sensitive)
+			}
+			require.Contains(t, logOutput, "plain=visible")
+			require.Contains(t, logOutput, url.QueryEscape("[REDACTED]"))
+			require.Contains(t, logOutput, route)
+		})
 	}
 }

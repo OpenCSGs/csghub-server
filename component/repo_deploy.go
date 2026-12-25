@@ -396,18 +396,29 @@ func (c *repoComponentImpl) AllowAccessEndpoint(ctx context.Context, currentUser
 	if err == nil && owner.Username == currentUser {
 		return true, nil
 	}
-	if deploy.OwnerNamespace == "" {
+	if deploy.OwnerNamespace != "" {
+		allowed, err := c.CheckCurrentUserPermission(ctx, currentUser, deploy.OwnerNamespace, rebac.NamespaceCanRead)
+		slog.InfoContext(ctx, "check endpoint can read access",
+			slog.String("namespace", deploy.OwnerNamespace),
+			slog.Any("currentUser", currentUser),
+			slog.Bool("allowed", allowed), slog.Any("err", err))
+		if err != nil {
+			return false, fmt.Errorf("failed to check namespace read permission, %w", err)
+		}
+		if allowed {
+			return true, nil
+		}
+	}
+	// Finetune shares are strictly read-only (view_finetune): never expose rproxy
+	// access to the Finetune container's LLaMA-Factory WebUI or JupyterLab.
+	if deploy.Type != types.InferenceType && deploy.Type != types.NotebookType {
 		return false, nil
 	}
-	allowed, err := c.CheckCurrentUserPermission(ctx, currentUser, deploy.OwnerNamespace, rebac.NamespaceCanRead)
-	slog.InfoContext(ctx, "check endpoint can read access",
-		slog.String("namespace", deploy.OwnerNamespace),
-		slog.Any("currentUser", currentUser),
-		slog.Bool("allowed", allowed), slog.Any("err", err))
-	if err != nil {
-		return false, fmt.Errorf("failed to check namespace read permission, %w", err)
+	shareRes, shareErr := c.resolveSharedDeployAccess(ctx, currentUser, deploy)
+	if shareErr != nil {
+		return false, fmt.Errorf("failed to check deploy share permission, %w", shareErr)
 	}
-	return allowed, nil
+	return shareRes.Allowed, nil
 }
 
 // check access deploy permission
@@ -423,8 +434,8 @@ func (c *repoComponentImpl) AllowAccessDeploy(ctx context.Context, req types.Dep
 	if err != nil {
 		return false, fmt.Errorf("fail to get deploy by ID: %v, %w", req.DeployID, err)
 	}
-	if deploy == nil {
-		return false, fmt.Errorf("deploy not found by ID: %v", req.DeployID)
+	if deploy == nil || deploy.Status == deployStatus.Deleted {
+		return false, errorx.ErrDatabaseNoRows
 	}
 	if req.DeployType == types.ServerlessType {
 		return c.checkAccessDeployForServerless(ctx, repo.ID, req.CurrentUser, deploy)
@@ -616,13 +627,16 @@ func (c *repoComponentImpl) DeleteDeploy(ctx context.Context, delReq types.Deplo
 
 func (c *repoComponentImpl) DeployDetail(ctx context.Context, detailReq types.DeployActReq) (*types.DeployRequest, error) {
 	var (
-		deploy *database.Deploy
-		err    error
+		deploy      *database.Deploy
+		shareAccess *types.InstanceShareAccess
+		err         error
 	)
 	if detailReq.DeployType == types.ServerlessType {
 		_, deploy, err = c.checkDeployPermissionForServerless(ctx, detailReq)
 	} else {
-		_, deploy, err = c.CheckDeployPermissionForUser(ctx, detailReq)
+		_, deploy, shareAccess, err = c.getDeployReadAccessWithShare(ctx, detailReq, func(deployType int) bool {
+			return detailReq.RepoType == types.ModelRepo && (deployType == types.InferenceType || deployType == types.FinetuneType)
+		})
 	}
 	if err != nil {
 		return nil, err
@@ -695,6 +709,9 @@ func (c *repoComponentImpl) DeployDetail(ctx context.Context, detailReq types.De
 	// Attach the aigateway llm_config (if any) for serverless/inference detail
 	// pages. The lookup joins llm_configs so a deleted config yields no id.
 	c.attachUpstreamLLMConfigID(ctx, detailReq.DeployType, &resDeploy)
+	if shareAccess != nil {
+		SanitizeDeployForShare(&resDeploy, shareAccess)
+	}
 
 	return &resDeploy, nil
 }
@@ -799,17 +816,25 @@ func deployStatusCodeToString(code int) string {
 
 func (c *repoComponentImpl) DeployInstanceLogs(ctx context.Context, logReq types.DeployActReq) (*deploy.MultiLogReader, error) {
 	var (
-		deploy *database.Deploy
-		err    error
+		deploy      *database.Deploy
+		shareAccess *types.InstanceShareAccess
+		err         error
 	)
 	if logReq.DeployType == types.ServerlessType {
 		_, deploy, err = c.checkDeployPermissionForServerless(ctx, logReq)
 	} else {
-		_, deploy, err = c.CheckDeployPermissionForUser(ctx, logReq)
+		_, deploy, shareAccess, err = c.getDeployReadAccessWithShare(ctx, logReq, func(deployType int) bool {
+			return logReq.RepoType == types.ModelRepo && logReq.DeployType == types.FinetuneType && deployType == types.FinetuneType
+		})
 	}
 
 	if err != nil {
 		return nil, err
+	}
+	if shareAccess == nil {
+		if err := c.verifyDeployRepoMatch(ctx, logReq, deploy); err != nil {
+			return nil, err
+		}
 	}
 	return c.deployer.InstanceLogs(ctx, types.DeployRequest{
 		DeployID:     deploy.ID,
@@ -828,17 +853,25 @@ func (c *repoComponentImpl) DeployInstanceLogs(ctx context.Context, logReq types
 
 func (c *repoComponentImpl) DeployInstanceLastLogs(ctx context.Context, logReq types.DeployActReq) (*loki.LokiStream, error) {
 	var (
-		deploy *database.Deploy
-		err    error
+		deploy      *database.Deploy
+		shareAccess *types.InstanceShareAccess
+		err         error
 	)
 	if logReq.DeployType == types.ServerlessType {
 		_, deploy, err = c.checkDeployPermissionForServerless(ctx, logReq)
 	} else {
-		_, deploy, err = c.CheckDeployPermissionForUser(ctx, logReq)
+		_, deploy, shareAccess, err = c.getDeployReadAccessWithShare(ctx, logReq, func(deployType int) bool {
+			return logReq.RepoType == types.ModelRepo && logReq.DeployType == types.FinetuneType && deployType == types.FinetuneType
+		})
 	}
 
 	if err != nil {
 		return nil, err
+	}
+	if shareAccess == nil {
+		if err := c.verifyDeployRepoMatch(ctx, logReq, deploy); err != nil {
+			return nil, err
+		}
 	}
 
 	lokiResp, err := c.deployer.InstanceLastLogs(ctx, types.DeployRequest{
@@ -881,35 +914,90 @@ func (c *repoComponentImpl) DeployInstanceLastLogs(ctx context.Context, logReq t
 	}, nil
 }
 
+func (c *repoComponentImpl) verifySharedDeployRepoMatch(ctx context.Context, req types.DeployActReq, deploy *database.Deploy) error {
+	if req.RepoType != types.ModelRepo || deploy == nil || deploy.RepoID <= 0 || req.Namespace == "" || req.Name == "" {
+		return fmt.Errorf("invalid deploy found: %w", errorx.ErrForbidden)
+	}
+	err := c.matchDeployRepo(ctx, req, deploy)
+	if errors.Is(err, errorx.ErrDatabaseNoRows) {
+		return fmt.Errorf("invalid deploy found: %w", errorx.ErrForbidden)
+	}
+	return err
+}
+
+func (c *repoComponentImpl) verifyDeployRepoMatch(ctx context.Context, req types.DeployActReq, deploy *database.Deploy) error {
+	if req.DeployType != types.FinetuneType || deploy == nil || deploy.RepoID <= 0 || req.Namespace == "" || req.Name == "" {
+		return nil
+	}
+	return c.matchDeployRepo(ctx, req, deploy)
+}
+
+func (c *repoComponentImpl) matchDeployRepo(ctx context.Context, req types.DeployActReq, deploy *database.Deploy) error {
+	repo, err := c.repoStore.FindByPath(ctx, req.RepoType, req.Namespace, req.Name)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, errorx.ErrDatabaseNoRows) {
+			return errorx.ErrDatabaseNoRows
+		}
+		return fmt.Errorf("failed to find repo %s/%s: %w", req.Namespace, req.Name, err)
+	}
+	if repo == nil || deploy.RepoID != repo.ID {
+		return fmt.Errorf("invalid deploy found: %w", errorx.ErrForbidden)
+	}
+	return nil
+}
+
 // common check function for apiserver and rproxy
 func (c *repoComponentImpl) checkAccessDeployForUser(ctx context.Context, repoID int64, currentUser string, deploy *database.Deploy) (bool, error) {
 	user, err := c.userStore.FindByUsername(ctx, currentUser)
 	if err != nil {
-		return false, errors.New("user does not exist")
+		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, errorx.ErrDatabaseNoRows) || errors.Is(err, errorx.ErrUserNotFound) {
+			return false, fmt.Errorf("user does not exist: %w", errorx.ErrUserNotFound)
+		}
+		return false, fmt.Errorf("find user %q: %w", currentUser, err)
 	}
 	if deploy.RepoID != repoID {
-		return false, errors.New("invalid deploy found")
+		return false, fmt.Errorf("invalid deploy found: %w", errorx.ErrForbidden)
 	}
 	if deploy.UserID == user.ID {
+		return true, nil
+	}
+	// Serverless deployments are platform-managed: an authorized platform
+	// administrator may read any of them without namespace access.
+	if deploy.Type == types.ServerlessType && types.IsAdminAuthorized(ctx) {
 		return true, nil
 	}
 	if deploy.OwnerNamespace == "" {
 		// space deploys (SpaceID > 0) derive visibility from the repo; keep the
 		// legacy same-org fallback for them. Non-space legacy deploys stay
-		// creator-only.
+		// creator-only unless directly shared.
 		if deploy.SpaceID > 0 && c.IsInSameOrg(ctx, user.ID, deploy.UserID) {
 			return true, nil
 		}
-		return false, errorx.ErrForbiddenMsg("deploy was not created by user")
+	} else {
+		// Dedicated instances keep the documented policy: administrators have no
+		// implicit access to other users' deployments.
+		if deploy.Type != types.ServerlessType && types.IsAdminAuthorized(ctx) {
+			ctx = types.WithoutAdminAuthorization(ctx)
+		}
+		allowed, err := c.CheckCurrentUserPermission(ctx, currentUser, deploy.OwnerNamespace, rebac.NamespaceCanRead)
+		if err != nil {
+			return false, fmt.Errorf("failed to check namespace read permission, %w", err)
+		}
+		if allowed {
+			return true, nil
+		}
 	}
-	allowed, err := c.CheckCurrentUserPermission(ctx, currentUser, deploy.OwnerNamespace, rebac.NamespaceCanRead)
-	if err != nil {
-		return false, fmt.Errorf("failed to check namespace read permission, %w", err)
+	shareRes, shareErr := c.resolveSharedDeployAccess(ctx, currentUser, deploy)
+	if shareErr != nil {
+		return false, fmt.Errorf("failed to check deploy share permission, %w", shareErr)
 	}
-	if !allowed {
-		return false, errorx.ErrForbiddenMsg("deploy was not created by user")
+	if shareRes.Allowed {
+		return true, nil
 	}
-	return true, nil
+	if shareRes.ExpiredOrRevoked {
+		return false, errorx.ErrInstanceShareExpiredOrRevoked
+	}
+	return false, errorx.ErrForbiddenMsg("deploy was not created by user")
 }
 
 // checkAccessDeployForServerless requires an authorized administrator request.
@@ -1076,6 +1164,10 @@ func (c *repoComponentImpl) DeployUpdate(ctx context.Context, updateReq types.De
 	if err != nil {
 		return fmt.Errorf("failed to check permission for update deploy, %w", err)
 	}
+	if spaceAdmissionEnabled && deploy.SpaceID > 0 {
+		return errorx.ErrForbiddenMsg("use the Space deployment endpoint")
+	}
+
 	// check user balance if resource changed
 	if req.ResourceID != nil {
 		// don't support switch reserved resource
@@ -1084,7 +1176,7 @@ func (c *repoComponentImpl) DeployUpdate(ctx context.Context, updateReq types.De
 		}
 		// resource available only if err is nil, err message should contain
 		// the reason why resource is unavailable
-		resource, err := c.spaceResourceStore.FindByID(ctx, *req.ResourceID)
+		resource, err := lookupKubernetesResource(ctx, c.spaceResourceStore, *req.ResourceID)
 		if err != nil {
 			return fmt.Errorf("cannot find available resource, %w", err)
 		}
@@ -1528,7 +1620,7 @@ func (c *repoComponentImpl) DeployStart(ctx context.Context, startReq types.Depl
 	if err != nil {
 		return fmt.Errorf("failed to parse resource id, %w", err)
 	}
-	resource, err := c.spaceResourceStore.FindByID(ctx, resourceId)
+	resource, err := lookupKubernetesResource(ctx, c.spaceResourceStore, resourceId)
 	if err != nil {
 		return fmt.Errorf("failed to find resource, %w", err)
 	}
@@ -1550,7 +1642,19 @@ func (c *repoComponentImpl) DeployStart(ctx context.Context, startReq types.Depl
 	deploy.NodeAffinity = exclusiveResp.NodeAffinity
 	deploy.Tolerations = exclusiveResp.Tolerations
 
-	// check service
+	if err := setSpaceRestartOperator(deploy, startReq.CurrentUser); err != nil {
+		return err
+	}
+	if err := c.prepareDeployRestart(ctx, startReq, deploy); err != nil {
+		return err
+	}
+	if err := c.deployer.StartDeploy(ctx, deploy); err != nil {
+		return fmt.Errorf("fail to start deploy, %w", err)
+	}
+	return nil
+}
+
+func (c *repoComponentImpl) prepareDeployRestart(ctx context.Context, startReq types.DeployActReq, deploy *database.Deploy) error {
 	deployRepo := types.DeployRequest{
 		DeployID:  startReq.DeployID,
 		SpaceID:   deploy.SpaceID,
@@ -1565,33 +1669,24 @@ func (c *repoComponentImpl) DeployStart(ctx context.Context, startReq types.Depl
 		return err
 	}
 
-	if exist {
-		// check deploy status
-		_, status, _, err := c.deployer.Status(ctx, deployRepo, false)
-		if err != nil {
-			return fmt.Errorf("failed to get deploy status, %w", err)
-		}
-
-		// if deploy is in running status, return error
-		const deployStatusRunning = 4
-		if status == deployStatusRunning {
-			return errorx.ErrDeployStopFirst
-		}
-
-		// if deploy exists but not running, stop it first
-		err = c.deployer.Stop(ctx, deployRepo)
-		if err != nil {
-			return fmt.Errorf("failed to stop existing deploy, %w", err)
-		}
+	if !exist {
+		return nil
 	}
-
-	// start deploy
-	err = c.deployer.StartDeploy(ctx, deploy)
+	_, status, _, err := c.deployer.Status(ctx, deployRepo, false)
 	if err != nil {
-		return fmt.Errorf("fail to start deploy, %w", err)
+		return fmt.Errorf("failed to get deploy status, %w", err)
 	}
-
-	return err
+	if status == deployStatus.TaskStatusDeployRunning || (spaceAdmissionEnabled && deploy.SpaceID > 0 && status == deployStatus.Running) {
+		return errorx.ErrDeployStopFirst
+	}
+	// A Space must pass the restart and dispatch checks before any replacement.
+	if spaceAdmissionEnabled && deploy.SpaceID > 0 {
+		return nil
+	}
+	if err := c.deployer.Stop(ctx, deployRepo); err != nil {
+		return fmt.Errorf("failed to stop existing deploy, %w", err)
+	}
+	return nil
 }
 
 // publishDeployUpstreamSyncEvent publishes a deploy upstream sync event to the

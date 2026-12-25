@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/require"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/testutil"
@@ -13,6 +14,7 @@ import (
 
 // TestAccountStatisticsStore_SummaryByUserIDAndDate owns setup and SQL expectations for each selected scenario.
 func TestAccountStatisticsStore_SummaryByUserIDAndDate(t *testing.T) {
+	t.Parallel()
 	sqlFixturesAccountStatistics.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -127,6 +129,7 @@ func TestAccountStatisticsStore_SummaryByUserIDAndDate(t *testing.T) {
 
 // TestAccountStatisticsStore_ListByUserIDAndDate owns setup and SQL expectations for each selected scenario.
 func TestAccountStatisticsStore_ListByUserIDAndDate(t *testing.T) {
+	t.Parallel()
 	sqlFixturesAccountStatistics.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -234,6 +237,7 @@ func TestAccountStatisticsStore_ListByUserIDAndDate(t *testing.T) {
 
 // TestAccountStatisticsStore_ListStatisticsDetailByUserID owns setup and SQL expectations for each selected scenario.
 func TestAccountStatisticsStore_ListStatisticsDetailByUserID(t *testing.T) {
+	t.Parallel()
 	sqlFixturesAccountStatistics.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -393,3 +397,78 @@ var sqlFixturesAccountStatistics = testutil.NewSharedSQLFixtures(testutil.SQLFix
 		},
 	},
 })
+
+// TestAccountStatisticsStore_ListConsumptionReport checks grouping, filters,
+// the pagination-independent total, and page-overflow behavior of the
+// administrator consumption report.
+func TestAccountStatisticsStore_ListConsumptionReport(t *testing.T) {
+	t.Parallel()
+	t.Run("groups_rows_by_user_scene_instance_with_total", func(t *testing.T) {
+		db, mock := newMockStoreDB(t)
+		mock.ExpectQuery(mockSQLPattern(
+			`WITH _count_wrapper AS (SELECT "account_statistics"."user_uuid", "account_statistics"."scene", "account_statistics"."customer_id", MIN(id) AS id, MIN(created_at) AS created_at, SUM(consumption) AS total_consumption FROM "account_statistics" WHERE (user_uuid = 'u1') AND (scene = 10) AND (customer_id = 'inst1') AND (event_date >= '2026-11-01 00:00:00+00:00' AND event_date < '2026-12-01 00:00:00+00:00') GROUP BY "user_uuid", "scene", "customer_id")`,
+			`SELECT count(*) FROM _count_wrapper`,
+		)).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
+		mock.ExpectQuery(mockSQLPattern(
+			`SELECT "id", "user_uuid", "scene", "customer_id", "created_at", "total_consumption" FROM (SELECT "account_statistics"."user_uuid", "account_statistics"."scene", "account_statistics"."customer_id", MIN(id) AS id, MIN(created_at) AS created_at, SUM(consumption) AS total_consumption FROM "account_statistics" WHERE (user_uuid = 'u1') AND (scene = 10) AND (customer_id = 'inst1') AND (event_date >= '2026-11-01 00:00:00+00:00' AND event_date < '2026-12-01 00:00:00+00:00') GROUP BY "user_uuid", "scene", "customer_id"`,
+			`LIMIT 10`,
+		)).WillReturnRows(sqlmock.NewRows([]string{"id", "user_uuid", "scene", "customer_id", "created_at", "total_consumption"}).
+			AddRow(9, "u1", 10, "inst1", time.Date(2026, 11, 3, 0, 0, 0, 0, time.UTC), 42.5).
+			AddRow(11, "u1", 10, "inst2", time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC), 17.0))
+		rows, total, err := database.NewAccountStatisticsStoreWithDB(db).ListConsumptionReport(context.Background(), types.ActStatementsReq{
+			UserUUID:     "u1",
+			Scene:        types.SceneModelInference,
+			InstanceName: "inst1",
+			StartTime:    "2026-11-01 00:00:00+00:00",
+			EndTime:      "2026-12-01 00:00:00+00:00",
+			Per:          10,
+			Page:         1,
+		})
+		require.NoError(t, err)
+		require.Equal(t, 2, total)
+		require.Len(t, rows, 2)
+		require.Equal(t, int64(9), rows[0].ID)
+		require.Equal(t, "inst1", rows[0].CustomerID)
+		require.Equal(t, 42.5, rows[0].TotalConsumption)
+		require.Equal(t, "inst2", rows[1].CustomerID)
+	})
+
+	t.Run("page_overflow_keeps_total_of_matching_rows", func(t *testing.T) {
+		db, mock := newMockStoreDB(t)
+		mock.ExpectQuery(mockSQLPattern(
+			`WITH _count_wrapper AS (SELECT`,
+			`GROUP BY "user_uuid", "scene", "customer_id")`,
+			`SELECT count(*) FROM _count_wrapper`,
+		)).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
+		mock.ExpectQuery(mockSQLPattern(
+			`SELECT "id", "user_uuid", "scene", "customer_id", "created_at", "total_consumption" FROM (SELECT`,
+			`LIMIT 10 OFFSET 20`,
+		)).WillReturnRows(sqlmock.NewRows([]string{"id", "user_uuid", "scene", "customer_id", "created_at", "total_consumption"}))
+		rows, total, err := database.NewAccountStatisticsStoreWithDB(db).ListConsumptionReport(context.Background(), types.ActStatementsReq{
+			StartTime: "2026-11-01 00:00:00+00:00",
+			EndTime:   "2026-12-01 00:00:00+00:00",
+			Per:       10,
+			Page:      3,
+		})
+		require.NoError(t, err)
+		require.Equal(t, 2, total)
+		require.Empty(t, rows)
+	})
+
+	t.Run("empty_result_reports_zero_total", func(t *testing.T) {
+		db, mock := newMockStoreDB(t)
+		mock.ExpectQuery(mockSQLPattern(
+			`WITH _count_wrapper AS (SELECT`,
+			`GROUP BY "user_uuid", "scene", "customer_id")`,
+			`SELECT count(*) FROM _count_wrapper`,
+		)).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+		mock.ExpectQuery(mockSQLPattern(
+			`SELECT "id", "user_uuid", "scene", "customer_id", "created_at", "total_consumption" FROM (SELECT`,
+			`ORDER BY id`,
+		)).WillReturnRows(sqlmock.NewRows([]string{"id", "user_uuid", "scene", "customer_id", "created_at", "total_consumption"}))
+		rows, total, err := database.NewAccountStatisticsStoreWithDB(db).ListConsumptionReport(context.Background(), types.ActStatementsReq{})
+		require.NoError(t, err)
+		require.Equal(t, 0, total)
+		require.Empty(t, rows)
+	})
+}

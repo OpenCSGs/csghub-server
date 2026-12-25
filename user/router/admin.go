@@ -21,6 +21,7 @@ func createAdminUserRoutes(apiGroup *gin.RouterGroup, mc middleware.MiddlewareCo
 		account.GET("/user/verify/:id", mc.Auth.PlatformAdmin(types.AdminAccountUser), (&adminUserRouteHandler{target: users.GetVerify}).UserVerification)
 	}
 	account.GET("/users", mc.Auth.PlatformAdmin(types.AdminAccountUserRead), (&adminUserRouteHandler{target: users.Index}).AccountUsers)
+	account.GET("/users/all", mc.Auth.PlatformAdmin(types.AdminAccountUserRead), (&adminUserRouteHandler{target: users.IndexAll}).AccountUsersAll)
 	createAdminAccountStatusRoutes(apiGroup, mc, users)
 	apiGroup.GET("/admin/account/admin/users/search", mc.Auth.PlatformAdmin(types.AdminAccountAdminSetUser), users.AdminCandidateUsers)
 	account.GET("/user/:identifier", mc.Auth.PlatformAdmin(types.AdminAccountUserRead), (&adminUserRouteHandler{target: users.Get}).AccountUser)
@@ -158,8 +159,8 @@ func createAdminOrganizationCreateRoute(apiGroup *gin.RouterGroup, mc middleware
 // @Param page query int false "Page number"
 // @Param per query int false "Page size"
 // @Param search query string false "Search text"
-// @Param verify_status query string false "Verification status"
-// @Param labels query []string false "User labels"
+// @Param verify_status query string false "Verification status" Enums(none, pending, approved, rejected)
+// @Param labels query []string false "User labels" collectionFormat(multi)
 // @Param exact_match query bool false "Match the search text exactly"
 // @Param sort_by query string false "Sort field; defaults to id" Enums(id, last_login_at)
 // @Param sort_order query string false "Sort direction, case-insensitive; defaults to asc" Enums(asc, desc)
@@ -172,6 +173,28 @@ func createAdminOrganizationCreateRoute(apiGroup *gin.RouterGroup, mc middleware
 // @Router /admin/account/user/users [get]
 func (h *adminUserRouteHandler) AccountUsers(ctx *gin.Context) { h.target(ctx) }
 
+// AccountUsersAll lists all retained users, including soft-deleted users.
+// @Security ApiKey
+// @Summary List all retained users for account administration
+// @Description Requires administrator authorization checked by both route layers. CE requires the global administrator wildcard; EE and SaaS accept account/user:read or a broader grant that implies it. Unlike the active-user list, this entry also returns soft-deleted users whose records remain in the database, and those records carry a non-zero deleted_at.
+// @Tags Admin account user
+// @Produce json
+// @Param page query int false "Page number (default 1)"
+// @Param per query int false "Page size (default 50, maximum 100)"
+// @Param search query string false "Case-insensitive substring of username, email, or phone"
+// @Param exact_match query bool false "Match the search text exactly instead of by substring (default false)"
+// @Param verify_status query string false "Filter by verification status" Enums(none, pending, approved, rejected)
+// @Param labels query []string false "Filter by user labels, such as ['vip', 'basic']" collectionFormat(multi)
+// @Param sort_by query string false "Sort field; defaults to id" Enums(id, last_login_at)
+// @Param sort_order query string false "Sort direction, case-insensitive; defaults to asc" Enums(asc, desc)
+// @Success 200 {object} types.Response{data=types.AdminUserList} "OK"
+// @Failure 400 {object} types.APIBadRequest "Bad request"
+// @Failure 401 {object} types.APIUnauthorized
+// @Failure 403 {object} types.APIForbidden
+// @Failure 500 {object} types.APIInternalServerError
+// @Router /admin/account/user/users/all [get]
+func (h *adminUserRouteHandler) AccountUsersAll(ctx *gin.Context) { h.target(ctx) }
+
 // OrganizationUsers lists users for account/organization administration after downstream administrator authorization.
 // @Security ApiKey
 // @Summary Lists users for account/organization administration
@@ -182,7 +205,7 @@ func (h *adminUserRouteHandler) AccountUsers(ctx *gin.Context) { h.target(ctx) }
 // @Param per query int false "Page size"
 // @Param search query string false "Search text"
 // @Param verify_status query string false "Verification status"
-// @Param labels query []string false "User labels"
+// @Param labels query []string false "User labels" collectionFormat(multi)
 // @Param exact_match query bool false "Match the search text exactly"
 // @Param sort_by query string false "Sort field; defaults to id" Enums(id, last_login_at)
 // @Param sort_order query string false "Sort direction, case-insensitive; defaults to asc" Enums(asc, desc)
@@ -205,7 +228,7 @@ func (h *adminUserRouteHandler) OrganizationUsers(ctx *gin.Context) { h.target(c
 // @Param per query int false "Page size"
 // @Param search query string false "Search text"
 // @Param verify_status query string false "Verification status"
-// @Param labels query []string false "User labels"
+// @Param labels query []string false "User labels" collectionFormat(multi)
 // @Param exact_match query bool false "Match the search text exactly"
 // @Param sort_by query string false "Sort field; defaults to id" Enums(id, last_login_at)
 // @Param sort_order query string false "Sort direction, case-insensitive; defaults to asc" Enums(asc, desc)
@@ -228,7 +251,7 @@ func (h *adminUserRouteHandler) NodeUsers(ctx *gin.Context) { h.target(ctx) }
 // @Param per query int false "Page size"
 // @Param search query string false "Search text"
 // @Param verify_status query string false "Verification status"
-// @Param labels query []string false "User labels"
+// @Param labels query []string false "User labels" collectionFormat(multi)
 // @Param exact_match query bool false "Match the search text exactly"
 // @Param sort_by query string false "Sort field; defaults to id" Enums(id, last_login_at)
 // @Param sort_order query string false "Sort direction, case-insensitive; defaults to asc" Enums(asc, desc)
@@ -251,7 +274,7 @@ func (h *adminUserRouteHandler) ModelUsers(ctx *gin.Context) { h.target(ctx) }
 // @Param per query int false "Page size"
 // @Param search query string false "Search text"
 // @Param verify_status query string false "Verification status"
-// @Param labels query []string false "User labels"
+// @Param labels query []string false "User labels" collectionFormat(multi)
 // @Param exact_match query bool false "Match the search text exactly"
 // @Param sort_by query string false "Sort field; defaults to id" Enums(id, last_login_at)
 // @Param sort_order query string false "Sort direction, case-insensitive; defaults to asc" Enums(asc, desc)
@@ -274,7 +297,7 @@ func (h *adminUserRouteHandler) DatasetUsers(ctx *gin.Context) { h.target(ctx) }
 // @Param per query int false "Page size"
 // @Param search query string false "Search text"
 // @Param verify_status query string false "Verification status"
-// @Param labels query []string false "User labels"
+// @Param labels query []string false "User labels" collectionFormat(multi)
 // @Param exact_match query bool false "Match the search text exactly"
 // @Param sort_by query string false "Sort field; defaults to id" Enums(id, last_login_at)
 // @Param sort_order query string false "Sort direction, case-insensitive; defaults to asc" Enums(asc, desc)
@@ -321,6 +344,7 @@ func (h *adminUserRouteHandler) AccountUser(ctx *gin.Context) {
 // @Failure 401 {object} types.APIUnauthorized
 // @Failure 403 {object} types.APIForbidden
 // @Failure 404 {object} types.APINotFound
+// @Failure 429 {object} types.APITooManyRequests "Too many email verification attempts"
 // @Failure 500 {object} types.APIInternalServerError
 // @Router /admin/account/user/user/{identifier} [put]
 func (h *adminUserRouteHandler) UpdateAccountUser(ctx *gin.Context) {
@@ -378,6 +402,7 @@ func (h *adminUserRouteHandler) CommonUser(ctx *gin.Context) {
 // @Failure 400 {object} types.APIBadRequest
 // @Failure 401 {object} types.APIUnauthorized
 // @Failure 403 {object} types.APIForbidden
+// @Failure 429 {object} types.APITooManyRequests "Too many email verification attempts"
 // @Failure 500 {object} types.APIInternalServerError
 // @Router /admin/common/user/{identifier} [put]
 func (h *adminUserRouteHandler) CommonUpdateUser(ctx *gin.Context) {

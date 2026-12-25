@@ -11,6 +11,7 @@ import (
 )
 
 func TestUserResourcesStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesUserResources)
 	ctx := context.TODO()
 

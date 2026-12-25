@@ -108,8 +108,13 @@ type SecurityEvaluationReq struct {
 	ClusterID        string
 	ResourceId       int64
 	ResourceName     string
-	Hardware         HardWare
-	Nodes            []Node
+	// Priority is the Argo priority resolved by the server from the job's tier.
+	Priority int32
+	// PriorityTierID is the tier Priority was resolved from. It is retained
+	// for future use; the runner applies Priority and does not look up the tier.
+	PriorityTierID int64
+	Hardware       HardWare
+	Nodes          []Node
 	DeployExtend
 }
 

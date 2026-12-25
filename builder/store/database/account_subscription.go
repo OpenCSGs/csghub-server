@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/uptrace/bun"
+	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 )
@@ -794,6 +795,11 @@ func (a *accountSubscriptionStoreImpl) calculateFeeGap(prePrice AccountPrice, po
 }
 
 func calculatePeriodEndTime(startTime time.Time, price *AccountPrice, createTime time.Time, monthsGap int) (time.Time, error) {
+	// The database driver may return the same instant in UTC or time.Local.
+	// Always use the business calendar for period arithmetic.
+	loc := config.GetGlobalTimeZone()
+	startTime = startTime.In(loc)
+	createTime = createTime.In(loc)
 	switch types.SkuUnitType(price.SkuUnitType) {
 	case types.UnitDay:
 		return startTime.AddDate(0, 0, int(price.SkuUnit)), nil
@@ -831,6 +837,8 @@ func calculateEndTimeByMonth(startTime time.Time, unit int) time.Time {
 }
 
 func monthDiff(start, end time.Time) int {
+	loc := config.GetGlobalTimeZone()
+	start, end = start.In(loc), end.In(loc)
 	years := end.Year() - start.Year()
 	months := int(end.Month()) - int(start.Month())
 	totalMonths := years*12 + months

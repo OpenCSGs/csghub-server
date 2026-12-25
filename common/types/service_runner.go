@@ -106,6 +106,7 @@ type (
 	}
 
 	StatusRequest struct {
+		LiveSpace   bool   `json:"live_space,omitempty"`
 		ID          int64  `json:"id"`
 		OrgName     string `json:"org_name"`
 		RepoName    string `json:"repo_name"`
@@ -116,23 +117,24 @@ type (
 	}
 
 	StatusResponse struct {
-		DeployID       int64      `json:"deploy_id"`
-		UserID         string     `json:"user_id"`
-		Code           int        `json:"code"`
-		Message        string     `json:"message"`
-		Endpoint       string     `json:"url"`
-		Instances      []Instance `json:"instance"`
-		Replica        int        `json:"replica"`
-		DeployType     int        `json:"deploy_type"`
-		ServiceName    string     `json:"service_name"`
-		DeploySku      string     `json:"deploy_sku"`
-		OrderDetailID  int64      `json:"order_detail_id"`
-		ActualReplica  int        `json:"actual_replica"`
-		DesiredReplica int        `json:"desired_replica"`
-		Reason         string     `json:"reason"`
-		ServiceMessage string     `json:"-"`
-		ServiceReason  string     `json:"-"`
-		Revisions      []Revision `json:"revision"`
+		ServingSpace   *ServingSpaceRelease `json:"serving_space,omitempty"`
+		DeployID       int64                `json:"deploy_id"`
+		UserID         string               `json:"user_id"`
+		Code           int                  `json:"code"`
+		Message        string               `json:"message"`
+		Endpoint       string               `json:"url"`
+		Instances      []Instance           `json:"instance"`
+		Replica        int                  `json:"replica"`
+		DeployType     int                  `json:"deploy_type"`
+		ServiceName    string               `json:"service_name"`
+		DeploySku      string               `json:"deploy_sku"`
+		OrderDetailID  int64                `json:"order_detail_id"`
+		ActualReplica  int                  `json:"actual_replica"`
+		DesiredReplica int                  `json:"desired_replica"`
+		Reason         string               `json:"reason"`
+		ServiceMessage string               `json:"-"`
+		ServiceReason  string               `json:"-"`
+		Revisions      []Revision           `json:"revision"`
 	}
 
 	Revision struct {

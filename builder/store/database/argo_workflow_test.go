@@ -12,6 +12,7 @@ import (
 )
 
 func TestArgoWorkflowStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesArgoWorkflow)
 
 	ctx := context.TODO()
@@ -101,6 +102,7 @@ func TestArgoWorkflowStore_CRUD(t *testing.T) {
 }
 
 func TestArgoWorkflowStore_CreateWorkFlow_Conflict(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesArgoWorkflow)
 	ctx := context.TODO()
 
@@ -131,6 +133,7 @@ func TestArgoWorkflowStore_CreateWorkFlow_Conflict(t *testing.T) {
 }
 
 func TestArgoWorkflowStore_GetClusterWorkflows(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesArgoWorkflow)
 	ctx := context.TODO()
 
@@ -351,6 +354,7 @@ func TestArgoWorkflowStore_GetClusterWorkflows(t *testing.T) {
 }
 
 func TestArgoWorkflowStore_ListWorkflowsByTimeRange(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesArgoWorkflow)
 	ctx := context.TODO()
 
@@ -564,6 +568,7 @@ func TestArgoWorkflowStore_ListWorkflowsByTimeRange(t *testing.T) {
 }
 
 func TestArgoWorkflowStore_DeleteWorkFlow(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesArgoWorkflow)
 
 	ctx := context.TODO()
@@ -688,6 +693,7 @@ func TestArgoWorkflowStore_DeleteWorkFlow(t *testing.T) {
 }
 
 func TestArgoWorkflowStore_ListRunningWorkflowsByUserUUID(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesArgoWorkflow)
 	ctx := context.TODO()
 
@@ -793,6 +799,7 @@ func TestArgoWorkflowStore_ListRunningWorkflowsByUserUUID(t *testing.T) {
 }
 
 func TestArgoWorkflowStore_CountByRepoPath(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesArgoWorkflow)
 	ctx := context.TODO()
 
@@ -881,7 +888,9 @@ var sqlFixturesArgoWorkflow = testutil.NewSharedSQLFixtures(testutil.SQLFixtureD
 			"default": `[
 {"sql":"INSERT INTO \"argo_workflows\" AS \"argo_workflow\" (\"id\", \"username\", \"user_uuid\", \"task_name\", \"task_id\", \"task_type\", \"cluster_id\", \"namespace\", \"repo_ids\", \"repo_type\", \"task_desc\", \"status\", \"reason\", \"image\", \"datasets\", \"resource_id\", \"resource_name\", \"status_update_at\", \"submit_time\", \"start_time\", \"end_time\", \"result_url\", \"download_url\", \"failures_url\", \"cluster_node\", \"queue_name\", \"dag_tasks\", \"deleted_at\", \"repo_revisions\", \"dataset_revisions\", \"framework_config\", \"hardware\") VALUES (DEFAULT, 'user', '', 'task', 'tid', 'evaluation', '', 'ns', 'null', '', '', '', '', '', 'null', DEFAULT, '', DEFAULT, '2022-01-01 01:01:00+00:00', DEFAULT, DEFAULT, '', '', '', '', '', '', DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) ON CONFLICT (task_id) DO NOTHING RETURNING \"id\", \"resource_id\", \"status_update_at\", \"start_time\", \"end_time\", \"deleted_at\", \"repo_revisions\", \"dataset_revisions\", \"framework_config\", \"hardware\"","rows":[[1,null,{"time":"2026-11-04T17:38:13.751616Z"},null,null,null,null,null,null,null]],"columns_ref":"argoWorkflowsFields_fe19eb1"},
 {"sql":"SELECT \"argo_workflow\".\"id\", \"argo_workflow\".\"username\", \"argo_workflow\".\"user_uuid\", \"argo_workflow\".\"task_name\", \"argo_workflow\".\"task_id\", \"argo_workflow\".\"task_type\", \"argo_workflow\".\"cluster_id\", \"argo_workflow\".\"namespace\", \"argo_workflow\".\"repo_ids\", \"argo_workflow\".\"repo_type\", \"argo_workflow\".\"task_desc\", \"argo_workflow\".\"status\", \"argo_workflow\".\"reason\", \"argo_workflow\".\"image\", \"argo_workflow\".\"datasets\", \"argo_workflow\".\"resource_id\", \"argo_workflow\".\"resource_name\", \"argo_workflow\".\"status_update_at\", \"argo_workflow\".\"submit_time\", \"argo_workflow\".\"start_time\", \"argo_workflow\".\"end_time\", \"argo_workflow\".\"result_url\", \"argo_workflow\".\"download_url\", \"argo_workflow\".\"failures_url\", \"argo_workflow\".\"cluster_node\", \"argo_workflow\".\"queue_name\", \"argo_workflow\".\"dag_tasks\", \"argo_workflow\".\"deleted_at\", \"argo_workflow\".\"repo_revisions\", \"argo_workflow\".\"dataset_revisions\", \"argo_workflow\".\"framework_config\", \"argo_workflow\".\"hardware\" FROM \"argo_workflows\" AS \"argo_workflow\" WHERE (task_name='task') AND \"argo_workflow\".\"deleted_at\" IS NULL","rows":[[1,"user","","task","tid","evaluation","","ns",{"text":"null"},"","","","","",{"text":"null"},null,"",{"time":"2026-11-04T17:38:13.751616Z"},{"time":"2022-01-01T01:01:00Z"},null,null,"","","","","","",null,null,null,null,null]],"columns_ref":"argoWorkflowsFields_7ad1e1b"},
+{"tx":"begin"},
 {"sql":"UPDATE \"argo_workflows\" AS \"argo_workflow\" SET \"username\" = 'user', \"user_uuid\" = '', \"task_name\" = 'task-new', \"task_id\" = 'tid', \"task_type\" = 'evaluation', \"cluster_id\" = '', \"namespace\" = 'ns', \"repo_ids\" = 'null', \"repo_type\" = '', \"task_desc\" = '', \"status\" = '', \"reason\" = '', \"image\" = '', \"datasets\" = 'null', \"resource_id\" = NULL, \"resource_name\" = '', \"status_update_at\" = '{{timestamp}}', \"submit_time\" = '2022-01-01 01:01:00+00:00', \"start_time\" = NULL, \"end_time\" = NULL, \"result_url\" = '', \"download_url\" = '', \"failures_url\" = '', \"cluster_node\" = '', \"queue_name\" = '', \"dag_tasks\" = '', \"deleted_at\" = NULL, \"repo_revisions\" = NULL, \"dataset_revisions\" = NULL, \"framework_config\" = NULL, \"hardware\" = NULL WHERE \"argo_workflow\".\"deleted_at\" IS NULL AND (\"argo_workflow\".\"id\" = 1)","affected":1},
+{"tx":"commit"},
 {"sql":"SELECT \"argo_workflow\".\"id\", \"argo_workflow\".\"username\", \"argo_workflow\".\"user_uuid\", \"argo_workflow\".\"task_name\", \"argo_workflow\".\"task_id\", \"argo_workflow\".\"task_type\", \"argo_workflow\".\"cluster_id\", \"argo_workflow\".\"namespace\", \"argo_workflow\".\"repo_ids\", \"argo_workflow\".\"repo_type\", \"argo_workflow\".\"task_desc\", \"argo_workflow\".\"status\", \"argo_workflow\".\"reason\", \"argo_workflow\".\"image\", \"argo_workflow\".\"datasets\", \"argo_workflow\".\"resource_id\", \"argo_workflow\".\"resource_name\", \"argo_workflow\".\"status_update_at\", \"argo_workflow\".\"submit_time\", \"argo_workflow\".\"start_time\", \"argo_workflow\".\"end_time\", \"argo_workflow\".\"result_url\", \"argo_workflow\".\"download_url\", \"argo_workflow\".\"failures_url\", \"argo_workflow\".\"cluster_node\", \"argo_workflow\".\"queue_name\", \"argo_workflow\".\"dag_tasks\", \"argo_workflow\".\"deleted_at\", \"argo_workflow\".\"repo_revisions\", \"argo_workflow\".\"dataset_revisions\", \"argo_workflow\".\"framework_config\", \"argo_workflow\".\"hardware\" FROM \"argo_workflows\" AS \"argo_workflow\" WHERE (task_id='tid') AND \"argo_workflow\".\"deleted_at\" IS NULL","rows":[[1,"user","","task-new","tid","evaluation","","ns",{"text":"null"},"","","","","",{"text":"null"},null,"",{"time":"2026-11-04T17:38:13.751616Z"},{"time":"2022-01-01T01:01:00Z"},null,null,"","","","","","",null,null,null,null,null]],"columns_ref":"argoWorkflowsFields_7ad1e1b"},
 {"rows":[[1,"user","","task-new","tid","evaluation","","ns",{"text":"null"},"","","","","",{"text":"null"},null,"",{"time":"2026-11-04T17:38:13.751616Z"},{"time":"2022-01-01T01:01:00Z"},null,null,"","","","","","",null,null,null,null,null]],"sql_ref":"selectArgoWorkflows_b200057","columns_ref":"argoWorkflowsFields_7ad1e1b"},
 {"sql":"SELECT \"argo_workflow\".\"id\", \"argo_workflow\".\"username\", \"argo_workflow\".\"user_uuid\", \"argo_workflow\".\"task_name\", \"argo_workflow\".\"task_id\", \"argo_workflow\".\"task_type\", \"argo_workflow\".\"cluster_id\", \"argo_workflow\".\"namespace\", \"argo_workflow\".\"repo_ids\", \"argo_workflow\".\"repo_type\", \"argo_workflow\".\"task_desc\", \"argo_workflow\".\"status\", \"argo_workflow\".\"reason\", \"argo_workflow\".\"image\", \"argo_workflow\".\"datasets\", \"argo_workflow\".\"resource_id\", \"argo_workflow\".\"resource_name\", \"argo_workflow\".\"status_update_at\", \"argo_workflow\".\"submit_time\", \"argo_workflow\".\"start_time\", \"argo_workflow\".\"end_time\", \"argo_workflow\".\"result_url\", \"argo_workflow\".\"download_url\", \"argo_workflow\".\"failures_url\", \"argo_workflow\".\"cluster_node\", \"argo_workflow\".\"queue_name\", \"argo_workflow\".\"dag_tasks\", \"argo_workflow\".\"deleted_at\", \"argo_workflow\".\"repo_revisions\", \"argo_workflow\".\"dataset_revisions\", \"argo_workflow\".\"framework_config\", \"argo_workflow\".\"hardware\" FROM \"argo_workflows\" AS \"argo_workflow\" WHERE (task_id = 'tid')","rows":[[1,"user","","task-new","tid","evaluation","","ns",{"text":"null"},"","","","","",{"text":"null"},null,"",{"time":"2026-11-04T17:38:13.751616Z"},{"time":"2022-01-01T01:01:00Z"},null,null,"","","","","","",null,null,null,null,null]],"columns_ref":"argoWorkflowsFields_7ad1e1b"},

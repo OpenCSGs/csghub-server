@@ -12,6 +12,7 @@ import (
 // TestAgentPromptStore_ListAccessibleAssetRegression checks that repository access is applied
 // to both the count and the page query, so scoped results are filtered before pagination.
 func TestAgentPromptStore_ListAccessibleAssetRegression(t *testing.T) {
+	t.Parallel()
 	ctx := context.TODO()
 	const userUUID = "prompt-access-user"
 	promptColumns := []string{"id", "repository_id", "recommended", "is_pinned", "path", "name", "description", "private"}

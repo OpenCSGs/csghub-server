@@ -124,14 +124,24 @@ func TestValidateSandboxRuntimeProfile_CustomUI(t *testing.T) {
 		require.NoError(t, validateSandboxRuntimeProfile(&profile, "csgclaw"))
 	})
 
-	t.Run("non-https url rejected", func(t *testing.T) {
+	t.Run("http url allowed", func(t *testing.T) {
 		profile := validCSGClawProfile()
 		profile.CustomUI = &CSGClawCustomUI{
 			URL:    "http://bucket.example.com/bundle.tar.gz",
 			SHA256: validSHA,
 			SDK:    types.GRADIO.Name,
 		}
-		require.ErrorContains(t, validateSandboxRuntimeProfile(&profile, "csgclaw"), "https")
+		require.NoError(t, validateSandboxRuntimeProfile(&profile, "csgclaw"))
+	})
+
+	t.Run("unsupported url scheme rejected", func(t *testing.T) {
+		profile := validCSGClawProfile()
+		profile.CustomUI = &CSGClawCustomUI{
+			URL:    "ftp://bucket.example.com/bundle.tar.gz",
+			SHA256: validSHA,
+			SDK:    types.GRADIO.Name,
+		}
+		require.ErrorContains(t, validateSandboxRuntimeProfile(&profile, "csgclaw"), "http or https")
 	})
 
 	t.Run("empty url rejected", func(t *testing.T) {

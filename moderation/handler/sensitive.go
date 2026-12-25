@@ -132,6 +132,12 @@ func (h *SensitiveHandler) Media(ctx *gin.Context) {
 		httpbase.BadRequest(ctx, err.Error())
 		return
 	}
+	slog.InfoContext(ctx.Request.Context(), "media moderation submit requested",
+		slog.String("data_id", req.DataID),
+		slog.String("seed", req.Seed),
+		slog.String("submitter", req.Submitter),
+		slog.String("client_ip", ctx.ClientIP()),
+	)
 	submission, err := h.c.SubmitMediaModeration(ctx.Request.Context(), req)
 	if err != nil {
 		slog.ErrorContext(ctx, "Failed to submit media moderation", slog.String("err", err.Error()), slog.Any("req", req))
@@ -150,6 +156,12 @@ func (h *SensitiveHandler) MediaResult(ctx *gin.Context) {
 		httpbase.BadRequest(ctx, err.Error())
 		return
 	}
+	slog.InfoContext(ctx.Request.Context(), "media moderation result queried",
+		slog.String("data_id", req.DataID),
+		slog.String("task_id", req.TaskID),
+		slog.String("submitter", req.Submitter),
+		slog.String("client_ip", ctx.ClientIP()),
+	)
 	result, err := h.c.QueryMediaModerationResult(ctx.Request.Context(), req)
 	if err != nil {
 		slog.ErrorContext(ctx, "Failed to query media moderation result", slog.String("err", err.Error()), slog.Any("req", req))

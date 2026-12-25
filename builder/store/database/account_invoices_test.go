@@ -78,6 +78,7 @@ func createTestInvoiceTitle() *database.AccountInvoiceTitle {
 }
 
 func TestCreateInvoiceWithRecharges(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountInvoices)
 
 	ctx := context.TODO()
@@ -105,6 +106,7 @@ func TestCreateInvoiceWithRecharges(t *testing.T) {
 }
 
 func TestCreateInvoiceWithRechargesRequiresRecharges(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountInvoices)
 
 	ctx := context.TODO()
@@ -115,6 +117,7 @@ func TestCreateInvoiceWithRechargesRequiresRecharges(t *testing.T) {
 }
 
 func TestCreateInvoiceWithRechargesRetryAfterFailed(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountInvoices)
 
 	ctx := context.TODO()
@@ -145,6 +148,7 @@ func TestCreateInvoiceWithRechargesRetryAfterFailed(t *testing.T) {
 }
 
 func TestCreateInvoiceWithRechargesRejectsAlreadyInvoiced(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountInvoices)
 
 	ctx := context.TODO()
@@ -166,6 +170,7 @@ func TestCreateInvoiceWithRechargesRejectsAlreadyInvoiced(t *testing.T) {
 
 // TestCreateInvoiceWithRechargesRejectsInvoicedOrder checks business outcomes and ordered SQL calls with mocks.
 func TestCreateInvoiceWithRechargesRejectsInvoicedOrder(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountInvoices)
 	ctx := context.Background()
 	store := database.NewAccountInvoiceStoreWithDB(db)
@@ -182,6 +187,7 @@ func TestCreateInvoiceWithRechargesRejectsInvoicedOrder(t *testing.T) {
 }
 
 func TestUpdateInvoice(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountInvoices)
 
 	ctx := context.TODO()
@@ -204,6 +210,7 @@ func TestUpdateInvoice(t *testing.T) {
 }
 
 func TestUpdateInvoiceNotFailed(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountInvoices)
 
 	ctx := context.TODO()
@@ -239,6 +246,7 @@ func TestUpdateInvoiceNotFailed(t *testing.T) {
 }
 
 func TestUpdateInvoiceEmailSendStatus(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountInvoices)
 
 	ctx := context.TODO()
@@ -271,6 +279,7 @@ func TestUpdateInvoiceEmailSendStatus(t *testing.T) {
 }
 
 func TestCreateInvoiceEmailSentAtIsNull(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountInvoices)
 
 	ctx := context.TODO()
@@ -291,6 +300,7 @@ func TestCreateInvoiceEmailSentAtIsNull(t *testing.T) {
 }
 
 func TestListInvoices(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountInvoices)
 
 	ctx := context.TODO()
@@ -329,6 +339,7 @@ func TestListInvoices(t *testing.T) {
 
 // TestGetInvoicableRecharges owns setup and SQL expectations for each selected scenario.
 func TestGetInvoicableRecharges(t *testing.T) {
+	t.Parallel()
 	sqlFixturesAccountInvoices.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -402,6 +413,7 @@ func TestGetInvoicableRecharges(t *testing.T) {
 }
 
 func TestGetBillingSummary(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountInvoices)
 
 	ctx := context.TODO()
@@ -456,6 +468,7 @@ func TestGetBillingSummary(t *testing.T) {
 
 // TestListInvoiceRechargesByInvoiceIDs owns setup and SQL expectations for each selected scenario.
 func TestListInvoiceRechargesByInvoiceIDs(t *testing.T) {
+	t.Parallel()
 	sqlFixturesAccountInvoices.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -500,6 +513,7 @@ func TestListInvoiceRechargesByInvoiceIDs(t *testing.T) {
 }
 
 func TestCreateInvoiceTitle(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountInvoices)
 	ctx := context.TODO()
 
@@ -511,6 +525,7 @@ func TestCreateInvoiceTitle(t *testing.T) {
 }
 
 func TestUpdateInvoiceTitle(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountInvoices)
 	ctx := context.TODO()
 
@@ -528,6 +543,7 @@ func TestUpdateInvoiceTitle(t *testing.T) {
 }
 
 func TestListInvoiceTitles(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAccountInvoices)
 	ctx := context.TODO()
 

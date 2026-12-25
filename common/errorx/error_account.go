@@ -12,6 +12,9 @@ const (
 	priceTimeRuleInUse
 	invalidPriceTimeRule
 	discountWindowOverlap
+	invalidHolidayCalendar
+	jobPriorityTierInUse
+	invalidJobPriority
 )
 
 var (
@@ -123,7 +126,53 @@ var (
 	//
 	// zh-HK: 該使用者或組織在所選時間段內已存在折扣
 	ErrDiscountWindowOverlap error = CustomError{prefix: errAccountPrefix, code: discountWindowOverlap}
+	// the holiday calendar entry is invalid
+	//
+	// Description: A holiday calendar day is malformed: an unsupported region, a malformed or out-of-year date, a name longer than 128 characters, or a duplicate date within one import.
+	//
+	// Description_ZH: 节假日日历数据无效：地区不受支持、日期格式错误或不属于所选年份、名称超过 128 个字符、或导入中日期重复。
+	//
+	// en-US: Invalid holiday calendar
+	//
+	// zh-CN: 节假日日历无效
+	//
+	// zh-HK: 節假日日曆無效
+	ErrInvalidHolidayCalendar error = CustomError{prefix: errAccountPrefix, code: invalidHolidayCalendar}
+	// the job priority tier is still used by an unfinished job
+	//
+	// Description: The priority tier cannot be deleted because a pending or running job of the cluster still carries its priority value.
+	//
+	// Description_ZH: 该优先级档位仍被集群中未完成的作业使用，无法删除。
+	//
+	// en-US: Job priority tier is in use by unfinished jobs
+	//
+	// zh-CN: 优先级档位仍被未完成的作业使用
+	//
+	// zh-HK: 優先級檔位仍被未完成的作業使用
+	ErrJobPriorityTierInUse error = CustomError{prefix: errAccountPrefix, code: jobPriorityTierInUse}
+	// the job priority is invalid for the cluster
+	//
+	// Description: A job priority tier or priority change does not belong to the job's cluster, or the requested job is not in a state that accepts a new priority.
+	//
+	// Description_ZH: 作业优先级档位不属于该作业所在集群，或作业当前状态不允许修改优先级。
+	//
+	// en-US: Invalid job priority
+	//
+	// zh-CN: 作业优先级无效
+	//
+	// zh-HK: 作業優先級無效
+	ErrInvalidJobPriority error = CustomError{prefix: errAccountPrefix, code: invalidJobPriority}
 )
+
+// InvalidJobPriority wraps the reason a job priority tier or change was rejected.
+func InvalidJobPriority(err error, ctx context) error {
+	return CustomError{prefix: errAccountPrefix, code: invalidJobPriority, err: err, context: ctx}
+}
+
+// InvalidHolidayCalendar wraps the reason a holiday calendar entry was rejected.
+func InvalidHolidayCalendar(err error, ctx context) error {
+	return CustomError{prefix: errAccountPrefix, code: invalidHolidayCalendar, err: err, context: ctx}
+}
 
 // InvalidPriceTimeRule wraps the reason a price time rule or a
 // time-rule-bound price was rejected.

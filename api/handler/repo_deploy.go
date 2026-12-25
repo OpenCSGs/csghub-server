@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -327,7 +328,7 @@ func (h *RepoHandler) DeployDetail(ctx *gin.Context) {
 
 	response, err := h.c.DeployDetail(ctx.Request.Context(), detailReq)
 	if err != nil {
-		if errors.Is(err, errorx.ErrForbidden) {
+		if errors.Is(err, errorx.ErrForbidden) || errors.Is(err, errorx.ErrInstanceShareExpiredOrRevoked) {
 			slog.WarnContext(ctx.Request.Context(), "not allowed to get deploy detail",
 				slog.Any("error", err), slog.Any("req", detailReq))
 			httpbase.ForbiddenError(ctx, err)
@@ -361,6 +362,11 @@ func (h *RepoHandler) DeployDetail(ctx *gin.Context) {
 // @Failure      500  {object}  types.APIInternalServerError "Internal server error"
 // @Router       /{repo_type}/{namespace}/{name}/run/{id}/logs/{instance} [get]
 func (h *RepoHandler) DeployInstanceLogs(ctx *gin.Context) {
+	instance := ctx.Query("instance")
+	if instance != "" && !isValidLogLabelValue(instance) {
+		httpbase.BadRequest(ctx, "invalid instance format")
+		return
+	}
 	if ctx.Query("test") == "true" {
 		h.testLogs(ctx)
 		return
@@ -380,7 +386,6 @@ func (h *RepoHandler) DeployInstanceLogs(ctx *gin.Context) {
 		httpbase.BadRequest(ctx, err.Error())
 		return
 	}
-	instance := ctx.Query("instance")
 	ctx.Writer.Header().Set("Content-Type", "text/event-stream")
 	ctx.Writer.Header().Set("Cache-Control", "no-cache")
 	ctx.Writer.Header().Set("Connection", "keep-alive")
@@ -400,9 +405,13 @@ func (h *RepoHandler) DeployInstanceLogs(ctx *gin.Context) {
 	// user http request context instead of gin context, so that server knows the life cycle of the request
 	logReader, err := h.c.DeployInstanceLogs(ctx.Request.Context(), logReq)
 	if err != nil {
-		if errors.Is(err, errorx.ErrForbidden) {
+		if errors.Is(err, errorx.ErrForbidden) || errors.Is(err, errorx.ErrInstanceShareExpiredOrRevoked) {
 			slog.Warn("not allowed to get instance logs", slog.Any("error", err), slog.Any("req", logReq))
 			httpbase.ForbiddenError(ctx, err)
+			return
+		}
+		if errors.Is(err, errorx.ErrDatabaseNoRows) || errors.Is(err, sql.ErrNoRows) {
+			httpbase.NotFoundError(ctx, err)
 			return
 		}
 
@@ -460,6 +469,11 @@ func (h *RepoHandler) DeployInstanceLogs(ctx *gin.Context) {
 // @Failure      500  {object}  types.APIInternalServerError "Internal server error"
 // @Router       /models/{namespace}/{name}/finetune/{id}/logs/{instance} [get]
 func (h *RepoHandler) FinetuneInstanceLogs(ctx *gin.Context) {
+	instance := ctx.Query("instance")
+	if instance != "" && !isValidLogLabelValue(instance) {
+		httpbase.BadRequest(ctx, "invalid instance format")
+		return
+	}
 	if ctx.Query("test") == "true" {
 		h.testLogs(ctx)
 		return
@@ -479,7 +493,6 @@ func (h *RepoHandler) FinetuneInstanceLogs(ctx *gin.Context) {
 		httpbase.BadRequest(ctx, err.Error())
 		return
 	}
-	instance := ctx.Query("instance")
 	ctx.Writer.Header().Set("Content-Type", "text/event-stream")
 	ctx.Writer.Header().Set("Cache-Control", "no-cache")
 	ctx.Writer.Header().Set("Connection", "keep-alive")
@@ -499,9 +512,13 @@ func (h *RepoHandler) FinetuneInstanceLogs(ctx *gin.Context) {
 	// user http request context instead of gin context, so that server knows the life cycle of the request
 	logReader, err := h.c.DeployInstanceLogs(ctx.Request.Context(), logReq)
 	if err != nil {
-		if errors.Is(err, errorx.ErrForbidden) {
+		if errors.Is(err, errorx.ErrForbidden) || errors.Is(err, errorx.ErrInstanceShareExpiredOrRevoked) {
 			slog.Warn("not allowed to get instance logs", slog.Any("error", err), slog.Any("req", logReq))
 			httpbase.ForbiddenError(ctx, err)
+			return
+		}
+		if errors.Is(err, errorx.ErrDatabaseNoRows) || errors.Is(err, sql.ErrNoRows) {
+			httpbase.NotFoundError(ctx, err)
 			return
 		}
 
@@ -521,23 +538,41 @@ func (h *RepoHandler) FinetuneInstanceLogs(ctx *gin.Context) {
 
 	heartbeatTicker := time.NewTicker(30 * time.Second)
 	defer heartbeatTicker.Stop()
+	accessCheckInterval := h.deployStatusCheckInterval
+	if accessCheckInterval <= 0 {
+		accessCheckInterval = 5 * time.Second
+	}
+	accessTicker := time.NewTicker(accessCheckInterval)
+	defer accessTicker.Stop()
+	accessPaused := false
 	for {
 		select {
 		case <-ctx.Request.Context().Done():
 			slog.Debug("repo handler logs request context done", slog.Any("error", ctx.Request.Context().Err()))
 			return
-		case data, ok := <-logReader.RunLog():
-			if ok {
-				ctx.SSEvent("Container", string(data))
-				ctx.Writer.Flush()
+		case <-accessTicker.C:
+			switch h.recheckDeployStreamAccess(ctx, logReq) {
+			case streamAccessDenied:
+				return
+			case streamAccessTransientError:
+				accessPaused = true
+			case streamAccessAllowed:
+				accessPaused = false
 			}
+		case data, ok := <-logReader.RunLog():
+			if !ok {
+				slog.DebugContext(ctx.Request.Context(), "finetune log stream closed", slog.Any("req", logReq))
+				return
+			}
+			if accessPaused {
+				continue
+			}
+			ctx.SSEvent("Container", string(data))
+			ctx.Writer.Flush()
 		case <-heartbeatTicker.C:
 			// Send a heartbeat message
 			ctx.SSEvent("Heartbeat", "keep-alive")
 			ctx.Writer.Flush()
-		default:
-			// Add a small sleep to prevent CPU spinning when no data is available
-			time.Sleep(time.Second * 1)
 		}
 	}
 }
@@ -592,9 +627,15 @@ func (h *RepoHandler) DeployStatus(ctx *gin.Context) {
 	allow, err := h.c.AllowAccessDeploy(ctx.Request.Context(), statusReq)
 	if err != nil {
 
-		if errors.Is(err, errorx.ErrForbidden) {
+		if errors.Is(err, errorx.ErrForbidden) ||
+			errors.Is(err, errorx.ErrInstanceShareExpiredOrRevoked) ||
+			errors.Is(err, errorx.ErrUserNotFound) {
 			slog.Warn("not allowed to get deploy status", slog.Any("error", err), slog.Any("req", statusReq))
 			httpbase.ForbiddenError(ctx, err)
+			return
+		}
+		if errors.Is(err, errorx.ErrDatabaseNoRows) || errors.Is(err, sql.ErrNoRows) {
+			httpbase.NotFoundError(ctx, err)
 			return
 		}
 
@@ -624,18 +665,72 @@ func (h *RepoHandler) DeployStatus(ctx *gin.Context) {
 			return
 		default:
 			time.Sleep(h.deployStatusCheckInterval)
+			switch h.recheckDeployStreamAccess(ctx, statusReq) {
+			case streamAccessDenied:
+				return
+			case streamAccessTransientError:
+				continue
+			}
 			// user http request context instead of gin context, so that server knows the life cycle of the request
 			status, err := h.c.DeployStatus(ctx.Request.Context(), repoType, namespace, name, deployID)
 			if err != nil {
+				if errMsg, terminal := deployStreamTerminalErrorMessage(err); terminal {
+					slog.WarnContext(ctx.Request.Context(), "closing deploy status stream on terminal error",
+						slog.String("namespace", namespace), slog.String("name", name),
+						slog.Any("deploy_id", deployID), slog.Any("error", err))
+					ctx.SSEvent("error", errMsg)
+					ctx.Writer.Flush()
+					return
+				}
 				slog.ErrorContext(ctx.Request.Context(), "failed to get deploy status", slog.Any("error", err), slog.String("namespace", namespace),
 					slog.String("name", name), slog.Any("deploy_id", deployID))
-				ctx.SSEvent("error", err.Error())
-			} else {
-				ctx.SSEvent("status", status)
-
+				continue
 			}
+			ctx.SSEvent("status", status)
 			ctx.Writer.Flush()
 		}
+	}
+}
+
+type streamAccessState uint8
+
+const (
+	streamAccessAllowed streamAccessState = iota
+	streamAccessTransientError
+	streamAccessDenied
+)
+
+func (h *RepoHandler) recheckDeployStreamAccess(ctx *gin.Context, req types.DeployActReq) streamAccessState {
+	stillAllowed, err := h.c.AllowAccessDeploy(ctx.Request.Context(), req)
+	if err == nil && stillAllowed {
+		return streamAccessAllowed
+	}
+	errMsg, terminal := deployStreamTerminalErrorMessage(err)
+	if terminal || (err == nil && !stillAllowed) {
+		if !terminal {
+			errMsg = errorx.ErrForbidden.Error()
+		}
+		slog.WarnContext(ctx.Request.Context(), "closing deploy stream on access revocation",
+			slog.Int64("deploy_id", req.DeployID), slog.Any("error", err))
+		ctx.SSEvent("error", errMsg)
+		ctx.Writer.Flush()
+		return streamAccessDenied
+	}
+	slog.WarnContext(ctx.Request.Context(), "transient error checking deploy stream access; pausing stream delivery",
+		slog.Int64("deploy_id", req.DeployID), slog.Any("error", err))
+	return streamAccessTransientError
+}
+
+func deployStreamTerminalErrorMessage(err error) (string, bool) {
+	switch {
+	case errors.Is(err, errorx.ErrInstanceShareExpiredOrRevoked):
+		return errorx.ErrInstanceShareExpiredOrRevoked.Error(), true
+	case errors.Is(err, errorx.ErrDatabaseNoRows), errors.Is(err, sql.ErrNoRows):
+		return errorx.ErrDatabaseNoRows.Error(), true
+	case errors.Is(err, errorx.ErrForbidden), errors.Is(err, errorx.ErrUserNotFound):
+		return errorx.ErrForbidden.Error(), true
+	default:
+		return "", false
 	}
 }
 
@@ -890,6 +985,11 @@ func (h *RepoHandler) ServerlessDetail(ctx *gin.Context) {
 // @Failure      500  {object}  types.APIInternalServerError "Internal server error"
 // @Router       /models/{namespace}/{name}/serverless/{id}/logs [get]
 func (h *RepoHandler) ServerlessLogs(ctx *gin.Context) {
+	instance := ctx.Query("instance")
+	if instance != "" && !isValidLogLabelValue(instance) {
+		httpbase.BadRequest(ctx, "invalid instance format")
+		return
+	}
 	if ctx.Query("test") == "true" {
 		h.testLogs(ctx)
 		return
@@ -919,8 +1019,6 @@ func (h *RepoHandler) ServerlessLogs(ctx *gin.Context) {
 			return
 		}
 	}
-
-	instance := ctx.Query("instance")
 	ctx.Writer.Header().Set("Content-Type", "text/event-stream")
 	ctx.Writer.Header().Set("Cache-Control", "no-cache")
 	ctx.Writer.Header().Set("Connection", "keep-alive")
@@ -1018,6 +1116,10 @@ func (h *RepoHandler) ServerlessLastLogs(ctx *gin.Context) {
 		return
 	}
 	instance := ctx.Query("instance")
+	if instance != "" && !isValidLogLabelValue(instance) {
+		httpbase.BadRequest(ctx, "invalid instance format")
+		return
+	}
 
 	limit := 50
 	if limitStr := ctx.Query("limit"); limitStr != "" {
@@ -1112,6 +1214,10 @@ func (h *RepoHandler) ServerlessStatus(ctx *gin.Context) {
 		if errors.Is(err, errorx.ErrForbidden) {
 			slog.ErrorContext(ctx.Request.Context(), "user not allowed to get serverless deploy status", slog.Any("error", err), slog.Any("req", statusReq))
 			httpbase.ForbiddenError(ctx, err)
+			return
+		}
+		if errors.Is(err, errorx.ErrDatabaseNoRows) || errors.Is(err, sql.ErrNoRows) {
+			httpbase.NotFoundError(ctx, err)
 			return
 		}
 
@@ -1288,7 +1394,15 @@ func (h *RepoHandler) ServerlessVersionLogs(ctx *gin.Context) {
 		return
 	}
 	commitID := ctx.Param("commit_id")
+	if commitID != "" && !isValidLogLabelValue(commitID) {
+		httpbase.BadRequest(ctx, "invalid commit_id format")
+		return
+	}
 	instance := ctx.Query("instance_name")
+	if instance != "" && !isValidLogLabelValue(instance) {
+		httpbase.BadRequest(ctx, "invalid instance_name format")
+		return
+	}
 	logReq := types.DeployActReq{
 		RepoType:     repoType,
 		Namespace:    namespace,

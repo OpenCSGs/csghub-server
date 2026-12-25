@@ -18,6 +18,7 @@ import (
 
 type responsesNativeResponseWriter interface {
 	http.ResponseWriter
+	http.Flusher
 	Finalize() error
 	StatusCode() int
 	FirstWriteAt() time.Time
@@ -33,7 +34,7 @@ func newResponsesNativeResponseWriter(w gin.ResponseWriter, stream bool, transfo
 type responsesNativeStreamWriter struct {
 	ginWriter    gin.ResponseWriter
 	transformer  *responsesNativePayloadTransformer
-	decoder      streamdecoder.Decoder
+	decoder      *streamdecoder.SSEDecoder
 	moderation   component.Moderation
 	sessionID    string
 	failed       bool
@@ -130,51 +131,110 @@ func (w *responsesNativeStreamWriter) Write(data []byte) (int, error) {
 		w.ginWriter.Flush()
 		return n, err
 	}
-	// Decoder errors are reserved for future checks such as buffer overflow.
-	events, _ := w.decoder.Write(data)
-	for _, event := range events {
-		if event.Type == "error" {
-			w.failed = true
-			if _, err := w.ginWriter.Write(event.Raw); err != nil {
-				return 0, err
-			}
-			w.ginWriter.Flush()
-			return len(data), nil
-		}
-		out := event.Raw
-		if string(event.Data) == "[DONE]" {
-			if w.moderation != nil && w.wroteContent {
-				ctx, cancel := responsespkg.ModerationContext()
-				result, rerr := w.closeStreamModeration(ctx)
-				cancel()
-				if rerr == nil && result != nil && result.IsSensitive {
-					w.failed = true
-					responsespkg.WriteSensitiveStreamEvent(w.ginWriter)
-					return len(data), nil
-				}
-			}
-		} else if len(event.Data) > 0 {
-			w.wroteContent = true
-			if content, ok := responsesStreamEventText(event.Data); ok && w.checkNativeStreamSensitive(content) {
-				w.failed = true
-				responsespkg.WriteSensitiveStreamEvent(w.ginWriter)
-				return len(data), nil
-			}
-			if rewritten, ok, err := w.transformer.transformJSON(event.Data); err != nil {
-				return 0, err
-			} else if ok {
-				out = bytes.Replace(event.Raw, event.Data, rewritten, 1)
-			}
-		}
-		if _, err := w.ginWriter.Write(out); err != nil {
-			return 0, err
-		}
-		if len(out) > 0 && w.firstWriteAt.IsZero() {
-			w.firstWriteAt = time.Now()
-		}
-		w.ginWriter.Flush()
+	var err error
+	w.decoder.Visit(data, func(event streamdecoder.Event) bool {
+		err = w.writeEvent(event)
+		return err == nil && !w.failed
+	})
+	if err != nil {
+		return 0, err
 	}
 	return len(data), nil
+}
+
+func (w *responsesNativeStreamWriter) writeEvent(event streamdecoder.Event) error {
+	out := event.Raw
+	switch {
+	case event.Type == "error":
+		w.failed = true
+	case bytes.Equal(event.Data, []byte("[DONE]")):
+		if w.checkStreamCompletion() {
+			return nil
+		}
+	case len(event.Data) != 0:
+		w.wroteContent = true
+		var err error
+		out, err = w.processStreamPayload(event)
+		if err != nil || w.failed {
+			return err
+		}
+	}
+	if _, err := w.ginWriter.Write(out); err != nil {
+		return err
+	}
+	if !w.failed && len(out) > 0 && w.firstWriteAt.IsZero() {
+		w.firstWriteAt = time.Now()
+	}
+	w.ginWriter.Flush()
+	return nil
+}
+
+func (w *responsesNativeStreamWriter) checkStreamCompletion() bool {
+	if w.moderation == nil || !w.wroteContent {
+		return false
+	}
+	ctx, cancel := responsespkg.ModerationContext()
+	defer cancel()
+	result, err := w.closeStreamModeration(ctx)
+	if err == nil && result != nil && result.IsSensitive {
+		w.blockStream()
+		return true
+	}
+	return false
+}
+
+func (w *responsesNativeStreamWriter) processStreamPayload(event streamdecoder.Event) ([]byte, error) {
+	if delta, ok := types.PlainResponsesTextDelta(event.Data); ok {
+		if text := strings.TrimSpace(delta); text != "" && w.checkNativeStreamSensitive(text) {
+			w.blockStream()
+		} else {
+			w.transformer.captureTextDelta(delta)
+		}
+		return event.Raw, nil
+	}
+	if w.moderation != nil {
+		if content, ok := responsesStreamEventText(event.Data); ok && w.checkNativeStreamSensitive(content) {
+			w.blockStream()
+			return nil, nil
+		}
+	}
+	rewritten, changed, err := w.transformer.transformJSON(event.Data)
+	if err != nil {
+		return nil, err
+	}
+	if changed {
+		return replaceResponsesSSEData(event.Raw, rewritten), nil
+	}
+	return event.Raw, nil
+}
+
+// replaceResponsesSSEData preserves event metadata and replaces every data
+// line with one line containing the rewritten JSON. A multiline JSON object
+// is not present verbatim in the original SSE frame.
+func replaceResponsesSSEData(frame, payload []byte) []byte {
+	out := make([]byte, 0, len(frame)+len(payload))
+	wroteData := false
+	for len(frame) != 0 {
+		line, remaining, _ := bytes.Cut(frame, []byte("\n"))
+		frame = remaining
+		if bytes.HasPrefix(line, []byte("data:")) {
+			if wroteData {
+				continue
+			}
+			wroteData = true
+			out = append(out, "data: "...)
+			out = append(out, payload...)
+		} else {
+			out = append(out, line...)
+		}
+		out = append(out, '\n')
+	}
+	return out
+}
+
+func (w *responsesNativeStreamWriter) blockStream() {
+	w.failed = true
+	responsespkg.WriteSensitiveStreamEvent(w.ginWriter)
 }
 
 type responsesNativeNonStreamWriter struct {
@@ -224,6 +284,11 @@ func (w *responsesNativeNonStreamWriter) Write(data []byte) (int, error) {
 
 func (w *responsesNativeNonStreamWriter) Finalize() error {
 	data := w.buffer.Bytes()
+	if w.statusCode >= http.StatusBadRequest {
+		w.ginWriter.WriteHeader(w.StatusCode())
+		_, err := w.ginWriter.Write(data)
+		return err
+	}
 	if len(data) == 0 {
 		return nil
 	}

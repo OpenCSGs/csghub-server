@@ -12,6 +12,7 @@ import (
 
 // TestUserLikeStore_Add checks user Like Store Add with isolated SQL expectations.
 func TestUserLikeStore_Add(t *testing.T) {
+	t.Parallel()
 	db := tests.InitSQLMockDB(t, sqlFixturesUserLike)
 	ctx := context.TODO()
 
@@ -40,6 +41,7 @@ func TestUserLikeStore_Add(t *testing.T) {
 }
 
 func TestUserLikeStore_LikeCollection(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesUserLike)
 
 	ctx := context.TODO()
@@ -68,6 +70,7 @@ func TestUserLikeStore_LikeCollection(t *testing.T) {
 }
 
 func TestUserLikeStore_UnlikeCollection(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesUserLike)
 
 	ctx := context.TODO()
@@ -101,6 +104,7 @@ func TestUserLikeStore_UnlikeCollection(t *testing.T) {
 }
 
 func TestUserLikeStore_Delete(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesUserLike)
@@ -137,6 +141,7 @@ func TestUserLikeStore_Delete(t *testing.T) {
 }
 
 func TestUserLikeStore_IsExist(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesUserLike)
@@ -171,6 +176,7 @@ func TestUserLikeStore_IsExist(t *testing.T) {
 }
 
 func TestUserLikeStore_IsExistCollection(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesUserLike)

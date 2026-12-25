@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
 	"testing"
 
@@ -11,6 +12,7 @@ import (
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/builder/testutil"
 	"opencsg.com/csghub-server/common/types"
+	"opencsg.com/csghub-server/runner/component"
 )
 
 type WorkFlowTester struct {
@@ -36,6 +38,26 @@ func NewWorkflowTester(t *testing.T) *WorkFlowTester {
 	tester.WithParam("namespace", "testInternalId")
 	tester.WithParam("name", "testUserId")
 	return tester
+}
+
+func TestWorkflowHandler_CreateWorkflowServerError(t *testing.T) {
+	tester := NewWorkflowTester(t)
+	tester.mocks.wfComp.EXPECT().CreateWorkflow(mock.Anything, mock.Anything).
+		Return(nil, errors.New("argo down"))
+	tester.WithHandleFunc(func(h *ArgoHandler) gin.HandlerFunc { return h.CreateWorkflow })
+	tester.WithBody(t, types.ArgoWorkFlowReq{TaskId: "df-1"}).Execute()
+
+	tester.ResponseEqCode(t, http.StatusInternalServerError)
+}
+
+func TestWorkflowHandler_CreateWorkflowRetryNotAllowed(t *testing.T) {
+	tester := NewWorkflowTester(t)
+	tester.mocks.wfComp.EXPECT().CreateWorkflow(mock.Anything, mock.Anything).
+		Return(nil, component.ErrWorkflowNotRetryable)
+	tester.WithHandleFunc(func(h *ArgoHandler) gin.HandlerFunc { return h.CreateWorkflow })
+	tester.WithBody(t, types.ArgoWorkFlowReq{TaskId: "done-task"}).Execute()
+
+	tester.ResponseEqCode(t, http.StatusConflict)
 }
 
 func TestWorkflowHandler_DeleteWorkflow(t *testing.T) {

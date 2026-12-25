@@ -39,7 +39,7 @@ RUN pip install --no-cache-dir jupyterlab jupyter-server-proxy==4.2.0
 
 # Set the working directory
 WORKDIR /etc/csghub
-RUN git clone https://gitee.com/xzgan/LLaMA-Factory.git --branch v0.9.5 --single-branch
+RUN git clone --depth 1 https://github.com/hiyouga/LlamaFactory.git --branch v0.9.5 --single-branch LLaMA-Factory
 
 # Install the build and Ascend dependencies provided by LLaMA-Factory v0.9.5.
 # torch-npu x86_64 wheels require the torch +cpu build, which is only published

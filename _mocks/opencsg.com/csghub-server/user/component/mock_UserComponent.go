@@ -1075,6 +1075,72 @@ func (_c *MockUserComponent_Index_Call) RunAndReturn(run func(context.Context, t
 	return _c
 }
 
+// IndexAll provides a mock function with given fields: ctx, req
+func (_m *MockUserComponent) IndexAll(ctx context.Context, req types.UserListReq) ([]*types.User, int, error) {
+	ret := _m.Called(ctx, req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for IndexAll")
+	}
+
+	var r0 []*types.User
+	var r1 int
+	var r2 error
+	if rf, ok := ret.Get(0).(func(context.Context, types.UserListReq) ([]*types.User, int, error)); ok {
+		return rf(ctx, req)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, types.UserListReq) []*types.User); ok {
+		r0 = rf(ctx, req)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]*types.User)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, types.UserListReq) int); ok {
+		r1 = rf(ctx, req)
+	} else {
+		r1 = ret.Get(1).(int)
+	}
+
+	if rf, ok := ret.Get(2).(func(context.Context, types.UserListReq) error); ok {
+		r2 = rf(ctx, req)
+	} else {
+		r2 = ret.Error(2)
+	}
+
+	return r0, r1, r2
+}
+
+// MockUserComponent_IndexAll_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'IndexAll'
+type MockUserComponent_IndexAll_Call struct {
+	*mock.Call
+}
+
+// IndexAll is a helper method to define mock.On call
+//   - ctx context.Context
+//   - req types.UserListReq
+func (_e *MockUserComponent_Expecter) IndexAll(ctx interface{}, req interface{}) *MockUserComponent_IndexAll_Call {
+	return &MockUserComponent_IndexAll_Call{Call: _e.mock.On("IndexAll", ctx, req)}
+}
+
+func (_c *MockUserComponent_IndexAll_Call) Run(run func(ctx context.Context, req types.UserListReq)) *MockUserComponent_IndexAll_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(types.UserListReq))
+	})
+	return _c
+}
+
+func (_c *MockUserComponent_IndexAll_Call) Return(_a0 []*types.User, _a1 int, _a2 error) *MockUserComponent_IndexAll_Call {
+	_c.Call.Return(_a0, _a1, _a2)
+	return _c
+}
+
+func (_c *MockUserComponent_IndexAll_Call) RunAndReturn(run func(context.Context, types.UserListReq) ([]*types.User, int, error)) *MockUserComponent_IndexAll_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // IsAgentCustomUISigninTarget provides a mock function with given fields: ctx, contentID
 func (_m *MockUserComponent) IsAgentCustomUISigninTarget(ctx context.Context, contentID string) (bool, error) {
 	ret := _m.Called(ctx, contentID)
@@ -1235,6 +1301,65 @@ func (_c *MockUserComponent_ResetUserTags_Call) Return(_a0 error) *MockUserCompo
 }
 
 func (_c *MockUserComponent_ResetUserTags_Call) RunAndReturn(run func(context.Context, string, []int64) error) *MockUserComponent_ResetUserTags_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// RevokeTokens provides a mock function with given fields: _a0, _a1
+func (_m *MockUserComponent) RevokeTokens(_a0 context.Context, _a1 types.UserTokenRevocationRequest) (*types.UserTokenRevocation, error) {
+	ret := _m.Called(_a0, _a1)
+
+	if len(ret) == 0 {
+		panic("no return value specified for RevokeTokens")
+	}
+
+	var r0 *types.UserTokenRevocation
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, types.UserTokenRevocationRequest) (*types.UserTokenRevocation, error)); ok {
+		return rf(_a0, _a1)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, types.UserTokenRevocationRequest) *types.UserTokenRevocation); ok {
+		r0 = rf(_a0, _a1)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*types.UserTokenRevocation)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, types.UserTokenRevocationRequest) error); ok {
+		r1 = rf(_a0, _a1)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockUserComponent_RevokeTokens_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'RevokeTokens'
+type MockUserComponent_RevokeTokens_Call struct {
+	*mock.Call
+}
+
+// RevokeTokens is a helper method to define mock.On call
+//   - _a0 context.Context
+//   - _a1 types.UserTokenRevocationRequest
+func (_e *MockUserComponent_Expecter) RevokeTokens(_a0 interface{}, _a1 interface{}) *MockUserComponent_RevokeTokens_Call {
+	return &MockUserComponent_RevokeTokens_Call{Call: _e.mock.On("RevokeTokens", _a0, _a1)}
+}
+
+func (_c *MockUserComponent_RevokeTokens_Call) Run(run func(_a0 context.Context, _a1 types.UserTokenRevocationRequest)) *MockUserComponent_RevokeTokens_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(types.UserTokenRevocationRequest))
+	})
+	return _c
+}
+
+func (_c *MockUserComponent_RevokeTokens_Call) Return(_a0 *types.UserTokenRevocation, _a1 error) *MockUserComponent_RevokeTokens_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockUserComponent_RevokeTokens_Call) RunAndReturn(run func(context.Context, types.UserTokenRevocationRequest) (*types.UserTokenRevocation, error)) *MockUserComponent_RevokeTokens_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -1476,6 +1601,65 @@ func (_c *MockUserComponent_StreamExportUsers_Call) Return(data chan types.UserI
 }
 
 func (_c *MockUserComponent_StreamExportUsers_Call) RunAndReturn(run func(context.Context, types.UserIndexReq) (chan types.UserIndexResp, error)) *MockUserComponent_StreamExportUsers_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// SyncCasdoorFreeze provides a mock function with given fields: _a0, _a1
+func (_m *MockUserComponent) SyncCasdoorFreeze(_a0 context.Context, _a1 types.UserTokenRevocationRequest) (*types.CasdoorFreezeResult, error) {
+	ret := _m.Called(_a0, _a1)
+
+	if len(ret) == 0 {
+		panic("no return value specified for SyncCasdoorFreeze")
+	}
+
+	var r0 *types.CasdoorFreezeResult
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, types.UserTokenRevocationRequest) (*types.CasdoorFreezeResult, error)); ok {
+		return rf(_a0, _a1)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, types.UserTokenRevocationRequest) *types.CasdoorFreezeResult); ok {
+		r0 = rf(_a0, _a1)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*types.CasdoorFreezeResult)
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, types.UserTokenRevocationRequest) error); ok {
+		r1 = rf(_a0, _a1)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockUserComponent_SyncCasdoorFreeze_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'SyncCasdoorFreeze'
+type MockUserComponent_SyncCasdoorFreeze_Call struct {
+	*mock.Call
+}
+
+// SyncCasdoorFreeze is a helper method to define mock.On call
+//   - _a0 context.Context
+//   - _a1 types.UserTokenRevocationRequest
+func (_e *MockUserComponent_Expecter) SyncCasdoorFreeze(_a0 interface{}, _a1 interface{}) *MockUserComponent_SyncCasdoorFreeze_Call {
+	return &MockUserComponent_SyncCasdoorFreeze_Call{Call: _e.mock.On("SyncCasdoorFreeze", _a0, _a1)}
+}
+
+func (_c *MockUserComponent_SyncCasdoorFreeze_Call) Run(run func(_a0 context.Context, _a1 types.UserTokenRevocationRequest)) *MockUserComponent_SyncCasdoorFreeze_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(types.UserTokenRevocationRequest))
+	})
+	return _c
+}
+
+func (_c *MockUserComponent_SyncCasdoorFreeze_Call) Return(_a0 *types.CasdoorFreezeResult, _a1 error) *MockUserComponent_SyncCasdoorFreeze_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockUserComponent_SyncCasdoorFreeze_Call) RunAndReturn(run func(context.Context, types.UserTokenRevocationRequest) (*types.CasdoorFreezeResult, error)) *MockUserComponent_SyncCasdoorFreeze_Call {
 	_c.Call.Return(run)
 	return _c
 }

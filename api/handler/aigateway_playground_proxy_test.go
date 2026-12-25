@@ -6,6 +6,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/textproto"
 	"strings"
 	"testing"
 
@@ -350,6 +351,79 @@ func TestAIGatewayPlaygroundProxy_PreservesMultipartBody(t *testing.T) {
 	require.Equal(t, expectedBody, probe.body)
 }
 
+func TestAIGatewayPlaygroundProxy_ForwardsVisionMultipartRequests(t *testing.T) {
+	type formField struct {
+		key   string
+		value string
+	}
+	tests := []struct {
+		name         string
+		gatewayPath  string
+		responseBody string
+		fields       []formField
+		imageBytes   []byte
+	}{
+		{
+			name:         "segmentations",
+			gatewayPath:  "/v1/segmentations",
+			responseBody: `{"masks":[{"index":0,"png":"abc"}]}`,
+			fields: []formField{
+				{key: "model", value: "facebook/sam-vit-base"},
+				{key: "mask_format", value: "png"},
+				{key: "max_masks", value: "5"},
+			},
+			imageBytes: []byte("\x89PNG\r\n\x1a\nsam-image-bytes"),
+		},
+		{
+			name:         "detections",
+			gatewayPath:  "/v1/detections",
+			responseBody: `{"data":[{"label":"cat","score":0.95}]}`,
+			fields: []formField{
+				{key: "model", value: "google/owlv2-base-patch16-ensemble"},
+				{key: "labels", value: "cat,dog"},
+			},
+			imageBytes: []byte("\x89PNG\r\n\x1a\ndetect-image-bytes"),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gateway, probe := captureGateway(t, http.StatusOK, tc.responseBody, "application/json")
+			handler, userSvc := newPlaygroundTestHandler(t, gateway.URL)
+			userSvc.EXPECT().GetPlaygroundBuiltinKey(mock.Anything, "alice", "user-uuid", "user", "").
+				Return("gk_vision", nil).Once()
+
+			var body bytes.Buffer
+			writer := multipart.NewWriter(&body)
+			partHeader := make(textproto.MIMEHeader)
+			partHeader.Set("Content-Disposition", `form-data; name="file"; filename="sample.png"`)
+			partHeader.Set("Content-Type", "image/png")
+			filePart, err := writer.CreatePart(partHeader)
+			require.NoError(t, err)
+			_, err = filePart.Write(tc.imageBytes)
+			require.NoError(t, err)
+			for _, field := range tc.fields {
+				require.NoError(t, writer.WriteField(field.key, field.value))
+			}
+			require.NoError(t, writer.Close())
+			expectedBody := append([]byte(nil), body.Bytes()...)
+
+			response := doPlaygroundRequest(t, handler, httpbase.AuthTypeJwt, http.MethodPost,
+				"/api/v1/aigateway/playground"+tc.gatewayPath+"?namespace_type=user",
+				bytes.NewReader(expectedBody),
+				map[string]string{"Content-Type": writer.FormDataContentType()})
+
+			require.Equal(t, http.StatusOK, response.status)
+			require.JSONEq(t, tc.responseBody, response.body)
+			require.Equal(t, tc.gatewayPath, probe.path)
+			require.Empty(t, probe.query)
+			require.Equal(t, types.HeaderBearerPrefix+"gk_vision", probe.header.Get(types.HeaderAuthorization))
+			require.Equal(t, writer.FormDataContentType(), probe.header.Get("Content-Type"))
+			require.Equal(t, expectedBody, probe.body)
+		})
+	}
+}
+
 func TestAIGatewayPlaygroundProxy_PassesThroughGatewayError(t *testing.T) {
 	gatewayBody := `{"error":{"message":"model not found","type":"invalid_request_error"}}`
 	gateway, _ := captureGateway(t, http.StatusNotFound, gatewayBody, "application/json")
@@ -389,9 +463,15 @@ func TestValidatePlaygroundGatewayPath(t *testing.T) {
 		{http.MethodPost, "/v1/responses"}:                true,
 		{http.MethodPost, "/v1/messages"}:                 true,
 		{http.MethodPost, "/anthropic/v1/messages"}:       true,
+		{http.MethodPost, "/v1/detections"}:               true,
+		{http.MethodPost, "/v1/segmentations"}:            true,
 		{http.MethodGet, "/v1/audio/voices"}:              true,
 		{http.MethodPost, "/v1/brand-new/endpoint"}:       false, // not in the preset
 		{http.MethodGet, "/v1/chat/completions"}:          false, // exact method+path
+		{http.MethodGet, "/v1/detections"}:                false, // exact method+path
+		{http.MethodGet, "/v1/segmentations"}:             false, // exact method+path
+		{http.MethodPost, "/v1/detections/extra"}:         false, // exact path only
+		{http.MethodPost, "/v1/segmentations/"}:           false, // trailing slash rejected
 		{http.MethodPost, "/v1/audio/voices"}:             false, // voice management
 		{http.MethodPut, "/v1/audio/voices/Vivian"}:       false,
 		{http.MethodGet, "/v1/audio/voices/Vivian"}:       false,

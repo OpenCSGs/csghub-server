@@ -23,6 +23,10 @@ func TestSecurityScanPluginStoreVersionsAndEnablement(t *testing.T) {
 	}
 	require.NoError(t, store.Create(ctx, plugin))
 	require.Positive(t, plugin.ID)
+	scans := NewSecurityScanStoreWithDB(db)
+	enabled, err := scans.PluginEnabled(ctx, plugin.Name)
+	require.NoError(t, err)
+	require.False(t, enabled)
 	active, err := store.List(ctx, true)
 	require.NoError(t, err)
 	require.Empty(t, active)
@@ -32,6 +36,12 @@ func TestSecurityScanPluginStoreVersionsAndEnablement(t *testing.T) {
 	active, err = store.List(ctx, true)
 	require.NoError(t, err)
 	require.Len(t, active, 1)
+	enabled, err = scans.PluginEnabled(ctx, plugin.Name)
+	require.NoError(t, err)
+	require.True(t, enabled)
+	enabled, err = scans.PluginEnabled(ctx, "other")
+	require.NoError(t, err)
+	require.False(t, enabled)
 	require.Equal(t, int64(2), active[0].ConfigVersion)
 	var capabilities map[string]any
 	require.NoError(t, json.Unmarshal(active[0].CapabilitiesJSON, &capabilities))

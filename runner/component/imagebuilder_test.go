@@ -41,16 +41,18 @@ func TestImagebuilderComponent_Build(t *testing.T) {
 	logReporter.EXPECT().Report(mock.Anything).Return().Once()
 
 	pool.EXPECT().GetClusterByID(context.Background(), testCluster.CID).Return(testCluster, nil).Once()
-	// imageStore.EXPECT().CreateOrUpdateByBuildID(context.Background(), mock.Anything).Return(&database.ImageBuilderWork{}, nil).Once()
-	// imageStore.EXPECT().FindByImagePath(context.Background(), mock.Anything).Return(nil, nil).Once()
 	err := ibc.Build(context.Background(), types.ImageBuilderRequest{
-		ClusterID:   "config",
-		OrgName:     "test-org",
-		SpaceName:   "test-space",
-		DeployId:    "test-build-id",
-		SpaceURL:    "https://github.com/test-org/test-space",
-		Sdk:         "gradio",
-		Sdk_version: "6.2.0",
+		ClusterID:    "config",
+		OrgName:      "test-org",
+		SpaceName:    "test-space",
+		DeployId:     "test-build-id",
+		SpaceURL:     "https://repo.invalid/spaces/test-org/test-space.git",
+		RepoId:       12,
+		TaskId:       34,
+		GitRef:       "1245789abcdef0123456789abcdef0123456789a",
+		LastCommitID: "1245789abcdef0123456789abcdef0123456789a",
+		Sdk:          "gradio",
+		Sdk_version:  "6.2.0",
 	})
 
 	require.Nil(t, err)
@@ -78,12 +80,16 @@ func TestImagebuilderComponent_Build_OldSpace(t *testing.T) {
 	pool.EXPECT().GetClusterByID(context.Background(), testCluster.CID).Return(testCluster, nil).Once()
 
 	err := ibc.Build(context.Background(), types.ImageBuilderRequest{
-		ClusterID: "config",
-		OrgName:   "test-org",
-		SpaceName: "test-space",
-		DeployId:  "test-build-id",
-		SpaceURL:  "https://github.com/test-org/test-space",
-		Sdk:       "gradio",
+		ClusterID:    "config",
+		OrgName:      "test-org",
+		SpaceName:    "test-space",
+		DeployId:     "test-build-id",
+		SpaceURL:     "https://repo.invalid/spaces/test-org/test-space.git",
+		RepoId:       12,
+		TaskId:       34,
+		GitRef:       "1245789abcdef0123456789abcdef0123456789a",
+		LastCommitID: "1245789abcdef0123456789abcdef0123456789a",
+		Sdk:          "gradio",
 	})
 
 	require.Nil(t, err)
@@ -130,4 +136,39 @@ func TestImagebuilderComponent_Stop(t *testing.T) {
 	testCluster.ArgoClient.(*argofake.Clientset).PrependReactor("delete", "workflows", func(k8stesting.Action) (bool, k8sruntime.Object, error) { return true, nil, failure })
 	require.ErrorIs(t, ibc.Stop(context.Background(), req), failure)
 
+}
+
+func TestImagebuilderComponent_RejectsUnavailableBinding(t *testing.T) {
+	pool := mockCluster.NewMockPool(t)
+	kube := fake.NewClientset()
+	argo := argofake.NewSimpleClientset()
+	client := &cluster.Cluster{Client: kube, ArgoClient: argo}
+	req := types.ImageBuilderRequest{
+		ClusterID: "test", OrgName: "test-org", SpaceName: "test-space", RepoId: 1, TaskId: 2, DeployId: "3",
+		SpaceURL: "https://repo.invalid/spaces/test-org/test-space.git",
+		GitRef:   "1245789abcdef0123456789abcdef0123456789a", LastCommitID: "1245789abcdef0123456789abcdef0123456789a",
+	}
+	pool.EXPECT().GetClusterByID(mock.Anything, req.ClusterID).Return(client, errors.New("unverified binding")).Twice()
+	ibc := &imagebuilderComponentImpl{config: &config.Config{}, clusterPool: pool}
+	require.EqualError(t, ibc.Build(t.Context(), req), "Space build cluster unavailable")
+	require.EqualError(t, ibc.Stop(t.Context(), types.ImageBuildStopReq{ClusterID: req.ClusterID}), "Space build cluster unavailable")
+	require.Empty(t, kube.Actions())
+	require.Empty(t, argo.Actions())
+}
+
+func TestBuildConfigMaps(t *testing.T) {
+	client := fake.NewClientset()
+	ctx := t.Context()
+	require.NoError(t, ensureBuildConfigMaps(ctx, client, "spaces"))
+	client.ClearActions()
+	require.NoError(t, ensureBuildConfigMaps(ctx, client, "spaces"))
+	require.NotEmpty(t, client.Actions())
+	for _, action := range client.Actions() {
+		require.Equal(t, "get", action.GetVerb())
+	}
+	failure := errors.New("read failed")
+	client.PrependReactor("get", "configmaps", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+		return true, nil, failure
+	})
+	require.ErrorIs(t, ensureBuildConfigMaps(ctx, client, "spaces"), failure)
 }

@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 	mockrebac "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/rebac"
 	mockrpc "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/rpc"
-	mockcache "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/store/cache"
 	mockdb "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/store/database"
 	mockphone "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/user/component"
 	"opencsg.com/csghub-server/builder/rpc"
@@ -577,10 +576,7 @@ func TestUserComponent_UpdateByUUID_UpdateEmail(t *testing.T) {
 	mockUserTagStore := mockdb.NewMockUserTagStore(t)
 	mockUserTagStore.EXPECT().ResetUserTags(context.TODO(), mock.Anything, mock.Anything).Return(nil)
 
-	mockCache := mockcache.NewMockRedisClient(t)
-	mockCache.EXPECT().Exists(mock.Anything, mock.Anything).Return(int64(1), nil)
-	mockCache.EXPECT().Get(mock.Anything, mock.Anything).Return("123456", nil)
-	mockCache.EXPECT().Del(mock.Anything, mock.Anything).Return(nil)
+	mockCache := mockVerifiedEmail(t, user.UUID)
 
 	config := &config.Config{}
 	config.SSOType = "casdoor"
@@ -762,10 +758,7 @@ func TestUserComponent_UpdateByUUID_NoSyncForNonSSOUser(t *testing.T) {
 	mockUserTagStore := mockdb.NewMockUserTagStore(t)
 	mockUserTagStore.EXPECT().ResetUserTags(context.TODO(), mock.Anything, mock.Anything).Return(nil)
 
-	mockCache := mockcache.NewMockRedisClient(t)
-	mockCache.EXPECT().Exists(mock.Anything, mock.Anything).Return(int64(1), nil)
-	mockCache.EXPECT().Get(mock.Anything, mock.Anything).Return("123456", nil)
-	mockCache.EXPECT().Del(mock.Anything, mock.Anything).Return(nil)
+	mockCache := mockVerifiedEmail(t, user.UUID)
 
 	config := &config.Config{}
 	config.SSOType = "casdoor"
@@ -948,10 +941,7 @@ func TestUserComponent_UpdateByUUID_RollbackWhenDBUpdateFails(t *testing.T) {
 	mockUserTagStore := mockdb.NewMockUserTagStore(t)
 	mockUserTagStore.EXPECT().ResetUserTags(context.TODO(), mock.Anything, mock.Anything).Return(nil)
 
-	mockCache := mockcache.NewMockRedisClient(t)
-	mockCache.EXPECT().Exists(mock.Anything, mock.Anything).Return(int64(1), nil)
-	mockCache.EXPECT().Get(mock.Anything, mock.Anything).Return("123456", nil)
-	mockCache.EXPECT().Del(mock.Anything, mock.Anything).Return(nil)
+	mockCache := mockVerifiedEmail(t, user.UUID)
 
 	config := &config.Config{}
 	config.SSOType = "casdoor"
@@ -1008,10 +998,7 @@ func TestUserComponent_UpdateByUUID_CombinedContactChanges(t *testing.T) {
 			tags.EXPECT().CheckTagIDsExist(mock.Anything, mock.Anything).Return(nil)
 			userTags := mockdb.NewMockUserTagStore(t)
 			userTags.EXPECT().ResetUserTags(mock.Anything, mock.Anything, mock.Anything).Return(nil)
-			cache := mockcache.NewMockRedisClient(t)
-			cache.EXPECT().Exists(mock.Anything, mock.Anything).Return(int64(1), nil)
-			cache.EXPECT().Get(mock.Anything, mock.Anything).Return("123456", nil)
-			cache.EXPECT().Del(mock.Anything, mock.Anything).Return(nil)
+			cache := mockVerifiedEmail(t, user.UUID)
 			phone := mockphone.NewMockUserPhoneComponent(t)
 			phone.EXPECT().NeedPhoneChange().Return(true)
 			phone.EXPECT().CanChangePhone(mock.Anything, mock.Anything, "13800138000").Return(true, nil)
@@ -2631,6 +2618,50 @@ func TestUserComponent_Index_AdminAuthorization(t *testing.T) {
 	require.Equal(t, user.Roles(), users[0].Roles)
 	require.True(t, users[0].Admin)
 	require.True(t, users[0].SuperAdmin)
+}
+
+// TestUserComponent_IndexAll_RequiresAdmin verifies non-admin requests are forbidden.
+func TestUserComponent_IndexAll_RequiresAdmin(t *testing.T) {
+	ctx := context.Background()
+	req := types.UserListReq{Per: 10, Page: 1}
+
+	store := mockdb.NewMockUserStore(t)
+	users, total, err := (&userComponentImpl{userStore: store}).IndexAll(ctx, req)
+
+	require.ErrorIs(t, err, errorx.ErrForbidden)
+	require.Nil(t, users)
+	require.Zero(t, total)
+}
+
+// TestUserComponent_IndexAll_AdminAuthorization verifies admins can query all retained users.
+func TestUserComponent_IndexAll_AdminAuthorization(t *testing.T) {
+	ctx := types.WithAdminAuthorization(context.Background())
+	req := types.UserListReq{Per: 10, Page: 1}
+
+	deletedAt := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	user := database.User{
+		ID:        42,
+		Username:  "alice",
+		Email:     "alice@example.com",
+		DeletedAt: deletedAt,
+	}
+
+	store := mockdb.NewMockUserStore(t)
+	store.EXPECT().
+		IndexAllWithSearch(ctx, req, types.UserWithAdminPermissions).
+		Return([]database.User{user}, 1, nil).
+		Once()
+
+	users, total, err := (&userComponentImpl{userStore: store}).IndexAll(ctx, req)
+
+	require.NoError(t, err)
+	require.Equal(t, 1, total)
+	require.Len(t, users, 1)
+	require.Equal(t, user.ID, users[0].ID)
+	require.Equal(t, user.Username, users[0].Username)
+	require.Equal(t, user.Email, users[0].Email)
+	require.NotNil(t, users[0].DeletedAt)
+	require.Equal(t, deletedAt, *users[0].DeletedAt)
 }
 
 // TestUserComponent_UserChoice limits another user's voucher detail to identity and active personal namespaces.

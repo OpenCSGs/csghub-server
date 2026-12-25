@@ -77,6 +77,10 @@ func (h *FinetuneHandler) runFinetuneJob(ctx *gin.Context, workflowVersion int) 
 	finetune, err := h.ftComp.CreateFinetuneJob(ctx.Request.Context(), req)
 	if err != nil {
 		slog.ErrorContext(ctx.Request.Context(), "Failed to create finetune job", slog.Any("error", err))
+		if errors.Is(err, errorx.ErrInvalidJobPriority) {
+			httpbase.BadRequestWithExt(ctx, err)
+			return
+		}
 		httpbase.ServerError(ctx, err)
 		return
 	}

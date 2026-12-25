@@ -18,13 +18,16 @@ import (
 // after a fail-open Plan) must be released too, otherwise the renewer would
 // keep it alive forever. Execute blocks until the response is fully
 // written, so the deferred release runs after the upstream attempt
-// finished — covering success, execute errors and panics. The release is
-// ownership-guarded and idempotent: when the protocol's async usage commit
-// already finalized the lease (with real usage), this is a Redis no-op.
+// finished. A successful protocol handler can take the lease from the plan
+// for its usage worker; only leases still owned by the plan are released.
 func (o *Orchestrator) finalizePlan(c *gin.Context, meta *types.RequestMetadata, p *types.RequestPlan) func() {
 	recordAdmissionQueueMetrics(c, meta)
 	if o.admissionReleaser == nil || p == nil {
 		return nil
 	}
-	return func() { o.admissionReleaser.ReleaseAdmission(c, p) }
+	return func() {
+		if p.Admission != nil && p.Admission.Lease != nil {
+			o.admissionReleaser.ReleaseAdmission(c, p)
+		}
+	}
 }

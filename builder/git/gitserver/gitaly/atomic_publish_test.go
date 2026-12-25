@@ -97,3 +97,9 @@ func TestAtomicPublishRequiresCompleteReport(t *testing.T) {
 		require.Error(t, atomicPublishStatus(strings.NewReader(invalid), req))
 	}
 }
+
+func TestPublishHookIDRolloutAndRollback(t *testing.T) {
+	// Old hooks require the literal user-00; switch back to it before rolling receivers back.
+	require.Equal(t, "user-00", publishHookID(42, true))
+	require.Equal(t, "user-0042", publishHookID(42, false))
+}

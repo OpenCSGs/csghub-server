@@ -2,6 +2,9 @@ package handler
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -9,6 +12,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"opencsg.com/csghub-server/aigateway/types"
 	commontypes "opencsg.com/csghub-server/common/types"
 )
 
@@ -389,4 +393,136 @@ func TestResolveProxyPathFromModelEndpoint(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestChatRetryResponseWriter_CapsBufferedErrorBodyAndDropsFramingHeaders(t *testing.T) {
+	t.Run("OpenAI/Responses truncated error replays valid JSON error envelope", func(t *testing.T) {
+		downstream := newTestRetryResponseWriter()
+		writer := newChatRetryResponseWriterWithOptions(downstream, retryBufferOptions{
+			bufferRetryable: true,
+			protocol:        types.ProtocolResponses,
+		})
+
+		writer.Header().Set("Content-Type", "text/plain")
+		writer.Header().Set("Content-Length", "999999")
+		writer.Header().Set("Content-Encoding", "gzip")
+		writer.Header().Set("Transfer-Encoding", "chunked")
+		writer.WriteHeader(http.StatusBadGateway)
+
+		oversized := `{"error":{"message":"` + strings.Repeat("e", chatBufferedErrorBodyLimit+4096) + `"}}`
+		n, err := writer.Write([]byte(oversized))
+		require.NoError(t, err)
+		require.Equal(t, len(oversized), n, "Write must accept full slice so reverse proxy does not report a copy error")
+		require.True(t, writer.Buffered())
+		require.False(t, writer.Committed())
+		require.Equal(t, chatBufferedErrorBodyLimit, writer.bufferedBody.Len())
+
+		require.NoError(t, writer.ReplayBufferedResponse())
+		require.True(t, writer.Committed())
+		require.False(t, writer.Buffered())
+		require.Equal(t, http.StatusBadGateway, downstream.statusCode)
+		require.Empty(t, downstream.Header().Get("Content-Length"))
+		require.Empty(t, downstream.Header().Get("Content-Encoding"))
+		require.Empty(t, downstream.Header().Get("Transfer-Encoding"))
+		require.Equal(t, "application/json", downstream.Header().Get("Content-Type"))
+
+		var decoded struct {
+			Error types.Error `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(downstream.body.Bytes(), &decoded), "replayed truncated error must be valid JSON")
+		require.Equal(t, types.ErrTypeAPI, decoded.Error.Type)
+		require.Equal(t, "upstream_error", decoded.Error.Code)
+		require.Contains(t, decoded.Error.Message, "502")
+	})
+
+	t.Run("Messages truncated error replays valid Anthropic JSON error envelope", func(t *testing.T) {
+		downstream := newTestRetryResponseWriter()
+		writer := newChatRetryResponseWriterWithOptions(downstream, retryBufferOptions{
+			bufferRetryable: true,
+			protocol:        types.ProtocolMessages,
+		})
+
+		writer.Header().Set("Content-Type", "text/html")
+		writer.WriteHeader(http.StatusServiceUnavailable)
+		_, err := writer.Write([]byte(strings.Repeat("x", chatBufferedErrorBodyLimit+1024)))
+		require.NoError(t, err)
+
+		require.NoError(t, writer.ReplayBufferedResponse())
+		require.Equal(t, http.StatusServiceUnavailable, downstream.statusCode)
+		require.Equal(t, "application/json", downstream.Header().Get("Content-Type"))
+
+		var decoded struct {
+			Type  string `json:"type"`
+			Error struct {
+				Type    string `json:"type"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(downstream.body.Bytes(), &decoded))
+		require.Equal(t, "error", decoded.Type)
+		require.Equal(t, types.ErrTypeAPI, decoded.Error.Type)
+		require.Contains(t, decoded.Error.Message, "503")
+	})
+}
+
+func TestChatRetryResponseWriter_Immediate2xxPassthroughAndNeverBuffers499(t *testing.T) {
+	t.Run("2xx commits immediately", func(t *testing.T) {
+		downstream := newTestRetryResponseWriter()
+		writer := newChatRetryResponseWriterWithOptions(downstream, retryBufferOptions{
+			bufferRetryable:    true,
+			bufferClientErrors: true,
+		})
+		writer.WriteHeader(http.StatusOK)
+		require.True(t, writer.Committed())
+		require.False(t, writer.Buffered())
+		_, err := writer.Write([]byte("data: first\n\n"))
+		require.NoError(t, err)
+		require.True(t, writer.StreamStarted())
+		require.Equal(t, http.StatusOK, downstream.statusCode)
+		require.Equal(t, "data: first\n\n", downstream.body.String())
+	})
+
+	t.Run("499 is never buffered", func(t *testing.T) {
+		downstream := newTestRetryResponseWriter()
+		writer := newChatRetryResponseWriterWithOptions(downstream, retryBufferOptions{
+			bufferRetryable:    true,
+			bufferClientErrors: true,
+		})
+		writer.WriteHeader(499)
+		require.True(t, writer.Committed())
+		require.False(t, writer.Buffered())
+		require.Equal(t, 499, downstream.statusCode)
+	})
+
+	t.Run("disabled buffering streams errors directly", func(t *testing.T) {
+		downstream := newTestRetryResponseWriter()
+		writer := newChatRetryResponseWriterWithOptions(downstream, retryBufferOptions{})
+		writer.WriteHeader(http.StatusServiceUnavailable)
+		_, err := writer.Write([]byte(`{"error":"busy"}`))
+		require.NoError(t, err)
+		require.True(t, writer.Committed())
+		require.False(t, writer.Buffered())
+		require.Equal(t, http.StatusServiceUnavailable, downstream.statusCode)
+		require.Equal(t, `{"error":"busy"}`, downstream.body.String())
+	})
+}
+
+func TestNormalizeProxyAttemptWriter(t *testing.T) {
+	t.Run("non-canceled transport error maps to 502", func(t *testing.T) {
+		writer := newChatRetryResponseWriter(newTestRetryResponseWriter())
+		normalizeProxyAttemptWriter(context.Background(), writer, errors.New("connection reset"))
+		require.Equal(t, http.StatusBadGateway, writer.StatusCode())
+		require.True(t, writer.Buffered())
+	})
+
+	t.Run("canceled context maps to 499 without buffering", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		downstream := newTestRetryResponseWriter()
+		writer := newChatRetryResponseWriter(downstream)
+		normalizeProxyAttemptWriter(ctx, writer, context.Canceled)
+		require.Equal(t, 499, writer.StatusCode())
+		require.False(t, writer.Buffered())
+		require.Equal(t, 499, downstream.statusCode)
+	})
 }

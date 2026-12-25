@@ -19,6 +19,7 @@ import (
 	"context"
 
 	"github.com/gin-gonic/gin"
+	oteltrace "go.opentelemetry.io/otel/trace"
 	"opencsg.com/csghub-server/aigateway/types"
 )
 
@@ -46,13 +47,63 @@ type PreflightStarter interface {
 // preflightTracerCtxKey is the unified gin.Context key for the
 // per-request PreflightTracer.  All protocols share this key because
 // each request only hits one protocol.
-const preflightTracerCtxKey = "plan.preflight_tracer"
+const (
+	preflightTracerCtxKey     = "plan.preflight_tracer"
+	preflightParentSpanCtxKey = "plan.preflight_parent_span"
+)
 
 // SetPreflightTracer stores a PreflightTracer in the gin context so
 // that Execute and HandlePlanError can access it.  Passing nil clears
-// the entry.
+// the entry and restores the pre-preflight OTel parent span on c.Request
+// (while preserving all context values added during Extract/Plan) so
+// subsequent Execute spans attach as siblings of aigateway.request.preflight.
 func SetPreflightTracer(c *gin.Context, t PreflightTracer) {
 	c.Set(preflightTracerCtxKey, t)
+	if t == nil {
+		restorePreflightParentSpan(c)
+	}
+}
+
+// FinishPreflight records the resolved target model on the active preflight
+// span, ends it, clears the tracer (restoring the pre-preflight parent span on
+// c.Request while preserving request context values), and returns the updated
+// c.Request.Context(). Callers should prefer this helper over reading
+// c.Request.Context() before clearing the preflight tracer.
+func FinishPreflight(c *gin.Context, requestModel string, target *types.ModelTarget) context.Context {
+	if pt := GetPreflightTracer(c); pt != nil {
+		pt.SetTargetModel(requestModel, target)
+		pt.End()
+		SetPreflightTracer(c, nil)
+	}
+	if c == nil || c.Request == nil {
+		return context.Background()
+	}
+	return c.Request.Context()
+}
+
+// setPreflightParentSpan records a valid outer span (e.g. otelgin HTTP server
+// span) so restorePreflightParentSpan can restore it after preflight ends. When
+// no valid outer span exists, leaving the entry unset intentionally keeps the
+// preflight span on the context so Execute spans stay in the same trace.
+func setPreflightParentSpan(c *gin.Context, span oteltrace.Span) {
+	if c == nil || span == nil || !span.SpanContext().IsValid() {
+		return
+	}
+	c.Set(preflightParentSpanCtxKey, span)
+}
+
+func restorePreflightParentSpan(c *gin.Context) {
+	if c == nil || c.Request == nil {
+		return
+	}
+	v, exists := c.Get(preflightParentSpanCtxKey)
+	if !exists {
+		return
+	}
+	c.Set(preflightParentSpanCtxKey, nil)
+	if parent, ok := v.(oteltrace.Span); ok && parent != nil && parent.SpanContext().IsValid() {
+		c.Request = c.Request.WithContext(oteltrace.ContextWithSpan(c.Request.Context(), parent))
+	}
 }
 
 // GetPreflightTracer retrieves the PreflightTracer from the gin

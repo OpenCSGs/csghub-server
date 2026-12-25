@@ -7,6 +7,7 @@ ENV SHELL=/bin/bash \
     TZ=Asia/Shanghai \
     NCCL_IB_DISABLE=1 NCCL_P2P_DISABLE=1 \
     HF_HOME=/workspace/.cache \
+    HF_HUB_DISABLE_XET=1 \
     DEBIAN_FRONTEND=noninteractive
 
 # Build with some basic utilities

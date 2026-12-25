@@ -10,6 +10,7 @@ import (
 )
 
 func TestDeployLogStore_DeployLogs(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDeployLog)
 	ctx := context.TODO()
 

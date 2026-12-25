@@ -336,6 +336,159 @@ func TestSpaceHandler_Status(t *testing.T) {
 
 }
 
+type stubSharedSpaceComponent struct {
+	*mockcomponent.MockSpaceComponent
+	checkFn func(ctx context.Context, namespace, name, currentUser string) (bool, error)
+}
+
+func (s *stubSharedSpaceComponent) AllowSharedReadAccess(ctx context.Context, namespace, name, currentUser string) (bool, error) {
+	return s.checkFn(ctx, namespace, name, currentUser)
+}
+
+func TestSpaceHandler_Status_SharedAccessStopsOnRevoke(t *testing.T) {
+	tester := NewSpaceTester(t).WithHandleFunc(func(h *SpaceHandler) gin.HandlerFunc {
+		return h.Status
+	})
+	tester.handler.spaceStatusCheckInterval = 0
+
+	calls := 0
+	tester.handler.space = &stubSharedSpaceComponent{
+		MockSpaceComponent: tester.mocks.space,
+		checkFn: func(ctx context.Context, namespace, name, currentUser string) (bool, error) {
+			calls++
+			if calls <= 2 {
+				return true, nil
+			}
+			return false, errorx.ErrInstanceShareExpiredOrRevoked
+		},
+	}
+
+	tester.mocks.repo.EXPECT().AllowReadAccess(
+		mock.Anything, types.SpaceRepo, "u", "r", "u",
+	).Return(false, nil).Times(3)
+	// Show must NOT be called; Status runs once while still shared, then stream closes on revoke.
+	tester.mocks.space.EXPECT().Status(mock.Anything, "u", "r").Return("", "Running", nil).Once()
+
+	tester.WithUser().Execute()
+	require.Equal(t, 200, tester.Response().Code)
+	body := tester.Response().Body.String()
+	require.Contains(t, body, "event:status\ndata:Running")
+	require.Contains(t, body, "event:error")
+	require.Contains(t, body, errorx.ErrInstanceShareExpiredOrRevoked.Error())
+}
+
+func TestSpaceHandler_Status_SharedAccessTransientErrorAndPublicFallback(t *testing.T) {
+	tester := NewSpaceTester(t).WithHandleFunc(func(h *SpaceHandler) gin.HandlerFunc {
+		return h.Status
+	})
+	tester.handler.spaceStatusCheckInterval = 0
+
+	calls := 0
+	tester.handler.space = &stubSharedSpaceComponent{
+		MockSpaceComponent: tester.mocks.space,
+		checkFn: func(ctx context.Context, namespace, name, currentUser string) (bool, error) {
+			calls++
+			switch calls {
+			case 1:
+				return true, nil // initial connect
+			case 2:
+				return false, fmt.Errorf("transient db timeout") // transient error must NOT leak or terminate
+			default:
+				return false, errorx.ErrInstanceShareExpiredOrRevoked // share revoked
+			}
+		},
+	}
+
+	// 1. Initial connect: private (false), falls back to shared access.
+	tester.mocks.repo.EXPECT().AllowReadAccess(
+		mock.Anything, types.SpaceRepo, "u", "r", "u",
+	).Return(false, nil).Once()
+	// 2. Tick 1: transient AllowReadAccess DB error -> pause delivery (do NOT query Status).
+	tester.mocks.repo.EXPECT().AllowReadAccess(
+		mock.Anything, types.SpaceRepo, "u", "r", "u",
+	).Return(false, fmt.Errorf("transient read db timeout")).Once()
+	// 3. Tick 2: consecutive transient share check DB error -> remain paused (still do NOT query Status).
+	tester.mocks.repo.EXPECT().AllowReadAccess(
+		mock.Anything, types.SpaceRepo, "u", "r", "u",
+	).Return(false, nil).Once()
+	// 4. Tick 3: Space toggled public -> AllowReadAccess recovers and resumes Status delivery.
+	tester.mocks.repo.EXPECT().AllowReadAccess(
+		mock.Anything, types.SpaceRepo, "u", "r", "u",
+	).Return(true, nil).Once()
+	// 5. Tick 4: Space toggled back to private -> AllowReadAccess denies, share check returns revoked and closes stream.
+	tester.mocks.repo.EXPECT().AllowReadAccess(
+		mock.Anything, types.SpaceRepo, "u", "r", "u",
+	).Return(false, nil).Once()
+
+	// Status must be queried ONLY once (on tick 3 after auth recovers), never during ticks 1-2.
+	tester.mocks.space.EXPECT().Status(mock.Anything, "u", "r").Return("", "Running", nil).Once()
+
+	tester.WithUser().Execute()
+	require.Equal(t, 200, tester.Response().Code)
+	body := tester.Response().Body.String()
+	require.NotContains(t, body, "transient read db timeout")
+	require.NotContains(t, body, "transient db timeout")
+	require.Contains(t, body, "event:status\ndata:Running")
+	require.Contains(t, body, "event:error")
+	require.Contains(t, body, errorx.ErrInstanceShareExpiredOrRevoked.Error())
+}
+
+func TestSpaceHandler_Status_PublicToPrivateAndTransientStatusError(t *testing.T) {
+	tester := NewSpaceTester(t).WithHandleFunc(func(h *SpaceHandler) gin.HandlerFunc {
+		return h.Status
+	})
+	tester.handler.spaceStatusCheckInterval = 0
+
+	tester.handler.space = &stubSharedSpaceComponent{
+		MockSpaceComponent: tester.mocks.space,
+		checkFn: func(ctx context.Context, namespace, name, currentUser string) (bool, error) {
+			return false, nil
+		},
+	}
+
+	// Connect while Space is public, stay public for 2 ticks, then toggle private -> stream must close.
+	tester.mocks.repo.EXPECT().AllowReadAccess(
+		mock.Anything, types.SpaceRepo, "u", "r", "u",
+	).Return(true, nil).Times(3)
+	tester.mocks.repo.EXPECT().AllowReadAccess(
+		mock.Anything, types.SpaceRepo, "u", "r", "u",
+	).Return(false, nil).Once()
+
+	// Tick 1: transient status DB error must NOT leak raw error string or terminate stream.
+	tester.mocks.space.EXPECT().Status(mock.Anything, "u", "r").Return("", "", fmt.Errorf("pq: status db timeout")).Once()
+	// Tick 2: normal status succeeds.
+	tester.mocks.space.EXPECT().Status(mock.Anything, "u", "r").Return("", "Running", nil).Once()
+
+	tester.WithUser().Execute()
+	require.Equal(t, 200, tester.Response().Code)
+	body := tester.Response().Body.String()
+	require.NotContains(t, body, "pq: status db timeout")
+	require.Contains(t, body, "event:status\ndata:Running")
+	require.Contains(t, body, "event:error\ndata:"+errorx.ErrForbidden.Error())
+}
+
+func TestSpaceHandler_Status_AnonymousPublicToPrivateStopsOnUserNotFound(t *testing.T) {
+	tester := NewSpaceTester(t).WithHandleFunc(func(h *SpaceHandler) gin.HandlerFunc {
+		return h.Status
+	})
+	tester.handler.spaceStatusCheckInterval = 0
+
+	// Anonymous user connects while Space is public, then Space turns private -> AllowReadAccess returns ErrUserNotFound.
+	tester.mocks.repo.EXPECT().AllowReadAccess(
+		mock.Anything, types.SpaceRepo, "u", "r", "",
+	).Return(true, nil).Twice()
+	tester.mocks.repo.EXPECT().AllowReadAccess(
+		mock.Anything, types.SpaceRepo, "u", "r", "",
+	).Return(false, errorx.ErrUserNotFound).Once()
+	tester.mocks.space.EXPECT().Status(mock.Anything, "u", "r").Return("", "Running", nil).Once()
+
+	tester.Execute()
+	require.Equal(t, 200, tester.Response().Code)
+	body := tester.Response().Body.String()
+	require.Contains(t, body, "event:status\ndata:Running")
+	require.Contains(t, body, "event:error\ndata:"+errorx.ErrForbidden.Error())
+}
+
 func TestSpaceHandler_Logs(t *testing.T) {
 	tester := NewSpaceTester(t).WithHandleFunc(func(h *SpaceHandler) gin.HandlerFunc {
 		return h.Logs
@@ -343,7 +496,7 @@ func TestSpaceHandler_Logs(t *testing.T) {
 
 	cc, cancel := context.WithCancel(tester.Gctx().Request.Context())
 	tester.Gctx().Request = tester.Gctx().Request.WithContext(cc)
-	tester.mocks.repo.EXPECT().AllowReadAccess(
+	tester.mocks.repo.EXPECT().AllowWriteAccess(
 		tester.Gctx().Request.Context(), types.SpaceRepo, "u", "r", "u",
 	).Return(true, nil)
 	runlogChan := make(chan string)
@@ -368,4 +521,44 @@ func TestSpaceHandler_Logs(t *testing.T) {
 		t, "event:Container\ndata:foo\n\nevent:Container\ndata:bar\n\n",
 		tester.Response().Body.String(),
 	)
+}
+
+func TestSpaceHandler_Logs_AuthAndValidation(t *testing.T) {
+	t.Run("anonymous user returns 401", func(t *testing.T) {
+		tester := NewSpaceTester(t).WithHandleFunc(func(h *SpaceHandler) gin.HandlerFunc {
+			return h.Logs
+		})
+		tester.Execute()
+		require.Equal(t, http.StatusUnauthorized, tester.Response().Code)
+	})
+
+	t.Run("anonymous user with test=true returns 401", func(t *testing.T) {
+		tester := NewSpaceTester(t).WithHandleFunc(func(h *SpaceHandler) gin.HandlerFunc {
+			return h.Logs
+		})
+		tester.WithQuery("test", "true").Execute()
+		require.Equal(t, http.StatusUnauthorized, tester.Response().Code)
+	})
+
+	t.Run("non-collaborator returns 403", func(t *testing.T) {
+		tester := NewSpaceTester(t).WithHandleFunc(func(h *SpaceHandler) gin.HandlerFunc {
+			return h.Logs
+		})
+		tester.mocks.repo.EXPECT().AllowWriteAccess(
+			tester.Gctx().Request.Context(), types.SpaceRepo, "u", "r", "u",
+		).Return(false, nil)
+
+		tester.WithUser().Execute()
+		require.Equal(t, http.StatusForbidden, tester.Response().Code)
+	})
+
+	t.Run("invalid instance format returns 400", func(t *testing.T) {
+		for _, payload := range []string{`pod"} or {app=~".*`, "bad value", "-leading", "a\nb"} {
+			tester := NewSpaceTester(t).WithHandleFunc(func(h *SpaceHandler) gin.HandlerFunc {
+				return h.Logs
+			})
+			tester.WithUser().WithQuery("instance", payload).Execute()
+			require.Equal(t, http.StatusBadRequest, tester.Response().Code)
+		}
+	})
 }

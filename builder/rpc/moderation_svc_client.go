@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -22,6 +23,7 @@ type ModerationSvcClient interface {
 	PassLLMRespCheck(ctx context.Context, req types.LLMCheckRequest) (*CheckResult, error)
 	PassLLMPromptCheck(ctx context.Context, req types.LLMCheckRequest) (*CheckResult, error)
 	SubmitRepoCheck(ctx context.Context, repoType types.RepositoryType, namespace, name string) error
+	SubmitRepoRevision(ctx context.Context, req types.RepoModerationRequest) error
 	// SubmitMediaModeration submits one audio/video URL for asynchronous
 	// moderation and returns the provider task handle.
 	SubmitMediaModeration(ctx context.Context, req types.MediaModerationRequest) (*types.MediaModerationSubmission, error)
@@ -47,8 +49,15 @@ type ModerationSvcHttpClient struct {
 	hc *HttpClient
 }
 
-func NewModerationSvcHttpClient(endpoint string, opts ...RequestOption) ModerationSvcClient {
-	hc := NewHttpClient(endpoint, opts...)
+// NewModerationSvcHttpClient requires the shared platform token: the moderation
+// business endpoints reject unauthenticated calls, so the token is not optional.
+// Construction fails fast when it is empty instead of sending an empty Bearer
+// header that only surfaces as a runtime 401.
+func NewModerationSvcHttpClient(endpoint, apiToken string) ModerationSvcClient {
+	if err := RequireAPIToken(apiToken); err != nil {
+		panic(fmt.Errorf("moderation svc client: %w", err))
+	}
+	hc := NewHttpClient(endpoint, AuthWithApiKey(apiToken))
 	hc.SetTimeout(defaultModerationSvcTimeout)
 	return &ModerationSvcHttpClient{
 		hc: hc,
@@ -149,17 +158,15 @@ func (c *ModerationSvcHttpClient) PassImageURLCheck(ctx context.Context, scenari
 }
 
 func (c *ModerationSvcHttpClient) SubmitRepoCheck(ctx context.Context, repoType types.RepositoryType, namespace, name string) error {
-	type CheckRequest struct {
-		RepoType  types.RepositoryType `json:"repo_type"`
-		Namespace string               `json:"namespace"`
-		Name      string               `json:"name"`
-	}
-
-	req := &CheckRequest{
+	return c.SubmitRepoRevision(ctx, types.RepoModerationRequest{
+		Automatic: repoType == types.ModelRepo,
 		RepoType:  repoType,
 		Namespace: namespace,
 		Name:      name,
-	}
+	})
+}
+
+func (c *ModerationSvcHttpClient) SubmitRepoRevision(ctx context.Context, req types.RepoModerationRequest) error {
 	const path = "/api/v1/repo"
 	var resp httpbase.R
 	err := c.hc.Post(ctx, path, req, &resp)

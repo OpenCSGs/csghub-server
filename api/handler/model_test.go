@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 	mockcomponent "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/component"
 	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
@@ -488,4 +489,29 @@ func TestModelHandler_IndexV2_ServiceError(t *testing.T) {
 	router.ServeHTTP(w, request)
 
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
+}
+
+func TestModelHandler_Relations_RelatedSpacesOmitSecretsAndEnv(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.Default()
+	mc := mockcomponent.NewMockModelComponent(t)
+	mc.EXPECT().Relations(mock.Anything, "test-namespace", "test-model", "").Return(&types.Relations{
+		Spaces: []*types.Space{
+			{Name: "s1", Path: "pub/s1", Status: "Stopped", RepositoryID: 11},
+		},
+	}, nil).Once()
+
+	handler := &ModelHandler{model: mc}
+	router.GET("/api/v1/models/:namespace/:name/relations", handler.Relations)
+
+	w := httptest.NewRecorder()
+	request, _ := http.NewRequest("GET", "/api/v1/models/test-namespace/test-model/relations", nil)
+
+	router.ServeHTTP(w, request)
+
+	require.Equal(t, http.StatusOK, w.Code)
+	body := w.Body.String()
+	require.Contains(t, body, `"pub/s1"`)
+	require.NotContains(t, body, `"secrets"`)
+	require.NotContains(t, body, `"env"`)
 }

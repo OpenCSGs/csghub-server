@@ -14,6 +14,7 @@ import (
 
 // TestRuntimeFrameworksStore_AddAndUpdateAndList checks generated IDs, updates, and deployment-type filtering.
 func TestRuntimeFrameworksStore_AddAndUpdateAndList(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewRuntimeFrameworksStoreWithDB(db)
 	ctx := context.Background()
@@ -50,6 +51,7 @@ func TestRuntimeFrameworksStore_AddAndUpdateAndList(t *testing.T) {
 
 // TestRuntimeFrameworksStore_FindByIDAndDelete checks primary-key lookup, deletion, and missing results.
 func TestRuntimeFrameworksStore_FindByIDAndDelete(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewRuntimeFrameworksStoreWithDB(db)
 	ctx := context.Background()
@@ -68,6 +70,7 @@ func TestRuntimeFrameworksStore_FindByIDAndDelete(t *testing.T) {
 
 // TestRuntimeFrameworksStore_FindEnabledByID checks lookup predicates and missing-row errors.
 func TestRuntimeFrameworksStore_FindEnabledByID(t *testing.T) {
+	t.Parallel()
 	for _, found := range []bool{true, false} {
 		db, mock := newMockStoreDB(t)
 		store := database.NewRuntimeFrameworksStoreWithDB(db)
@@ -95,6 +98,7 @@ func TestRuntimeFrameworksStore_FindEnabledByID(t *testing.T) {
 
 // TestRuntimeFrameworksStore_FindEnabledByName checks lookup predicates and missing-row errors.
 func TestRuntimeFrameworksStore_FindEnabledByName(t *testing.T) {
+	t.Parallel()
 	for _, found := range []bool{true, false} {
 		db, mock := newMockStoreDB(t)
 		store := database.NewRuntimeFrameworksStoreWithDB(db)
@@ -123,6 +127,7 @@ func TestRuntimeFrameworksStore_FindEnabledByName(t *testing.T) {
 // TestRuntimeFrameworksStore_FindByFrameName checks that every image sharing
 // the engine name is returned.
 func TestRuntimeFrameworksStore_FindByFrameName(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewRuntimeFrameworksStoreWithDB(db)
 	ctx := context.Background()
@@ -142,6 +147,7 @@ func TestRuntimeFrameworksStore_FindByFrameName(t *testing.T) {
 
 // TestRuntimeFrameworksStore_FindByNameAndComputeType checks lookup predicates and missing-row errors.
 func TestRuntimeFrameworksStore_FindByNameAndComputeType(t *testing.T) {
+	t.Parallel()
 	for _, found := range []bool{true, false} {
 		db, mock := newMockStoreDB(t)
 		store := database.NewRuntimeFrameworksStoreWithDB(db)
@@ -169,6 +175,7 @@ func TestRuntimeFrameworksStore_FindByNameAndComputeType(t *testing.T) {
 
 // TestRuntimeFrameworksStore_ListAll checks list predicates, mapping, and query errors.
 func TestRuntimeFrameworksStore_ListAll(t *testing.T) {
+	t.Parallel()
 	for _, fail := range []bool{false, true} {
 		db, mock := newMockStoreDB(t)
 		query := mock.ExpectQuery(mockSQLPattern("SELECT", `FROM "runtime_frameworks" AS "runtime_framework"`))
@@ -190,6 +197,7 @@ func TestRuntimeFrameworksStore_ListAll(t *testing.T) {
 
 // TestRuntimeFrameworksStore_ListByIDs checks list predicates, mapping, and query errors.
 func TestRuntimeFrameworksStore_ListByIDs(t *testing.T) {
+	t.Parallel()
 	for _, fail := range []bool{false, true} {
 		db, mock := newMockStoreDB(t)
 		query := mock.ExpectQuery(mockSQLPattern("SELECT", `FROM "runtime_frameworks" AS "runtime_framework" WHERE (id in (7, 8))`))
@@ -211,6 +219,7 @@ func TestRuntimeFrameworksStore_ListByIDs(t *testing.T) {
 
 // TestRuntimeFrameworksStore_FindSpaceSupportedCUDAVersionsz checks numeric version ordering and both empty and populated driver filters.
 func TestRuntimeFrameworksStore_FindSpaceSupportedCUDAVersionsz(t *testing.T) {
+	t.Parallel()
 	for _, driver := range []string{"", "12.1"} {
 		t.Run(driver, func(t *testing.T) {
 			db, mock := newMockStoreDB(t)
@@ -229,6 +238,7 @@ func TestRuntimeFrameworksStore_FindSpaceSupportedCUDAVersionsz(t *testing.T) {
 
 // TestRuntimeFrameworksStore_FindByFrameNameAndDriverVersion checks all lookup keys, latest-row ordering, and missing results.
 func TestRuntimeFrameworksStore_FindByFrameNameAndDriverVersion(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, version, driver string
 		found                 bool
@@ -259,6 +269,7 @@ func TestRuntimeFrameworksStore_FindByFrameNameAndDriverVersion(t *testing.T) {
 
 // TestRuntimeFrameworksStore_FindSpaceSupportedCUDAVersions checks the latest-version lookup and subsequent compute-type-scoped list.
 func TestRuntimeFrameworksStore_FindSpaceSupportedCUDAVersions(t *testing.T) {
+	t.Parallel()
 	for _, compute := range []string{"gpu", "cpu", "npu"} {
 		t.Run(compute, func(t *testing.T) {
 			db, mock := newMockStoreDB(t)
@@ -304,6 +315,7 @@ func TestRuntimeFrameworksStore_FindSpaceSupportedCUDAVersions(t *testing.T) {
 
 // TestRuntimeFrameworksStore_ListByArchsNameAndType_DeduplicatesByFrameworkID checks architecture predicates and deduplicates repeated database rows in Go.
 func TestRuntimeFrameworksStore_ListByArchsNameAndType_DeduplicatesByFrameworkID(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	mock.ExpectQuery(mockSQLPattern(
 		`SELECT DISTINCT ON (runtime_framework.id)`,
@@ -320,6 +332,7 @@ func TestRuntimeFrameworksStore_ListByArchsNameAndType_DeduplicatesByFrameworkID
 }
 
 func TestRuntimeFrameworksStore_RemoveRuntimeFrameworkAndArch(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesRuntimeFramework)
 
 	ctx := context.TODO()

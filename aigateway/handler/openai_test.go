@@ -431,7 +431,7 @@ func TestOpenAIHandler_GetModel_NamespaceSelection(t *testing.T) {
 	tester.mocks.openAIComp.EXPECT().
 		GetModelByID(mock.Anything, &types.GetModelByIDReq{Caller: &commontypes.GatewayWhitelistCaller{
 			NsUUID: "testuuid", SelectedNamespaceType: "organization", SelectedNamespaceUUID: "org-ns-uuid",
-		}, ModelID: "model1:svc1"}).
+		}, ModelID: "model1:svc1", IncludeTimePrices: true}).
 		Return(model, nil).Once()
 
 	tester.handler.GetModel(c)
@@ -530,7 +530,7 @@ func TestOpenAIHandler_GetModel(t *testing.T) {
 			},
 		}
 		c.Params = []gin.Param{{Key: "model", Value: "model1:svc1"}}
-		tester.mocks.openAIComp.EXPECT().GetModelByID(mock.Anything, &types.GetModelByIDReq{Caller: &commontypes.GatewayWhitelistCaller{NsUUID: "testuuid"}, ModelID: "model1:svc1"}).Return(model, nil)
+		tester.mocks.openAIComp.EXPECT().GetModelByID(mock.Anything, &types.GetModelByIDReq{Caller: &commontypes.GatewayWhitelistCaller{NsUUID: "testuuid"}, ModelID: "model1:svc1", IncludeTimePrices: true}).Return(model, nil)
 
 		tester.handler.GetModel(c)
 
@@ -553,7 +553,7 @@ func TestOpenAIHandler_GetModel(t *testing.T) {
 		httpbase.SetCurrentUserPriority(c, 0)
 		priority := 0
 		caller := &commontypes.GatewayWhitelistCaller{NsUUID: "testuuid", UserPriority: &priority}
-		tester.mocks.openAIComp.EXPECT().GetModelByID(mock.Anything, &types.GetModelByIDReq{Caller: caller, ModelID: "model1"}).Return(model, nil)
+		tester.mocks.openAIComp.EXPECT().GetModelByID(mock.Anything, &types.GetModelByIDReq{Caller: caller, ModelID: "model1", IncludeTimePrices: true}).Return(model, nil)
 
 		tester.handler.GetModel(c)
 
@@ -576,7 +576,7 @@ func TestOpenAIHandler_GetModel(t *testing.T) {
 		httpbase.SetCurrentUserPriority(c, 0)
 		priority := 0
 		caller := &commontypes.GatewayWhitelistCaller{NsUUID: "testuuid", UserPriority: &priority}
-		tester.mocks.openAIComp.EXPECT().GetModelByID(mock.Anything, &types.GetModelByIDReq{Caller: caller, ModelID: "model1"}).Return(model, nil)
+		tester.mocks.openAIComp.EXPECT().GetModelByID(mock.Anything, &types.GetModelByIDReq{Caller: caller, ModelID: "model1", IncludeTimePrices: true}).Return(model, nil)
 
 		tester.handler.GetModel(c)
 
@@ -586,7 +586,7 @@ func TestOpenAIHandler_GetModel(t *testing.T) {
 	t.Run("model not found", func(t *testing.T) {
 		tester, c, w := setupTest(t)
 		c.Params = []gin.Param{{Key: "model", Value: "nonexistent:svc"}}
-		tester.mocks.openAIComp.EXPECT().GetModelByID(mock.Anything, &types.GetModelByIDReq{Caller: &commontypes.GatewayWhitelistCaller{NsUUID: "testuuid"}, ModelID: "nonexistent:svc"}).Return(nil, nil)
+		tester.mocks.openAIComp.EXPECT().GetModelByID(mock.Anything, &types.GetModelByIDReq{Caller: &commontypes.GatewayWhitelistCaller{NsUUID: "testuuid"}, ModelID: "nonexistent:svc", IncludeTimePrices: true}).Return(nil, nil)
 
 		tester.handler.GetModel(c)
 
@@ -606,7 +606,7 @@ func TestOpenAIHandler_GetModel(t *testing.T) {
 		}
 		// Wildcard route adds leading slash
 		c.Params = []gin.Param{{Key: "model", Value: "/xzgan001/gguf_model:fepjlx3v39xc"}}
-		tester.mocks.openAIComp.EXPECT().GetModelByID(mock.Anything, &types.GetModelByIDReq{Caller: &commontypes.GatewayWhitelistCaller{NsUUID: "testuuid"}, ModelID: "xzgan001/gguf_model:fepjlx3v39xc"}).Return(model, nil)
+		tester.mocks.openAIComp.EXPECT().GetModelByID(mock.Anything, &types.GetModelByIDReq{Caller: &commontypes.GatewayWhitelistCaller{NsUUID: "testuuid"}, ModelID: "xzgan001/gguf_model:fepjlx3v39xc", IncludeTimePrices: true}).Return(model, nil)
 
 		tester.handler.GetModel(c)
 
@@ -627,7 +627,7 @@ func TestOpenAIHandler_GetModel(t *testing.T) {
 			},
 		}
 		c.Params = []gin.Param{{Key: "model", Value: "simple-model:svc1"}}
-		tester.mocks.openAIComp.EXPECT().GetModelByID(mock.Anything, &types.GetModelByIDReq{Caller: &commontypes.GatewayWhitelistCaller{NsUUID: "testuuid"}, ModelID: "simple-model:svc1"}).Return(model, nil)
+		tester.mocks.openAIComp.EXPECT().GetModelByID(mock.Anything, &types.GetModelByIDReq{Caller: &commontypes.GatewayWhitelistCaller{NsUUID: "testuuid"}, ModelID: "simple-model:svc1", IncludeTimePrices: true}).Return(model, nil)
 
 		tester.handler.GetModel(c)
 
@@ -650,7 +650,7 @@ func TestOpenAIHandler_GetModel(t *testing.T) {
 		}
 		c.Params = []gin.Param{{Key: "model", Value: "secret-model:svc1"}}
 		// The scope is judged on the resolved model, after the lookup.
-		tester.mocks.openAIComp.EXPECT().GetModelByID(mock.Anything, &types.GetModelByIDReq{Caller: &commontypes.GatewayWhitelistCaller{NsUUID: "testuuid"}, ModelID: "secret-model:svc1"}).Return(model, nil)
+		tester.mocks.openAIComp.EXPECT().GetModelByID(mock.Anything, &types.GetModelByIDReq{Caller: &commontypes.GatewayWhitelistCaller{NsUUID: "testuuid"}, ModelID: "secret-model:svc1", IncludeTimePrices: true}).Return(model, nil)
 
 		tester.handler.GetModel(c)
 
@@ -669,7 +669,7 @@ func TestOpenAIHandler_GetModel(t *testing.T) {
 			},
 		}
 		c.Params = []gin.Param{{Key: "model", Value: "model-b:svc1"}}
-		tester.mocks.openAIComp.EXPECT().GetModelByID(mock.Anything, &types.GetModelByIDReq{Caller: &commontypes.GatewayWhitelistCaller{NsUUID: "testuuid"}, ModelID: "model-b:svc1"}).Return(model, nil)
+		tester.mocks.openAIComp.EXPECT().GetModelByID(mock.Anything, &types.GetModelByIDReq{Caller: &commontypes.GatewayWhitelistCaller{NsUUID: "testuuid"}, ModelID: "model-b:svc1", IncludeTimePrices: true}).Return(model, nil)
 
 		tester.handler.GetModel(c)
 

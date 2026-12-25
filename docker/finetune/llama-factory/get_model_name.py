@@ -6,8 +6,25 @@ Example: python get_model_name.py "Qwen/Qwen3-0.6B"
 Output: Qwen3-0.6B-Thinking
 """
 
+import os
 import re
 import sys
+
+
+def resolve_constants_file(explicit_path=None):
+    if explicit_path:
+        return explicit_path
+    try:
+        import llamafactory
+        candidate = os.path.join(os.path.dirname(os.path.realpath(llamafactory.__file__)), "extras", "constants.py")
+        if os.path.isfile(candidate):
+            return candidate
+    except Exception:
+        pass
+    for candidate in ("/app/src/llamafactory/extras/constants.py", "/etc/csghub/LLaMA-Factory/src/llamafactory/extras/constants.py"):
+        if os.path.isfile(candidate):
+            return candidate
+    return None
 
 
 def find_model_name_by_repo_id(constants_file, repo_id):
@@ -31,6 +48,9 @@ def find_model_name_by_repo_id(constants_file, repo_id):
     Returns:
         The model_name if found, otherwise None
     """
+    if not constants_file:
+        return None
+
     try:
         with open(constants_file, 'r', encoding='utf-8') as f:
             lines = f.readlines()
@@ -87,11 +107,11 @@ def find_model_name_by_repo_id(constants_file, repo_id):
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print("Usage: python get_model_name.py <REPO_ID>", file=sys.stderr)
+        print("Usage: python get_model_name.py <REPO_ID> [CONSTANTS_FILE]", file=sys.stderr)
         sys.exit(1)
 
     repo_id = sys.argv[1]
-    constants_file = "/app/src/llamafactory/extras/constants.py"
+    constants_file = resolve_constants_file(sys.argv[2] if len(sys.argv) >= 3 else None)
 
     model_name = find_model_name_by_repo_id(constants_file, repo_id)
 

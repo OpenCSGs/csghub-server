@@ -11,11 +11,14 @@ import (
 	prometheus_mock "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/prometheus"
 	mock_rpc "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/rpc"
 	mockdb "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/store/database"
+	mockcomp "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/component"
 	deployer "opencsg.com/csghub-server/builder/deploy"
+	deploycommon "opencsg.com/csghub-server/builder/deploy/common"
 	"opencsg.com/csghub-server/builder/prometheus"
 	"opencsg.com/csghub-server/builder/rpc"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/config"
+	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 )
 
@@ -911,4 +914,89 @@ func TestMonitor_CPUUsage_NonFiniteLimit(t *testing.T) {
 	require.Len(t, resp.Result[0].Values, 1)
 	// 0.5 usage against the fallback limit of 1, not the +Inf limit.
 	require.InDelta(t, 50.0, resp.Result[0].Values[0].Value, 1e-9)
+}
+
+func TestMonitor_DeployPermissions_SharedFinetune(t *testing.T) {
+	ctx := context.Background()
+	const granteeID, ownerID, repoID, deployID = int64(2), int64(1), int64(10), int64(21)
+
+	setup := func(t *testing.T, deployType, status int) (*monitorComponentImpl, *mockcomp.MockInstanceShareComponent, *types.MonitorReq) {
+		t.Helper()
+		userClient := mock_rpc.NewMockUserSvcClient(t)
+		repoStore := mockdb.NewMockRepoStore(t)
+		deployStore := mockdb.NewMockDeployTaskStore(t)
+		shareComp := mockcomp.NewMockInstanceShareComponent(t)
+
+		req := &types.MonitorReq{
+			CurrentUser: "chenxi",
+			RepoType:    types.ModelRepo,
+			Namespace:   "linzhou",
+			Name:        "qwen",
+			DeployID:    deployID,
+			Instance:    "ft-svc-pod-0",
+		}
+		userClient.EXPECT().GetUserInfo(ctx, "chenxi", "chenxi").Return(&rpc.User{ID: granteeID, Username: "chenxi"}, nil).Once()
+		repoStore.EXPECT().FindByPath(ctx, req.RepoType, req.Namespace, req.Name).Return(&database.Repository{ID: repoID}, nil).Once()
+		deployStore.EXPECT().GetDeployByID(ctx, deployID).Return(&database.Deploy{
+			ID: deployID, RepoID: repoID, UserID: ownerID, Type: deployType, Status: status, SvcName: "ft-svc",
+		}, nil).Once()
+
+		mon := &monitorComponentImpl{
+			userSvcClient:   userClient,
+			repoStore:       repoStore,
+			deployTaskStore: deployStore,
+			instanceShare:   shareComp,
+			k8sNameSpace:    "spaces",
+		}
+		return mon, shareComp, req
+	}
+
+	t.Run("active finetune share allowed", func(t *testing.T) {
+		mon, shareComp, req := setup(t, types.FinetuneType, deploycommon.Running)
+		shareComp.EXPECT().ResolveAccess(ctx, types.InstanceShareTypeFinetune, deployID, "chenxi").Return(types.InstanceShareResolveResult{
+			Allowed: true,
+			Access:  &types.InstanceShareAccess{IsShared: true, Permission: types.InstanceSharePermViewFinetune},
+		}, nil).Once()
+
+		allowed, err, ns, container := mon.hasPermissionForDeploy(ctx, req)
+		require.NoError(t, err)
+		require.True(t, allowed)
+		require.Equal(t, "spaces", ns)
+		require.NotEmpty(t, container)
+	})
+
+	t.Run("expired or revoked finetune share returns ErrInstanceShareExpiredOrRevoked", func(t *testing.T) {
+		mon, shareComp, req := setup(t, types.FinetuneType, deploycommon.Running)
+		shareComp.EXPECT().ResolveAccess(ctx, types.InstanceShareTypeFinetune, deployID, "chenxi").Return(types.InstanceShareResolveResult{
+			Allowed:          false,
+			ExpiredOrRevoked: true,
+		}, nil).Once()
+
+		_, err := mon.CPUUsage(ctx, req)
+		require.ErrorIs(t, err, errorx.ErrInstanceShareExpiredOrRevoked)
+	})
+
+	t.Run("unshared finetune returns ErrForbidden", func(t *testing.T) {
+		mon, shareComp, req := setup(t, types.FinetuneType, deploycommon.Running)
+		shareComp.EXPECT().ResolveAccess(ctx, types.InstanceShareTypeFinetune, deployID, "chenxi").Return(types.InstanceShareResolveResult{}, nil).Once()
+
+		_, err := mon.CPUUsage(ctx, req)
+		require.ErrorIs(t, err, errorx.ErrForbidden)
+	})
+
+	t.Run("deleted finetune never falls back to share", func(t *testing.T) {
+		mon, _, req := setup(t, types.FinetuneType, deploycommon.Deleted)
+		allowed, err, _, _ := mon.hasPermissionForDeploy(ctx, req)
+		require.NoError(t, err)
+		require.False(t, allowed)
+	})
+
+	t.Run("endpoint and space metrics never fall back to share", func(t *testing.T) {
+		for _, deployType := range []int{types.InferenceType, types.SpaceType} {
+			mon, _, req := setup(t, deployType, deploycommon.Running)
+			allowed, err, _, _ := mon.hasPermissionForDeploy(ctx, req)
+			require.NoError(t, err)
+			require.False(t, allowed)
+		}
+	})
 }

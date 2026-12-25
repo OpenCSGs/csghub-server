@@ -1,8 +1,10 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"log/slog"
+	"net/http"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
@@ -102,6 +104,7 @@ func (h *SpaceResourceHandler) Index(ctx *gin.Context) {
 // @Success      200  {object}  types.ResponseWithTotal{data=types.SpaceResource,total=int} "OK"
 // @Failure      400  {object}  types.APIBadRequest "Bad request"
 // @Failure      500  {object}  types.APIInternalServerError "Internal server error"
+// @Failure      503  {object}  types.Response "Worker pool or worker capacity unavailable"
 // @Router       /space_resources [post]
 func (h *SpaceResourceHandler) Create(ctx *gin.Context) {
 	var req types.CreateSpaceResourceReq
@@ -112,12 +115,7 @@ func (h *SpaceResourceHandler) Create(ctx *gin.Context) {
 	}
 	spaceResource, err := h.spaceResource.Create(ctx.Request.Context(), &req)
 	if err != nil {
-		if errors.Is(err, errorx.ErrBadRequest) {
-			httpbase.BadRequestWithExt(ctx, err)
-			return
-		}
-		slog.ErrorContext(ctx.Request.Context(), "Failed to create space resources", slog.Any("error", err))
-		httpbase.ServerError(ctx, err)
+		respondResourceWriteError(ctx, err)
 		return
 	}
 	slog.Info("Create space resources successfully")
@@ -136,6 +134,7 @@ func (h *SpaceResourceHandler) Create(ctx *gin.Context) {
 // @Success      200  {object}  types.ResponseWithTotal{data=types.SpaceResource,total=int} "OK"
 // @Failure      400  {object}  types.APIBadRequest "Bad request"
 // @Failure      500  {object}  types.APIInternalServerError "Internal server error"
+// @Failure      503  {object}  types.Response "Worker pool or worker capacity unavailable"
 // @Router       /space_resources/{id} [put]
 func (h *SpaceResourceHandler) Update(ctx *gin.Context) {
 	var (
@@ -158,12 +157,7 @@ func (h *SpaceResourceHandler) Update(ctx *gin.Context) {
 
 	spaceResource, err := h.spaceResource.Update(ctx.Request.Context(), req)
 	if err != nil {
-		if errors.Is(err, errorx.ErrBadRequest) {
-			httpbase.BadRequestWithExt(ctx, err)
-			return
-		}
-		slog.ErrorContext(ctx.Request.Context(), "Failed to update space resource", slog.Any("error", err))
-		httpbase.ServerError(ctx, err)
+		respondResourceWriteError(ctx, err)
 		return
 	}
 	slog.Info("Update space resources successfully")
@@ -196,8 +190,7 @@ func (h *SpaceResourceHandler) Delete(ctx *gin.Context) {
 
 	err = h.spaceResource.Delete(ctx.Request.Context(), id)
 	if err != nil {
-		slog.ErrorContext(ctx.Request.Context(), "Failed to delete space resource", slog.Any("error", err))
-		httpbase.ServerError(ctx, err)
+		respondResourceWriteError(ctx, err)
 		return
 	}
 	slog.Info("Delete space resource successfully")
@@ -325,4 +318,27 @@ func (h *SpaceResourceHandler) UpdateScenarioConstraint(ctx *gin.Context) {
 		return
 	}
 	httpbase.OK(ctx, constraint)
+}
+
+func respondResourceWriteError(ctx *gin.Context, err error) {
+	if cause := ctx.Request.Context().Err(); cause != nil {
+		code := 499 // Client closed request.
+		if errors.Is(cause, context.DeadlineExceeded) {
+			code = http.StatusGatewayTimeout
+		}
+		slog.InfoContext(ctx.Request.Context(), "resource write interrupted", "cause", cause)
+		ctx.Status(code)
+		return
+	}
+	switch {
+	case errors.Is(err, errorx.ErrBadRequest):
+		httpbase.BadRequestWithExt(ctx, err)
+	case errors.Is(err, errorx.ErrResourceUnavailable):
+		httpbase.ServiceUnavailableError(ctx, err)
+	case errors.Is(err, errorx.ErrResourceNotFound):
+		httpbase.NotFoundError(ctx, err)
+	default:
+		slog.ErrorContext(ctx.Request.Context(), "resource write failed", "resource_id", ctx.Param("id"), "error", err)
+		httpbase.ServerError(ctx, err)
+	}
 }

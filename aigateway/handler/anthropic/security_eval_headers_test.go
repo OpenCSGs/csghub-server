@@ -21,6 +21,7 @@ func TestExtractStripsSecurityEvalHeaders(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
 	c.Request.Header.Set("Content-Type", "application/json")
 	c.Request.Header.Set(plan.SecurityEvalHeader, "1")
+	c.Request.Header.Set(plan.SecurityEvalRequestIDHeader, "sec-job1-sample1-1")
 	c.Request.Header.Set(commontrace.HeaderRequestID, "sec-job1-sample1-1")
 
 	h := New(Deps{})
@@ -28,6 +29,7 @@ func TestExtractStripsSecurityEvalHeaders(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, meta)
 	assert.Empty(t, c.Request.Header.Get(plan.SecurityEvalHeader), "evaluation marker must not reach the upstream")
+	assert.Empty(t, c.Request.Header.Get(plan.SecurityEvalRequestIDHeader), "evaluation request id must not reach the upstream")
 	assert.Empty(t, c.Request.Header.Get(commontrace.HeaderRequestID), "evaluation request id must not reach the upstream")
 	assert.Equal(t, "sec-job1-sample1-1", plan.EvalRequestID(c), "the id must be cached before stripping")
 }

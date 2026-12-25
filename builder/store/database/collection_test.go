@@ -13,6 +13,7 @@ import (
 )
 
 func TestCollectionStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesCollection)
 	ctx := context.TODO()
 
@@ -53,6 +54,7 @@ func TestCollectionStore_CRUD(t *testing.T) {
 }
 
 func TestCollectionStore_CollectionRepo(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesCollection)
 	ctx := context.TODO()
 
@@ -119,6 +121,7 @@ func TestCollectionStore_CollectionRepo(t *testing.T) {
 }
 
 func TestCollectionStore_GetCollections(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesCollection)
 	ctx := context.TODO()
 
@@ -214,6 +217,7 @@ func TestCollectionStore_GetCollections(t *testing.T) {
 }
 
 func TestCollectionStore_ByUserLikesOrgs(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesCollection)
 	ctx := context.TODO()
 
@@ -275,6 +279,7 @@ func TestCollectionStore_ByUserLikesOrgs(t *testing.T) {
 }
 
 func TestCollectionStore_GetCollectionRepos(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesCollection)
 	ctx := context.TODO()
 
@@ -308,6 +313,7 @@ func TestCollectionStore_GetCollectionRepos(t *testing.T) {
 }
 
 func TestCollectionStore_ByUsername(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesCollection)
 	ctx := context.TODO()
 
@@ -343,6 +349,7 @@ func TestCollectionStore_ByUsername(t *testing.T) {
 
 // TestCollectionStore_UpdateCollectionRepo owns setup and SQL expectations for each selected scenario.
 func TestCollectionStore_UpdateCollectionRepo(t *testing.T) {
+	t.Parallel()
 	sqlFixturesCollection.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 

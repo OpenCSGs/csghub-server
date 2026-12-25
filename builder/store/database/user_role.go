@@ -56,7 +56,7 @@ func NewUserRoleStoreWithDB(db *DB) UserRoleStore {
 	return &userRoleStoreImpl{db: db}
 }
 
-// ListAdminUsers applies role and global-grant filters before pagination and projects matching administrator roles.
+// ListAdminUsers applies role, global-grant, and identity keyword filters before pagination and projects matching administrator roles.
 func (s *userRoleStoreImpl) ListAdminUsers(ctx context.Context, req types.AdminUserListRequest) ([]types.AdminUser, int, error) {
 	if req.GlobalOnly && req.RoleCode != "" {
 		allowed, err := s.db.Core.NewSelect().Model((*Role)(nil)).ColumnExpr("1").
@@ -88,8 +88,12 @@ func (s *userRoleStoreImpl) ListAdminUsers(ctx context.Context, req types.AdminU
 	}
 	query := s.db.Core.NewSelect().TableExpr("users AS u").
 		ColumnExpr("u.id AS user_id, u.uuid, u.username, u.name AS nickname, u.avatar").
-		Where("u.deleted_at IS NULL").Where("EXISTS (?)", roles).
-		OrderExpr("u.id DESC").Limit(req.Per).Offset((req.Page - 1) * req.Per)
+		Where("u.deleted_at IS NULL").Where("EXISTS (?)", roles)
+	if keyword := strings.TrimSpace(req.Search); keyword != "" {
+		pattern := "%" + escapeLikePattern(strings.ToLower(keyword)) + "%"
+		query.Where(`(LOWER(u.username) LIKE ? ESCAPE '\' OR LOWER(u.name) LIKE ? ESCAPE '\')`, pattern, pattern)
+	}
+	query.OrderExpr("u.id DESC").Limit(req.Per).Offset((req.Page - 1) * req.Per)
 	total, err := query.ScanAndCount(ctx, &users)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list administrator users: %w", err)

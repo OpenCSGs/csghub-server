@@ -38,9 +38,15 @@ func normalizeEmptySlice(data interface{}) interface{} {
 // * ok(c, something)
 // * ok(c, nil)
 func OK(c *gin.Context, data interface{}) {
+	OKWithLimit(c, data, nil)
+}
+
+// OKWithLimit returns a successful response with an optional resource cap.
+func OKWithLimit(c *gin.Context, data interface{}, limit *uint) {
 	respData := R{
-		Msg:  "OK",
-		Data: data,
+		Limit: limit,
+		Msg:   "OK",
+		Data:  data,
 	}
 	if c.Request == nil || c.Request.Header == nil {
 		c.PureJSON(http.StatusOK, respData)
@@ -221,6 +227,10 @@ func UnprocessableEntityWithExt(c *gin.Context, err error) {
 //
 //	ServerError(c, errors.New("internal server error"))
 func ServerError(c *gin.Context, err error) {
+	if errors.Is(err, errorx.ErrResourceScenarioMismatch) {
+		BadRequestWithExt(c, err)
+		return
+	}
 	if errors.Is(err, errorx.ErrGitFileNotFound) {
 		NotFoundError(c, err)
 		return
@@ -403,6 +413,7 @@ func GoneError(c *gin.Context, err error) {
 
 // R is the response envelope
 type R struct {
+	Limit       *uint    `json:"limit,omitempty"`
 	Code        string   `json:"code,omitempty"`
 	Msg         string   `json:"msg"`
 	Data        any      `json:"data,omitempty"`

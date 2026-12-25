@@ -47,10 +47,19 @@ var updateRepoCmd = &cobra.Command{
 
 		ctx := context.Background()
 		repoStore := database.NewRepoStore()
+		publishUpload := newUploadPublisher(config, repoStore)
 		for _, repoID := range updateRepoCmdArg.RepoIDs {
 			repo, err := repoStore.FindById(ctx, repoID)
 			if err != nil {
 				slog.Error("failed to get repo", "err", err, "repo_id", repoID)
+				continue
+			}
+			if handled, err := publishUpload(ctx, repo); handled {
+				if err != nil {
+					slog.Error("failed to publish local model", "err", err, "repo_id", repoID)
+				} else {
+					slog.Info("update repo success", "repo_id", repoID)
+				}
 				continue
 			}
 			repo.Private = false

@@ -156,7 +156,7 @@ func (h *SpaceTemplateHandler) Delete(ctx *gin.Context) {
 // @Accept       json
 // @Produce      json
 // @Param        type path int true "type"
-// @Success      200  {object}  types.Response{data=[]database.SpaceTemplate} "OK"
+// @Success      200  {object}  types.Response{data=[]types.SpaceTemplateResp} "OK"
 // @Failure      400  {object}  types.APIBadRequest "Bad request"
 // @Failure      500  {object}  types.APIInternalServerError "Internal server error"
 // @Router       /space_templates/{type} [get]

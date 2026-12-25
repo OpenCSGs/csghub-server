@@ -46,7 +46,27 @@ const (
 	XnetMigrationTaskStatusRunning   XnetMigrationTaskStatus = "running"
 	XnetMigrationTaskStatusCompleted XnetMigrationTaskStatus = "completed"
 	XnetMigrationTaskStatusFailed    XnetMigrationTaskStatus = "failed"
+	XnetMigrationTaskStatusPaused    XnetMigrationTaskStatus = "paused"
 )
+
+// XnetMigrationCompletion binds a readiness result to the observed task.
+type XnetMigrationCompletion struct {
+	RepositoryID       int64
+	ExpectedTaskID     int64
+	ExpectedBranch     string
+	RequiredOIDs       []string // Deduplicated LFS objects in the checked model commit.
+	LastMessage        string
+	AllowCompletedTask bool
+}
+
+// XnetReadiness describes whether the model repository can be switched to XNet
+// at its current default-branch revision.
+type XnetReadiness struct {
+	Revision            string                  `json:"revision"`
+	AllMigrated         bool                    `json:"all_migrated"`
+	XnetEnabled         bool                    `json:"xnet_enabled"`
+	XnetMigrationStatus XnetMigrationTaskStatus `json:"xnet_migration_status"`
+}
 
 type MigrationStatsResp struct {
 	TotalOriginalSize      int64   `json:"total_original_size"`

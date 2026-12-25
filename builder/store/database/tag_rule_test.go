@@ -12,6 +12,7 @@ import (
 )
 
 func TestTagRuleStore_FindByRepo(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesTagRule)
 	ctx := context.TODO()
 
@@ -34,6 +35,7 @@ func TestTagRuleStore_FindByRepo(t *testing.T) {
 }
 
 func TestTagRuleStore_SyncEvaluationDatasets(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesTagRule)
 
 	ctx := context.TODO()

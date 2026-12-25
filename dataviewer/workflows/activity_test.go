@@ -4,12 +4,19 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/mcuadros/go-defaults"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"go.temporal.io/sdk/testsuite"
 	"opencsg.com/csghub-server/builder/git/gitserver"
+	"opencsg.com/csghub-server/builder/parquet"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/builder/store/s3"
 	"opencsg.com/csghub-server/common/config"
@@ -603,4 +610,651 @@ func TestActivity_getExistingRepoFiles(t *testing.T) {
 		require.Nil(t, existing)
 		require.Contains(t, err.Error(), "files by paths")
 	})
+}
+
+func TestActivity_GetCardFromReadme_RejectsUnsafePathSegments(t *testing.T) {
+	req := types.UpdateViewerReq{
+		Namespace: "testns",
+		Name:      "testname",
+		Branch:    "main",
+		RepoType:  types.DatasetRepo,
+		RepoID:    int64(1),
+	}
+
+	testCases := []struct {
+		name       string
+		configName string
+		split      string
+	}{
+		{name: "config parent traversal", configName: "../evil", split: "train"},
+		{name: "split separator", configName: "default", split: "train/test"},
+		{name: "config absolute path", configName: "/tmp/evil", split: "train"},
+		{name: "config overlong", configName: strings.Repeat("a", maxCardPathSegmentLength+1), split: "train"},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			dvstore := mockdb.NewMockDataviewerStore(t)
+			mockGitServer := mockGit.NewMockGitServer(t)
+			s3Client := mockS3.NewMockClient(t)
+
+			content := fmt.Sprintf("---\nconfigs:\n- config_name: %q\n  data_files:\n  - split: %q\n    path: data/*\n---\n",
+				testCase.configName, testCase.split)
+			mockGitServer.EXPECT().GetRepoFileContents(mock.Anything, gitserver.GetRepoInfoByPathReq{
+				Namespace: req.Namespace,
+				Name:      req.Name,
+				Ref:       req.Branch,
+				Path:      types.REPOCARD_FILENAME,
+				RepoType:  req.RepoType,
+			}).Return(&types.File{
+				Content: base64.StdEncoding.EncodeToString([]byte(content)),
+			}, nil)
+
+			dvActivity, err := NewTestDataViewerActivity(&config.Config{}, mockGitServer, s3Client, dvstore)
+			require.NoError(t, err)
+
+			card, err := dvActivity.GetCardFromReadme(context.TODO(), req)
+			require.Error(t, err)
+			require.Nil(t, card)
+			require.ErrorContains(t, err, "invalid dataset card")
+		})
+	}
+}
+
+func TestActivity_DownloadSplitFiles_RejectsUnsafePathSegments(t *testing.T) {
+	req := types.UpdateViewerReq{
+		Namespace: "testns",
+		Name:      "testname",
+		Branch:    "main",
+		RepoType:  types.DatasetRepo,
+		RepoID:    int64(1),
+	}
+
+	testCases := []struct {
+		name       string
+		configName string
+		split      string
+		field      string
+	}{
+		{name: "config parent traversal", configName: "../evil", split: "train", field: "config_name"},
+		{name: "config separator", configName: "foo/bar", split: "train", field: "config_name"},
+		{name: "split parent traversal", configName: "default", split: "../evil", field: "split"},
+		{name: "split separator", configName: "default", split: "train/test", field: "split"},
+		{name: "split NUL byte", configName: "default", split: "train\x00test", field: "split"},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			cacheDir := t.TempDir()
+			cfg := &config.Config{}
+			cfg.DataViewer.CacheDir = cacheDir
+
+			activity := &dataViewerActivityImpl{cfg: cfg}
+			downloadCard, err := executeDownloadSplitFiles(t, activity, dvCom.DownloadFileReq{
+				Req: req,
+				Card: dvCom.CardData{
+					DatasetInfos: []dvCom.DatasetInfo{
+						{
+							ConfigName: testCase.configName,
+							Splits:     []dvCom.Split{{Name: testCase.split}},
+						},
+					},
+				},
+			})
+
+			require.Error(t, err)
+			require.Nil(t, downloadCard)
+			require.ErrorContains(t, err, testCase.field)
+
+			entries, readErr := os.ReadDir(cacheDir)
+			require.NoError(t, readErr)
+			require.Empty(t, entries, "invalid card must not create cache entries")
+		})
+	}
+}
+
+func TestActivity_DownloadSplitFiles_ValidPathsStayWithinCache(t *testing.T) {
+	cacheDir := t.TempDir()
+	cfg := &config.Config{}
+	cfg.DataViewer.CacheDir = cacheDir
+	activity := &dataViewerActivityImpl{cfg: cfg}
+
+	req := types.UpdateViewerReq{
+		Namespace: "testns",
+		Name:      "testname",
+		Branch:    "main",
+		RepoType:  types.DatasetRepo,
+		RepoID:    int64(1),
+	}
+
+	downloadCard, err := executeDownloadSplitFiles(t, activity, dvCom.DownloadFileReq{
+		Req: req,
+		Card: dvCom.CardData{
+			DatasetInfos: []dvCom.DatasetInfo{
+				{
+					ConfigName: "default",
+					Splits:     []dvCom.Split{{Name: "train"}},
+				},
+			},
+		},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, downloadCard)
+	require.Len(t, downloadCard.Subsets, 1)
+	require.Len(t, downloadCard.Subsets[0].Splits, 1)
+
+	split := downloadCard.Subsets[0].Splits[0]
+	require.True(t, strings.HasSuffix(split.LocalPath, filepath.Join("default", "train")))
+	require.True(t, strings.HasSuffix(split.ExportPath, filepath.Join("default", "train_export")))
+	require.NoError(t, ensurePathWithinRoot(resolvedRoot(t, cacheDir), split.LocalPath))
+	require.NoError(t, ensurePathWithinRoot(resolvedRoot(t, cacheDir), split.ExportPath))
+}
+
+func resolvedRoot(t *testing.T, cacheDir string) string {
+	t.Helper()
+	root, err := resolveCacheRoot(cacheDir)
+	require.NoError(t, err)
+	return root
+}
+
+func executeDownloadSplitFiles(t *testing.T, activity *dataViewerActivityImpl, req dvCom.DownloadFileReq) (*dvCom.DownloadCard, error) {
+	t.Helper()
+
+	suite := &testsuite.WorkflowTestSuite{}
+	env := suite.NewTestActivityEnvironment()
+	env.RegisterActivity(activity.DownloadSplitFiles)
+
+	value, err := env.ExecuteActivity(activity.DownloadSplitFiles, req)
+	if err != nil {
+		return nil, err
+	}
+	var downloadCard dvCom.DownloadCard
+	require.NoError(t, value.Get(&downloadCard))
+	return &downloadCard, nil
+}
+
+func TestActivity_DownloadSplitFiles_WritesFileWithinCache(t *testing.T) {
+	cacheDir := t.TempDir()
+	cfg := &config.Config{}
+	cfg.DataViewer.CacheDir = cacheDir
+
+	req := types.UpdateViewerReq{
+		Namespace: "testns",
+		Name:      "testname",
+		Branch:    "main",
+		RepoType:  types.DatasetRepo,
+		RepoID:    int64(1),
+	}
+	content := `{"id":1}`
+	mockGitServer := mockGit.NewMockGitServer(t)
+	mockGitServer.EXPECT().GetRepoFileReader(mock.Anything, gitserver.GetRepoInfoByPathReq{
+		Namespace: req.Namespace,
+		Name:      req.Name,
+		Ref:       req.Branch,
+		Path:      "data/a.json",
+		RepoType:  req.RepoType,
+	}).Return(io.NopCloser(strings.NewReader(content)), int64(len(content)), nil)
+
+	activity := &dataViewerActivityImpl{cfg: cfg, gitServer: mockGitServer}
+	downloadCard, err := executeDownloadSplitFiles(t, activity, dvCom.DownloadFileReq{
+		Req: req,
+		Card: dvCom.CardData{
+			DatasetInfos: []dvCom.DatasetInfo{
+				{
+					ConfigName: "default",
+					Splits: []dvCom.Split{{
+						Name: "train",
+						Origins: []dvCom.FileObject{
+							{RepoFile: "data/a.json"},
+						},
+					}},
+				},
+			},
+		},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, downloadCard)
+
+	split := downloadCard.Subsets[0].Splits[0]
+	require.NoError(t, ensurePathWithinRoot(resolvedRoot(t, cacheDir), split.LocalPath))
+	require.Len(t, split.Files, 1)
+	require.Equal(t, "00000.json", split.Files[0].LocalFileName)
+
+	localFile := filepath.Join(split.LocalPath, split.Files[0].LocalFileName)
+	info, err := os.Stat(localFile)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(cacheFilePermission), info.Mode().Perm())
+	require.Equal(t, int64(len(content)), info.Size())
+}
+
+func TestActivity_DetermineCardData_DropsReadmeDatasetInfos(t *testing.T) {
+	ctx := context.TODO()
+	dvActivity := &dataViewerActivityImpl{}
+
+	card := dvCom.CardData{
+		DatasetInfos: []dvCom.DatasetInfo{
+			{
+				ConfigName: "readme",
+				Splits: []dvCom.Split{{
+					Name:    "train",
+					Origins: []dvCom.FileObject{{RepoFile: "../../etc/passwd"}},
+				}},
+			},
+		},
+	}
+	res, err := dvActivity.DetermineCardData(ctx, dvCom.DetermineCardReq{
+		Card:         card,
+		RepoDataType: RepoJsonData,
+		Class: dvCom.RepoFilesClass{
+			JsonlFiles: map[string]*dvCom.RepoFile{
+				"data/train-00000.json": {File: &types.File{Name: "train-00000.json", Path: "data/train-00000.json"}},
+			},
+		},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	require.Len(t, res.Configs, 1)
+	require.Len(t, res.DatasetInfos, 1)
+	require.Equal(t, DefaultSubsetName, res.DatasetInfos[0].ConfigName)
+	require.Equal(t, "data/train-00000.json", res.DatasetInfos[0].Splits[0].Origins[0].RepoFile)
+}
+
+func TestActivity_ConvertToParquetFiles_RejectsUnsafeCard(t *testing.T) {
+	activity := &dataViewerActivityImpl{cfg: &config.Config{}}
+	suite := &testsuite.WorkflowTestSuite{}
+	env := suite.NewTestActivityEnvironment()
+	env.RegisterActivity(activity.ConvertToParquetFiles)
+
+	_, err := env.ExecuteActivity(activity.ConvertToParquetFiles, dvCom.ConvertReq{
+		Req: types.UpdateViewerReq{Namespace: "testns", Name: "testname"},
+		DownloadCard: dvCom.DownloadCard{
+			Subsets: []dvCom.DownloadSubset{
+				{ConfigName: "../evil", Splits: []dvCom.DownloadSplit{{Name: "train"}}},
+			},
+		},
+	})
+	require.ErrorContains(t, err, "invalid download card")
+}
+
+func TestActivity_UploadParquetFiles_RejectsUnsafeCard(t *testing.T) {
+	activity := &dataViewerActivityImpl{cfg: &config.Config{}}
+	suite := &testsuite.WorkflowTestSuite{}
+	env := suite.NewTestActivityEnvironment()
+	env.RegisterActivity(activity.UploadParquetFiles)
+
+	_, err := env.ExecuteActivity(activity.UploadParquetFiles, dvCom.UploadParquetReq{
+		Req: types.UpdateViewerReq{Namespace: "testns", Name: "testname"},
+		DownloadCard: dvCom.DownloadCard{
+			Subsets: []dvCom.DownloadSubset{
+				{ConfigName: "default", Splits: []dvCom.DownloadSplit{{Name: "train/evil"}}},
+			},
+		},
+	})
+	require.ErrorContains(t, err, "invalid download card")
+}
+
+func TestActivity_CopyParquetFiles_RejectsUnsafeCard(t *testing.T) {
+	activity := &dataViewerActivityImpl{cfg: &config.Config{}}
+	suite := &testsuite.WorkflowTestSuite{}
+	env := suite.NewTestActivityEnvironment()
+	env.RegisterActivity(activity.CopyParquetFiles)
+
+	_, err := env.ExecuteActivity(activity.CopyParquetFiles, dvCom.CopyParquetReq{
+		Req: types.UpdateViewerReq{Namespace: "testns", Name: "testname"},
+		ComputedCardData: dvCom.CardData{
+			DatasetInfos: []dvCom.DatasetInfo{
+				{ConfigName: "../evil", Splits: []dvCom.Split{{Name: "train"}}},
+			},
+		},
+	})
+	require.ErrorContains(t, err, "invalid dataset card")
+}
+
+func TestActivity_CleanUp_InvalidCacheRootDoesNotFail(t *testing.T) {
+	cacheDir := filepath.Join(t.TempDir(), "cache[1]")
+	cfg := &config.Config{}
+	cfg.DataViewer.CacheDir = cacheDir
+
+	activity := &dataViewerActivityImpl{cfg: cfg}
+	suite := &testsuite.WorkflowTestSuite{}
+	env := suite.NewTestActivityEnvironment()
+	env.RegisterActivity(activity.CleanUp)
+
+	_, err := env.ExecuteActivity(activity.CleanUp, types.UpdateViewerReq{
+		Namespace: "testns",
+		Name:      "testname",
+		RepoType:  types.DatasetRepo,
+	})
+	require.NoError(t, err)
+}
+
+func TestActivity_CleanUp_RemovesCacheRepoPath(t *testing.T) {
+	cacheDir := t.TempDir()
+	cfg := &config.Config{}
+	cfg.DataViewer.CacheDir = cacheDir
+
+	req := types.UpdateViewerReq{
+		Namespace: "testns",
+		Name:      "testname",
+		RepoType:  types.DatasetRepo,
+	}
+	activity := &dataViewerActivityImpl{cfg: cfg}
+	suite := &testsuite.WorkflowTestSuite{}
+	env := suite.NewTestActivityEnvironment()
+	env.RegisterActivity(activity.DownloadSplitFiles)
+	env.RegisterActivity(activity.CleanUp)
+
+	// Prime the cache directory the cleanup activity will remove.
+	_, err := env.ExecuteActivity(activity.DownloadSplitFiles, dvCom.DownloadFileReq{Req: req, Card: dvCom.CardData{}})
+	require.NoError(t, err)
+
+	parent := filepath.Join(cacheDir, string(req.RepoType), req.Namespace, req.Name)
+	entries, err := os.ReadDir(parent)
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+
+	_, err = env.ExecuteActivity(activity.CleanUp, req)
+	require.NoError(t, err)
+
+	entries, err = os.ReadDir(parent)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+}
+
+func TestActivity_DownloadSplitFiles_SanitizesGlobNames(t *testing.T) {
+	cacheDir := t.TempDir()
+	cfg := &config.Config{}
+	cfg.DataViewer.CacheDir = cacheDir
+
+	req := types.UpdateViewerReq{
+		Namespace: "testns",
+		Name:      "testname",
+		Branch:    "main",
+		RepoType:  types.DatasetRepo,
+		RepoID:    int64(1),
+	}
+	content := `{"id":1}`
+	mockGitServer := mockGit.NewMockGitServer(t)
+	mockGitServer.EXPECT().GetRepoFileReader(mock.Anything, gitserver.GetRepoInfoByPathReq{
+		Namespace: req.Namespace,
+		Name:      req.Name,
+		Ref:       req.Branch,
+		Path:      "data/a.json",
+		RepoType:  req.RepoType,
+	}).Return(io.NopCloser(strings.NewReader(content)), int64(len(content)), nil)
+
+	activity := &dataViewerActivityImpl{cfg: cfg, gitServer: mockGitServer}
+	downloadCard, err := executeDownloadSplitFiles(t, activity, dvCom.DownloadFileReq{
+		Req: req,
+		Card: dvCom.CardData{
+			DatasetInfos: []dvCom.DatasetInfo{
+				{
+					ConfigName: "config[1]",
+					Splits: []dvCom.Split{{
+						Name:    "train?",
+						Origins: []dvCom.FileObject{{RepoFile: "data/a.json"}},
+					}},
+				},
+			},
+		},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, downloadCard)
+
+	split := downloadCard.Subsets[0].Splits[0]
+	require.Equal(t, cacheStorageSegment("config[1]"), filepath.Base(filepath.Dir(split.LocalPath)))
+	require.Equal(t, cacheStorageSegment("train?"), filepath.Base(split.LocalPath))
+	require.False(t, strings.ContainsAny(split.LocalPath, "*?[]{}"))
+	require.NoError(t, ensurePathWithinRoot(resolvedRoot(t, cacheDir), split.LocalPath))
+
+	_, err = os.Stat(filepath.Join(split.LocalPath, split.Files[0].LocalFileName))
+	require.NoError(t, err)
+}
+
+func TestActivity_DownloadSplitFiles_ResolvesSymlinkCacheRoot(t *testing.T) {
+	realRoot := t.TempDir()
+	linkParent := t.TempDir()
+	linkRoot := filepath.Join(linkParent, "cache")
+	require.NoError(t, os.Symlink(realRoot, linkRoot))
+
+	cfg := &config.Config{}
+	cfg.DataViewer.CacheDir = linkRoot
+	req := types.UpdateViewerReq{
+		Namespace: "testns",
+		Name:      "testname",
+		Branch:    "main",
+		RepoType:  types.DatasetRepo,
+		RepoID:    int64(1),
+	}
+	content := `{"id":1}`
+	mockGitServer := mockGit.NewMockGitServer(t)
+	mockGitServer.EXPECT().GetRepoFileReader(mock.Anything, gitserver.GetRepoInfoByPathReq{
+		Namespace: req.Namespace,
+		Name:      req.Name,
+		Ref:       req.Branch,
+		Path:      "data/a.json",
+		RepoType:  req.RepoType,
+	}).Return(io.NopCloser(strings.NewReader(content)), int64(len(content)), nil)
+
+	activity := &dataViewerActivityImpl{cfg: cfg, gitServer: mockGitServer}
+	downloadCard, err := executeDownloadSplitFiles(t, activity, dvCom.DownloadFileReq{
+		Req: req,
+		Card: dvCom.CardData{
+			DatasetInfos: []dvCom.DatasetInfo{
+				{
+					ConfigName: "default",
+					Splits: []dvCom.Split{{
+						Name:    "train",
+						Origins: []dvCom.FileObject{{RepoFile: "data/a.json"}},
+					}},
+				},
+			},
+		},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, downloadCard)
+
+	resolvedRoot, err := filepath.EvalSymlinks(realRoot)
+	require.NoError(t, err)
+	split := downloadCard.Subsets[0].Splits[0]
+	require.NoError(t, ensurePathWithinRoot(resolvedRoot, split.LocalPath))
+	require.NotContains(t, split.LocalPath, linkRoot)
+	_, err = os.Stat(filepath.Join(split.LocalPath, split.Files[0].LocalFileName))
+	require.NoError(t, err)
+}
+
+func TestActivity_GetCardFromReadme_IgnoresUnusedDatasetInfo(t *testing.T) {
+	req := types.UpdateViewerReq{
+		Namespace: "testns",
+		Name:      "testname",
+		Branch:    "main",
+		RepoType:  types.DatasetRepo,
+		RepoID:    int64(1),
+	}
+	content := "---\nconfigs:\n- config_name: default\n  data_files:\n  - split: train\n    path: data/*\ndataset_info:\n- config_name: ../evil\n  splits:\n  - name: ../evil\n---\n"
+	mockGitServer := mockGit.NewMockGitServer(t)
+	mockGitServer.EXPECT().GetRepoFileContents(mock.Anything, gitserver.GetRepoInfoByPathReq{
+		Namespace: req.Namespace,
+		Name:      req.Name,
+		Ref:       req.Branch,
+		Path:      types.REPOCARD_FILENAME,
+		RepoType:  req.RepoType,
+	}).Return(&types.File{
+		Content: base64.StdEncoding.EncodeToString([]byte(content)),
+	}, nil)
+
+	dvActivity, err := NewTestDataViewerActivity(&config.Config{}, mockGitServer, mockS3.NewMockClient(t), mockdb.NewMockDataviewerStore(t))
+	require.NoError(t, err)
+	card, err := dvActivity.GetCardFromReadme(context.TODO(), req)
+	require.NoError(t, err)
+	require.NotNil(t, card)
+	require.Len(t, card.Configs, 1)
+	require.Equal(t, "default", card.Configs[0].ConfigName)
+}
+
+func TestActivity_DownloadSplitFiles_RejectsDuplicateConfigs(t *testing.T) {
+	cacheDir := t.TempDir()
+	cfg := &config.Config{}
+	cfg.DataViewer.CacheDir = cacheDir
+	activity := &dataViewerActivityImpl{cfg: cfg}
+
+	_, err := executeDownloadSplitFiles(t, activity, dvCom.DownloadFileReq{
+		Req: types.UpdateViewerReq{
+			Namespace: "testns",
+			Name:      "testname",
+			Branch:    "main",
+			RepoType:  types.DatasetRepo,
+		},
+		Card: dvCom.CardData{
+			Configs: []dvCom.ConfigData{
+				{ConfigName: "default", DataFiles: []dvCom.DataFiles{{Split: "train"}}},
+				{ConfigName: "default", DataFiles: []dvCom.DataFiles{{Split: "test"}}},
+			},
+		},
+	})
+	require.ErrorContains(t, err, "is duplicated")
+
+	entries, readErr := os.ReadDir(cacheDir)
+	require.NoError(t, readErr)
+	require.Empty(t, entries)
+}
+
+func TestActivity_DownloadSplitFiles_RejectsGlobCacheRoot(t *testing.T) {
+	cacheDir := filepath.Join(t.TempDir(), "cache[1]")
+	cfg := &config.Config{}
+	cfg.DataViewer.CacheDir = cacheDir
+	activity := &dataViewerActivityImpl{cfg: cfg}
+
+	_, err := executeDownloadSplitFiles(t, activity, dvCom.DownloadFileReq{
+		Req: types.UpdateViewerReq{
+			Namespace: "testns",
+			Name:      "testname",
+			Branch:    "main",
+			RepoType:  types.DatasetRepo,
+		},
+		Card: dvCom.CardData{
+			DatasetInfos: []dvCom.DatasetInfo{
+				{ConfigName: "default", Splits: []dvCom.Split{{Name: "train"}}},
+			},
+		},
+	})
+	require.ErrorContains(t, err, "glob metacharacters")
+
+	_, statErr := os.Stat(cacheDir)
+	require.True(t, os.IsNotExist(statErr))
+}
+
+type parquetWriteCall struct {
+	method      string
+	objectNames []string
+	path        string
+}
+
+type recordingParquetWriter struct {
+	calls []parquetWriteCall
+}
+
+func (w *recordingParquetWriter) ConvertToParquet(ctx context.Context, method string, objNames []string, thread int, path string) error {
+	w.calls = append(w.calls, parquetWriteCall{
+		method:      method,
+		objectNames: append([]string(nil), objNames...),
+		path:        path,
+	})
+	return nil
+}
+
+func TestActivity_ConvertToParquetFiles_AcceptsLegacyCacheRoot(t *testing.T) {
+	realRoot := t.TempDir()
+	linkRoot := filepath.Join(t.TempDir(), "cache")
+	require.NoError(t, os.Symlink(realRoot, linkRoot))
+
+	cfg := &config.Config{}
+	cfg.DataViewer.CacheDir = linkRoot
+	req := types.UpdateViewerReq{
+		Namespace: "testns",
+		Name:      "testname",
+		Branch:    "main",
+		RepoType:  types.DatasetRepo,
+		RepoID:    int64(1),
+	}
+	content := `{"id":1}`
+	mockGitServer := mockGit.NewMockGitServer(t)
+	mockGitServer.EXPECT().GetRepoFileReader(mock.Anything, gitserver.GetRepoInfoByPathReq{
+		Namespace: req.Namespace,
+		Name:      req.Name,
+		Ref:       req.Branch,
+		Path:      "data/a.json",
+		RepoType:  req.RepoType,
+	}).Return(io.NopCloser(strings.NewReader(content)), int64(len(content)), nil)
+
+	writer := &recordingParquetWriter{}
+	activity := &dataViewerActivityImpl{
+		cfg:       cfg,
+		gitServer: mockGitServer,
+		newParquetWriter: func(context.Context, *config.Config) (parquet.Writer, error) {
+			return writer, nil
+		},
+	}
+
+	suite := &testsuite.WorkflowTestSuite{}
+	env := suite.NewTestActivityEnvironment()
+	env.RegisterActivity(activity.DownloadSplitFiles)
+	env.RegisterActivity(activity.ConvertToParquetFiles)
+
+	value, err := env.ExecuteActivity(activity.DownloadSplitFiles, dvCom.DownloadFileReq{
+		Req: req,
+		Card: dvCom.CardData{
+			DatasetInfos: []dvCom.DatasetInfo{
+				{
+					ConfigName: "default",
+					Splits: []dvCom.Split{{
+						Name:    "train",
+						Origins: []dvCom.FileObject{{RepoFile: "data/a.json"}},
+					}},
+				},
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	var downloadCard dvCom.DownloadCard
+	require.NoError(t, value.Get(&downloadCard))
+	require.Len(t, downloadCard.Subsets, 1)
+	require.Len(t, downloadCard.Subsets[0].Splits, 1)
+
+	resolvedRoot, err := resolveCacheRoot(realRoot)
+	require.NoError(t, err)
+	split := &downloadCard.Subsets[0].Splits[0]
+	require.True(t, strings.HasPrefix(split.LocalPath, resolvedRoot+string(filepath.Separator)))
+	require.True(t, strings.HasPrefix(split.ExportPath, resolvedRoot+string(filepath.Separator)))
+	expectedSplitPath := split.LocalPath
+	expectedExportPath := split.ExportPath
+	expectedInput := filepath.Join(expectedSplitPath, split.Files[0].LocalFileName)
+	for i := range split.Files {
+		require.True(t, strings.HasPrefix(split.Files[i].LocalRepoPath, resolvedRoot))
+		relativeRepoPath, err := filepath.Rel(resolvedRoot, split.Files[i].LocalRepoPath)
+		require.NoError(t, err)
+		split.Files[i].LocalRepoPath = filepath.Join(linkRoot, relativeRepoPath)
+	}
+	relativeSplitPath, err := filepath.Rel(resolvedRoot, split.LocalPath)
+	require.NoError(t, err)
+	split.LocalPath = filepath.Join(linkRoot, relativeSplitPath)
+	relativeExportPath, err := filepath.Rel(resolvedRoot, split.ExportPath)
+	require.NoError(t, err)
+	split.ExportPath = filepath.Join(linkRoot, relativeExportPath)
+
+	_, err = env.ExecuteActivity(activity.ConvertToParquetFiles, dvCom.ConvertReq{
+		Req:          req,
+		DownloadCard: downloadCard,
+		RepoDataType: RepoCsvData,
+	})
+	require.NoError(t, err)
+	require.Len(t, writer.calls, 1)
+	require.Equal(t, "read_csv_auto", writer.calls[0].method)
+	require.Equal(t, expectedExportPath+string(filepath.Separator), writer.calls[0].path)
+	require.NotContains(t, writer.calls[0].path, linkRoot)
+	require.NotContains(t, writer.calls[0].path, "*")
+
+	require.Equal(t, []string{expectedInput}, writer.calls[0].objectNames)
+	require.NotContains(t, expectedInput, linkRoot)
 }

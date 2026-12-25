@@ -162,4 +162,7 @@ type SubscribeParams struct {
 	AckWait time.Duration
 	// MaxDeliver configures how many times JetStream redelivers a message before stopping.
 	MaxDeliver int
+	// NakBackoff optionally delays JetStream callback-failure redelivery by
+	// delivery number. The last delay repeats. Empty keeps immediate Nak.
+	NakBackoff []time.Duration
 }

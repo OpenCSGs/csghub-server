@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"encoding/hex"
 	"log/slog"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"opencsg.com/csghub-server/api/httpbase"
@@ -26,12 +28,7 @@ func NewRepoHandler(config *config.Config) (*RepoHandler, error) {
 }
 
 func (h *RepoHandler) FullCheck(c *gin.Context) {
-	type request struct {
-		Namespace string               `json:"namespace"`
-		Name      string               `json:"name"`
-		RepoType  types.RepositoryType `json:"repo_type"`
-	}
-
+	type request types.RepoModerationRequest
 	var req request
 	// binding request and check error
 	if err := c.BindJSON(&req); err != nil {
@@ -40,11 +37,11 @@ func (h *RepoHandler) FullCheck(c *gin.Context) {
 		return
 	}
 
-	result, err := h.rc.RepoFullCheck(c.Request.Context(), component.RepoFullCheckRequest{
-		Namespace: req.Namespace,
-		Name:      req.Name,
-		RepoType:  req.RepoType,
-	})
+	if !validRepoCheck(types.RepoModerationRequest(req)) {
+		httpbase.BadRequest(c, "invalid moderation mode, branch or commit SHA")
+		return
+	}
+	result, err := h.rc.RepoFullCheck(c.Request.Context(), component.RepoFullCheckRequest(req))
 	if err != nil {
 		slog.ErrorContext(c.Request.Context(), "Failed to repo full check", slog.String("namespace", req.Namespace),
 			slog.String("name", req.Name), "error", err)
@@ -52,4 +49,18 @@ func (h *RepoHandler) FullCheck(c *gin.Context) {
 		return
 	}
 	httpbase.OK(c, result)
+}
+
+func validRepoCheck(req types.RepoModerationRequest) bool {
+	switch req.Mode {
+	case "", "full":
+		return req.Branch == "" && req.CommitSHA == ""
+	case "incremental":
+		if req.Branch == "" || (len(req.CommitSHA) != 40 && len(req.CommitSHA) != 64) || strings.Trim(req.CommitSHA, "0") == "" {
+			return false
+		}
+		_, err := hex.DecodeString(req.CommitSHA)
+		return err == nil
+	}
+	return false
 }

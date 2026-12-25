@@ -41,12 +41,14 @@ func TestRepoHandler_FullCheck(t *testing.T) {
 			return h.FullCheck
 		})
 		req := request{
+			Automatic: true,
 			Namespace: "admin",
 			Name:      "test_repo",
 			RepoType:  types.ModelRepo,
 		}
 
 		tester.mocks.rc.EXPECT().RepoFullCheck(mock.Anything, component.RepoFullCheckRequest{
+			Automatic: true,
 			Namespace: req.Namespace,
 			Name:      req.Name,
 			RepoType:  req.RepoType,
@@ -95,6 +97,7 @@ func TestRepoHandler_FullCheck(t *testing.T) {
 }
 
 type request struct {
+	Automatic bool                 `json:"automatic,omitempty"`
 	Namespace string               `json:"namespace"`
 	Name      string               `json:"name"`
 	RepoType  types.RepositoryType `json:"repo_type"`

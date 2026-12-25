@@ -7,6 +7,8 @@ import (
 	"go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin"
 	"log/slog"
 	"net/url"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	slogmulti "github.com/samber/slog-multi"
@@ -27,6 +29,27 @@ import (
 	"opencsg.com/csghub-server/common/config"
 	commonlog "opencsg.com/csghub-server/common/log"
 )
+
+var otelTracingEnabled atomic.Bool
+
+// IsTracingEnabled reports whether the global OpenTelemetry tracing SDK has been enabled.
+func IsTracingEnabled() bool {
+	return otelTracingEnabled.Load()
+}
+
+// SetTracingEnabled updates the global tracing-enabled flag. Intended for SDK setup and tests.
+func SetTracingEnabled(enabled bool) {
+	otelTracingEnabled.Store(enabled)
+}
+
+// IsOTelEnabled reports whether OpenTelemetry tracing is enabled for cfg.
+// When cfg is nil, it falls back to the process-wide SetupOTelSDK state.
+func IsOTelEnabled(cfg *config.Config) bool {
+	if cfg != nil {
+		return strings.TrimSpace(cfg.Instrumentation.OTLPEndpoint) != ""
+	}
+	return IsTracingEnabled()
+}
 
 func convEndpoint(s string) (string, error) {
 	u, err := url.Parse(s)
@@ -49,7 +72,8 @@ func convInsecure(s string) (bool, error) {
 }
 
 func SetupOTelSDK(ctx context.Context, config *config.Config, serviceName string) (func(context.Context) error, error) {
-	if config.Instrumentation.OTLPEndpoint == "" {
+	if !IsOTelEnabled(config) {
+		otelTracingEnabled.Store(false)
 		return func(ctx context.Context) error {
 			return nil
 		}, nil
@@ -111,15 +135,19 @@ func SetupOTelSDK(ctx context.Context, config *config.Config, serviceName string
 	}
 
 	tracerProvider := trace.NewTracerProvider(
-		trace.WithBatcher(traceExporter),
+		trace.WithSpanProcessor(NewRedactingSpanProcessor(trace.NewBatchSpanProcessor(traceExporter))),
 		trace.WithResource(res),
 	)
 	if err != nil {
 		handleErr(err)
 		return nil, err
 	}
-	shutdownFuncs = append(shutdownFuncs, tracerProvider.Shutdown)
+	shutdownFuncs = append(shutdownFuncs, func(ctx context.Context) error {
+		otelTracingEnabled.Store(false)
+		return tracerProvider.Shutdown(ctx)
+	})
 	otel.SetTracerProvider(tracerProvider)
+	otelTracingEnabled.Store(true)
 
 	optionsMetric := []otlpmetricgrpc.Option{
 		otlpmetricgrpc.WithEndpoint(endpoint),

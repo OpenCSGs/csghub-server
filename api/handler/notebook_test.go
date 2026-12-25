@@ -1,12 +1,18 @@
 package handler
 
 import (
+	"errors"
+	"fmt"
+	"net/http"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 	mockcomponent "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/component"
 	"opencsg.com/csghub-server/builder/testutil"
+	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 )
 
@@ -293,6 +299,24 @@ func TestNotebookHandler_Delete_ErrorFromComponent(t *testing.T) {
 	tester.Execute()
 	tester.ResponseEqCode(t, 500)
 }
+
+func TestNotebookHandler_Delete_NotFound(t *testing.T) {
+	tester := NewNotebookHandlerTester(t)
+	tester.WithHandleFunc(func(h *NotebookHandler) gin.HandlerFunc {
+		return h.Delete
+	})
+	tester.WithUser()
+	tester.WithParam("id", "123")
+
+	req := &types.DeleteNotebookReq{
+		CurrentUser: "u",
+		ID:          123,
+	}
+	tester.mocks.component.EXPECT().DeleteNotebook(tester.Ctx(), req).Return(errorx.ErrDatabaseNoRows)
+
+	tester.Execute()
+	tester.ResponseEqCode(t, 404)
+}
 func TestNotebookHandler_Update_Success(t *testing.T) {
 	tester := NewNotebookHandlerTester(t)
 	tester.WithHandleFunc(func(h *NotebookHandler) gin.HandlerFunc {
@@ -405,4 +429,120 @@ func TestNotebookHandler_Wakeup_ErrorFromComponent(t *testing.T) {
 
 	tester.Execute()
 	tester.ResponseEqCode(t, 500)
+}
+
+func TestNotebookHandler_Status_StopsOnAccessError(t *testing.T) {
+	tester := NewNotebookHandlerTester(t)
+	tester.WithHandleFunc(func(h *NotebookHandler) gin.HandlerFunc {
+		return h.Status
+	})
+	tester.WithUser()
+	tester.WithParam("id", "42")
+
+	req := &types.StatusNotebookReq{CurrentUser: "u", ID: 42}
+	tester.mocks.component.EXPECT().StatusNotebook(mock.Anything, req).
+		Return("Running", nil).Once()
+	tester.mocks.component.EXPECT().StatusNotebook(mock.Anything, req).
+		Return("", errorx.ErrInstanceShareExpiredOrRevoked).Once()
+
+	tester.Execute()
+	require.Equal(t, 200, tester.Response().Code)
+	body := tester.Response().Body.String()
+	require.Contains(t, body, "event:status")
+	require.Contains(t, body, "event:error")
+	require.Contains(t, body, errorx.ErrInstanceShareExpiredOrRevoked.Error())
+}
+
+func TestNotebookHandler_Status_TransientErrorDoesNotLeakOrTerminate(t *testing.T) {
+	tester := NewNotebookHandlerTester(t)
+	tester.WithHandleFunc(func(h *NotebookHandler) gin.HandlerFunc {
+		return h.Status
+	})
+	tester.WithUser()
+	tester.WithParam("id", "42")
+
+	req := &types.StatusNotebookReq{CurrentUser: "u", ID: 42}
+	tester.mocks.component.EXPECT().StatusNotebook(mock.Anything, req).
+		Return("Building", nil).Once()
+	tester.mocks.component.EXPECT().StatusNotebook(mock.Anything, req).
+		Return("", errors.New("pq: database connection refused")).Once()
+	tester.mocks.component.EXPECT().StatusNotebook(mock.Anything, req).
+		Return("Running", nil).Once()
+	tester.mocks.component.EXPECT().StatusNotebook(mock.Anything, req).
+		Return("", fmt.Errorf("wrap internal: %w", errorx.ErrInstanceShareExpiredOrRevoked)).Once()
+
+	tester.Execute()
+	require.Equal(t, 200, tester.Response().Code)
+	body := tester.Response().Body.String()
+	require.NotContains(t, body, "pq: database connection refused")
+	require.NotContains(t, body, "wrap internal:")
+	require.Contains(t, body, "event:status\ndata:Building")
+	require.Contains(t, body, "event:status\ndata:Running")
+	require.Contains(t, body, "event:error\ndata:"+errorx.ErrInstanceShareExpiredOrRevoked.Error())
+}
+
+func TestNotebookHandler_Status_DeniesBefore200(t *testing.T) {
+	cases := []struct {
+		name     string
+		err      error
+		wantCode int
+		wantBody string
+	}{
+		{
+			name:     "share expired or revoked",
+			err:      errorx.ErrInstanceShareExpiredOrRevoked,
+			wantCode: http.StatusForbidden,
+			wantBody: "SHARE-ERR-1",
+		},
+		{
+			name:     "forbidden",
+			err:      errorx.ErrForbidden,
+			wantCode: http.StatusForbidden,
+		},
+		{
+			name:     "unauthorized",
+			err:      errorx.ErrUnauthorized,
+			wantCode: http.StatusUnauthorized,
+		},
+		{
+			name:     "not found",
+			err:      errorx.ErrDatabaseNoRows,
+			wantCode: http.StatusNotFound,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tester := NewNotebookHandlerTester(t)
+			tester.WithHandleFunc(func(h *NotebookHandler) gin.HandlerFunc {
+				return h.Status
+			})
+			tester.WithUser()
+			tester.WithParam("id", "42")
+
+			req := &types.StatusNotebookReq{CurrentUser: "u", ID: 42}
+			tester.mocks.component.EXPECT().StatusNotebook(mock.Anything, req).
+				Return("", tc.err).Once()
+
+			tester.Execute()
+			require.Equal(t, tc.wantCode, tester.Response().Code)
+			require.NotEqual(t, "text/event-stream", tester.Response().Header().Get("Content-Type"))
+			if tc.wantBody != "" {
+				require.Contains(t, tester.Response().Body.String(), tc.wantBody)
+			}
+		})
+	}
+}
+
+func TestNotebookHandler_Logs_InvalidInstance(t *testing.T) {
+	tester := NewNotebookHandlerTester(t)
+	tester.WithHandleFunc(func(h *NotebookHandler) gin.HandlerFunc {
+		return h.Logs
+	})
+	tester.WithUser()
+	tester.WithParam("id", "123")
+	tester.WithQuery("instance", `pod"} or {app=~".*`)
+
+	tester.Execute()
+	tester.ResponseEqCode(t, http.StatusBadRequest)
 }

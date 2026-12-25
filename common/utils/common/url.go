@@ -375,3 +375,232 @@ func ExtractHostname(target string) string {
 
 	return host
 }
+
+var authHeaderLowerSet = map[string]struct{}{
+	"authorization":       {},
+	"proxy-authorization": {},
+	"cookie":              {},
+	"x-api-key":           {},
+	"api-key":             {},
+}
+
+var untrustedIdentityHeaderLowerSet = map[string]struct{}{
+	"user-id":                  {},
+	"user-name":                {},
+	"user-token":               {},
+	"user-email":               {},
+	"user-uuid":                {},
+	"x-academy-user-uuid":      {},
+	"isadmin":                  {},
+	"x-admin":                  {},
+	"x-admin-authorized":       {},
+	"x-csg-user-uuid":          {},
+	"x-csg-user-name":          {},
+	"x-csg-user-token":         {},
+	"x-csg-acp-user":           {},
+	"x-csg-desktop-credential": {},
+	"x-csg-access-token":       {},
+	"x-csghub-actor-id":        {},
+	"x-csghub-actor-name":      {},
+	"x-csghub-decision-id":     {},
+	"x-csghub-policy-version":  {},
+}
+
+var untrustedIdentityHeaderPrefixes = []string{
+	"x-admin",
+	"x-csg-user-",
+	"x-csghub-",
+	"x-opencsg-user-",
+	"x-user-",
+}
+
+var agentContextHeaderLowerSet = map[string]struct{}{
+	"x-csg-session-id": {},
+}
+
+var agentContextHeaderPrefixes = []string{
+	"x-csg-agent-",
+	"x-csghub-",
+}
+
+var authQueryParamNames = []string{"jwt", "jwt_token"}
+
+// StripAuthHeaders removes caller authentication headers before proxying to
+// downstream spaces, MCP servers, edge nodes, or third-party forward targets.
+func StripAuthHeaders(header http.Header) {
+	if header == nil {
+		return
+	}
+	for name := range header {
+		if _, matched := authHeaderLowerSet[strings.ToLower(name)]; matched {
+			delete(header, name)
+		}
+	}
+}
+
+// StripUntrustedIdentityHeaders removes all client-supplied internal identity
+// and privilege claim headers before a proxy rebuilds trusted identity headers
+// for its target service protocol. Standard headers such as User-Agent are
+// preserved.
+func StripUntrustedIdentityHeaders(header http.Header) {
+	if header == nil {
+		return
+	}
+	for name := range header {
+		lower := strings.ToLower(name)
+		if _, matched := untrustedIdentityHeaderLowerSet[lower]; matched {
+			delete(header, name)
+			continue
+		}
+		for _, prefix := range untrustedIdentityHeaderPrefixes {
+			if strings.HasPrefix(lower, prefix) {
+				delete(header, name)
+				break
+			}
+		}
+	}
+}
+
+// StripAgentContextHeaders removes client-supplied agent execution context and
+// CSGHub proxy context headers (X-CSG-Agent-*, X-CSG-Session-Id, X-CSGHub-*)
+// before proxying to downstream spaces, MCP servers, or third-party forward
+// targets. Callers that legitimately forward client-selected agent/session
+// routing headers (such as CSGBot / CodeAdapter) must not invoke this helper.
+func StripAgentContextHeaders(header http.Header) {
+	if header == nil {
+		return
+	}
+	for name := range header {
+		lower := strings.ToLower(name)
+		if _, matched := agentContextHeaderLowerSet[lower]; matched {
+			delete(header, name)
+			continue
+		}
+		for _, prefix := range agentContextHeaderPrefixes {
+			if strings.HasPrefix(lower, prefix) {
+				delete(header, name)
+				break
+			}
+		}
+	}
+}
+
+// ExtractQueryParamFold scans all '&' and ';' separated query segments (matching
+// StripQueryParams semantics) and extracts the first non-empty decoded value
+// whose decoded key matches key case-insensitively.
+//
+// It returns:
+//   - value: the first non-empty unescaped value among all matching segments
+//   - present: whether any segment's decoded key matched key (even with an empty value)
+//   - malformed: whether any matching segment had an invalid percent-escape in its value
+func ExtractQueryParamFold(rawQuery, key string) (value string, present bool, malformed bool) {
+	key = strings.TrimSpace(key)
+	if rawQuery == "" || key == "" {
+		return "", false, false
+	}
+	parts := strings.FieldsFunc(rawQuery, func(r rune) bool {
+		return r == '&' || r == ';'
+	})
+	for _, part := range parts {
+		rawKey, rawVal, _ := strings.Cut(part, "=")
+		decodedKey, keyErr := url.QueryUnescape(rawKey)
+		if keyErr != nil {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimSpace(decodedKey), key) {
+			continue
+		}
+		present = true
+		decodedVal, valErr := url.QueryUnescape(rawVal)
+		if valErr != nil {
+			malformed = true
+			continue
+		}
+		if decodedVal != "" && value == "" {
+			value = decodedVal
+		}
+	}
+	return value, present, malformed
+}
+
+// StripQueryParams removes the named parameters from rawQuery (case-insensitively),
+// preserving unrelated query encoding when rawQuery is valid and none of the named
+// parameters are present. When rawQuery is malformed (e.g. contains ';' separators
+// or invalid '%' escapes), it fails closed by splitting on both '&' and ';',
+// dropping all matching parameters as well as any malformed segments, and
+// re-encoding only the remaining valid parameters.
+func StripQueryParams(rawQuery string, keys ...string) string {
+	if rawQuery == "" || len(keys) == 0 {
+		return rawQuery
+	}
+	stripKeys := make(map[string]struct{}, len(keys))
+	for _, key := range keys {
+		normalized := strings.ToLower(strings.TrimSpace(key))
+		if normalized != "" {
+			stripKeys[normalized] = struct{}{}
+		}
+	}
+	if len(stripKeys) == 0 {
+		return rawQuery
+	}
+	query, err := url.ParseQuery(rawQuery)
+	if err == nil {
+		changed := false
+		for existingKey := range query {
+			if _, drop := stripKeys[strings.ToLower(strings.TrimSpace(existingKey))]; drop {
+				query.Del(existingKey)
+				changed = true
+			}
+		}
+		if !changed {
+			return rawQuery
+		}
+		return query.Encode()
+	}
+
+	// Malformed query: fail closed so invalid '%' escapes or ';' separators
+	// can never bypass credential stripping.
+	sanitized := make(url.Values)
+	parts := strings.FieldsFunc(rawQuery, func(r rune) bool {
+		return r == '&' || r == ';'
+	})
+	for _, part := range parts {
+		rawKey, rawVal, _ := strings.Cut(part, "=")
+		decodedKey, keyErr := url.QueryUnescape(rawKey)
+		if keyErr != nil {
+			continue
+		}
+		if _, drop := stripKeys[strings.ToLower(strings.TrimSpace(decodedKey))]; drop {
+			continue
+		}
+		decodedVal, valErr := url.QueryUnescape(rawVal)
+		if valErr != nil {
+			continue
+		}
+		sanitized.Add(decodedKey, decodedVal)
+	}
+	return sanitized.Encode()
+}
+
+// StripAuthQueryParams removes jwt and jwt_token query parameters from u.
+func StripAuthQueryParams(u *url.URL) {
+	if u == nil || u.RawQuery == "" {
+		return
+	}
+	u.RawQuery = StripQueryParams(u.RawQuery, authQueryParamNames...)
+}
+
+// SanitizeUntrustedProxyRequest removes caller credentials, untrusted identity
+// headers, agent execution context headers, X-CSG-Guest-ID, and auth query
+// parameters in a single shared boundary helper before forwarding to third-party
+// or user-hosted targets (or rebuilding trusted downstream identity headers).
+func SanitizeUntrustedProxyRequest(req *http.Request) {
+	if req == nil {
+		return
+	}
+	StripAuthHeaders(req.Header)
+	StripUntrustedIdentityHeaders(req.Header)
+	StripAgentContextHeaders(req.Header)
+	req.Header.Del("X-CSG-Guest-ID")
+	StripAuthQueryParams(req.URL)
+}

@@ -1,6 +1,7 @@
 package mq
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 
@@ -9,7 +10,10 @@ import (
 	"github.com/confluentinc/confluent-kafka-go/v2/kafka"
 )
 
-var _ MessageQueue = (*Kafka)(nil)
+var (
+	_ MessageQueue     = (*Kafka)(nil)
+	_ ContextPublisher = (*Kafka)(nil)
+)
 
 type Kafka struct {
 	cfg      *config.Config
@@ -39,6 +43,15 @@ func (k *Kafka) Publish(topic string, data []byte) error {
 		return fmt.Errorf("[kafka] failed to produce message error: %w", err)
 	}
 	return nil
+}
+
+func (k *Kafka) PublishContext(ctx context.Context, topic string, data []byte) error {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("[kafka] publish canceled before send to topic %s: %w", topic, err)
+		}
+	}
+	return k.Publish(topic, data)
 }
 
 func (k *Kafka) Subscribe(params SubscribeParams) error {

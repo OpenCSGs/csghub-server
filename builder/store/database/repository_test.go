@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"opencsg.com/csghub-server/common/utils/cryptox"
 	"os"
 	"os/exec"
 	"regexp"
@@ -26,9 +25,12 @@ import (
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/errorx"
+	"opencsg.com/csghub-server/common/modelmirror"
 	"opencsg.com/csghub-server/common/tests"
 	"opencsg.com/csghub-server/common/testutil"
 	"opencsg.com/csghub-server/common/types"
+	"opencsg.com/csghub-server/common/utils/cryptox"
+	"opencsg.com/csghub-server/mirror/admission"
 )
 
 // storeFixtureOptions supplies deterministic IDs and a tuple producer to test-data helpers.
@@ -120,6 +122,7 @@ func mockSQLPattern(parts ...string) string {
 
 // TestSQLFixtures_RuntimeValuesStayIsolated checks cached fixtures reuse each DB's own writes.
 func TestSQLFixtures_RuntimeValuesStayIsolated(t *testing.T) {
+	t.Parallel()
 	const steps = `{"default":[
 		{"sql":"INSERT INTO fixture_values (token, changed_at) VALUES ('{{ciphertext}}', '{{timestamp}}')","affected":1,
 		 "bindings":[{"kind":"ciphertext","value":"v1:rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr"},{"kind":"timestamp","value":"2026-01-01 00:00:00+00:00"}]},
@@ -148,6 +151,7 @@ func TestSQLFixtures_RuntimeValuesStayIsolated(t *testing.T) {
 
 // TestSQLFixtures_RuntimeDatesStayIsolated binds daily queries to each database's actual date.
 func TestSQLFixtures_RuntimeDatesStayIsolated(t *testing.T) {
+	t.Parallel()
 	const steps = `{"default":[{"sql":"SELECT '{{date}}' AS day","columns":["day"],"rows":[["2026-01-01"]],"bindings":[{"kind":"date","value":"2026-01-01"}]}]}`
 	fixtures := testutil.NewSQLFixtures(fmt.Sprintf(`{%q:%s,%q:%s}`, t.Name()+"/today", steps, t.Name()+"/tomorrow", steps))
 	for i, name := range []string{"today", "tomorrow"} {
@@ -164,6 +168,7 @@ func TestSQLFixtures_RuntimeDatesStayIsolated(t *testing.T) {
 // TestSQLFixtures_IndependentStatementsRejectDuplicates preserves transaction boundaries
 // while allowing each independent update once, in either order.
 func TestSQLFixtures_IndependentStatementsRejectDuplicates(t *testing.T) {
+	t.Parallel()
 	fixtures := testutil.NewSQLFixtures(fmt.Sprintf(`{%q:{"default":[
 		{"tx":"begin"},
 		{"sql":"UPDATE fixture_values SET value = 1 WHERE id = 1","affected":1,"group":"updates"},
@@ -192,6 +197,7 @@ func TestSQLFixtures_IndependentStatementsRejectDuplicates(t *testing.T) {
 // TestSQLFixtures_IndependentQueryShapes returns the matching page/count columns
 // when Bun's independent reads arrive in the opposite order.
 func TestSQLFixtures_IndependentQueryShapes(t *testing.T) {
+	t.Parallel()
 	fixtures := testutil.NewSQLFixtures(`{"TestSQLFixtures_IndependentQueryShapes":{"default":[
  {"group":"page","sql":"SELECT id, name FROM fixture_items","columns":["id","name"],"rows":[[7,"item"]]},
  {"group":"page","sql":"SELECT count(*) FROM fixture_items","columns":["count"],"rows":[[3]]}
@@ -212,6 +218,7 @@ func TestSQLFixtures_IndependentQueryShapes(t *testing.T) {
 // TestSQLFixtures_SavepointIdentifiersStayBound rejects releasing a different savepoint
 // even though both identifiers have Bun's generated identifier format.
 func TestSQLFixtures_SavepointIdentifiersStayBound(t *testing.T) {
+	t.Parallel()
 	recorded := "SP_" + strings.Repeat("a", 28)
 	actual := "SP_" + strings.Repeat("b", 28)
 	wrong := "SP_" + strings.Repeat("c", 28)
@@ -236,6 +243,7 @@ func TestSQLFixtures_SavepointIdentifiersStayBound(t *testing.T) {
 
 // TestRepoStore_UpdateDescriptionIfEmpty verifies that existing descriptions are preserved.
 func TestRepoStore_UpdateDescriptionIfEmpty(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	ctx := context.Background()
@@ -267,6 +275,7 @@ func TestRepoStore_UpdateDescriptionIfEmpty(t *testing.T) {
 
 // TestRepoStore_UpdateRepoPreservesXnetMigrationIntent owns setup and SQL expectations for each selected scenario.
 func TestRepoStore_UpdateRepoPreservesXnetMigrationIntent(t *testing.T) {
+	t.Parallel()
 	sqlFixturesRepository.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -305,6 +314,7 @@ func TestRepoStore_UpdateRepoPreservesXnetMigrationIntent(t *testing.T) {
 
 // TestRepositoryGitalyPath verifies mirror workers derive both legacy and hashed storage paths from loaded metadata.
 func TestRepositoryGitalyPath(t *testing.T) {
+	t.Parallel()
 	t.Run("legacy path", func(t *testing.T) {
 		repo := database.Repository{
 			RepositoryType: types.ModelRepo,
@@ -332,6 +342,7 @@ func TestRepositoryGitalyPath(t *testing.T) {
 }
 
 func TestRepoStore_CRUD(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -537,6 +548,7 @@ func TestRepoStore_MoveOutRejectsDeletedSourceRepository(t *testing.T) {
 
 // TestRepoStore_MixedCaseMoveIsIncludedInRootDeletion checks business outcomes and ordered SQL calls with mocks.
 func TestRepoStore_MixedCaseMoveIsIncludedInRootDeletion(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 
@@ -570,6 +582,7 @@ func TestRepoStore_MixedCaseMoveIsIncludedInRootDeletion(t *testing.T) {
 }
 
 func TestRepoStore_UpdateRepoFileDownloads(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -611,6 +624,7 @@ func TestRepoStore_UpdateRepoFileDownloads(t *testing.T) {
 }
 
 func TestRepoStore_UpdateRepoCloneDownloads(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -653,6 +667,7 @@ func TestRepoStore_UpdateRepoCloneDownloads(t *testing.T) {
 }
 
 func TestRepoStore_Tags(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -704,6 +719,7 @@ func TestRepoStore_Tags(t *testing.T) {
 }
 
 func TestRepoStore_SetUpdateTimeByPath(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -731,6 +747,7 @@ func TestRepoStore_SetUpdateTimeByPath(t *testing.T) {
 }
 
 func TestRepoStore_PublicToUserSimple(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -1013,6 +1030,7 @@ type repoSearchCase struct {
 
 // TestRepoStore_PublicToUserSearch_Sqlite owns setup and SQL expectations for each selected scenario.
 func TestRepoStore_PublicToUserSearch_Sqlite(t *testing.T) {
+	t.Parallel()
 	sqlFixturesRepository.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -1061,7 +1079,7 @@ func TestRepoStore_PublicToUserSearch_Sqlite(t *testing.T) {
 					if c.admin {
 						scope = database.NewRepositoryAccessScope(database.RepositoryAccessAdmin, nil)
 					}
-					rs, count, err := store.PublicToUserWithAccess(ctx, c.repoType, scope, &types.RepoFilter{
+					rs, meta, err := store.PublicToUserWithAccess(ctx, c.repoType, scope, &types.RepoFilter{
 						Tags:   c.tags,
 						Sort:   c.sort,
 						Search: c.search,
@@ -1073,7 +1091,7 @@ func TestRepoStore_PublicToUserSearch_Sqlite(t *testing.T) {
 						names = append(names, r.Name)
 					}
 					require.ElementsMatch(t, c.expected, names)
-					require.Equal(t, len(c.expected), count)
+					require.Equal(t, len(c.expected), meta.Total)
 				}
 				if count > 0 {
 					query()
@@ -1086,6 +1104,7 @@ func TestRepoStore_PublicToUserSearch_Sqlite(t *testing.T) {
 }
 
 func TestRepoStore_PublicToUserWithAccessFiltersPrivateRepositories(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -1133,6 +1152,7 @@ func TestRepoStore_PublicToUserWithAccessFiltersPrivateRepositories(t *testing.T
 
 // TestRepoStore_PublicToUserSearch owns setup and SQL expectations for each selected scenario.
 func TestRepoStore_PublicToUserSearch(t *testing.T) {
+	t.Parallel()
 	sqlFixturesRepository.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -1172,7 +1192,7 @@ func TestRepoStore_PublicToUserSearch(t *testing.T) {
 					if c.admin {
 						scope = database.NewRepositoryAccessScope(database.RepositoryAccessAdmin, nil)
 					}
-					rs, count, err := store.PublicToUserWithAccess(ctx, c.repoType, scope, &types.RepoFilter{
+					rs, meta, err := store.PublicToUserWithAccess(ctx, c.repoType, scope, &types.RepoFilter{
 						Tags:   c.tags,
 						Sort:   c.sort,
 						Search: c.search,
@@ -1184,7 +1204,7 @@ func TestRepoStore_PublicToUserSearch(t *testing.T) {
 						names = append(names, r.Name)
 					}
 					require.ElementsMatch(t, c.expected, names)
-					require.Equal(t, len(c.expected), count)
+					require.Equal(t, len(c.expected), meta.Total)
 				}
 				if count > 0 {
 					query()
@@ -1198,6 +1218,7 @@ func TestRepoStore_PublicToUserSearch(t *testing.T) {
 
 // TestRepoStore_SearchCacheSeparatesSearchTerms keeps alternating searches within one independently owned cache.
 func TestRepoStore_SearchCacheSeparatesSearchTerms(t *testing.T) {
+	t.Parallel()
 	for _, v2 := range []bool{false, true} {
 		t.Run(fmt.Sprintf("v2=%t", v2), func(t *testing.T) {
 			db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -1228,7 +1249,11 @@ func TestRepoStore_SearchCacheSeparatesSearchTerms(t *testing.T) {
 				if v2 {
 					rows, count, err = store.PublicToUserV2WithAccess(ctx, types.CodeRepo, scope, filter, 10, 1)
 				} else {
-					rows, count, err = store.PublicToUserWithAccess(ctx, types.CodeRepo, scope, filter, 10, 1)
+					var meta *types.RepoPageMeta
+					rows, meta, err = store.PublicToUserWithAccess(ctx, types.CodeRepo, scope, filter, 10, 1)
+					if meta != nil {
+						count = meta.Total
+					}
 				}
 				require.NoError(t, err, query.search)
 				names := make([]string, 0, len(rows))
@@ -1247,6 +1272,7 @@ func TestRepoStore_SearchCacheSeparatesSearchTerms(t *testing.T) {
 
 // TestSearchCacheIsolationSubtestsRerunIndependently checks each API variant twice without its sibling.
 func TestSearchCacheIsolationSubtestsRerunIndependently(t *testing.T) {
+	t.Parallel()
 	testutil.CheckSQLFixtureSubtestReruns(t, []string{
 		"TestRepoStore_SearchCacheSeparatesSearchTerms/v2=false",
 		"TestRepoStore_SearchCacheSeparatesSearchTerms/v2=true",
@@ -1255,6 +1281,7 @@ func TestSearchCacheIsolationSubtestsRerunIndependently(t *testing.T) {
 
 // TestRepoStore_PublicToUser owns setup and SQL expectations for each selected scenario.
 func TestRepoStore_PublicToUser(t *testing.T) {
+	t.Parallel()
 	sqlFixturesRepository.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -1410,7 +1437,7 @@ func TestRepoStore_PublicToUser(t *testing.T) {
 				if c.admin {
 					scope = database.NewRepositoryAccessScope(database.RepositoryAccessAdmin, nil)
 				}
-				rs, count, err := store.PublicToUserWithAccess(ctx, c.repoType, scope, &types.RepoFilter{
+				rs, meta, err := store.PublicToUserWithAccess(ctx, c.repoType, scope, &types.RepoFilter{
 					Tags:   c.tags,
 					Sort:   c.sort,
 					Search: c.search,
@@ -1421,7 +1448,7 @@ func TestRepoStore_PublicToUser(t *testing.T) {
 				for _, r := range rs {
 					names = append(names, r.Name)
 				}
-				require.Equal(t, len(c.expected), count)
+				require.Equal(t, len(c.expected), meta.Total)
 				require.Equal(t, c.expected, names)
 
 			}})
@@ -1431,6 +1458,7 @@ func TestRepoStore_PublicToUser(t *testing.T) {
 }
 
 func TestRepoStore_PublicToUserComplianceStatus(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -1473,7 +1501,7 @@ func TestRepoStore_PublicToUserComplianceStatus(t *testing.T) {
 	}
 
 	status := types.ComplianceStatusPendingReview
-	repos, count, err := store.PublicToUserWithAccess(
+	repos, meta, err := store.PublicToUserWithAccess(
 		ctx,
 		types.ModelRepo,
 		database.NewRepositoryAccessScope(database.RepositoryAccessPublic, nil),
@@ -1482,11 +1510,12 @@ func TestRepoStore_PublicToUserComplianceStatus(t *testing.T) {
 		1,
 	)
 	require.NoError(t, err)
-	require.Equal(t, 1, count)
+	require.Equal(t, 1, meta.Total)
 	require.Equal(t, "pending-model", repos[0].Name)
 }
 
 func TestRepoStore_PublicToUserOwnerFilter(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -1507,26 +1536,27 @@ func TestRepoStore_PublicToUserOwnerFilter(t *testing.T) {
 		require.Nil(t, err)
 	}
 
-	rs, count, err := store.PublicToUserWithAccess(ctx, types.CodeRepo, database.NewRepositoryAccessScope(database.RepositoryAccessPublic, nil), &types.RepoFilter{
+	rs, meta, err := store.PublicToUserWithAccess(ctx, types.CodeRepo, database.NewRepositoryAccessScope(database.RepositoryAccessPublic, nil), &types.RepoFilter{
 		Owner: "owner",
 		Sort:  "recently_update",
 	}, 10, 1)
 	require.Nil(t, err)
-	require.Equal(t, 1, count)
+	require.Equal(t, 1, meta.Total)
 	require.Len(t, rs, 1)
 	require.Equal(t, "owner/match", rs[0].Path)
 
-	rs, count, err = store.PublicToUserWithAccess(ctx, types.CodeRepo, database.NewRepositoryAccessScope(database.RepositoryAccessPublic, nil), &types.RepoFilter{
+	rs, meta, err = store.PublicToUserWithAccess(ctx, types.CodeRepo, database.NewRepositoryAccessScope(database.RepositoryAccessPublic, nil), &types.RepoFilter{
 		Owner: "own_er",
 		Sort:  "recently_update",
 	}, 10, 1)
 	require.Nil(t, err)
-	require.Equal(t, 1, count)
+	require.Equal(t, 1, meta.Total)
 	require.Len(t, rs, 1)
 	require.Equal(t, "own_er/match", rs[0].Path)
 }
 
 func TestRepoStore_PublicToUserRangeFilters(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -1617,25 +1647,25 @@ func TestRepoStore_PublicToUserRangeFilters(t *testing.T) {
 	require.Nil(t, err)
 
 	zero := 0.0
-	repos, count, err := store.PublicToUserWithAccess(ctx, types.ModelRepo, database.NewRepositoryAccessScope(database.RepositoryAccessPublic, nil), &types.RepoFilter{
+	repos, meta, err := store.PublicToUserWithAccess(ctx, types.ModelRepo, database.NewRepositoryAccessScope(database.RepositoryAccessPublic, nil), &types.RepoFilter{
 		Sort:           "recently_update",
 		ModelParamsMin: &zero,
 		ModelParamsMax: &zero,
 	}, 10, 1)
 	require.Nil(t, err)
-	require.Equal(t, 1, count)
+	require.Equal(t, 1, meta.Total)
 	require.Len(t, repos, 1)
 	require.Equal(t, "valid-zero-model", repos[0].Name)
 
 	modelParamsMin := 2.0
 	modelParamsMax := 8.0
-	repos, count, err = store.PublicToUserWithAccess(ctx, types.ModelRepo, database.NewRepositoryAccessScope(database.RepositoryAccessPublic, nil), &types.RepoFilter{
+	repos, meta, err = store.PublicToUserWithAccess(ctx, types.ModelRepo, database.NewRepositoryAccessScope(database.RepositoryAccessPublic, nil), &types.RepoFilter{
 		Sort:           "recently_update",
 		ModelParamsMin: &modelParamsMin,
 		ModelParamsMax: &modelParamsMax,
 	}, 10, 1)
 	require.Nil(t, err)
-	require.Equal(t, 1, count)
+	require.Equal(t, 1, meta.Total)
 	require.Equal(t, "large-model", repos[0].Name)
 
 	smallDataset, err := store.CreateRepo(ctx, withTupleNamespace(t, db, database.Repository{
@@ -1694,17 +1724,18 @@ func TestRepoStore_PublicToUserRangeFilters(t *testing.T) {
 
 	repoSizeMin := int64(1000)
 	repoSizeMax := int64(20000)
-	repos, count, err = store.PublicToUserWithAccess(ctx, types.DatasetRepo, database.NewRepositoryAccessScope(database.RepositoryAccessPublic, nil), &types.RepoFilter{
+	repos, meta, err = store.PublicToUserWithAccess(ctx, types.DatasetRepo, database.NewRepositoryAccessScope(database.RepositoryAccessPublic, nil), &types.RepoFilter{
 		Sort:        "recently_update",
 		RepoSizeMin: &repoSizeMin,
 		RepoSizeMax: &repoSizeMax,
 	}, 10, 1)
 	require.Nil(t, err)
-	require.Equal(t, 1, count)
+	require.Equal(t, 1, meta.Total)
 	require.Equal(t, "large-dataset", repos[0].Name)
 }
 
 func TestRepoStore_IsMirrorRepo(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -1731,6 +1762,7 @@ func TestRepoStore_IsMirrorRepo(t *testing.T) {
 }
 
 func TestRepoStore_WithMirror(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -1759,6 +1791,7 @@ func TestRepoStore_WithMirror(t *testing.T) {
 }
 
 func TestRepoStore_ListRepoByDeployType(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -1851,6 +1884,7 @@ func TestRepoStore_ListRepoByDeployType(t *testing.T) {
 }
 
 func TestRepoStore_CleanRelationsByRepoID(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -1956,6 +1990,7 @@ func TestRepoStore_CleanRelationsByRepoID(t *testing.T) {
 }
 
 func TestRepoStore_DeleteAllFiles(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
 	ctx := context.TODO()
 
@@ -1971,6 +2006,7 @@ func TestRepoStore_DeleteAllFiles(t *testing.T) {
 }
 
 func TestRepoStore_DeleteAllTags(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
 	ctx := context.TODO()
 
@@ -1987,6 +2023,7 @@ func TestRepoStore_DeleteAllTags(t *testing.T) {
 
 // TestRepoStore_UpdateLicenseByTag preserves missing-tag behavior and model/dataset compliance classification.
 func TestRepoStore_UpdateLicenseByTag(t *testing.T) {
+	t.Parallel()
 	sqlFixturesRepository.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -2040,6 +2077,7 @@ func TestRepoStore_UpdateLicenseByTag(t *testing.T) {
 
 // TestRepoStore_UpdateLicenseByTagPreservesOtherSettings checks business outcomes and ordered SQL calls with mocks.
 func TestRepoStore_UpdateLicenseByTagPreservesOtherSettings(t *testing.T) {
+	t.Parallel()
 	sqlFixturesRepository.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -2090,6 +2128,7 @@ func TestRepoStore_UpdateLicenseByTagPreservesOtherSettings(t *testing.T) {
 }
 
 func TestRepoStore_GetRepoRuntimeByID(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -2122,6 +2161,7 @@ func TestRepoStore_GetRepoRuntimeByID(t *testing.T) {
 }
 
 func TestRepoStore_BatchMethods(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -2290,6 +2330,7 @@ func TestRepoStore_BatchMethods(t *testing.T) {
 }
 
 func TestRepoStore_FindMirrorReposByUserAndSource(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -2343,6 +2384,7 @@ func TestRepoStore_FindMirrorReposByUserAndSource(t *testing.T) {
 }
 
 func TestRepoStore_UpdateSourcePath(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -2388,6 +2430,7 @@ func TestRepoStore_UpdateSourcePath(t *testing.T) {
 }
 
 func TestRepoStore_FindMirrorReposWithBatch(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -2415,6 +2458,7 @@ func TestRepoStore_FindMirrorReposWithBatch(t *testing.T) {
 }
 
 func TestRepoStore_BulkUpdateSourcePath(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -2452,6 +2496,7 @@ func TestRepoStore_BulkUpdateSourcePath(t *testing.T) {
 }
 
 func TestRepoStore_FindByMirrorSourceURL(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -2481,6 +2526,7 @@ func TestRepoStore_FindByMirrorSourceURL(t *testing.T) {
 }
 
 func TestRepoStore_RefreshLFSObjectsSize(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -2521,6 +2567,7 @@ func TestRepoStore_RefreshLFSObjectsSize(t *testing.T) {
 
 // TestRepoStore_FindMirrorFinishedPrivateModelRepo selects only explicit publication intents.
 func TestRepoStore_FindMirrorFinishedPrivateModelRepo(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -2541,6 +2588,7 @@ func TestRepoStore_FindMirrorFinishedPrivateModelRepo(t *testing.T) {
 }
 
 func TestRepoStore_BatchUpdate(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -2593,6 +2641,7 @@ func TestRepoStore_BatchUpdate(t *testing.T) {
 }
 
 func TestRepoStore_FindByRepoTypeAndPaths(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -2641,6 +2690,7 @@ func TestRepoStore_FindByRepoTypeAndPaths(t *testing.T) {
 
 // TestRepoStore_FindWithMirror verifies repository lookup loads its mirror association.
 func TestRepoStore_FindWithMirror(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -2669,6 +2719,7 @@ func TestRepoStore_FindWithMirror(t *testing.T) {
 }
 
 func TestRepoStore_PublicToUserMirror(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -2749,6 +2800,7 @@ func TestRepoStore_PublicToUserMirror(t *testing.T) {
 }
 
 func TestRepoStore_FindUnhashedRepos(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -2801,6 +2853,7 @@ func TestRepoStore_FindUnhashedRepos(t *testing.T) {
 }
 
 func TestRepoStore_PublicToUserWithCacheFailed(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -2828,7 +2881,7 @@ func TestRepoStore_PublicToUserWithCacheFailed(t *testing.T) {
 		search:   "billionaire",
 		expected: []string{"ChineseBlue", "ChineseMedicalBooksCollection"},
 	}
-	rs, count, err := store.PublicToUserWithAccess(ctx, c.repoType,
+	rs, meta, err := store.PublicToUserWithAccess(ctx, c.repoType,
 		database.NewRepositoryAccessScope(database.RepositoryAccessPublic, nil), &types.RepoFilter{
 			Tags:   c.tags,
 			Sort:   c.sort,
@@ -2841,10 +2894,11 @@ func TestRepoStore_PublicToUserWithCacheFailed(t *testing.T) {
 		names = append(names, r.Name)
 	}
 	require.ElementsMatch(t, c.expected, names)
-	require.Equal(t, len(c.expected), count)
+	require.Equal(t, len(c.expected), meta.Total)
 }
 
 func TestRepoStore_UpdateRepoSensitiveCheckStatus(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -2870,6 +2924,7 @@ func TestRepoStore_UpdateRepoSensitiveCheckStatus(t *testing.T) {
 }
 
 func TestRepoStore_GetReposBySearch(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
 
 	ctx := context.TODO()
@@ -2901,6 +2956,7 @@ func TestRepoStore_GetReposBySearch(t *testing.T) {
 
 // TestRepoStore_SearchCacheAndTagMappingContracts verifies business decisions and ordered SQL calls without PostgreSQL.
 func TestRepoStore_SearchCacheAndTagMappingContracts(t *testing.T) {
+	t.Parallel()
 	sqlFixturesRepository.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -2943,7 +2999,11 @@ func TestRepoStore_SearchCacheAndTagMappingContracts(t *testing.T) {
 						if v2 {
 							rows, count, err = store.PublicToUserV2WithAccess(ctx, types.CodeRepo, scope, filter, 1, 1)
 						} else {
-							rows, count, err = store.PublicToUserWithAccess(ctx, types.CodeRepo, scope, filter, 1, 1)
+							var meta *types.RepoPageMeta
+							rows, meta, err = store.PublicToUserWithAccess(ctx, types.CodeRepo, scope, filter, 1, 1)
+							if meta != nil {
+								count = meta.Total
+							}
 						}
 						require.NoError(t, err)
 						require.Equal(t, 1, count)
@@ -2971,6 +3031,7 @@ func TestRepoStore_SearchCacheAndTagMappingContracts(t *testing.T) {
 // TestRepoStore_VisibilityWithUnchangedInheritance keeps explicit visibility requests
 // out of the inheritance no-op path without enqueueing unchanged permissions.
 func TestRepoStore_VisibilityWithUnchangedInheritance(t *testing.T) {
+	t.Parallel()
 	sqlFixturesRepository.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -3017,6 +3078,16 @@ func TestRepoStore_VisibilityWithUnchangedInheritance(t *testing.T) {
 	})
 }
 
+// Recorded SQL rows predate metadata binding. Model the admitted task in
+// these store tests without changing the recorded SQL or bypassing the gate.
+func canPublishAdmittedFixture(e modelmirror.PublicationEvidence) bool {
+	if s, err := modelmirror.ReadSnapshot(e.Commit, e.Receipt); err == nil && s.MetadataDigest == "" {
+		s.MetadataDigest = admission.MetadataDigest(e.SourceURL, e.Path, e.Description)
+		e.Receipt = s.Receipt()
+	}
+	return admission.CanPublish(e)
+}
+
 // newPublicationFixture creates a private model with a current successful mirror task.
 // newPublicationFixture accepts optional dependencies for deterministic SQL mock fixtures.
 func newPublicationFixture(t *testing.T, db *database.DB, name string, pending bool, status types.SensitiveCheckStatus, options ...storeFixtureOptions) (*database.Repository, *database.Mirror) {
@@ -3043,6 +3114,7 @@ func newPublicationFixture(t *testing.T, db *database.DB, name string, pending b
 
 // TestRepoStore_PublishPendingModelRepo checks one-time publication and current-task eligibility.
 func TestRepoStore_PublishPendingModelRepo(t *testing.T) {
+	t.Parallel()
 	sqlFixturesRepository.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -3080,8 +3152,8 @@ func TestRepoStore_PublishPendingModelRepo(t *testing.T) {
 						require.NotEqual(t, repo.ID, candidate.ID)
 					}
 				}
-				require.NoError(t, store.PublishPendingModelRepo(ctx, repo.ID))
-				require.NoError(t, store.PublishPendingModelRepo(ctx, repo.ID))
+				require.NoError(t, store.PublishPendingModelRepo(ctx, repo.ID, canPublishAdmittedFixture))
+				require.NoError(t, store.PublishPendingModelRepo(ctx, repo.ID, canPublishAdmittedFixture))
 				got, err := store.FindById(ctx, repo.ID)
 				require.NoError(t, err)
 				require.Equal(t, !tc.wantPublic, got.Private)
@@ -3095,6 +3167,7 @@ func TestRepoStore_PublishPendingModelRepo(t *testing.T) {
 // TestRepoStore_PrivateSettingCancelsPendingPublish covers both unchanged private settings
 // and private settings after publication, including stale candidates and metadata snapshots.
 func TestRepoStore_PrivateSettingCancelsPendingPublish(t *testing.T) {
+	t.Parallel()
 	sqlFixturesRepository.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -3109,19 +3182,19 @@ func TestRepoStore_PrivateSettingCancelsPendingPublish(t *testing.T) {
 				repo, _ := newPublicationFixture(t, db, fmt.Sprintf("cancel-%t", publishFirst), true, types.SensitiveCheckPass, fixtureOptions)
 				stale := *repo
 				if publishFirst {
-					require.NoError(t, store.PublishPendingModelRepo(ctx, repo.ID))
+					require.NoError(t, store.PublishPendingModelRepo(ctx, repo.ID, canPublishAdmittedFixture))
 				}
 				got, err := store.UpdateRepo(ctx, *repo, types.RepositoryUpdateOptions{Private: new(true)})
 				require.NoError(t, err)
 				require.True(t, got.Private)
 				require.False(t, got.PendingPublish)
 				// Neither a stale scheduler candidate nor a metadata edit may undo cancellation.
-				require.NoError(t, store.PublishPendingModelRepo(ctx, repo.ID))
+				require.NoError(t, store.PublishPendingModelRepo(ctx, repo.ID, canPublishAdmittedFixture))
 				stale.Private = false
 				stale.Description = "new description"
 				_, err = store.UpdateRepo(ctx, stale)
 				require.NoError(t, err)
-				require.NoError(t, store.PublishPendingModelRepo(ctx, repo.ID))
+				require.NoError(t, store.PublishPendingModelRepo(ctx, repo.ID, canPublishAdmittedFixture))
 				got, err = store.FindById(ctx, repo.ID)
 				require.NoError(t, err)
 				require.True(t, got.Private)
@@ -3136,6 +3209,7 @@ func TestRepoStore_PrivateSettingCancelsPendingPublish(t *testing.T) {
 // TestRepoStore_UpdateRepoDefersModelPublication keeps incomplete models private
 // and preserves cancellation across the actual task requeue transaction.
 func TestRepoStore_UpdateRepoDefersModelPublication(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -3168,7 +3242,7 @@ func TestRepoStore_UpdateRepoDefersModelPublication(t *testing.T) {
 	retried, err = tasks.UpdateStatusAndRepoSyncStatus(ctx, retried, database.MirrorNoLfsToSync)
 	require.NoError(t, err)
 	require.Equal(t, types.MirrorLfsSyncFinished, retried.Status)
-	require.NoError(t, store.PublishPendingModelRepo(ctx, repo.ID))
+	require.NoError(t, store.PublishPendingModelRepo(ctx, repo.ID, canPublishAdmittedFixture))
 	got, err = store.FindById(ctx, repo.ID)
 	require.NoError(t, err)
 	require.True(t, got.Private)
@@ -3197,6 +3271,7 @@ func newMirrorDeletionFixture(t *testing.T, db *database.DB, name string, syncSt
 
 // TestRepoStore_PublicModelAfterMirrorDelete preserves manual visibility after real active/failed mirror deletion.
 func TestRepoStore_PublicModelAfterMirrorDelete(t *testing.T) {
+	t.Parallel()
 	sqlFixturesRepository.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -3226,7 +3301,7 @@ func TestRepoStore_PublicModelAfterMirrorDelete(t *testing.T) {
 				require.NoError(t, err)
 				_, err = store.UpdateRepo(ctx, *got)
 				require.NoError(t, err)
-				require.NoError(t, store.PublishPendingModelRepo(ctx, repo.ID))
+				require.NoError(t, store.PublishPendingModelRepo(ctx, repo.ID, canPublishAdmittedFixture))
 				persisted, err = store.FindById(ctx, repo.ID)
 				require.NoError(t, err)
 				require.True(t, persisted.Private)
@@ -3241,6 +3316,7 @@ func TestRepoStore_PublicModelAfterMirrorDelete(t *testing.T) {
 // check-status update, and explicit public request without rewriting persisted intent.
 // An immediate request must still leave unfinished synchronization hidden.
 func TestRepoStore_ImmediatePublicCommandFromPendingState(t *testing.T) {
+	t.Parallel()
 	sqlFixturesRepository.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -3291,6 +3367,7 @@ func TestRepoStore_ImmediatePublicCommandFromPendingState(t *testing.T) {
 
 // TestRepoStore_PublicModelKeepsSynchronizationHidden excludes bound terminal mirrors and pending initial bindings from the exception.
 func TestRepoStore_PublicModelKeepsSynchronizationHidden(t *testing.T) {
+	t.Parallel()
 	sqlFixturesRepository.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -3323,6 +3400,7 @@ func TestRepoStore_PublicModelKeepsSynchronizationHidden(t *testing.T) {
 
 // TestRepoStore_ManualPublicSensitiveCheckGuard checks every review state and repository type.
 func TestRepoStore_ManualPublicSensitiveCheckGuard(t *testing.T) {
+	t.Parallel()
 	sqlFixturesRepository.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -3380,6 +3458,7 @@ func TestRepoStore_ManualPublicSensitiveCheckGuard(t *testing.T) {
 
 // TestRepoStore_ManualPublicChecksLatestSensitiveStatus checks business outcomes and ordered SQL calls with mocks.
 func TestRepoStore_ManualPublicChecksLatestSensitiveStatus(t *testing.T) {
+	t.Parallel()
 	sqlFixturesRepository.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -3422,6 +3501,7 @@ func TestRepoStore_ManualPublicChecksLatestSensitiveStatus(t *testing.T) {
 
 // TestRepoStore_ModelPublicSettingChecksLatestMirrorBinding checks business outcomes and ordered SQL calls with mocks.
 func TestRepoStore_ModelPublicSettingChecksLatestMirrorBinding(t *testing.T) {
+	t.Parallel()
 	sqlFixturesRepository.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -3483,7 +3563,7 @@ func TestRepoStore_ModelPublicSettingChecksLatestMirrorBinding(t *testing.T) {
 					require.NoError(t, err)
 					_, err = tasks.UpdateStatusAndRepoSyncStatus(ctx, started, database.MirrorNoLfsToSync)
 					require.NoError(t, err)
-					require.NoError(t, store.PublishPendingModelRepo(ctx, repo.ID))
+					require.NoError(t, store.PublishPendingModelRepo(ctx, repo.ID, canPublishAdmittedFixture))
 					got, err = store.FindById(ctx, repo.ID)
 					require.NoError(t, err)
 					require.Equal(t, action == "rebind_then_private", got.Private)
@@ -3498,6 +3578,7 @@ func TestRepoStore_ModelPublicSettingChecksLatestMirrorBinding(t *testing.T) {
 // TestRepoStore_ModelMetadataSyncPreservesVisibility prevents upstream refreshes
 // from undoing local private settings or cancelling an internal publication request.
 func TestRepoStore_ModelMetadataSyncPreservesVisibility(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -3525,6 +3606,7 @@ func TestRepoStore_ModelMetadataSyncPreservesVisibility(t *testing.T) {
 // TestRepoStore_NonModelMetadataSyncPreservesVisibility checks both user visibility
 // settings across repeated upstream refreshes without changing initial import defaults.
 func TestRepoStore_NonModelMetadataSyncPreservesVisibility(t *testing.T) {
+	t.Parallel()
 	sqlFixturesRepository.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -3577,6 +3659,7 @@ func TestRepoStore_NonModelMetadataSyncPreservesVisibility(t *testing.T) {
 
 // TestRepoStore_MetadataSyncPreservesLatestVisibility checks business outcomes and ordered SQL calls with mocks.
 func TestRepoStore_MetadataSyncPreservesLatestVisibility(t *testing.T) {
+	t.Parallel()
 	sqlFixturesRepository.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -3617,6 +3700,7 @@ func TestRepoStore_MetadataSyncPreservesLatestVisibility(t *testing.T) {
 
 // TestRepoStore_DeferredPublicRequestUsesCompletedTaskState checks business outcomes and ordered SQL calls with mocks.
 func TestRepoStore_DeferredPublicRequestUsesCompletedTaskState(t *testing.T) {
+	t.Parallel()
 	sqlFixturesRepository.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -3652,7 +3736,7 @@ func TestRepoStore_DeferredPublicRequestUsesCompletedTaskState(t *testing.T) {
 				require.True(t, got.PendingPublish)
 				require.Equal(t, types.SyncStatusCompleted, got.SyncStatus)
 				require.Equal(t, status, got.SensitiveCheckStatus)
-				require.NoError(t, store.PublishPendingModelRepo(ctx, repo.ID))
+				require.NoError(t, store.PublishPendingModelRepo(ctx, repo.ID, canPublishAdmittedFixture))
 				got, err = store.FindById(ctx, repo.ID)
 				require.NoError(t, err)
 				require.Equal(t, status != types.SensitiveCheckPass, got.Private)
@@ -3666,6 +3750,7 @@ func TestRepoStore_DeferredPublicRequestUsesCompletedTaskState(t *testing.T) {
 // TestRepoStore_SensitiveFailurePreservesPendingPublish distinguishes temporary
 // moderation hiding from an explicit user cancellation of publication.
 func TestRepoStore_SensitiveFailurePreservesPendingPublish(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	db := newFixtureStoreDB(t, sqlFixturesRepository)
@@ -3675,13 +3760,13 @@ func TestRepoStore_SensitiveFailurePreservesPendingPublish(t *testing.T) {
 	for _, pending := range []bool{true, false} {
 		repo, _ := newPublicationFixture(t, db, fmt.Sprintf("moderation-%t", pending), pending, types.SensitiveCheckPass, fixtureOptions)
 		require.NoError(t, store.UpdateRepoSensitiveCheckStatus(ctx, repo.ID, types.SensitiveCheckFail))
-		require.NoError(t, store.PublishPendingModelRepo(ctx, repo.ID))
+		require.NoError(t, store.PublishPendingModelRepo(ctx, repo.ID, canPublishAdmittedFixture))
 		got, err := store.FindById(ctx, repo.ID)
 		require.NoError(t, err)
 		require.True(t, got.Private)
 		require.Equal(t, pending, got.PendingPublish)
 		require.NoError(t, store.UpdateRepoSensitiveCheckStatus(ctx, repo.ID, types.SensitiveCheckPass))
-		require.NoError(t, store.PublishPendingModelRepo(ctx, repo.ID))
+		require.NoError(t, store.PublishPendingModelRepo(ctx, repo.ID, canPublishAdmittedFixture))
 		got, err = store.FindById(ctx, repo.ID)
 		require.NoError(t, err)
 		require.Equal(t, !pending, got.Private)
@@ -3692,6 +3777,7 @@ func TestRepoStore_SensitiveFailurePreservesPendingPublish(t *testing.T) {
 // TestRepoStore_DownloadUpdatesPreservePublicationState replays stale download
 // snapshots after privacy changes and publication, including both statistics paths.
 func TestRepoStore_DownloadUpdatesPreservePublicationState(t *testing.T) {
+	t.Parallel()
 	sqlFixturesRepository.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -3706,7 +3792,7 @@ func TestRepoStore_DownloadUpdatesPreservePublicationState(t *testing.T) {
 				fixtureCases = append(fixtureCases, testutil.SQLFixtureCase{Name: kind + "/" + state, Run: func() {
 					repo, _ := newPublicationFixture(t, db, kind+"-"+state, true, types.SensitiveCheckPass, fixtureOptions)
 					if state == "private_after_publication" {
-						require.NoError(t, store.PublishPendingModelRepo(ctx, repo.ID))
+						require.NoError(t, store.PublishPendingModelRepo(ctx, repo.ID, canPublishAdmittedFixture))
 					}
 					stale, err := store.FindById(ctx, repo.ID)
 					require.NoError(t, err)
@@ -3715,7 +3801,7 @@ func TestRepoStore_DownloadUpdatesPreservePublicationState(t *testing.T) {
 						_, err = store.UpdateRepo(ctx, *stale, types.RepositoryUpdateOptions{Private: new(true)})
 						require.NoError(t, err)
 					} else {
-						require.NoError(t, store.PublishPendingModelRepo(ctx, repo.ID))
+						require.NoError(t, store.PublishPendingModelRepo(ctx, repo.ID, canPublishAdmittedFixture))
 					}
 					// The download started with the old visibility and finishes after the change.
 					if kind == "file" {
@@ -3729,7 +3815,7 @@ func TestRepoStore_DownloadUpdatesPreservePublicationState(t *testing.T) {
 					require.Equal(t, wantPrivate, got.Private)
 					require.False(t, got.PendingPublish)
 					require.EqualValues(t, 7, got.DownloadCount)
-					require.NoError(t, store.PublishPendingModelRepo(ctx, repo.ID))
+					require.NoError(t, store.PublishPendingModelRepo(ctx, repo.ID, canPublishAdmittedFixture))
 					got, err = store.FindById(ctx, repo.ID)
 					require.NoError(t, err)
 					require.Equal(t, wantPrivate, got.Private)
@@ -3743,6 +3829,7 @@ func TestRepoStore_DownloadUpdatesPreservePublicationState(t *testing.T) {
 
 // TestRepoStore_PublicationPreservesCancelledPublicIntent checks business outcomes and ordered SQL calls with mocks.
 func TestRepoStore_PublicationPreservesCancelledPublicIntent(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 
@@ -3757,7 +3844,7 @@ func TestRepoStore_PublicationPreservesCancelledPublicIntent(t *testing.T) {
 	_, err = tx.NewUpdate().Model(repo).Set("private = TRUE").Set("pending_publish = FALSE").WherePK().Exec(ctx)
 	require.NoError(t, err)
 	require.NoError(t, tx.Commit())
-	require.NoError(t, store.PublishPendingModelRepo(ctx, repo.ID))
+	require.NoError(t, store.PublishPendingModelRepo(ctx, repo.ID, canPublishAdmittedFixture))
 	got, err := store.FindById(ctx, repo.ID)
 	require.NoError(t, err)
 	require.True(t, got.Private)
@@ -3766,6 +3853,7 @@ func TestRepoStore_PublicationPreservesCancelledPublicIntent(t *testing.T) {
 
 // TestRepoStore_FindByNamespacePath verifies direct, case-insensitive namespace listing.
 func TestRepoStore_FindByNamespacePath(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	fixtureOptions := storeFixtureOptions{nextUUID: fixtureUUID, tupleJobs: &sqlFixtureTupleJobs{}}
 	ctx := context.Background()
@@ -4635,8 +4723,8 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"columns":["id","mirror_id"],"rows":[[8,8]],"sql_ref":"selectMirrorTasks_d2bd847"},
 {"rows":[[8,"","",0,null,null,null,null,null,35,null,null,null,null,null,null,null,false,null,null,null,0,null,null,8,{"time":"2026-11-13T15:40:24.893351Z"},{"time":"2026-11-13T15:40:24.893351Z"}]],"sql_ref":"selectMirrors_c734ad7","columns_ref":"mirrorsFields_31a33c0"},
 {"rows":[[35,0,"publication/file-private_after_publication","models_publication/file-private_after_publication","file-private_after_publication","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-13T15:40:24.893351Z"},{"time":"2026-11-13T15:40:24.893351Z"}]],"sql_ref":"selectRepositories_8764ed8","columns_ref":"repositoriesFields_acc79fa"},
-{"rows":[["",8,8,null,"finished",0,"",0,"","",null,null,0,false,null,null,{"time":"2026-11-13T15:40:24.893351Z"},{"time":"2026-11-13T15:40:24.893351Z"}]],"sql_ref":"selectMirrorTasks_a03698b","columns_ref":"mirrorTasksFields_b15ec7a"},
-{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET private = FALSE, pending_publish = FALSE WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 35)"},
+{"rows":[["",8,8,null,"finished",0,"model-mirror-quarantine:v2:{\"branch\":\"main\",\"refs\":{\"refs/heads/main\":\"857755da9e63640407855f27a0cdabd04e28eae4\"}}",0,"","857755da9e63640407855f27a0cdabd04e28eae4",null,null,0,false,null,null,{"time":"2026-11-13T15:40:24.893351Z"},{"time":"2026-11-13T15:40:24.893351Z"}]],"sql_ref":"selectMirrorTasks_a03698b","columns_ref":"mirrorTasksFields_b15ec7a"},
+` + legacyUploadGuardSQL(35) + `{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET private = FALSE, pending_publish = FALSE WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 35)"},
 {"tx":"commit"},
 {"rows":[[35,0,"publication/file-private_after_publication","models_publication/file-private_after_publication","file-private_after_publication","",null,false,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-13T15:40:24.893351Z"},{"time":"2026-11-13T15:40:24.893351Z"}]],"sql_ref":"selectRepositories_b35a1fa","columns_ref":"repositoriesFields_acc79fa"},
 {"tx":"begin"},
@@ -4677,8 +4765,8 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"columns":["id","mirror_id"],"rows":[[9,9]],"sql_ref":"selectMirrorTasks_4ecb0e7"},
 {"rows":[[9,"","",0,null,null,null,null,null,36,null,null,null,null,null,null,null,false,null,null,null,0,null,null,9,{"time":"2026-11-13T15:40:24.893351Z"},{"time":"2026-11-13T15:40:24.893351Z"}]],"sql_ref":"selectMirrors_26298a1","columns_ref":"mirrorsFields_31a33c0"},
 {"rows":[[36,0,"publication/file-publish_after_snapshot","models_publication/file-publish_after_snapshot","file-publish_after_snapshot","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-13T15:40:24.893351Z"},{"time":"2026-11-13T15:40:24.893351Z"}]],"sql_ref":"selectRepositories_0083165","columns_ref":"repositoriesFields_acc79fa"},
-{"rows":[["",9,9,null,"finished",0,"",0,"","",null,null,0,false,null,null,{"time":"2026-11-13T15:40:24.893351Z"},{"time":"2026-11-13T15:40:24.893351Z"}]],"sql_ref":"selectMirrorTasks_d70000c","columns_ref":"mirrorTasksFields_b15ec7a"},
-{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET private = FALSE, pending_publish = FALSE WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 36)"},
+{"rows":[["",9,9,null,"finished",0,"model-mirror-quarantine:v2:{\"branch\":\"main\",\"refs\":{\"refs/heads/main\":\"63e668cd788fd9c8a19acae0ba215b96d8f9d081\"}}",0,"","63e668cd788fd9c8a19acae0ba215b96d8f9d081",null,null,0,false,null,null,{"time":"2026-11-13T15:40:24.893351Z"},{"time":"2026-11-13T15:40:24.893351Z"}]],"sql_ref":"selectMirrorTasks_d70000c","columns_ref":"mirrorTasksFields_b15ec7a"},
+` + legacyUploadGuardSQL(36) + `{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET private = FALSE, pending_publish = FALSE WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 36)"},
 {"tx":"commit"},
 {"rows":[],"sql":"SELECT \"repository_download\".\"id\", \"repository_download\".\"repository_id\", \"repository_download\".\"date\", \"repository_download\".\"clone_count\", \"repository_download\".\"click_download_count\", \"repository_download\".\"created_at\", \"repository_download\".\"updated_at\" FROM \"repository_downloads\" AS \"repository_download\" WHERE (date = '{{date}}' AND repository_id = 36)","bindings":[{"kind":"date","value":"2026-11-13"}],"columns_ref":"repositoryDownloadsFields_280a8c5"},
 {"columns":["id","created_at","updated_at"],"rows":[[9,{"time":"2026-11-13T15:40:24.893351Z"},{"time":"2026-11-13T15:40:24.893351Z"}]],"sql":"INSERT INTO \"repository_downloads\" (\"id\", \"repository_id\", \"date\", \"clone_count\", \"click_download_count\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 36, '{{timestamp}}', 0, 7, DEFAULT, DEFAULT) RETURNING \"id\", \"created_at\", \"updated_at\"","bindings":[{"kind":"timestamp","value":"2026-11-13 15:40:24.918111+00:00"}]},
@@ -4744,8 +4832,8 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"columns":["id","mirror_id"],"rows":[[11,11]],"sql_ref":"selectMirrorTasks_b60063d"},
 {"rows":[[11,"","",0,null,null,null,null,null,38,null,null,null,null,null,null,null,false,null,null,null,0,null,null,11,{"time":"2026-11-13T15:40:24.893351Z"},{"time":"2026-11-13T15:40:24.893351Z"}]],"sql_ref":"selectMirrors_7816aec","columns_ref":"mirrorsFields_31a33c0"},
 {"rows":[[38,0,"publication/clone-private_after_publication","models_publication/clone-private_after_publication","clone-private_after_publication","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-13T15:40:24.893351Z"},{"time":"2026-11-13T15:40:24.893351Z"}]],"sql_ref":"selectRepositories_ff76db3","columns_ref":"repositoriesFields_acc79fa"},
-{"rows":[["",11,11,null,"finished",0,"",0,"","",null,null,0,false,null,null,{"time":"2026-11-13T15:40:24.893351Z"},{"time":"2026-11-13T15:40:24.893351Z"}]],"sql_ref":"selectMirrorTasks_5cd5519","columns_ref":"mirrorTasksFields_b15ec7a"},
-{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET private = FALSE, pending_publish = FALSE WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 38)"},
+{"rows":[["",11,11,null,"finished",0,"model-mirror-quarantine:v2:{\"branch\":\"main\",\"refs\":{\"refs/heads/main\":\"a1b245c8c7fef0b946eae0bb84e231533960d6c3\"}}",0,"","a1b245c8c7fef0b946eae0bb84e231533960d6c3",null,null,0,false,null,null,{"time":"2026-11-13T15:40:24.893351Z"},{"time":"2026-11-13T15:40:24.893351Z"}]],"sql_ref":"selectMirrorTasks_5cd5519","columns_ref":"mirrorTasksFields_b15ec7a"},
+` + legacyUploadGuardSQL(38) + `{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET private = FALSE, pending_publish = FALSE WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 38)"},
 {"tx":"commit"},
 {"rows":[[38,0,"publication/clone-private_after_publication","models_publication/clone-private_after_publication","clone-private_after_publication","",null,false,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-13T15:40:24.893351Z"},{"time":"2026-11-13T15:40:24.893351Z"}]],"sql_ref":"selectRepositories_35ca850","columns_ref":"repositoriesFields_acc79fa"},
 {"tx":"begin"},
@@ -4786,8 +4874,8 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"columns":["id","mirror_id"],"rows":[[12,12]],"sql_ref":"selectMirrorTasks_aaabf70"},
 {"rows":[[12,"","",0,null,null,null,null,null,39,null,null,null,null,null,null,null,false,null,null,null,0,null,null,12,{"time":"2026-11-13T15:40:24.893351Z"},{"time":"2026-11-13T15:40:24.893351Z"}]],"sql_ref":"selectMirrors_70c40f6","columns_ref":"mirrorsFields_31a33c0"},
 {"rows":[[39,0,"publication/clone-publish_after_snapshot","models_publication/clone-publish_after_snapshot","clone-publish_after_snapshot","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-13T15:40:24.893351Z"},{"time":"2026-11-13T15:40:24.893351Z"}]],"sql_ref":"selectRepositories_7d0ea8a","columns_ref":"repositoriesFields_acc79fa"},
-{"rows":[["",12,12,null,"finished",0,"",0,"","",null,null,0,false,null,null,{"time":"2026-11-13T15:40:24.893351Z"},{"time":"2026-11-13T15:40:24.893351Z"}]],"sql_ref":"selectMirrorTasks_e826b40","columns_ref":"mirrorTasksFields_b15ec7a"},
-{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET private = FALSE, pending_publish = FALSE WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 39)"},
+{"rows":[["",12,12,null,"finished",0,"model-mirror-quarantine:v2:{\"branch\":\"main\",\"refs\":{\"refs/heads/main\":\"ae1b305ed1bcd0adf5a99e53ec8fb05c51929551\"}}",0,"","ae1b305ed1bcd0adf5a99e53ec8fb05c51929551",null,null,0,false,null,null,{"time":"2026-11-13T15:40:24.893351Z"},{"time":"2026-11-13T15:40:24.893351Z"}]],"sql_ref":"selectMirrorTasks_e826b40","columns_ref":"mirrorTasksFields_b15ec7a"},
+` + legacyUploadGuardSQL(39) + `{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET private = FALSE, pending_publish = FALSE WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 39)"},
 {"tx":"commit"},
 {"rows":[],"sql":"SELECT \"repository_download\".\"id\", \"repository_download\".\"repository_id\", \"repository_download\".\"date\", \"repository_download\".\"clone_count\", \"repository_download\".\"click_download_count\", \"repository_download\".\"created_at\", \"repository_download\".\"updated_at\" FROM \"repository_downloads\" AS \"repository_download\" WHERE (date = '{{date}}' AND repository_id = 39)","bindings":[{"kind":"date","value":"2026-11-13"}],"columns_ref":"repositoryDownloadsFields_280a8c5"},
 {"columns":["id","created_at","updated_at"],"rows":[[12,{"time":"2026-11-13T15:40:24.893351Z"},{"time":"2026-11-13T15:40:24.893351Z"}]],"sql":"INSERT INTO \"repository_downloads\" (\"id\", \"repository_id\", \"date\", \"clone_count\", \"click_download_count\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 39, '{{timestamp}}', 7, 0, DEFAULT, DEFAULT) RETURNING \"id\", \"created_at\", \"updated_at\"","bindings":[{"kind":"timestamp","value":"2026-11-13 15:40:24.934644+00:00"}]},
@@ -5072,7 +5160,7 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"rows":[[1,"publication",1,"user",false,null,"52d103b8-efbd-50aa-985d-4cdbace38d65",{"time":"2026-11-05T13:58:27.057039Z"},{"time":"2026-11-05T13:58:27.057039Z"}]],"sql_ref":"selectNamespaces_68ebd4e","columns_ref":"namespacesFields_8857af1"},
 {"rows":[[1,0,"publication/command-completed","models_publication/command-completed","command-completed","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-05T13:58:27.057369Z"},{"time":"2026-11-05T13:58:27.057369Z"}]],"sql_ref":"selectRepositories_73f9ebd","columns_ref":"repositoriesFields_acc79fa"},
 {"sql":"SELECT EXISTS (SELECT \"mirror\".\"id\", \"mirror\".\"interval\", \"mirror\".\"source_url\", \"mirror\".\"mirror_source_id\", \"mirror\".\"username\", \"mirror\".\"access_token\", \"mirror\".\"push_url\", \"mirror\".\"push_username\", \"mirror\".\"push_access_token\", \"mirror\".\"repository_id\", \"mirror\".\"repository_type\", \"mirror\".\"repository_creator_id\", \"mirror\".\"last_updated_at\", \"mirror\".\"source_repo_path\", \"mirror\".\"local_repo_path\", \"mirror\".\"last_message\", \"mirror\".\"mirror_task_id\", \"mirror\".\"push_mirror_created\", \"mirror\".\"status\", \"mirror\".\"progress\", \"mirror\".\"next_execution_timestamp\", \"mirror\".\"mirror_priority\", \"mirror\".\"retry_count\", \"mirror\".\"remote_updated_at\", \"mirror\".\"current_task_id\", \"mirror\".\"created_at\", \"mirror\".\"updated_at\" FROM \"mirrors\" AS \"mirror\" LEFT JOIN mirror_tasks AS task ON task.id = mirror.current_task_id AND task.mirror_id = mirror.id WHERE (mirror.repository_id = 1) AND (task.id IS NULL OR task.status != 'finished'))","columns":["exists"],"rows":[[false]]},
-{"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/command-completed', \"git_path\" = 'models_publication/command-completed', \"name\" = 'command-completed', \"nickname\" = '', \"description\" = NULL, \"private\" = FALSE, \"pending_publish\" = FALSE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'completed', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 1)","bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:27.057369+00:00"}],"affected":1},
+` + legacyUploadGuardSQL(1) + `{"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/command-completed', \"git_path\" = 'models_publication/command-completed', \"name\" = 'command-completed', \"nickname\" = '', \"description\" = NULL, \"private\" = FALSE, \"pending_publish\" = FALSE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'completed', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 1)","bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:27.057369+00:00"}],"affected":1},
 {"tx":"commit"},
 {"rows":[[1,0,"publication/command-completed","models_publication/command-completed","command-completed","",null,false,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-05T13:58:27.057369Z"},{"time":"2026-11-05T13:58:27.057369Z"}]],"sql_ref":"selectRepositories_079a41a","columns_ref":"repositoriesFields_acc79fa"}
 ]`,
@@ -5114,7 +5202,7 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"rows":[[1,"publication",1,"user",false,null,"24f02204-a87a-5ac2-bd3b-1e3ac5bbe39b",{"time":"2026-11-05T13:58:27.057039Z"},{"time":"2026-11-05T13:58:27.057039Z"}]],"sql_ref":"selectNamespaces_68ebd4e","columns_ref":"namespacesFields_8857af1"},
 {"rows":[[2,0,"publication/command-canceled","models_publication/command-canceled","command-canceled","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","canceled",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-05T13:58:27.062978Z"},{"time":"2026-11-05T13:58:27.062978Z"}]],"sql_ref":"selectRepositories_14f2015","columns_ref":"repositoriesFields_acc79fa"},
 {"sql":"SELECT EXISTS (SELECT \"mirror\".\"id\", \"mirror\".\"interval\", \"mirror\".\"source_url\", \"mirror\".\"mirror_source_id\", \"mirror\".\"username\", \"mirror\".\"access_token\", \"mirror\".\"push_url\", \"mirror\".\"push_username\", \"mirror\".\"push_access_token\", \"mirror\".\"repository_id\", \"mirror\".\"repository_type\", \"mirror\".\"repository_creator_id\", \"mirror\".\"last_updated_at\", \"mirror\".\"source_repo_path\", \"mirror\".\"local_repo_path\", \"mirror\".\"last_message\", \"mirror\".\"mirror_task_id\", \"mirror\".\"push_mirror_created\", \"mirror\".\"status\", \"mirror\".\"progress\", \"mirror\".\"next_execution_timestamp\", \"mirror\".\"mirror_priority\", \"mirror\".\"retry_count\", \"mirror\".\"remote_updated_at\", \"mirror\".\"current_task_id\", \"mirror\".\"created_at\", \"mirror\".\"updated_at\" FROM \"mirrors\" AS \"mirror\" WHERE (repository_id = 2))","columns":["exists"],"rows":[[false]]},
-{"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/command-canceled', \"git_path\" = 'models_publication/command-canceled', \"name\" = 'command-canceled', \"nickname\" = '', \"description\" = NULL, \"private\" = FALSE, \"pending_publish\" = FALSE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'canceled', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 2)","bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:27.062978+00:00"}],"affected":1},
+` + legacyUploadGuardSQL(2) + `{"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/command-canceled', \"git_path\" = 'models_publication/command-canceled', \"name\" = 'command-canceled', \"nickname\" = '', \"description\" = NULL, \"private\" = FALSE, \"pending_publish\" = FALSE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'canceled', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 2)","bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:27.062978+00:00"}],"affected":1},
 {"tx":"commit"},
 {"rows":[[2,0,"publication/command-canceled","models_publication/command-canceled","command-canceled","",null,false,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","canceled",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-05T13:58:27.062978Z"},{"time":"2026-11-05T13:58:27.062978Z"}]],"sql_ref":"selectRepositories_de84e30","columns_ref":"repositoriesFields_acc79fa"}
 ]`,
@@ -5164,7 +5252,7 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"rows":[[1,"publication",1,"user",false,null,"24f02204-a87a-5ac2-bd3b-1e3ac5bbe39b",{"time":"2026-11-05T13:58:27.057039Z"},{"time":"2026-11-05T13:58:27.057039Z"}]],"sql_ref":"selectNamespaces_68ebd4e","columns_ref":"namespacesFields_8857af1"},
 {"rows":[[3,0,"publication/command-failed","models_publication/command-failed","command-failed","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","failed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-05T13:58:27.06941Z"},{"time":"2026-11-05T13:58:27.06941Z"}]],"sql_ref":"selectRepositories_2e423ac","columns_ref":"repositoriesFields_acc79fa"},
 {"sql":"SELECT EXISTS (SELECT \"mirror\".\"id\", \"mirror\".\"interval\", \"mirror\".\"source_url\", \"mirror\".\"mirror_source_id\", \"mirror\".\"username\", \"mirror\".\"access_token\", \"mirror\".\"push_url\", \"mirror\".\"push_username\", \"mirror\".\"push_access_token\", \"mirror\".\"repository_id\", \"mirror\".\"repository_type\", \"mirror\".\"repository_creator_id\", \"mirror\".\"last_updated_at\", \"mirror\".\"source_repo_path\", \"mirror\".\"local_repo_path\", \"mirror\".\"last_message\", \"mirror\".\"mirror_task_id\", \"mirror\".\"push_mirror_created\", \"mirror\".\"status\", \"mirror\".\"progress\", \"mirror\".\"next_execution_timestamp\", \"mirror\".\"mirror_priority\", \"mirror\".\"retry_count\", \"mirror\".\"remote_updated_at\", \"mirror\".\"current_task_id\", \"mirror\".\"created_at\", \"mirror\".\"updated_at\" FROM \"mirrors\" AS \"mirror\" WHERE (repository_id = 3))","columns":["exists"],"rows":[[false]]},
-{"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/command-failed', \"git_path\" = 'models_publication/command-failed', \"name\" = 'command-failed', \"nickname\" = '', \"description\" = NULL, \"private\" = FALSE, \"pending_publish\" = FALSE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'failed', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 3)","bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:27.06941+00:00"}],"affected":1},
+` + legacyUploadGuardSQL(3) + `{"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/command-failed', \"git_path\" = 'models_publication/command-failed', \"name\" = 'command-failed', \"nickname\" = '', \"description\" = NULL, \"private\" = FALSE, \"pending_publish\" = FALSE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'failed', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 3)","bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:27.06941+00:00"}],"affected":1},
 {"tx":"commit"},
 {"rows":[[3,0,"publication/command-failed","models_publication/command-failed","command-failed","",null,false,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","failed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-05T13:58:27.06941Z"},{"time":"2026-11-05T13:58:27.06941Z"}]],"sql_ref":"selectRepositories_d9755be","columns_ref":"repositoriesFields_acc79fa"}
 ]`,
@@ -5198,7 +5286,7 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"rows":[[1,"publication",1,"user",false,null,"24f02204-a87a-5ac2-bd3b-1e3ac5bbe39b",{"time":"2026-11-05T13:58:27.057039Z"},{"time":"2026-11-05T13:58:27.057039Z"}]],"sql_ref":"selectNamespaces_68ebd4e","columns_ref":"namespacesFields_8857af1"},
 {"rows":[[4,0,"publication/command-pending","models_publication/command-pending","command-pending","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","pending",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-05T13:58:27.076885Z"},{"time":"2026-11-05T13:58:27.076885Z"}]],"sql_ref":"selectRepositories_82dc980","columns_ref":"repositoriesFields_acc79fa"},
 {"sql":"SELECT EXISTS (SELECT \"mirror\".\"id\", \"mirror\".\"interval\", \"mirror\".\"source_url\", \"mirror\".\"mirror_source_id\", \"mirror\".\"username\", \"mirror\".\"access_token\", \"mirror\".\"push_url\", \"mirror\".\"push_username\", \"mirror\".\"push_access_token\", \"mirror\".\"repository_id\", \"mirror\".\"repository_type\", \"mirror\".\"repository_creator_id\", \"mirror\".\"last_updated_at\", \"mirror\".\"source_repo_path\", \"mirror\".\"local_repo_path\", \"mirror\".\"last_message\", \"mirror\".\"mirror_task_id\", \"mirror\".\"push_mirror_created\", \"mirror\".\"status\", \"mirror\".\"progress\", \"mirror\".\"next_execution_timestamp\", \"mirror\".\"mirror_priority\", \"mirror\".\"retry_count\", \"mirror\".\"remote_updated_at\", \"mirror\".\"current_task_id\", \"mirror\".\"created_at\", \"mirror\".\"updated_at\" FROM \"mirrors\" AS \"mirror\" LEFT JOIN mirror_tasks AS task ON task.id = mirror.current_task_id AND task.mirror_id = mirror.id WHERE (mirror.repository_id = 4) AND (task.id IS NULL OR task.status != 'finished'))","columns":["exists"],"rows":[[true]]},
-{"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/command-pending', \"git_path\" = 'models_publication/command-pending', \"name\" = 'command-pending', \"nickname\" = '', \"description\" = NULL, \"private\" = TRUE, \"pending_publish\" = TRUE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'pending', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 4)","bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:27.076885+00:00"}],"affected":1},
+` + legacyUploadGuardSQL(4) + `{"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/command-pending', \"git_path\" = 'models_publication/command-pending', \"name\" = 'command-pending', \"nickname\" = '', \"description\" = NULL, \"private\" = TRUE, \"pending_publish\" = TRUE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'pending', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 4)","bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:27.076885+00:00"}],"affected":1},
 {"tx":"commit"},
 {"rows":[[4,0,"publication/command-pending","models_publication/command-pending","command-pending","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","pending",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-05T13:58:27.076885Z"},{"time":"2026-11-05T13:58:27.076885Z"}]],"sql_ref":"selectRepositories_b4a8aa8","columns_ref":"repositoriesFields_acc79fa"}
 ]`,
@@ -5309,7 +5397,7 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"rows":[[270,"visibility",199,"user",false,null,"7fea4982-b328-5572-bd9b-d3901fa7d4e4",{"time":"2026-11-05T13:58:27.154723Z"},{"time":"2026-11-05T13:58:27.154723Z"}]],"sql_ref":"selectNamespaces_8023664","columns_ref":"namespacesFields_8857af1"},
 {"sql":"SELECT \"repository\".\"id\", \"repository\".\"user_id\", \"repository\".\"path\", \"repository\".\"git_path\", \"repository\".\"name\", \"repository\".\"nickname\", \"repository\".\"description\", \"repository\".\"private\", \"repository\".\"pending_publish\", \"repository\".\"labels\", \"repository\".\"license\", \"repository\".\"compliance_status\", \"repository\".\"commercial_permission\", \"repository\".\"readme\", \"repository\".\"default_branch\", \"repository\".\"likes\", \"repository\".\"download_count\", \"repository\".\"repository_type\", \"repository\".\"http_clone_url\", \"repository\".\"ssh_clone_url\", \"repository\".\"source\", \"repository\".\"sync_status\", \"repository\".\"sensitive_check_status\", \"repository\".\"ms_path\", \"repository\".\"csg_path\", \"repository\".\"hf_path\", \"repository\".\"github_path\", \"repository\".\"lfs_objects_size\", \"repository\".\"star_count\", \"repository\".\"deleted_at\", \"repository\".\"migrated\", \"repository\".\"hashed\", \"repository\".\"org_inherit_blocked\", \"repository\".\"xnet_enabled\", \"repository\".\"current_xnet_migration_task_id\", \"repository\".\"xnet_migration_intent\", \"repository\".\"created_at\", \"repository\".\"updated_at\" FROM \"repositories\" AS \"repository\" WHERE (id = 253) AND \"repository\".\"deleted_at\" IS NULL FOR UPDATE","rows":[[253,0,"visibility/guard-model-1","guard-model-1","","",null,true,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-05T13:58:27.154723Z"},{"time":"2026-11-05T13:58:27.154723Z"}]],"columns_ref":"repositoriesFields_acc79fa"},
 {"sql":"SELECT EXISTS (SELECT \"mirror\".\"id\", \"mirror\".\"interval\", \"mirror\".\"source_url\", \"mirror\".\"mirror_source_id\", \"mirror\".\"username\", \"mirror\".\"access_token\", \"mirror\".\"push_url\", \"mirror\".\"push_username\", \"mirror\".\"push_access_token\", \"mirror\".\"repository_id\", \"mirror\".\"repository_type\", \"mirror\".\"repository_creator_id\", \"mirror\".\"last_updated_at\", \"mirror\".\"source_repo_path\", \"mirror\".\"local_repo_path\", \"mirror\".\"last_message\", \"mirror\".\"mirror_task_id\", \"mirror\".\"push_mirror_created\", \"mirror\".\"status\", \"mirror\".\"progress\", \"mirror\".\"next_execution_timestamp\", \"mirror\".\"mirror_priority\", \"mirror\".\"retry_count\", \"mirror\".\"remote_updated_at\", \"mirror\".\"current_task_id\", \"mirror\".\"created_at\", \"mirror\".\"updated_at\" FROM \"mirrors\" AS \"mirror\" LEFT JOIN mirror_tasks AS task ON task.id = mirror.current_task_id AND task.mirror_id = mirror.id WHERE (mirror.repository_id = 253) AND (task.id IS NULL OR task.status != 'finished'))","columns":["exists"],"rows":[[false]]},
-{"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'visibility/guard-model-1', \"git_path\" = 'guard-model-1', \"name\" = '', \"nickname\" = '', \"description\" = NULL, \"private\" = FALSE, \"pending_publish\" = FALSE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'completed', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 253)","bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:27.154723+00:00"}],"affected":1},
+` + legacyUploadGuardSQL(253) + `{"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'visibility/guard-model-1', \"git_path\" = 'guard-model-1', \"name\" = '', \"nickname\" = '', \"description\" = NULL, \"private\" = FALSE, \"pending_publish\" = FALSE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'completed', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 253)","bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:27.154723+00:00"}],"affected":1},
 {"tx":"commit"},
 {"sql":"SELECT \"repository\".\"id\", \"repository\".\"user_id\", \"repository\".\"path\", \"repository\".\"git_path\", \"repository\".\"name\", \"repository\".\"nickname\", \"repository\".\"description\", \"repository\".\"private\", \"repository\".\"pending_publish\", \"repository\".\"labels\", \"repository\".\"license\", \"repository\".\"compliance_status\", \"repository\".\"commercial_permission\", \"repository\".\"readme\", \"repository\".\"default_branch\", \"repository\".\"likes\", \"repository\".\"download_count\", \"repository\".\"repository_type\", \"repository\".\"http_clone_url\", \"repository\".\"ssh_clone_url\", \"repository\".\"source\", \"repository\".\"sync_status\", \"repository\".\"sensitive_check_status\", \"repository\".\"ms_path\", \"repository\".\"csg_path\", \"repository\".\"hf_path\", \"repository\".\"github_path\", \"repository\".\"lfs_objects_size\", \"repository\".\"star_count\", \"repository\".\"deleted_at\", \"repository\".\"migrated\", \"repository\".\"hashed\", \"repository\".\"org_inherit_blocked\", \"repository\".\"xnet_enabled\", \"repository\".\"current_xnet_migration_task_id\", \"repository\".\"xnet_migration_intent\", \"repository\".\"created_at\", \"repository\".\"updated_at\" FROM \"repositories\" AS \"repository\" WHERE (id =253) AND \"repository\".\"deleted_at\" IS NULL","rows":[[253,0,"visibility/guard-model-1","guard-model-1","","",null,false,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-05T13:58:27.154723Z"},{"time":"2026-11-05T13:58:27.154723Z"}]],"columns_ref":"repositoriesFields_acc79fa"}
 ]`,
@@ -6560,7 +6648,7 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"rows":[[243,0,"publication/cancel-false","models_publication/cancel-false","cancel-false","",null,true,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-05T13:58:26.906942Z"},{"time":"2026-11-05T13:58:26.906942Z"}]],"sql_ref":"selectRepositories_66abce8","columns_ref":"repositoriesFields_acc79fa"},
 {"rows":[[266,"publication",195,"user",false,null,"e0bc3688-8883-5754-ac9c-bc7320c3c271",{"time":"2026-11-05T13:58:26.906942Z"},{"time":"2026-11-05T13:58:26.906942Z"}]],"sql_ref":"selectNamespaces_68ebd4e","columns_ref":"namespacesFields_8857af1"},
 {"rows":[[243,0,"publication/cancel-false","models_publication/cancel-false","cancel-false","",null,true,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-05T13:58:26.906942Z"},{"time":"2026-11-05T13:58:26.906942Z"}]],"sql_ref":"selectRepositories_535bdf6","columns_ref":"repositoriesFields_acc79fa"},
-{"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/cancel-false', \"git_path\" = 'models_publication/cancel-false', \"name\" = 'cancel-false', \"nickname\" = '', \"description\" = 'new description', \"private\" = TRUE, \"pending_publish\" = FALSE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'completed', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 243)","bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:26.906942+00:00"}],"affected":1},
+` + legacyUploadGuardSQL(243) + `{"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/cancel-false', \"git_path\" = 'models_publication/cancel-false', \"name\" = 'cancel-false', \"nickname\" = '', \"description\" = 'new description', \"private\" = TRUE, \"pending_publish\" = FALSE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'completed', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 243)","bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:26.906942+00:00"}],"affected":1},
 {"tx":"commit"},
 {"tx":"begin"},
 {"rows":[[52,"","",0,null,null,null,null,null,243,null,null,null,null,null,null,null,false,null,null,null,0,null,null,71,{"time":"2026-11-05T13:58:26.906942Z"},{"time":"2026-11-05T13:58:26.906942Z"}]],"sql_ref":"selectMirrors_e5eb0e3","columns_ref":"mirrorsFields_31a33c0"},
@@ -6588,8 +6676,8 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"columns":["id","mirror_id"],"rows":[[72,53]],"sql_ref":"selectMirrorTasks_12f7234"},
 {"rows":[[53,"","",0,null,null,null,null,null,244,null,null,null,null,null,null,null,false,null,null,null,0,null,null,72,{"time":"2026-11-05T13:58:26.906942Z"},{"time":"2026-11-05T13:58:26.906942Z"}]],"sql_ref":"selectMirrors_da678b7","columns_ref":"mirrorsFields_31a33c0"},
 {"rows":[[244,0,"publication/cancel-true","models_publication/cancel-true","cancel-true","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-05T13:58:26.906942Z"},{"time":"2026-11-05T13:58:26.906942Z"}]],"sql_ref":"selectRepositories_97dfec3","columns_ref":"repositoriesFields_acc79fa"},
-{"rows":[["",72,53,null,"finished",0,"",0,"","",null,null,0,false,null,null,{"time":"2026-11-05T13:58:26.906942Z"},{"time":"2026-11-05T13:58:26.906942Z"}]],"sql_ref":"selectMirrorTasks_c58a0eb","columns_ref":"mirrorTasksFields_b15ec7a"},
-{"sql":"UPDATE \"repositories\" AS \"repository\" SET private = FALSE, pending_publish = FALSE WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 244)","affected":1},
+{"rows":[["",72,53,null,"finished",0,"model-mirror-quarantine:v2:{\"branch\":\"main\",\"refs\":{\"refs/heads/main\":\"eb94721582f6db6b3c52a8da45d475863c2d4845\"}}",0,"","eb94721582f6db6b3c52a8da45d475863c2d4845",null,null,0,false,null,null,{"time":"2026-11-05T13:58:26.906942Z"},{"time":"2026-11-05T13:58:26.906942Z"}]],"sql_ref":"selectMirrorTasks_c58a0eb","columns_ref":"mirrorTasksFields_b15ec7a"},
+` + legacyUploadGuardSQL(244) + `{"sql":"UPDATE \"repositories\" AS \"repository\" SET private = FALSE, pending_publish = FALSE WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 244)","affected":1},
 {"tx":"commit"},
 {"tx":"begin"},
 {"rows":[[244,0,"publication/cancel-true","models_publication/cancel-true","cancel-true","",null,false,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-05T13:58:26.906942Z"},{"time":"2026-11-05T13:58:26.906942Z"}]],"sql_ref":"selectRepositories_ae3d80d","columns_ref":"repositoriesFields_acc79fa"},
@@ -6608,7 +6696,7 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"rows":[[244,0,"publication/cancel-true","models_publication/cancel-true","cancel-true","",null,true,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-05T13:58:26.906942Z"},{"time":"2026-11-05T13:58:26.906942Z"}]],"sql_ref":"selectRepositories_ae3d80d","columns_ref":"repositoriesFields_acc79fa"},
 {"rows":[[266,"publication",195,"user",false,null,"00632fa0-1d7b-5b5b-acda-733dc3d68503",{"time":"2026-11-05T13:58:26.906942Z"},{"time":"2026-11-05T13:58:26.906942Z"}]],"sql_ref":"selectNamespaces_68ebd4e","columns_ref":"namespacesFields_8857af1"},
 {"rows":[[244,0,"publication/cancel-true","models_publication/cancel-true","cancel-true","",null,true,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-05T13:58:26.906942Z"},{"time":"2026-11-05T13:58:26.906942Z"}]],"sql_ref":"selectRepositories_9016b8d","columns_ref":"repositoriesFields_acc79fa"},
-{"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/cancel-true', \"git_path\" = 'models_publication/cancel-true', \"name\" = 'cancel-true', \"nickname\" = '', \"description\" = 'new description', \"private\" = TRUE, \"pending_publish\" = FALSE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'completed', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 244)","bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:26.906942+00:00"}],"affected":1},
+` + legacyUploadGuardSQL(244) + `{"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/cancel-true', \"git_path\" = 'models_publication/cancel-true', \"name\" = 'cancel-true', \"nickname\" = '', \"description\" = 'new description', \"private\" = TRUE, \"pending_publish\" = FALSE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'completed', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 244)","bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:26.906942+00:00"}],"affected":1},
 {"tx":"commit"},
 {"tx":"begin"},
 {"rows":[[53,"","",0,null,null,null,null,null,244,null,null,null,null,null,null,null,false,null,null,null,0,null,null,72,{"time":"2026-11-05T13:58:26.906942Z"},{"time":"2026-11-05T13:58:26.906942Z"}]],"sql_ref":"selectMirrors_9cb4b75","columns_ref":"mirrorsFields_31a33c0"},
@@ -6658,7 +6746,7 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"rows":[[268,"publication",197,"user",false,null,"c674188d-bf91-51e5-a512-e74e38176afc",{"time":"2026-11-05T13:58:26.993547Z"},{"time":"2026-11-05T13:58:26.993547Z"}]],"sql_ref":"selectNamespaces_68ebd4e","columns_ref":"namespacesFields_8857af1"},
 {"rows":[[246,0,"publication/deleted-canceled","models_publication/deleted-canceled","deleted-canceled","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","canceled",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-05T13:58:26.993547Z"},{"time":"2026-11-05T13:58:26.993547Z"}]],"sql_ref":"selectRepositories_8a29833","columns_ref":"repositoriesFields_acc79fa"},
 {"sql":"SELECT EXISTS (SELECT \"mirror\".\"id\", \"mirror\".\"interval\", \"mirror\".\"source_url\", \"mirror\".\"mirror_source_id\", \"mirror\".\"username\", \"mirror\".\"access_token\", \"mirror\".\"push_url\", \"mirror\".\"push_username\", \"mirror\".\"push_access_token\", \"mirror\".\"repository_id\", \"mirror\".\"repository_type\", \"mirror\".\"repository_creator_id\", \"mirror\".\"last_updated_at\", \"mirror\".\"source_repo_path\", \"mirror\".\"local_repo_path\", \"mirror\".\"last_message\", \"mirror\".\"mirror_task_id\", \"mirror\".\"push_mirror_created\", \"mirror\".\"status\", \"mirror\".\"progress\", \"mirror\".\"next_execution_timestamp\", \"mirror\".\"mirror_priority\", \"mirror\".\"retry_count\", \"mirror\".\"remote_updated_at\", \"mirror\".\"current_task_id\", \"mirror\".\"created_at\", \"mirror\".\"updated_at\" FROM \"mirrors\" AS \"mirror\" WHERE (repository_id = 246))","columns":["exists"],"rows":[[false]]},
-{"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/deleted-canceled', \"git_path\" = 'models_publication/deleted-canceled', \"name\" = 'deleted-canceled', \"nickname\" = '', \"description\" = NULL, \"private\" = FALSE, \"pending_publish\" = FALSE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'canceled', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 246)","bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:26.993547+00:00"}],"affected":1},
+` + legacyUploadGuardSQL(246) + `{"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/deleted-canceled', \"git_path\" = 'models_publication/deleted-canceled', \"name\" = 'deleted-canceled', \"nickname\" = '', \"description\" = NULL, \"private\" = FALSE, \"pending_publish\" = FALSE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'canceled', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 246)","bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:26.993547+00:00"}],"affected":1},
 {"tx":"commit"},
 {"rows":[[246,0,"publication/deleted-canceled","models_publication/deleted-canceled","deleted-canceled","",null,false,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","canceled",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-05T13:58:26.993547Z"},{"time":"2026-11-05T13:58:26.993547Z"}]],"sql_ref":"selectRepositories_427b96d","columns_ref":"repositoriesFields_acc79fa"},
 {"tx":"begin"},
@@ -6722,7 +6810,7 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"rows":[[268,"publication",197,"user",false,null,"0f25b755-096c-5cc6-b9f8-1c1ec51e2198",{"time":"2026-11-05T13:58:26.993547Z"},{"time":"2026-11-05T13:58:26.993547Z"}]],"sql_ref":"selectNamespaces_68ebd4e","columns_ref":"namespacesFields_8857af1"},
 {"rows":[[247,0,"publication/deleted-failed","models_publication/deleted-failed","deleted-failed","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","failed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-05T13:58:26.993547Z"},{"time":"2026-11-05T13:58:26.993547Z"}]],"sql_ref":"selectRepositories_7a406b7","columns_ref":"repositoriesFields_acc79fa"},
 {"sql":"SELECT EXISTS (SELECT \"mirror\".\"id\", \"mirror\".\"interval\", \"mirror\".\"source_url\", \"mirror\".\"mirror_source_id\", \"mirror\".\"username\", \"mirror\".\"access_token\", \"mirror\".\"push_url\", \"mirror\".\"push_username\", \"mirror\".\"push_access_token\", \"mirror\".\"repository_id\", \"mirror\".\"repository_type\", \"mirror\".\"repository_creator_id\", \"mirror\".\"last_updated_at\", \"mirror\".\"source_repo_path\", \"mirror\".\"local_repo_path\", \"mirror\".\"last_message\", \"mirror\".\"mirror_task_id\", \"mirror\".\"push_mirror_created\", \"mirror\".\"status\", \"mirror\".\"progress\", \"mirror\".\"next_execution_timestamp\", \"mirror\".\"mirror_priority\", \"mirror\".\"retry_count\", \"mirror\".\"remote_updated_at\", \"mirror\".\"current_task_id\", \"mirror\".\"created_at\", \"mirror\".\"updated_at\" FROM \"mirrors\" AS \"mirror\" WHERE (repository_id = 247))","columns":["exists"],"rows":[[false]]},
-{"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/deleted-failed', \"git_path\" = 'models_publication/deleted-failed', \"name\" = 'deleted-failed', \"nickname\" = '', \"description\" = NULL, \"private\" = FALSE, \"pending_publish\" = FALSE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'failed', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 247)","bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:26.993547+00:00"}],"affected":1},
+` + legacyUploadGuardSQL(247) + `{"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/deleted-failed', \"git_path\" = 'models_publication/deleted-failed', \"name\" = 'deleted-failed', \"nickname\" = '', \"description\" = NULL, \"private\" = FALSE, \"pending_publish\" = FALSE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'failed', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 247)","bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:26.993547+00:00"}],"affected":1},
 {"tx":"commit"},
 {"rows":[[247,0,"publication/deleted-failed","models_publication/deleted-failed","deleted-failed","",null,false,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","failed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-05T13:58:26.993547Z"},{"time":"2026-11-05T13:58:26.993547Z"}]],"sql_ref":"selectRepositories_47a2dbb","columns_ref":"repositoriesFields_acc79fa"},
 {"tx":"begin"},
@@ -6759,7 +6847,7 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"rows":[[269,"lifecycle",198,"user",false,null,"7e7f6d59-40ad-5a31-bb54-378469603cf8",{"time":"2026-11-05T13:58:27.108508Z"},{"time":"2026-11-05T13:58:27.108508Z"}]],"sql_ref":"selectNamespaces_f369aac","columns_ref":"namespacesFields_8857af1"},
 {"sql":"SELECT \"repository\".\"id\", \"repository\".\"user_id\", \"repository\".\"path\", \"repository\".\"git_path\", \"repository\".\"name\", \"repository\".\"nickname\", \"repository\".\"description\", \"repository\".\"private\", \"repository\".\"pending_publish\", \"repository\".\"labels\", \"repository\".\"license\", \"repository\".\"compliance_status\", \"repository\".\"commercial_permission\", \"repository\".\"readme\", \"repository\".\"default_branch\", \"repository\".\"likes\", \"repository\".\"download_count\", \"repository\".\"repository_type\", \"repository\".\"http_clone_url\", \"repository\".\"ssh_clone_url\", \"repository\".\"source\", \"repository\".\"sync_status\", \"repository\".\"sensitive_check_status\", \"repository\".\"ms_path\", \"repository\".\"csg_path\", \"repository\".\"hf_path\", \"repository\".\"github_path\", \"repository\".\"lfs_objects_size\", \"repository\".\"star_count\", \"repository\".\"deleted_at\", \"repository\".\"migrated\", \"repository\".\"hashed\", \"repository\".\"org_inherit_blocked\", \"repository\".\"xnet_enabled\", \"repository\".\"current_xnet_migration_task_id\", \"repository\".\"xnet_migration_intent\", \"repository\".\"created_at\", \"repository\".\"updated_at\" FROM \"repositories\" AS \"repository\" WHERE (id = 248) AND \"repository\".\"deleted_at\" IS NULL FOR UPDATE","rows":[[248,0,"lifecycle/pending","models_lifecycle/pending","","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","pending",0,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-05T13:58:27.108508Z"},{"time":"2026-11-05T13:58:27.108508Z"}]],"columns_ref":"repositoriesFields_acc79fa"},
 {"sql":"SELECT EXISTS (SELECT \"mirror\".\"id\", \"mirror\".\"interval\", \"mirror\".\"source_url\", \"mirror\".\"mirror_source_id\", \"mirror\".\"username\", \"mirror\".\"access_token\", \"mirror\".\"push_url\", \"mirror\".\"push_username\", \"mirror\".\"push_access_token\", \"mirror\".\"repository_id\", \"mirror\".\"repository_type\", \"mirror\".\"repository_creator_id\", \"mirror\".\"last_updated_at\", \"mirror\".\"source_repo_path\", \"mirror\".\"local_repo_path\", \"mirror\".\"last_message\", \"mirror\".\"mirror_task_id\", \"mirror\".\"push_mirror_created\", \"mirror\".\"status\", \"mirror\".\"progress\", \"mirror\".\"next_execution_timestamp\", \"mirror\".\"mirror_priority\", \"mirror\".\"retry_count\", \"mirror\".\"remote_updated_at\", \"mirror\".\"current_task_id\", \"mirror\".\"created_at\", \"mirror\".\"updated_at\" FROM \"mirrors\" AS \"mirror\" LEFT JOIN mirror_tasks AS task ON task.id = mirror.current_task_id AND task.mirror_id = mirror.id WHERE (mirror.repository_id = 248) AND (task.id IS NULL OR task.status != 'finished'))","columns":["exists"],"rows":[[false]]},
-{"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'lifecycle/pending', \"git_path\" = 'models_lifecycle/pending', \"name\" = '', \"nickname\" = '', \"description\" = NULL, \"private\" = TRUE, \"pending_publish\" = TRUE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'pending', \"sensitive_check_status\" = 0, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 248)","bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:27.108508+00:00"}],"affected":1},
+` + legacyUploadGuardSQL(248) + `{"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'lifecycle/pending', \"git_path\" = 'models_lifecycle/pending', \"name\" = '', \"nickname\" = '', \"description\" = NULL, \"private\" = TRUE, \"pending_publish\" = TRUE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'pending', \"sensitive_check_status\" = 0, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 248)","bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:27.108508+00:00"}],"affected":1},
 {"tx":"commit"}
 ]`,
 		},
@@ -6778,7 +6866,7 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"sql":"SELECT \"repository\".\"id\", \"repository\".\"user_id\", \"repository\".\"path\", \"repository\".\"git_path\", \"repository\".\"name\", \"repository\".\"nickname\", \"repository\".\"description\", \"repository\".\"private\", \"repository\".\"pending_publish\", \"repository\".\"labels\", \"repository\".\"license\", \"repository\".\"compliance_status\", \"repository\".\"commercial_permission\", \"repository\".\"readme\", \"repository\".\"default_branch\", \"repository\".\"likes\", \"repository\".\"download_count\", \"repository\".\"repository_type\", \"repository\".\"http_clone_url\", \"repository\".\"ssh_clone_url\", \"repository\".\"source\", \"repository\".\"sync_status\", \"repository\".\"sensitive_check_status\", \"repository\".\"ms_path\", \"repository\".\"csg_path\", \"repository\".\"hf_path\", \"repository\".\"github_path\", \"repository\".\"lfs_objects_size\", \"repository\".\"star_count\", \"repository\".\"deleted_at\", \"repository\".\"migrated\", \"repository\".\"hashed\", \"repository\".\"org_inherit_blocked\", \"repository\".\"xnet_enabled\", \"repository\".\"current_xnet_migration_task_id\", \"repository\".\"xnet_migration_intent\", \"repository\".\"created_at\", \"repository\".\"updated_at\" FROM \"repositories\" AS \"repository\" WHERE (id = 249) AND \"repository\".\"deleted_at\" IS NULL FOR UPDATE","rows":[[249,0,"lifecycle/canceled","models_lifecycle/canceled","","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","canceled",0,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-05T13:58:27.108508Z"},{"time":"2026-11-05T13:58:27.108508Z"}]],"columns_ref":"repositoriesFields_acc79fa"},
 {"sql":"SELECT EXISTS (SELECT \"mirror\".\"id\", \"mirror\".\"interval\", \"mirror\".\"source_url\", \"mirror\".\"mirror_source_id\", \"mirror\".\"username\", \"mirror\".\"access_token\", \"mirror\".\"push_url\", \"mirror\".\"push_username\", \"mirror\".\"push_access_token\", \"mirror\".\"repository_id\", \"mirror\".\"repository_type\", \"mirror\".\"repository_creator_id\", \"mirror\".\"last_updated_at\", \"mirror\".\"source_repo_path\", \"mirror\".\"local_repo_path\", \"mirror\".\"last_message\", \"mirror\".\"mirror_task_id\", \"mirror\".\"push_mirror_created\", \"mirror\".\"status\", \"mirror\".\"progress\", \"mirror\".\"next_execution_timestamp\", \"mirror\".\"mirror_priority\", \"mirror\".\"retry_count\", \"mirror\".\"remote_updated_at\", \"mirror\".\"current_task_id\", \"mirror\".\"created_at\", \"mirror\".\"updated_at\" FROM \"mirrors\" AS \"mirror\" WHERE (repository_id = 249))","columns":["exists"],"rows":[[true]]},
 {"sql":"SELECT EXISTS (SELECT \"mirror\".\"id\", \"mirror\".\"interval\", \"mirror\".\"source_url\", \"mirror\".\"mirror_source_id\", \"mirror\".\"username\", \"mirror\".\"access_token\", \"mirror\".\"push_url\", \"mirror\".\"push_username\", \"mirror\".\"push_access_token\", \"mirror\".\"repository_id\", \"mirror\".\"repository_type\", \"mirror\".\"repository_creator_id\", \"mirror\".\"last_updated_at\", \"mirror\".\"source_repo_path\", \"mirror\".\"local_repo_path\", \"mirror\".\"last_message\", \"mirror\".\"mirror_task_id\", \"mirror\".\"push_mirror_created\", \"mirror\".\"status\", \"mirror\".\"progress\", \"mirror\".\"next_execution_timestamp\", \"mirror\".\"mirror_priority\", \"mirror\".\"retry_count\", \"mirror\".\"remote_updated_at\", \"mirror\".\"current_task_id\", \"mirror\".\"created_at\", \"mirror\".\"updated_at\" FROM \"mirrors\" AS \"mirror\" LEFT JOIN mirror_tasks AS task ON task.id = mirror.current_task_id AND task.mirror_id = mirror.id WHERE (mirror.repository_id = 249) AND (task.id IS NULL OR task.status != 'finished'))","columns":["exists"],"rows":[[true]]},
-{"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'lifecycle/canceled', \"git_path\" = 'models_lifecycle/canceled', \"name\" = '', \"nickname\" = '', \"description\" = NULL, \"private\" = TRUE, \"pending_publish\" = TRUE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'canceled', \"sensitive_check_status\" = 0, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 249)","bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:27.108508+00:00"}],"affected":1},
+` + legacyUploadGuardSQL(249) + `{"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'lifecycle/canceled', \"git_path\" = 'models_lifecycle/canceled', \"name\" = '', \"nickname\" = '', \"description\" = NULL, \"private\" = TRUE, \"pending_publish\" = TRUE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'canceled', \"sensitive_check_status\" = 0, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 249)","bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:27.108508+00:00"}],"affected":1},
 {"tx":"commit"}
 ]`,
 		},
@@ -6797,7 +6885,7 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"sql":"SELECT \"repository\".\"id\", \"repository\".\"user_id\", \"repository\".\"path\", \"repository\".\"git_path\", \"repository\".\"name\", \"repository\".\"nickname\", \"repository\".\"description\", \"repository\".\"private\", \"repository\".\"pending_publish\", \"repository\".\"labels\", \"repository\".\"license\", \"repository\".\"compliance_status\", \"repository\".\"commercial_permission\", \"repository\".\"readme\", \"repository\".\"default_branch\", \"repository\".\"likes\", \"repository\".\"download_count\", \"repository\".\"repository_type\", \"repository\".\"http_clone_url\", \"repository\".\"ssh_clone_url\", \"repository\".\"source\", \"repository\".\"sync_status\", \"repository\".\"sensitive_check_status\", \"repository\".\"ms_path\", \"repository\".\"csg_path\", \"repository\".\"hf_path\", \"repository\".\"github_path\", \"repository\".\"lfs_objects_size\", \"repository\".\"star_count\", \"repository\".\"deleted_at\", \"repository\".\"migrated\", \"repository\".\"hashed\", \"repository\".\"org_inherit_blocked\", \"repository\".\"xnet_enabled\", \"repository\".\"current_xnet_migration_task_id\", \"repository\".\"xnet_migration_intent\", \"repository\".\"created_at\", \"repository\".\"updated_at\" FROM \"repositories\" AS \"repository\" WHERE (id = 250) AND \"repository\".\"deleted_at\" IS NULL FOR UPDATE","rows":[[250,0,"lifecycle/failed","models_lifecycle/failed","","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","failed",0,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-05T13:58:27.108508Z"},{"time":"2026-11-05T13:58:27.108508Z"}]],"columns_ref":"repositoriesFields_acc79fa"},
 {"sql":"SELECT EXISTS (SELECT \"mirror\".\"id\", \"mirror\".\"interval\", \"mirror\".\"source_url\", \"mirror\".\"mirror_source_id\", \"mirror\".\"username\", \"mirror\".\"access_token\", \"mirror\".\"push_url\", \"mirror\".\"push_username\", \"mirror\".\"push_access_token\", \"mirror\".\"repository_id\", \"mirror\".\"repository_type\", \"mirror\".\"repository_creator_id\", \"mirror\".\"last_updated_at\", \"mirror\".\"source_repo_path\", \"mirror\".\"local_repo_path\", \"mirror\".\"last_message\", \"mirror\".\"mirror_task_id\", \"mirror\".\"push_mirror_created\", \"mirror\".\"status\", \"mirror\".\"progress\", \"mirror\".\"next_execution_timestamp\", \"mirror\".\"mirror_priority\", \"mirror\".\"retry_count\", \"mirror\".\"remote_updated_at\", \"mirror\".\"current_task_id\", \"mirror\".\"created_at\", \"mirror\".\"updated_at\" FROM \"mirrors\" AS \"mirror\" WHERE (repository_id = 250))","columns":["exists"],"rows":[[true]]},
 {"sql":"SELECT EXISTS (SELECT \"mirror\".\"id\", \"mirror\".\"interval\", \"mirror\".\"source_url\", \"mirror\".\"mirror_source_id\", \"mirror\".\"username\", \"mirror\".\"access_token\", \"mirror\".\"push_url\", \"mirror\".\"push_username\", \"mirror\".\"push_access_token\", \"mirror\".\"repository_id\", \"mirror\".\"repository_type\", \"mirror\".\"repository_creator_id\", \"mirror\".\"last_updated_at\", \"mirror\".\"source_repo_path\", \"mirror\".\"local_repo_path\", \"mirror\".\"last_message\", \"mirror\".\"mirror_task_id\", \"mirror\".\"push_mirror_created\", \"mirror\".\"status\", \"mirror\".\"progress\", \"mirror\".\"next_execution_timestamp\", \"mirror\".\"mirror_priority\", \"mirror\".\"retry_count\", \"mirror\".\"remote_updated_at\", \"mirror\".\"current_task_id\", \"mirror\".\"created_at\", \"mirror\".\"updated_at\" FROM \"mirrors\" AS \"mirror\" LEFT JOIN mirror_tasks AS task ON task.id = mirror.current_task_id AND task.mirror_id = mirror.id WHERE (mirror.repository_id = 250) AND (task.id IS NULL OR task.status != 'finished'))","columns":["exists"],"rows":[[true]]},
-{"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'lifecycle/failed', \"git_path\" = 'models_lifecycle/failed', \"name\" = '', \"nickname\" = '', \"description\" = NULL, \"private\" = TRUE, \"pending_publish\" = TRUE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'failed', \"sensitive_check_status\" = 0, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 250)","bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:27.108508+00:00"}],"affected":1},
+` + legacyUploadGuardSQL(250) + `{"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'lifecycle/failed', \"git_path\" = 'models_lifecycle/failed', \"name\" = '', \"nickname\" = '', \"description\" = NULL, \"private\" = TRUE, \"pending_publish\" = TRUE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'failed', \"sensitive_check_status\" = 0, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 250)","bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:27.108508+00:00"}],"affected":1},
 {"tx":"commit"}
 ]`,
 		},
@@ -8890,8 +8978,8 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"columns":["id","mirror_id"],"rows":[[62,45]],"sql_ref":"selectMirrorTasks_72af71c"},
 {"rows":[[45,"","",0,null,null,null,null,null,236,null,null,null,null,null,null,null,false,null,null,null,0,null,null,62,{"time":"2026-11-05T13:58:26.833135Z"},{"time":"2026-11-05T13:58:26.833135Z"}]],"sql_ref":"selectMirrors_e1062e1","columns_ref":"mirrorsFields_31a33c0"},
 {"rows":[[236,0,"publication/publish-0","models_publication/publish-0","publish-0","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-05T13:58:26.833135Z"},{"time":"2026-11-05T13:58:26.833135Z"}]],"sql_ref":"selectRepositories_0707efe","columns_ref":"repositoriesFields_acc79fa"},
-{"rows":[["",62,45,null,"finished",0,"",0,"","",null,null,0,false,null,null,{"time":"2026-11-05T13:58:26.833135Z"},{"time":"2026-11-05T13:58:26.833135Z"}]],"sql_ref":"selectMirrorTasks_b3e4b4a","columns_ref":"mirrorTasksFields_b15ec7a"},
-{"sql":"UPDATE \"repositories\" AS \"repository\" SET private = FALSE, pending_publish = FALSE WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 236)","affected":1},
+{"rows":[["",62,45,null,"finished",0,"model-mirror-quarantine:v2:{\"branch\":\"main\",\"refs\":{\"refs/heads/main\":\"67624ed3ba8138802a88a7bb321a3cbcf9688678\"}}",0,"","67624ed3ba8138802a88a7bb321a3cbcf9688678",null,null,0,false,null,null,{"time":"2026-11-05T13:58:26.833135Z"},{"time":"2026-11-05T13:58:26.833135Z"}]],"sql_ref":"selectMirrorTasks_b3e4b4a","columns_ref":"mirrorTasksFields_b15ec7a"},
+` + legacyUploadGuardSQL(236) + `{"sql":"UPDATE \"repositories\" AS \"repository\" SET private = FALSE, pending_publish = FALSE WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 236)","affected":1},
 {"tx":"commit"},
 {"tx":"begin"},
 {"rows":[[45,"","",0,null,null,null,null,null,236,null,null,null,null,null,null,null,false,null,null,null,0,null,null,62,{"time":"2026-11-05T13:58:26.833135Z"},{"time":"2026-11-05T13:58:26.833135Z"}]],"sql_ref":"selectMirrors_fc8cc43","columns_ref":"mirrorsFields_31a33c0"},
@@ -8919,8 +9007,8 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"columns":["id","mirror_id"],"rows":[[63,46]],"sql_ref":"selectMirrorTasks_7451457"},
 {"rows":[[46,"","",0,null,null,null,null,null,237,null,null,null,null,null,null,null,false,null,null,null,0,null,null,63,{"time":"2026-11-05T13:58:26.833135Z"},{"time":"2026-11-05T13:58:26.833135Z"}]],"sql_ref":"selectMirrors_671ebe1","columns_ref":"mirrorsFields_31a33c0"},
 {"rows":[[237,0,"publication/publish-1","models_publication/publish-1","publish-1","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",2,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-05T13:58:26.833135Z"},{"time":"2026-11-05T13:58:26.833135Z"}]],"sql_ref":"selectRepositories_0e04a03","columns_ref":"repositoriesFields_acc79fa"},
-{"rows":[["",63,46,null,"finished",0,"",0,"","",null,null,0,false,null,null,{"time":"2026-11-05T13:58:26.833135Z"},{"time":"2026-11-05T13:58:26.833135Z"}]],"sql_ref":"selectMirrorTasks_cfa7a64","columns_ref":"mirrorTasksFields_b15ec7a"},
-{"sql":"UPDATE \"repositories\" AS \"repository\" SET private = FALSE, pending_publish = FALSE WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 237)","affected":1},
+{"rows":[["",63,46,null,"finished",0,"model-mirror-quarantine:v2:{\"branch\":\"main\",\"refs\":{\"refs/heads/main\":\"4e3f5cd61df5c9e7204663dce3203bf49bfc50e7\"}}",0,"","4e3f5cd61df5c9e7204663dce3203bf49bfc50e7",null,null,0,false,null,null,{"time":"2026-11-05T13:58:26.833135Z"},{"time":"2026-11-05T13:58:26.833135Z"}]],"sql_ref":"selectMirrorTasks_cfa7a64","columns_ref":"mirrorTasksFields_b15ec7a"},
+` + legacyUploadGuardSQL(237) + `{"sql":"UPDATE \"repositories\" AS \"repository\" SET private = FALSE, pending_publish = FALSE WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 237)","affected":1},
 {"tx":"commit"},
 {"tx":"begin"},
 {"rows":[[46,"","",0,null,null,null,null,null,237,null,null,null,null,null,null,null,false,null,null,null,0,null,null,63,{"time":"2026-11-05T13:58:26.833135Z"},{"time":"2026-11-05T13:58:26.833135Z"}]],"sql_ref":"selectMirrors_a41e389","columns_ref":"mirrorsFields_31a33c0"},
@@ -9180,8 +9268,8 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"columns":["id","mirror_id"],"rows":[[82,61]],"sql_ref":"selectMirrorTasks_b3f5ff0"},
 {"rows":[[61,"","",0,null,null,null,null,null,315,null,null,null,null,null,null,null,false,null,null,null,0,null,null,82,{"time":"2026-11-05T13:58:27.412659Z"},{"time":"2026-11-05T13:58:27.412659Z"}]],"sql_ref":"selectMirrors_54a06e8","columns_ref":"mirrorsFields_31a33c0"},
 {"rows":[[315,0,"publication/moderation-true","models_publication/moderation-true","moderation-true","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-05T13:58:27.412659Z"},{"time":"2026-11-05T13:58:27.412659Z"}]],"sql_ref":"selectRepositories_a0f4740","columns_ref":"repositoriesFields_acc79fa"},
-{"rows":[["",82,61,null,"finished",0,"",0,"","",null,null,0,false,null,null,{"time":"2026-11-05T13:58:27.412659Z"},{"time":"2026-11-05T13:58:27.412659Z"}]],"sql_ref":"selectMirrorTasks_c707418","columns_ref":"mirrorTasksFields_b15ec7a"},
-{"sql":"UPDATE \"repositories\" AS \"repository\" SET private = FALSE, pending_publish = FALSE WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 315)","affected":1},
+{"rows":[["",82,61,null,"finished",0,"model-mirror-quarantine:v2:{\"branch\":\"main\",\"refs\":{\"refs/heads/main\":\"16a9145fdf5514ca553402b146ce5ccb079cb5b4\"}}",0,"","16a9145fdf5514ca553402b146ce5ccb079cb5b4",null,null,0,false,null,null,{"time":"2026-11-05T13:58:27.412659Z"},{"time":"2026-11-05T13:58:27.412659Z"}]],"sql_ref":"selectMirrorTasks_c707418","columns_ref":"mirrorTasksFields_b15ec7a"},
+` + legacyUploadGuardSQL(315) + `{"sql":"UPDATE \"repositories\" AS \"repository\" SET private = FALSE, pending_publish = FALSE WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 315)","affected":1},
 {"tx":"commit"},
 {"rows":[[315,0,"publication/moderation-true","models_publication/moderation-true","moderation-true","",null,false,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-05T13:58:27.412659Z"},{"time":"2026-11-05T13:58:27.412659Z"}]],"sql_ref":"selectRepositories_b3cb378","columns_ref":"repositoriesFields_acc79fa"},
 {"columns":["exists"],"rows":[[true]],"sql_ref":"selectNamespaces_b0fff73"},
@@ -9423,7 +9511,7 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"rows":[[267,"publication",196,"user",false,null,"e9f8897b-8182-53b7-b8fe-c485e490a7ab",{"time":"2026-11-05T13:58:26.951431Z"},{"time":"2026-11-05T13:58:26.951431Z"}]],"sql_ref":"selectNamespaces_68ebd4e","columns_ref":"namespacesFields_8857af1"},
 {"rows":[[245,0,"publication/defer-and-retry","models_publication/defer-and-retry","defer-and-retry","",null,true,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","pending",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-05T13:58:26.951431Z"},{"time":"2026-11-05T13:58:26.951431Z"}]],"sql_ref":"selectRepositories_63a1bf3","columns_ref":"repositoriesFields_acc79fa"},
 {"sql":"SELECT EXISTS (SELECT \"mirror\".\"id\", \"mirror\".\"interval\", \"mirror\".\"source_url\", \"mirror\".\"mirror_source_id\", \"mirror\".\"username\", \"mirror\".\"access_token\", \"mirror\".\"push_url\", \"mirror\".\"push_username\", \"mirror\".\"push_access_token\", \"mirror\".\"repository_id\", \"mirror\".\"repository_type\", \"mirror\".\"repository_creator_id\", \"mirror\".\"last_updated_at\", \"mirror\".\"source_repo_path\", \"mirror\".\"local_repo_path\", \"mirror\".\"last_message\", \"mirror\".\"mirror_task_id\", \"mirror\".\"push_mirror_created\", \"mirror\".\"status\", \"mirror\".\"progress\", \"mirror\".\"next_execution_timestamp\", \"mirror\".\"mirror_priority\", \"mirror\".\"retry_count\", \"mirror\".\"remote_updated_at\", \"mirror\".\"current_task_id\", \"mirror\".\"created_at\", \"mirror\".\"updated_at\" FROM \"mirrors\" AS \"mirror\" LEFT JOIN mirror_tasks AS task ON task.id = mirror.current_task_id AND task.mirror_id = mirror.id WHERE (mirror.repository_id = 245) AND (task.id IS NULL OR task.status != 'finished'))","columns":["exists"],"rows":[[true]]},
-{"bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:26.951431+00:00"}],"affected":1,"sql_ref":"updateRepositories_4d02e6c"},
+` + legacyUploadGuardSQL(245) + `{"bindings":[{"kind":"timestamp","value":"2026-11-05 13:58:26.951431+00:00"}],"affected":1,"sql_ref":"updateRepositories_4d02e6c"},
 {"tx":"commit"},
 {"tx":"begin"},
 {"rows":[[245,0,"publication/defer-and-retry","models_publication/defer-and-retry","defer-and-retry","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","pending",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-05T13:58:26.951431Z"},{"time":"2026-11-05T13:58:26.951431Z"}]],"sql_ref":"selectRepositories_6434276","columns_ref":"repositoriesFields_acc79fa"},
@@ -9685,7 +9773,7 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"rows":[[75,"publication",70,"user",false,null,"9413ad5b-9ceb-4a1b-9c7f-d3fff2c3ef70",{"time":"2026-11-13T16:56:19.577637Z"},{"time":"2026-11-13T16:56:19.577637Z"}]],"sql_ref":"selectNamespaces_68ebd4e","columns_ref":"namespacesFields_8857af1"},
 {"rows":[[7,0,"publication/publish","models_publication/publish","publish","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-13T16:56:19.577637Z"},{"time":"2026-11-13T16:56:19.577637Z"}]],"sql":"SELECT \"repository\".\"id\", \"repository\".\"user_id\", \"repository\".\"path\", \"repository\".\"git_path\", \"repository\".\"name\", \"repository\".\"nickname\", \"repository\".\"description\", \"repository\".\"private\", \"repository\".\"pending_publish\", \"repository\".\"labels\", \"repository\".\"license\", \"repository\".\"compliance_status\", \"repository\".\"commercial_permission\", \"repository\".\"readme\", \"repository\".\"default_branch\", \"repository\".\"likes\", \"repository\".\"download_count\", \"repository\".\"repository_type\", \"repository\".\"http_clone_url\", \"repository\".\"ssh_clone_url\", \"repository\".\"source\", \"repository\".\"sync_status\", \"repository\".\"sensitive_check_status\", \"repository\".\"ms_path\", \"repository\".\"csg_path\", \"repository\".\"hf_path\", \"repository\".\"github_path\", \"repository\".\"lfs_objects_size\", \"repository\".\"star_count\", \"repository\".\"deleted_at\", \"repository\".\"migrated\", \"repository\".\"hashed\", \"repository\".\"org_inherit_blocked\", \"repository\".\"xnet_enabled\", \"repository\".\"current_xnet_migration_task_id\", \"repository\".\"xnet_migration_intent\", \"repository\".\"created_at\", \"repository\".\"updated_at\" FROM \"repositories\" AS \"repository\" WHERE (id = 7) AND \"repository\".\"deleted_at\" IS NULL FOR UPDATE","columns_ref":"repositoriesFields_acc79fa"},
 {"columns":["exists"],"rows":[[false]],"sql":"SELECT EXISTS (SELECT \"mirror\".\"id\", \"mirror\".\"interval\", \"mirror\".\"source_url\", \"mirror\".\"mirror_source_id\", \"mirror\".\"username\", \"mirror\".\"access_token\", \"mirror\".\"push_url\", \"mirror\".\"push_username\", \"mirror\".\"push_access_token\", \"mirror\".\"repository_id\", \"mirror\".\"repository_type\", \"mirror\".\"repository_creator_id\", \"mirror\".\"last_updated_at\", \"mirror\".\"source_repo_path\", \"mirror\".\"local_repo_path\", \"mirror\".\"last_message\", \"mirror\".\"mirror_task_id\", \"mirror\".\"push_mirror_created\", \"mirror\".\"status\", \"mirror\".\"progress\", \"mirror\".\"next_execution_timestamp\", \"mirror\".\"mirror_priority\", \"mirror\".\"retry_count\", \"mirror\".\"remote_updated_at\", \"mirror\".\"current_task_id\", \"mirror\".\"created_at\", \"mirror\".\"updated_at\" FROM \"mirrors\" AS \"mirror\" LEFT JOIN mirror_tasks AS task ON task.id = mirror.current_task_id AND task.mirror_id = mirror.id WHERE (mirror.repository_id = 7) AND (task.id IS NULL OR task.status != 'finished'))"},
-{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/publish', \"git_path\" = 'models_publication/publish', \"name\" = 'publish', \"nickname\" = '', \"description\" = NULL, \"private\" = FALSE, \"pending_publish\" = FALSE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'completed', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"org_inherit_blocked\" = FALSE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 7)","bindings":[{"kind":"timestamp","value":"2026-11-13 16:56:19.577637+00:00"}]},
+` + legacyUploadGuardSQL(7) + `{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/publish', \"git_path\" = 'models_publication/publish', \"name\" = 'publish', \"nickname\" = '', \"description\" = NULL, \"private\" = FALSE, \"pending_publish\" = FALSE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'completed', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"org_inherit_blocked\" = FALSE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 7)","bindings":[{"kind":"timestamp","value":"2026-11-13 16:56:19.577637+00:00"}]},
 {"tx":"commit"},
 {"rows":[[7,0,"publication/publish","models_publication/publish","publish","",null,false,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-13T16:56:19.577637Z"},{"time":"2026-11-13T16:56:19.577637Z"}]],"sql":"SELECT \"repository\".\"id\", \"repository\".\"user_id\", \"repository\".\"path\", \"repository\".\"git_path\", \"repository\".\"name\", \"repository\".\"nickname\", \"repository\".\"description\", \"repository\".\"private\", \"repository\".\"pending_publish\", \"repository\".\"labels\", \"repository\".\"license\", \"repository\".\"compliance_status\", \"repository\".\"commercial_permission\", \"repository\".\"readme\", \"repository\".\"default_branch\", \"repository\".\"likes\", \"repository\".\"download_count\", \"repository\".\"repository_type\", \"repository\".\"http_clone_url\", \"repository\".\"ssh_clone_url\", \"repository\".\"source\", \"repository\".\"sync_status\", \"repository\".\"sensitive_check_status\", \"repository\".\"ms_path\", \"repository\".\"csg_path\", \"repository\".\"hf_path\", \"repository\".\"github_path\", \"repository\".\"lfs_objects_size\", \"repository\".\"star_count\", \"repository\".\"deleted_at\", \"repository\".\"migrated\", \"repository\".\"hashed\", \"repository\".\"org_inherit_blocked\", \"repository\".\"xnet_enabled\", \"repository\".\"current_xnet_migration_task_id\", \"repository\".\"xnet_migration_intent\", \"repository\".\"created_at\", \"repository\".\"updated_at\" FROM \"repositories\" AS \"repository\" WHERE (id =7) AND \"repository\".\"deleted_at\" IS NULL","columns_ref":"repositoriesFields_acc79fa"},
 {"columns":["count"],"rows":[[0]],"sql_ref":"selectRiverJob_4be076e"}
@@ -9815,7 +9903,7 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"rows":[[660,"repository-move-delete-source",348,"user",false,null,"581c8eb4-6a04-53fe-95ce-d55744c77806",{"time":"2026-11-14T06:00:04.470394Z"},{"time":"2026-11-14T06:00:04.470394Z"}]],"sql_ref":"selectNamespaces_1fd7da2","columns_ref":"namespacesFields_8857af1"},
 {"rows":[[659,"repository-move-delete-target",348,"organization",false,null,"97a67dae-0954-5d0f-a9a2-8fa009c4c5e3",{"time":"2026-11-14T06:00:04.470394Z"},{"time":"2026-11-14T06:00:04.470394Z"}]],"sql":"SELECT \"namespace\".\"id\", \"namespace\".\"path\", \"namespace\".\"user_id\", \"namespace\".\"namespace_type\", \"namespace\".\"mirrored\", \"namespace\".\"deleted_at\", \"namespace\".\"uuid\", \"namespace\".\"created_at\", \"namespace\".\"updated_at\" FROM \"namespaces\" AS \"namespace\" WHERE (LOWER(path) = LOWER('repository-move-delete-target')) ORDER BY deleted_at IS NULL DESC, (path = 'repository-move-delete-target') DESC, id ASC LIMIT 1 FOR KEY SHARE","columns_ref":"namespacesFields_8857af1"},
 {"rows":[[166,348,"repository-move-delete-source/repo","models_repository-move-delete-source/repo","repo","",null,false,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local",null,0,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:04.470394Z"},{"time":"2026-11-14T06:00:04.470394Z"}]],"sql":"SELECT \"repository\".\"id\", \"repository\".\"user_id\", \"repository\".\"path\", \"repository\".\"git_path\", \"repository\".\"name\", \"repository\".\"nickname\", \"repository\".\"description\", \"repository\".\"private\", \"repository\".\"pending_publish\", \"repository\".\"labels\", \"repository\".\"license\", \"repository\".\"compliance_status\", \"repository\".\"commercial_permission\", \"repository\".\"readme\", \"repository\".\"default_branch\", \"repository\".\"likes\", \"repository\".\"download_count\", \"repository\".\"repository_type\", \"repository\".\"http_clone_url\", \"repository\".\"ssh_clone_url\", \"repository\".\"source\", \"repository\".\"sync_status\", \"repository\".\"sensitive_check_status\", \"repository\".\"ms_path\", \"repository\".\"csg_path\", \"repository\".\"hf_path\", \"repository\".\"github_path\", \"repository\".\"lfs_objects_size\", \"repository\".\"star_count\", \"repository\".\"deleted_at\", \"repository\".\"migrated\", \"repository\".\"hashed\", \"repository\".\"org_inherit_blocked\", \"repository\".\"xnet_enabled\", \"repository\".\"current_xnet_migration_task_id\", \"repository\".\"xnet_migration_intent\", \"repository\".\"created_at\", \"repository\".\"updated_at\" FROM \"repositories\" AS \"repository\" WHERE (id = 166) AND \"repository\".\"deleted_at\" IS NULL FOR UPDATE","columns_ref":"repositoriesFields_acc79fa"},
-{"columns":["version","source_id","repo_path","repo_type","last_modified_at","change_log","completed"],"rows":[],"sql":"SELECT \"sync_version\".\"version\", \"sync_version\".\"source_id\", \"sync_version\".\"repo_path\", \"sync_version\".\"repo_type\", \"sync_version\".\"last_modified_at\", \"sync_version\".\"change_log\", \"sync_version\".\"completed\" FROM \"sync_versions\" AS \"sync_version\" WHERE (repo_path = 'repository-move-delete-source/repo' AND repo_type = 'model') ORDER BY \"version\" DESC LIMIT 1"},
+` + legacyUploadGuardSQL(166) + `{"columns":["version","source_id","repo_path","repo_type","last_modified_at","change_log","completed"],"rows":[],"sql":"SELECT \"sync_version\".\"version\", \"sync_version\".\"source_id\", \"sync_version\".\"repo_path\", \"sync_version\".\"repo_type\", \"sync_version\".\"last_modified_at\", \"sync_version\".\"change_log\", \"sync_version\".\"completed\" FROM \"sync_versions\" AS \"sync_version\" WHERE (repo_path = 'repository-move-delete-source/repo' AND repo_type = 'model') ORDER BY \"version\" DESC LIMIT 1"},
 {"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 348, \"path\" = 'repository-move-delete-target/repo', \"git_path\" = 'models_repository-move-delete-source/repo', \"name\" = 'repo', \"nickname\" = '', \"description\" = NULL, \"private\" = FALSE, \"pending_publish\" = FALSE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = NULL, \"sensitive_check_status\" = 0, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 166)","bindings":[{"kind":"timestamp","value":"2026-11-14 06:00:04.470394+00:00"}]},
 {"tx":"commit"},
 {"tx":"begin"},
@@ -9954,7 +10042,7 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"rows":[[671,"publication",353,"user",false,null,"48f7f0e7-be6f-53bd-9cc5-1cda27b315cd",{"time":"2026-11-14T06:00:04.608474Z"},{"time":"2026-11-14T06:00:04.608474Z"}]],"sql_ref":"selectNamespaces_68ebd4e","columns_ref":"namespacesFields_8857af1"},
 {"rows":[[188,0,"publication/concurrent-canceled-delete","models_publication/concurrent-canceled-delete","concurrent-canceled-delete","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","canceled",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:04.608474Z"},{"time":"2026-11-14T06:00:04.608474Z"}]],"sql_ref":"selectRepositories_c879625","columns_ref":"repositoriesFields_acc79fa"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"selectMirrors_b4b57e0"},
-{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/concurrent-canceled-delete', \"git_path\" = 'models_publication/concurrent-canceled-delete', \"name\" = 'concurrent-canceled-delete', \"nickname\" = '', \"description\" = NULL, \"private\" = FALSE, \"pending_publish\" = FALSE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'canceled', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 188)","bindings":[{"kind":"timestamp","value":"2026-11-14 06:00:04.608474+00:00"}]},
+` + legacyUploadGuardSQL(188) + `{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/concurrent-canceled-delete', \"git_path\" = 'models_publication/concurrent-canceled-delete', \"name\" = 'concurrent-canceled-delete', \"nickname\" = '', \"description\" = NULL, \"private\" = FALSE, \"pending_publish\" = FALSE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'canceled', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 188)","bindings":[{"kind":"timestamp","value":"2026-11-14 06:00:04.608474+00:00"}]},
 {"tx":"commit"}
 ]`,
 		},
@@ -10001,7 +10089,7 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"rows":[[671,"publication",353,"user",false,null,"62feb6ed-eeb1-5a09-884f-b9175577ee9b",{"time":"2026-11-14T06:00:04.608474Z"},{"time":"2026-11-14T06:00:04.608474Z"}]],"sql_ref":"selectNamespaces_68ebd4e","columns_ref":"namespacesFields_8857af1"},
 {"rows":[[189,0,"publication/concurrent-canceled-rebind","models_publication/concurrent-canceled-rebind","concurrent-canceled-rebind","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","pending",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:04.608474Z"},{"time":"2026-11-14T06:00:04.608474Z"}]],"sql_ref":"selectRepositories_495791a","columns_ref":"repositoriesFields_acc79fa"},
 {"columns":["exists"],"rows":[[true]],"sql":"SELECT EXISTS (SELECT \"mirror\".\"id\", \"mirror\".\"interval\", \"mirror\".\"source_url\", \"mirror\".\"mirror_source_id\", \"mirror\".\"username\", \"mirror\".\"access_token\", \"mirror\".\"push_url\", \"mirror\".\"push_username\", \"mirror\".\"push_access_token\", \"mirror\".\"repository_id\", \"mirror\".\"repository_type\", \"mirror\".\"repository_creator_id\", \"mirror\".\"last_updated_at\", \"mirror\".\"source_repo_path\", \"mirror\".\"local_repo_path\", \"mirror\".\"last_message\", \"mirror\".\"mirror_task_id\", \"mirror\".\"push_mirror_created\", \"mirror\".\"status\", \"mirror\".\"progress\", \"mirror\".\"next_execution_timestamp\", \"mirror\".\"mirror_priority\", \"mirror\".\"retry_count\", \"mirror\".\"remote_updated_at\", \"mirror\".\"current_task_id\", \"mirror\".\"created_at\", \"mirror\".\"updated_at\" FROM \"mirrors\" AS \"mirror\" LEFT JOIN mirror_tasks AS task ON task.id = mirror.current_task_id AND task.mirror_id = mirror.id WHERE (mirror.repository_id = 189) AND (task.id IS NULL OR task.status != 'finished'))"},
-{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/concurrent-canceled-rebind', \"git_path\" = 'models_publication/concurrent-canceled-rebind', \"name\" = 'concurrent-canceled-rebind', \"nickname\" = '', \"description\" = NULL, \"private\" = TRUE, \"pending_publish\" = TRUE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'pending', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 189)","bindings":[{"kind":"timestamp","value":"2026-11-14 06:00:04.608474+00:00"}]},
+` + legacyUploadGuardSQL(189) + `{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/concurrent-canceled-rebind', \"git_path\" = 'models_publication/concurrent-canceled-rebind', \"name\" = 'concurrent-canceled-rebind', \"nickname\" = '', \"description\" = NULL, \"private\" = TRUE, \"pending_publish\" = TRUE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'pending', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 189)","bindings":[{"kind":"timestamp","value":"2026-11-14 06:00:04.608474+00:00"}]},
 {"tx":"commit"},
 {"rows":[[189,0,"publication/concurrent-canceled-rebind","models_publication/concurrent-canceled-rebind","concurrent-canceled-rebind","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","pending",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:04.608474Z"},{"time":"2026-11-14T06:00:04.608474Z"}]],"sql_ref":"selectRepositories_5a47ad5","columns_ref":"repositoriesFields_acc79fa"},
 {"rows":[["",21,15,null,"queued",0,"",0,"","",null,null,0,false,null,null,{"time":"2026-11-14T06:00:04.608474Z"},{"time":"2026-11-14T06:00:04.608474Z"},15,"","https://opencsg.com/source/model.git",0,null,null,null,null,null,189,null,null,null,null,null,null,null,false,"queued",null,null,0,null,null,21,{"time":"2026-11-14T06:00:04.608474Z"},{"time":"2026-11-14T06:00:04.608474Z"},189,0,"publication/concurrent-canceled-rebind","models_publication/concurrent-canceled-rebind","concurrent-canceled-rebind","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","pending",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:04.608474Z"},{"time":"2026-11-14T06:00:04.608474Z"}]],"sql":"SELECT \"mirror_task\".\"latest_lfs_scan_commit_id\", \"mirror_task\".\"id\", \"mirror_task\".\"mirror_id\", \"mirror_task\".\"error_message\", \"mirror_task\".\"status\", \"mirror_task\".\"retry_count\", \"mirror_task\".\"payload\", \"mirror_task\".\"priority\", \"mirror_task\".\"before_last_commit_id\", \"mirror_task\".\"after_last_commit_id\", \"mirror_task\".\"repo_job_id\", \"mirror_task\".\"lfs_job_id\", \"mirror_task\".\"progress\", \"mirror_task\".\"is_urgent\", \"mirror_task\".\"started_at\", \"mirror_task\".\"finished_at\", \"mirror_task\".\"created_at\", \"mirror_task\".\"updated_at\", \"mirror\".\"id\" AS \"mirror__id\", \"mirror\".\"interval\" AS \"mirror__interval\", \"mirror\".\"source_url\" AS \"mirror__source_url\", \"mirror\".\"mirror_source_id\" AS \"mirror__mirror_source_id\", \"mirror\".\"username\" AS \"mirror__username\", \"mirror\".\"access_token\" AS \"mirror__access_token\", \"mirror\".\"push_url\" AS \"mirror__push_url\", \"mirror\".\"push_username\" AS \"mirror__push_username\", \"mirror\".\"push_access_token\" AS \"mirror__push_access_token\", \"mirror\".\"repository_id\" AS \"mirror__repository_id\", \"mirror\".\"repository_type\" AS \"mirror__repository_type\", \"mirror\".\"repository_creator_id\" AS \"mirror__repository_creator_id\", \"mirror\".\"last_updated_at\" AS \"mirror__last_updated_at\", \"mirror\".\"source_repo_path\" AS \"mirror__source_repo_path\", \"mirror\".\"local_repo_path\" AS \"mirror__local_repo_path\", \"mirror\".\"last_message\" AS \"mirror__last_message\", \"mirror\".\"mirror_task_id\" AS \"mirror__mirror_task_id\", \"mirror\".\"push_mirror_created\" AS \"mirror__push_mirror_created\", \"mirror\".\"status\" AS \"mirror__status\", \"mirror\".\"progress\" AS \"mirror__progress\", \"mirror\".\"next_execution_timestamp\" AS \"mirror__next_execution_timestamp\", \"mirror\".\"mirror_priority\" AS \"mirror__mirror_priority\", \"mirror\".\"retry_count\" AS \"mirror__retry_count\", \"mirror\".\"remote_updated_at\" AS \"mirror__remote_updated_at\", \"mirror\".\"current_task_id\" AS \"mirror__current_task_id\", \"mirror\".\"created_at\" AS \"mirror__created_at\", \"mirror\".\"updated_at\" AS \"mirror__updated_at\", \"mirror__repository\".\"id\" AS \"mirror__repository__id\", \"mirror__repository\".\"user_id\" AS \"mirror__repository__user_id\", \"mirror__repository\".\"path\" AS \"mirror__repository__path\", \"mirror__repository\".\"git_path\" AS \"mirror__repository__git_path\", \"mirror__repository\".\"name\" AS \"mirror__repository__name\", \"mirror__repository\".\"nickname\" AS \"mirror__repository__nickname\", \"mirror__repository\".\"description\" AS \"mirror__repository__description\", \"mirror__repository\".\"private\" AS \"mirror__repository__private\", \"mirror__repository\".\"pending_publish\" AS \"mirror__repository__pending_publish\", \"mirror__repository\".\"labels\" AS \"mirror__repository__labels\", \"mirror__repository\".\"license\" AS \"mirror__repository__license\", \"mirror__repository\".\"compliance_status\" AS \"mirror__repository__compliance_status\", \"mirror__repository\".\"commercial_permission\" AS \"mirror__repository__commercial_permission\", \"mirror__repository\".\"readme\" AS \"mirror__repository__readme\", \"mirror__repository\".\"default_branch\" AS \"mirror__repository__default_branch\", \"mirror__repository\".\"likes\" AS \"mirror__repository__likes\", \"mirror__repository\".\"download_count\" AS \"mirror__repository__download_count\", \"mirror__repository\".\"repository_type\" AS \"mirror__repository__repository_type\", \"mirror__repository\".\"http_clone_url\" AS \"mirror__repository__http_clone_url\", \"mirror__repository\".\"ssh_clone_url\" AS \"mirror__repository__ssh_clone_url\", \"mirror__repository\".\"source\" AS \"mirror__repository__source\", \"mirror__repository\".\"sync_status\" AS \"mirror__repository__sync_status\", \"mirror__repository\".\"sensitive_check_status\" AS \"mirror__repository__sensitive_check_status\", \"mirror__repository\".\"ms_path\" AS \"mirror__repository__ms_path\", \"mirror__repository\".\"csg_path\" AS \"mirror__repository__csg_path\", \"mirror__repository\".\"hf_path\" AS \"mirror__repository__hf_path\", \"mirror__repository\".\"github_path\" AS \"mirror__repository__github_path\", \"mirror__repository\".\"lfs_objects_size\" AS \"mirror__repository__lfs_objects_size\", \"mirror__repository\".\"star_count\" AS \"mirror__repository__star_count\", \"mirror__repository\".\"deleted_at\" AS \"mirror__repository__deleted_at\", \"mirror__repository\".\"migrated\" AS \"mirror__repository__migrated\", \"mirror__repository\".\"hashed\" AS \"mirror__repository__hashed\", \"mirror__repository\".\"org_inherit_blocked\" AS \"mirror__repository__org_inherit_blocked\", \"mirror__repository\".\"xnet_enabled\" AS \"mirror__repository__xnet_enabled\", \"mirror__repository\".\"current_xnet_migration_task_id\" AS \"mirror__repository__current_xnet_migration_task_id\", \"mirror__repository\".\"xnet_migration_intent\" AS \"mirror__repository__xnet_migration_intent\", \"mirror__repository\".\"created_at\" AS \"mirror__repository__created_at\", \"mirror__repository\".\"updated_at\" AS \"mirror__repository__updated_at\" FROM \"mirror_tasks\" AS \"mirror_task\" LEFT JOIN \"mirrors\" AS \"mirror\" ON (\"mirror\".\"id\" = \"mirror_task\".\"mirror_id\") LEFT JOIN \"repositories\" AS \"mirror__repository\" ON (\"mirror__repository\".\"id\" = \"mirror\".\"repository_id\") AND \"mirror__repository\".\"deleted_at\" IS NULL WHERE (mirror_task.id = 21)","columns_ref":"mirrorTasksFields_d2acc2c"},
@@ -10028,8 +10116,8 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"columns":["id","mirror_id"],"rows":[[21,15]],"sql_ref":"selectMirrorTasks_5c1e1a6"},
 {"rows":[[15,"","https://opencsg.com/source/model.git",0,null,null,null,null,null,189,null,null,null,null,null,null,null,false,"finished",null,null,0,null,null,21,{"time":"2026-11-14T06:00:04.608474Z"},{"time":"2026-11-14T06:00:04.608474Z"}]],"sql_ref":"selectMirrors_964e247","columns_ref":"mirrorsFields_31a33c0"},
 {"rows":[[189,0,"publication/concurrent-canceled-rebind","models_publication/concurrent-canceled-rebind","concurrent-canceled-rebind","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:04.608474Z"},{"time":"2026-11-14T06:00:04.608474Z"}]],"sql_ref":"selectRepositories_ee14025","columns_ref":"repositoriesFields_acc79fa"},
-{"rows":[["",21,15,null,"finished",0,"",0,"","",null,null,0,false,{"time":"2026-11-14T06:00:04.630044Z"},{"time":"2026-11-14T06:00:04.631425Z"},{"time":"2026-11-14T06:00:04.608474Z"},{"time":"2026-11-14T06:00:04.631426Z"}]],"sql_ref":"selectMirrorTasks_eac3509","columns_ref":"mirrorTasksFields_b15ec7a"},
-{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET private = FALSE, pending_publish = FALSE WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 189)"},
+{"rows":[["",21,15,null,"finished",0,"model-mirror-quarantine:v2:{\"branch\":\"main\",\"refs\":{\"refs/heads/main\":\"f4231002c47c56f42f72d8f5d9f5f3fa34cb7d69\"}}",0,"","f4231002c47c56f42f72d8f5d9f5f3fa34cb7d69",null,null,0,false,{"time":"2026-11-14T06:00:04.630044Z"},{"time":"2026-11-14T06:00:04.631425Z"},{"time":"2026-11-14T06:00:04.608474Z"},{"time":"2026-11-14T06:00:04.631426Z"}]],"sql_ref":"selectMirrorTasks_eac3509","columns_ref":"mirrorTasksFields_b15ec7a"},
+` + legacyUploadGuardSQL(189) + `{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET private = FALSE, pending_publish = FALSE WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 189)"},
 {"tx":"commit"},
 {"rows":[[189,0,"publication/concurrent-canceled-rebind","models_publication/concurrent-canceled-rebind","concurrent-canceled-rebind","",null,false,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:04.608474Z"},{"time":"2026-11-14T06:00:04.608474Z"}]],"sql_ref":"selectRepositories_5a47ad5","columns_ref":"repositoriesFields_acc79fa"}
 ]`,
@@ -10077,7 +10165,7 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"rows":[[671,"publication",353,"user",false,null,"62feb6ed-eeb1-5a09-884f-b9175577ee9b",{"time":"2026-11-14T06:00:04.608474Z"},{"time":"2026-11-14T06:00:04.608474Z"}]],"sql_ref":"selectNamespaces_68ebd4e","columns_ref":"namespacesFields_8857af1"},
 {"rows":[[190,0,"publication/concurrent-canceled-rebind_then_private","models_publication/concurrent-canceled-rebind_then_private","concurrent-canceled-rebind_then_private","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","pending",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:04.608474Z"},{"time":"2026-11-14T06:00:04.608474Z"}]],"sql_ref":"selectRepositories_f4e39cf","columns_ref":"repositoriesFields_acc79fa"},
 {"columns":["exists"],"rows":[[true]],"sql":"SELECT EXISTS (SELECT \"mirror\".\"id\", \"mirror\".\"interval\", \"mirror\".\"source_url\", \"mirror\".\"mirror_source_id\", \"mirror\".\"username\", \"mirror\".\"access_token\", \"mirror\".\"push_url\", \"mirror\".\"push_username\", \"mirror\".\"push_access_token\", \"mirror\".\"repository_id\", \"mirror\".\"repository_type\", \"mirror\".\"repository_creator_id\", \"mirror\".\"last_updated_at\", \"mirror\".\"source_repo_path\", \"mirror\".\"local_repo_path\", \"mirror\".\"last_message\", \"mirror\".\"mirror_task_id\", \"mirror\".\"push_mirror_created\", \"mirror\".\"status\", \"mirror\".\"progress\", \"mirror\".\"next_execution_timestamp\", \"mirror\".\"mirror_priority\", \"mirror\".\"retry_count\", \"mirror\".\"remote_updated_at\", \"mirror\".\"current_task_id\", \"mirror\".\"created_at\", \"mirror\".\"updated_at\" FROM \"mirrors\" AS \"mirror\" LEFT JOIN mirror_tasks AS task ON task.id = mirror.current_task_id AND task.mirror_id = mirror.id WHERE (mirror.repository_id = 190) AND (task.id IS NULL OR task.status != 'finished'))"},
-{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/concurrent-canceled-rebind_then_private', \"git_path\" = 'models_publication/concurrent-canceled-rebind_then_private', \"name\" = 'concurrent-canceled-rebind_then_private', \"nickname\" = '', \"description\" = NULL, \"private\" = TRUE, \"pending_publish\" = TRUE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'pending', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 190)","bindings":[{"kind":"timestamp","value":"2026-11-14 06:00:04.608474+00:00"}]},
+` + legacyUploadGuardSQL(190) + `{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/concurrent-canceled-rebind_then_private', \"git_path\" = 'models_publication/concurrent-canceled-rebind_then_private', \"name\" = 'concurrent-canceled-rebind_then_private', \"nickname\" = '', \"description\" = NULL, \"private\" = TRUE, \"pending_publish\" = TRUE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'pending', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 190)","bindings":[{"kind":"timestamp","value":"2026-11-14 06:00:04.608474+00:00"}]},
 {"tx":"commit"},
 {"rows":[[190,0,"publication/concurrent-canceled-rebind_then_private","models_publication/concurrent-canceled-rebind_then_private","concurrent-canceled-rebind_then_private","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","pending",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:04.608474Z"},{"time":"2026-11-14T06:00:04.608474Z"}]],"sql_ref":"selectRepositories_619cf0b","columns_ref":"repositoriesFields_acc79fa"},
 {"tx":"begin"},
@@ -10164,7 +10252,7 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"rows":[[671,"publication",353,"user",false,null,"62feb6ed-eeb1-5a09-884f-b9175577ee9b",{"time":"2026-11-14T06:00:04.608474Z"},{"time":"2026-11-14T06:00:04.608474Z"}]],"sql_ref":"selectNamespaces_68ebd4e","columns_ref":"namespacesFields_8857af1"},
 {"rows":[[191,0,"publication/concurrent-failed-delete","models_publication/concurrent-failed-delete","concurrent-failed-delete","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","failed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:04.608474Z"},{"time":"2026-11-14T06:00:04.608474Z"}]],"sql_ref":"selectRepositories_db2a08f","columns_ref":"repositoriesFields_acc79fa"},
 {"columns":["exists"],"rows":[[false]],"sql_ref":"selectMirrors_2acdfef"},
-{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/concurrent-failed-delete', \"git_path\" = 'models_publication/concurrent-failed-delete', \"name\" = 'concurrent-failed-delete', \"nickname\" = '', \"description\" = NULL, \"private\" = FALSE, \"pending_publish\" = FALSE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'failed', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 191)","bindings":[{"kind":"timestamp","value":"2026-11-14 06:00:04.608474+00:00"}]},
+` + legacyUploadGuardSQL(191) + `{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/concurrent-failed-delete', \"git_path\" = 'models_publication/concurrent-failed-delete', \"name\" = 'concurrent-failed-delete', \"nickname\" = '', \"description\" = NULL, \"private\" = FALSE, \"pending_publish\" = FALSE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'failed', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 191)","bindings":[{"kind":"timestamp","value":"2026-11-14 06:00:04.608474+00:00"}]},
 {"tx":"commit"}
 ]`,
 		},
@@ -10219,7 +10307,7 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"rows":[[671,"publication",353,"user",false,null,"62feb6ed-eeb1-5a09-884f-b9175577ee9b",{"time":"2026-11-14T06:00:04.608474Z"},{"time":"2026-11-14T06:00:04.608474Z"}]],"sql_ref":"selectNamespaces_68ebd4e","columns_ref":"namespacesFields_8857af1"},
 {"rows":[[192,0,"publication/concurrent-failed-rebind","models_publication/concurrent-failed-rebind","concurrent-failed-rebind","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","pending",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:04.608474Z"},{"time":"2026-11-14T06:00:04.608474Z"}]],"sql_ref":"selectRepositories_027b350","columns_ref":"repositoriesFields_acc79fa"},
 {"columns":["exists"],"rows":[[true]],"sql":"SELECT EXISTS (SELECT \"mirror\".\"id\", \"mirror\".\"interval\", \"mirror\".\"source_url\", \"mirror\".\"mirror_source_id\", \"mirror\".\"username\", \"mirror\".\"access_token\", \"mirror\".\"push_url\", \"mirror\".\"push_username\", \"mirror\".\"push_access_token\", \"mirror\".\"repository_id\", \"mirror\".\"repository_type\", \"mirror\".\"repository_creator_id\", \"mirror\".\"last_updated_at\", \"mirror\".\"source_repo_path\", \"mirror\".\"local_repo_path\", \"mirror\".\"last_message\", \"mirror\".\"mirror_task_id\", \"mirror\".\"push_mirror_created\", \"mirror\".\"status\", \"mirror\".\"progress\", \"mirror\".\"next_execution_timestamp\", \"mirror\".\"mirror_priority\", \"mirror\".\"retry_count\", \"mirror\".\"remote_updated_at\", \"mirror\".\"current_task_id\", \"mirror\".\"created_at\", \"mirror\".\"updated_at\" FROM \"mirrors\" AS \"mirror\" LEFT JOIN mirror_tasks AS task ON task.id = mirror.current_task_id AND task.mirror_id = mirror.id WHERE (mirror.repository_id = 192) AND (task.id IS NULL OR task.status != 'finished'))"},
-{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/concurrent-failed-rebind', \"git_path\" = 'models_publication/concurrent-failed-rebind', \"name\" = 'concurrent-failed-rebind', \"nickname\" = '', \"description\" = NULL, \"private\" = TRUE, \"pending_publish\" = TRUE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'pending', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 192)","bindings":[{"kind":"timestamp","value":"2026-11-14 06:00:04.608474+00:00"}]},
+` + legacyUploadGuardSQL(192) + `{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/concurrent-failed-rebind', \"git_path\" = 'models_publication/concurrent-failed-rebind', \"name\" = 'concurrent-failed-rebind', \"nickname\" = '', \"description\" = NULL, \"private\" = TRUE, \"pending_publish\" = TRUE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'pending', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 192)","bindings":[{"kind":"timestamp","value":"2026-11-14 06:00:04.608474+00:00"}]},
 {"tx":"commit"},
 {"rows":[[192,0,"publication/concurrent-failed-rebind","models_publication/concurrent-failed-rebind","concurrent-failed-rebind","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","pending",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:04.608474Z"},{"time":"2026-11-14T06:00:04.608474Z"}]],"sql_ref":"selectRepositories_c1c3878","columns_ref":"repositoriesFields_acc79fa"},
 {"rows":[["",29,20,null,"queued",0,"",0,"","",null,null,0,false,null,null,{"time":"2026-11-14T06:00:04.608474Z"},{"time":"2026-11-14T06:00:04.608474Z"},20,"","https://opencsg.com/source/model.git",0,null,null,null,null,null,192,null,null,null,null,null,null,null,false,"queued",null,null,0,null,null,29,{"time":"2026-11-14T06:00:04.608474Z"},{"time":"2026-11-14T06:00:04.608474Z"},192,0,"publication/concurrent-failed-rebind","models_publication/concurrent-failed-rebind","concurrent-failed-rebind","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","pending",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:04.608474Z"},{"time":"2026-11-14T06:00:04.608474Z"}]],"sql":"SELECT \"mirror_task\".\"latest_lfs_scan_commit_id\", \"mirror_task\".\"id\", \"mirror_task\".\"mirror_id\", \"mirror_task\".\"error_message\", \"mirror_task\".\"status\", \"mirror_task\".\"retry_count\", \"mirror_task\".\"payload\", \"mirror_task\".\"priority\", \"mirror_task\".\"before_last_commit_id\", \"mirror_task\".\"after_last_commit_id\", \"mirror_task\".\"repo_job_id\", \"mirror_task\".\"lfs_job_id\", \"mirror_task\".\"progress\", \"mirror_task\".\"is_urgent\", \"mirror_task\".\"started_at\", \"mirror_task\".\"finished_at\", \"mirror_task\".\"created_at\", \"mirror_task\".\"updated_at\", \"mirror\".\"id\" AS \"mirror__id\", \"mirror\".\"interval\" AS \"mirror__interval\", \"mirror\".\"source_url\" AS \"mirror__source_url\", \"mirror\".\"mirror_source_id\" AS \"mirror__mirror_source_id\", \"mirror\".\"username\" AS \"mirror__username\", \"mirror\".\"access_token\" AS \"mirror__access_token\", \"mirror\".\"push_url\" AS \"mirror__push_url\", \"mirror\".\"push_username\" AS \"mirror__push_username\", \"mirror\".\"push_access_token\" AS \"mirror__push_access_token\", \"mirror\".\"repository_id\" AS \"mirror__repository_id\", \"mirror\".\"repository_type\" AS \"mirror__repository_type\", \"mirror\".\"repository_creator_id\" AS \"mirror__repository_creator_id\", \"mirror\".\"last_updated_at\" AS \"mirror__last_updated_at\", \"mirror\".\"source_repo_path\" AS \"mirror__source_repo_path\", \"mirror\".\"local_repo_path\" AS \"mirror__local_repo_path\", \"mirror\".\"last_message\" AS \"mirror__last_message\", \"mirror\".\"mirror_task_id\" AS \"mirror__mirror_task_id\", \"mirror\".\"push_mirror_created\" AS \"mirror__push_mirror_created\", \"mirror\".\"status\" AS \"mirror__status\", \"mirror\".\"progress\" AS \"mirror__progress\", \"mirror\".\"next_execution_timestamp\" AS \"mirror__next_execution_timestamp\", \"mirror\".\"mirror_priority\" AS \"mirror__mirror_priority\", \"mirror\".\"retry_count\" AS \"mirror__retry_count\", \"mirror\".\"remote_updated_at\" AS \"mirror__remote_updated_at\", \"mirror\".\"current_task_id\" AS \"mirror__current_task_id\", \"mirror\".\"created_at\" AS \"mirror__created_at\", \"mirror\".\"updated_at\" AS \"mirror__updated_at\", \"mirror__repository\".\"id\" AS \"mirror__repository__id\", \"mirror__repository\".\"user_id\" AS \"mirror__repository__user_id\", \"mirror__repository\".\"path\" AS \"mirror__repository__path\", \"mirror__repository\".\"git_path\" AS \"mirror__repository__git_path\", \"mirror__repository\".\"name\" AS \"mirror__repository__name\", \"mirror__repository\".\"nickname\" AS \"mirror__repository__nickname\", \"mirror__repository\".\"description\" AS \"mirror__repository__description\", \"mirror__repository\".\"private\" AS \"mirror__repository__private\", \"mirror__repository\".\"pending_publish\" AS \"mirror__repository__pending_publish\", \"mirror__repository\".\"labels\" AS \"mirror__repository__labels\", \"mirror__repository\".\"license\" AS \"mirror__repository__license\", \"mirror__repository\".\"compliance_status\" AS \"mirror__repository__compliance_status\", \"mirror__repository\".\"commercial_permission\" AS \"mirror__repository__commercial_permission\", \"mirror__repository\".\"readme\" AS \"mirror__repository__readme\", \"mirror__repository\".\"default_branch\" AS \"mirror__repository__default_branch\", \"mirror__repository\".\"likes\" AS \"mirror__repository__likes\", \"mirror__repository\".\"download_count\" AS \"mirror__repository__download_count\", \"mirror__repository\".\"repository_type\" AS \"mirror__repository__repository_type\", \"mirror__repository\".\"http_clone_url\" AS \"mirror__repository__http_clone_url\", \"mirror__repository\".\"ssh_clone_url\" AS \"mirror__repository__ssh_clone_url\", \"mirror__repository\".\"source\" AS \"mirror__repository__source\", \"mirror__repository\".\"sync_status\" AS \"mirror__repository__sync_status\", \"mirror__repository\".\"sensitive_check_status\" AS \"mirror__repository__sensitive_check_status\", \"mirror__repository\".\"ms_path\" AS \"mirror__repository__ms_path\", \"mirror__repository\".\"csg_path\" AS \"mirror__repository__csg_path\", \"mirror__repository\".\"hf_path\" AS \"mirror__repository__hf_path\", \"mirror__repository\".\"github_path\" AS \"mirror__repository__github_path\", \"mirror__repository\".\"lfs_objects_size\" AS \"mirror__repository__lfs_objects_size\", \"mirror__repository\".\"star_count\" AS \"mirror__repository__star_count\", \"mirror__repository\".\"deleted_at\" AS \"mirror__repository__deleted_at\", \"mirror__repository\".\"migrated\" AS \"mirror__repository__migrated\", \"mirror__repository\".\"hashed\" AS \"mirror__repository__hashed\", \"mirror__repository\".\"org_inherit_blocked\" AS \"mirror__repository__org_inherit_blocked\", \"mirror__repository\".\"xnet_enabled\" AS \"mirror__repository__xnet_enabled\", \"mirror__repository\".\"current_xnet_migration_task_id\" AS \"mirror__repository__current_xnet_migration_task_id\", \"mirror__repository\".\"xnet_migration_intent\" AS \"mirror__repository__xnet_migration_intent\", \"mirror__repository\".\"created_at\" AS \"mirror__repository__created_at\", \"mirror__repository\".\"updated_at\" AS \"mirror__repository__updated_at\" FROM \"mirror_tasks\" AS \"mirror_task\" LEFT JOIN \"mirrors\" AS \"mirror\" ON (\"mirror\".\"id\" = \"mirror_task\".\"mirror_id\") LEFT JOIN \"repositories\" AS \"mirror__repository\" ON (\"mirror__repository\".\"id\" = \"mirror\".\"repository_id\") AND \"mirror__repository\".\"deleted_at\" IS NULL WHERE (mirror_task.id = 29)","columns_ref":"mirrorTasksFields_d2acc2c"},
@@ -10246,8 +10334,8 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"columns":["id","mirror_id"],"rows":[[29,20]],"sql_ref":"selectMirrorTasks_f195d06"},
 {"rows":[[20,"","https://opencsg.com/source/model.git",0,null,null,null,null,null,192,null,null,null,null,null,null,null,false,"finished",null,null,0,null,null,29,{"time":"2026-11-14T06:00:04.608474Z"},{"time":"2026-11-14T06:00:04.608474Z"}]],"sql_ref":"selectMirrors_3110e41","columns_ref":"mirrorsFields_31a33c0"},
 {"rows":[[192,0,"publication/concurrent-failed-rebind","models_publication/concurrent-failed-rebind","concurrent-failed-rebind","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:04.608474Z"},{"time":"2026-11-14T06:00:04.608474Z"}]],"sql_ref":"selectRepositories_0fdbd84","columns_ref":"repositoriesFields_acc79fa"},
-{"rows":[["",29,20,null,"finished",0,"",0,"","",null,null,0,false,{"time":"2026-11-14T06:00:04.659619Z"},{"time":"2026-11-14T06:00:04.661036Z"},{"time":"2026-11-14T06:00:04.608474Z"},{"time":"2026-11-14T06:00:04.661037Z"}]],"sql_ref":"selectMirrorTasks_5480d8b","columns_ref":"mirrorTasksFields_b15ec7a"},
-{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET private = FALSE, pending_publish = FALSE WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 192)"},
+{"rows":[["",29,20,null,"finished",0,"model-mirror-quarantine:v2:{\"branch\":\"main\",\"refs\":{\"refs/heads/main\":\"673883b31760992906032173fc31b53b71df0807\"}}",0,"","673883b31760992906032173fc31b53b71df0807",null,null,0,false,{"time":"2026-11-14T06:00:04.659619Z"},{"time":"2026-11-14T06:00:04.661036Z"},{"time":"2026-11-14T06:00:04.608474Z"},{"time":"2026-11-14T06:00:04.661037Z"}]],"sql_ref":"selectMirrorTasks_5480d8b","columns_ref":"mirrorTasksFields_b15ec7a"},
+` + legacyUploadGuardSQL(192) + `{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET private = FALSE, pending_publish = FALSE WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 192)"},
 {"tx":"commit"},
 {"rows":[[192,0,"publication/concurrent-failed-rebind","models_publication/concurrent-failed-rebind","concurrent-failed-rebind","",null,false,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:04.608474Z"},{"time":"2026-11-14T06:00:04.608474Z"}]],"sql_ref":"selectRepositories_c1c3878","columns_ref":"repositoriesFields_acc79fa"}
 ]`,
@@ -10303,7 +10391,7 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"rows":[[671,"publication",353,"user",false,null,"62feb6ed-eeb1-5a09-884f-b9175577ee9b",{"time":"2026-11-14T06:00:04.608474Z"},{"time":"2026-11-14T06:00:04.608474Z"}]],"sql_ref":"selectNamespaces_68ebd4e","columns_ref":"namespacesFields_8857af1"},
 {"rows":[[193,0,"publication/concurrent-failed-rebind_then_private","models_publication/concurrent-failed-rebind_then_private","concurrent-failed-rebind_then_private","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","pending",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:04.608474Z"},{"time":"2026-11-14T06:00:04.608474Z"}]],"sql_ref":"selectRepositories_4961d4e","columns_ref":"repositoriesFields_acc79fa"},
 {"columns":["exists"],"rows":[[true]],"sql":"SELECT EXISTS (SELECT \"mirror\".\"id\", \"mirror\".\"interval\", \"mirror\".\"source_url\", \"mirror\".\"mirror_source_id\", \"mirror\".\"username\", \"mirror\".\"access_token\", \"mirror\".\"push_url\", \"mirror\".\"push_username\", \"mirror\".\"push_access_token\", \"mirror\".\"repository_id\", \"mirror\".\"repository_type\", \"mirror\".\"repository_creator_id\", \"mirror\".\"last_updated_at\", \"mirror\".\"source_repo_path\", \"mirror\".\"local_repo_path\", \"mirror\".\"last_message\", \"mirror\".\"mirror_task_id\", \"mirror\".\"push_mirror_created\", \"mirror\".\"status\", \"mirror\".\"progress\", \"mirror\".\"next_execution_timestamp\", \"mirror\".\"mirror_priority\", \"mirror\".\"retry_count\", \"mirror\".\"remote_updated_at\", \"mirror\".\"current_task_id\", \"mirror\".\"created_at\", \"mirror\".\"updated_at\" FROM \"mirrors\" AS \"mirror\" LEFT JOIN mirror_tasks AS task ON task.id = mirror.current_task_id AND task.mirror_id = mirror.id WHERE (mirror.repository_id = 193) AND (task.id IS NULL OR task.status != 'finished'))"},
-{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/concurrent-failed-rebind_then_private', \"git_path\" = 'models_publication/concurrent-failed-rebind_then_private', \"name\" = 'concurrent-failed-rebind_then_private', \"nickname\" = '', \"description\" = NULL, \"private\" = TRUE, \"pending_publish\" = TRUE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'pending', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 193)","bindings":[{"kind":"timestamp","value":"2026-11-14 06:00:04.608474+00:00"}]},
+` + legacyUploadGuardSQL(193) + `{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/concurrent-failed-rebind_then_private', \"git_path\" = 'models_publication/concurrent-failed-rebind_then_private', \"name\" = 'concurrent-failed-rebind_then_private', \"nickname\" = '', \"description\" = NULL, \"private\" = TRUE, \"pending_publish\" = TRUE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'pending', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 193)","bindings":[{"kind":"timestamp","value":"2026-11-14 06:00:04.608474+00:00"}]},
 {"tx":"commit"},
 {"rows":[[193,0,"publication/concurrent-failed-rebind_then_private","models_publication/concurrent-failed-rebind_then_private","concurrent-failed-rebind_then_private","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","pending",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:04.608474Z"},{"time":"2026-11-14T06:00:04.608474Z"}]],"sql_ref":"selectRepositories_707f0e9","columns_ref":"repositoriesFields_acc79fa"},
 {"tx":"begin"},
@@ -10399,7 +10487,7 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"rows":[[667,"unit-alphaMixedCase-ae9d147c",0,"organization",false,null,"a8e78d0a-c544-5760-9ee8-99c91978277c",{"time":"2026-11-14T06:00:04.508607Z"},{"time":"2026-11-14T06:00:04.508607Z"}]],"sql_ref":"selectNamespaces_bf89701","columns_ref":"namespacesFields_8857af1"},
 {"rows":[[668,"unit-ZooMixedCase-36cfd4d8",0,"organization",false,null,"2a673801-a79a-5509-9a41-70efa145538b",{"time":"2026-11-14T06:00:04.508607Z"},{"time":"2026-11-14T06:00:04.508607Z"}]],"sql":"SELECT \"namespace\".\"id\", \"namespace\".\"path\", \"namespace\".\"user_id\", \"namespace\".\"namespace_type\", \"namespace\".\"mirrored\", \"namespace\".\"deleted_at\", \"namespace\".\"uuid\", \"namespace\".\"created_at\", \"namespace\".\"updated_at\" FROM \"namespaces\" AS \"namespace\" WHERE (LOWER(path) = LOWER('unit-ZooMixedCase-36cfd4d8')) ORDER BY deleted_at IS NULL DESC, (path = 'unit-ZooMixedCase-36cfd4d8') DESC, id ASC LIMIT 1 FOR KEY SHARE","columns_ref":"namespacesFields_8857af1"},
 {"rows":[[169,350,"unit-alphaMixedCase-ae9d147c/repo","models_unit-alphaMixedCase-ae9d147c/repo","repo","",null,false,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local",null,0,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:04.508607Z"},{"time":"2026-11-14T06:00:04.508607Z"}]],"sql":"SELECT \"repository\".\"id\", \"repository\".\"user_id\", \"repository\".\"path\", \"repository\".\"git_path\", \"repository\".\"name\", \"repository\".\"nickname\", \"repository\".\"description\", \"repository\".\"private\", \"repository\".\"pending_publish\", \"repository\".\"labels\", \"repository\".\"license\", \"repository\".\"compliance_status\", \"repository\".\"commercial_permission\", \"repository\".\"readme\", \"repository\".\"default_branch\", \"repository\".\"likes\", \"repository\".\"download_count\", \"repository\".\"repository_type\", \"repository\".\"http_clone_url\", \"repository\".\"ssh_clone_url\", \"repository\".\"source\", \"repository\".\"sync_status\", \"repository\".\"sensitive_check_status\", \"repository\".\"ms_path\", \"repository\".\"csg_path\", \"repository\".\"hf_path\", \"repository\".\"github_path\", \"repository\".\"lfs_objects_size\", \"repository\".\"star_count\", \"repository\".\"deleted_at\", \"repository\".\"migrated\", \"repository\".\"hashed\", \"repository\".\"org_inherit_blocked\", \"repository\".\"xnet_enabled\", \"repository\".\"current_xnet_migration_task_id\", \"repository\".\"xnet_migration_intent\", \"repository\".\"created_at\", \"repository\".\"updated_at\" FROM \"repositories\" AS \"repository\" WHERE (id = 169) AND \"repository\".\"deleted_at\" IS NULL FOR UPDATE","columns_ref":"repositoriesFields_acc79fa"},
-{"columns":["version","source_id","repo_path","repo_type","last_modified_at","change_log","completed"],"rows":[],"sql":"SELECT \"sync_version\".\"version\", \"sync_version\".\"source_id\", \"sync_version\".\"repo_path\", \"sync_version\".\"repo_type\", \"sync_version\".\"last_modified_at\", \"sync_version\".\"change_log\", \"sync_version\".\"completed\" FROM \"sync_versions\" AS \"sync_version\" WHERE (repo_path = 'unit-alphaMixedCase-ae9d147c/repo' AND repo_type = 'model') ORDER BY \"version\" DESC LIMIT 1"},
+` + legacyUploadGuardSQL(169) + `{"columns":["version","source_id","repo_path","repo_type","last_modified_at","change_log","completed"],"rows":[],"sql":"SELECT \"sync_version\".\"version\", \"sync_version\".\"source_id\", \"sync_version\".\"repo_path\", \"sync_version\".\"repo_type\", \"sync_version\".\"last_modified_at\", \"sync_version\".\"change_log\", \"sync_version\".\"completed\" FROM \"sync_versions\" AS \"sync_version\" WHERE (repo_path = 'unit-alphaMixedCase-ae9d147c/repo' AND repo_type = 'model') ORDER BY \"version\" DESC LIMIT 1"},
 {"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 350, \"path\" = 'unit-ZooMixedCase-36cfd4d8/repo', \"git_path\" = 'models_unit-alphaMixedCase-ae9d147c/repo', \"name\" = 'repo', \"nickname\" = '', \"description\" = NULL, \"private\" = FALSE, \"pending_publish\" = FALSE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = NULL, \"sensitive_check_status\" = 0, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 169)","bindings":[{"kind":"timestamp","value":"2026-11-14 06:00:04.508607+00:00"}]},
 {"tx":"commit"},
 {"tx":"begin"},
@@ -10828,7 +10916,7 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"rows":[[670,"visibility",352,"user",false,null,"469c22e9-d786-519d-93d9-5a87a6bd200d",{"time":"2026-11-14T06:00:04.584305Z"},{"time":"2026-11-14T06:00:04.584305Z"}]],"sql_ref":"selectNamespaces_8023664","columns_ref":"namespacesFields_8857af1"},
 {"rows":[[183,0,"visibility/race-completed-true","race-completed-true","","",null,true,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:04.584305Z"},{"time":"2026-11-14T06:00:04.584305Z"}]],"sql":"SELECT \"repository\".\"id\", \"repository\".\"user_id\", \"repository\".\"path\", \"repository\".\"git_path\", \"repository\".\"name\", \"repository\".\"nickname\", \"repository\".\"description\", \"repository\".\"private\", \"repository\".\"pending_publish\", \"repository\".\"labels\", \"repository\".\"license\", \"repository\".\"compliance_status\", \"repository\".\"commercial_permission\", \"repository\".\"readme\", \"repository\".\"default_branch\", \"repository\".\"likes\", \"repository\".\"download_count\", \"repository\".\"repository_type\", \"repository\".\"http_clone_url\", \"repository\".\"ssh_clone_url\", \"repository\".\"source\", \"repository\".\"sync_status\", \"repository\".\"sensitive_check_status\", \"repository\".\"ms_path\", \"repository\".\"csg_path\", \"repository\".\"hf_path\", \"repository\".\"github_path\", \"repository\".\"lfs_objects_size\", \"repository\".\"star_count\", \"repository\".\"deleted_at\", \"repository\".\"migrated\", \"repository\".\"hashed\", \"repository\".\"org_inherit_blocked\", \"repository\".\"xnet_enabled\", \"repository\".\"current_xnet_migration_task_id\", \"repository\".\"xnet_migration_intent\", \"repository\".\"created_at\", \"repository\".\"updated_at\" FROM \"repositories\" AS \"repository\" WHERE (id = 183) AND \"repository\".\"deleted_at\" IS NULL FOR UPDATE","columns_ref":"repositoriesFields_acc79fa"},
 {"columns":["exists"],"rows":[[false]],"sql":"SELECT EXISTS (SELECT \"mirror\".\"id\", \"mirror\".\"interval\", \"mirror\".\"source_url\", \"mirror\".\"mirror_source_id\", \"mirror\".\"username\", \"mirror\".\"access_token\", \"mirror\".\"push_url\", \"mirror\".\"push_username\", \"mirror\".\"push_access_token\", \"mirror\".\"repository_id\", \"mirror\".\"repository_type\", \"mirror\".\"repository_creator_id\", \"mirror\".\"last_updated_at\", \"mirror\".\"source_repo_path\", \"mirror\".\"local_repo_path\", \"mirror\".\"last_message\", \"mirror\".\"mirror_task_id\", \"mirror\".\"push_mirror_created\", \"mirror\".\"status\", \"mirror\".\"progress\", \"mirror\".\"next_execution_timestamp\", \"mirror\".\"mirror_priority\", \"mirror\".\"retry_count\", \"mirror\".\"remote_updated_at\", \"mirror\".\"current_task_id\", \"mirror\".\"created_at\", \"mirror\".\"updated_at\" FROM \"mirrors\" AS \"mirror\" LEFT JOIN mirror_tasks AS task ON task.id = mirror.current_task_id AND task.mirror_id = mirror.id WHERE (mirror.repository_id = 183) AND (task.id IS NULL OR task.status != 'finished'))"},
-{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'visibility/race-completed-true', \"git_path\" = 'race-completed-true', \"name\" = '', \"nickname\" = '', \"description\" = NULL, \"private\" = FALSE, \"pending_publish\" = FALSE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'completed', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 183)","bindings":[{"kind":"timestamp","value":"2026-11-14 06:00:04.584305+00:00"}]},
+` + legacyUploadGuardSQL(183) + `{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'visibility/race-completed-true', \"git_path\" = 'race-completed-true', \"name\" = '', \"nickname\" = '', \"description\" = NULL, \"private\" = FALSE, \"pending_publish\" = FALSE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'completed', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 183)","bindings":[{"kind":"timestamp","value":"2026-11-14 06:00:04.584305+00:00"}]},
 {"tx":"commit"},
 {"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET sensitive_check_status = -1, private = TRUE WHERE (id = 183) AND \"repository\".\"deleted_at\" IS NULL"},
 {"rows":[[183,0,"visibility/race-completed-true","race-completed-true","","",null,true,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",-1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:04.584305Z"},{"time":"2026-11-14T06:00:04.584305Z"}]],"sql_ref":"selectRepositories_b4b21fd","columns_ref":"repositoriesFields_acc79fa"}
@@ -10864,7 +10952,7 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"rows":[[670,"visibility",352,"user",false,null,"469c22e9-d786-519d-93d9-5a87a6bd200d",{"time":"2026-11-14T06:00:04.584305Z"},{"time":"2026-11-14T06:00:04.584305Z"}]],"sql_ref":"selectNamespaces_8023664","columns_ref":"namespacesFields_8857af1"},
 {"rows":[[185,0,"visibility/race-canceled-true","race-canceled-true","","",null,true,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","canceled",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:04.584305Z"},{"time":"2026-11-14T06:00:04.584305Z"}]],"sql":"SELECT \"repository\".\"id\", \"repository\".\"user_id\", \"repository\".\"path\", \"repository\".\"git_path\", \"repository\".\"name\", \"repository\".\"nickname\", \"repository\".\"description\", \"repository\".\"private\", \"repository\".\"pending_publish\", \"repository\".\"labels\", \"repository\".\"license\", \"repository\".\"compliance_status\", \"repository\".\"commercial_permission\", \"repository\".\"readme\", \"repository\".\"default_branch\", \"repository\".\"likes\", \"repository\".\"download_count\", \"repository\".\"repository_type\", \"repository\".\"http_clone_url\", \"repository\".\"ssh_clone_url\", \"repository\".\"source\", \"repository\".\"sync_status\", \"repository\".\"sensitive_check_status\", \"repository\".\"ms_path\", \"repository\".\"csg_path\", \"repository\".\"hf_path\", \"repository\".\"github_path\", \"repository\".\"lfs_objects_size\", \"repository\".\"star_count\", \"repository\".\"deleted_at\", \"repository\".\"migrated\", \"repository\".\"hashed\", \"repository\".\"org_inherit_blocked\", \"repository\".\"xnet_enabled\", \"repository\".\"current_xnet_migration_task_id\", \"repository\".\"xnet_migration_intent\", \"repository\".\"created_at\", \"repository\".\"updated_at\" FROM \"repositories\" AS \"repository\" WHERE (id = 185) AND \"repository\".\"deleted_at\" IS NULL FOR UPDATE","columns_ref":"repositoriesFields_acc79fa"},
 {"columns":["exists"],"rows":[[false]],"sql":"SELECT EXISTS (SELECT \"mirror\".\"id\", \"mirror\".\"interval\", \"mirror\".\"source_url\", \"mirror\".\"mirror_source_id\", \"mirror\".\"username\", \"mirror\".\"access_token\", \"mirror\".\"push_url\", \"mirror\".\"push_username\", \"mirror\".\"push_access_token\", \"mirror\".\"repository_id\", \"mirror\".\"repository_type\", \"mirror\".\"repository_creator_id\", \"mirror\".\"last_updated_at\", \"mirror\".\"source_repo_path\", \"mirror\".\"local_repo_path\", \"mirror\".\"last_message\", \"mirror\".\"mirror_task_id\", \"mirror\".\"push_mirror_created\", \"mirror\".\"status\", \"mirror\".\"progress\", \"mirror\".\"next_execution_timestamp\", \"mirror\".\"mirror_priority\", \"mirror\".\"retry_count\", \"mirror\".\"remote_updated_at\", \"mirror\".\"current_task_id\", \"mirror\".\"created_at\", \"mirror\".\"updated_at\" FROM \"mirrors\" AS \"mirror\" WHERE (repository_id = 185))"},
-{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'visibility/race-canceled-true', \"git_path\" = 'race-canceled-true', \"name\" = '', \"nickname\" = '', \"description\" = NULL, \"private\" = FALSE, \"pending_publish\" = FALSE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'canceled', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 185)","bindings":[{"kind":"timestamp","value":"2026-11-14 06:00:04.584305+00:00"}]},
+` + legacyUploadGuardSQL(185) + `{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'visibility/race-canceled-true', \"git_path\" = 'race-canceled-true', \"name\" = '', \"nickname\" = '', \"description\" = NULL, \"private\" = FALSE, \"pending_publish\" = FALSE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'canceled', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 185)","bindings":[{"kind":"timestamp","value":"2026-11-14 06:00:04.584305+00:00"}]},
 {"tx":"commit"},
 {"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET sensitive_check_status = -1, private = TRUE WHERE (id = 185) AND \"repository\".\"deleted_at\" IS NULL"},
 {"rows":[[185,0,"visibility/race-canceled-true","race-canceled-true","","",null,true,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","canceled",-1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:04.584305Z"},{"time":"2026-11-14T06:00:04.584305Z"}]],"sql_ref":"selectRepositories_5059d66","columns_ref":"repositoriesFields_acc79fa"}
@@ -10900,7 +10988,7 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"rows":[[670,"visibility",352,"user",false,null,"469c22e9-d786-519d-93d9-5a87a6bd200d",{"time":"2026-11-14T06:00:04.584305Z"},{"time":"2026-11-14T06:00:04.584305Z"}]],"sql_ref":"selectNamespaces_8023664","columns_ref":"namespacesFields_8857af1"},
 {"rows":[[187,0,"visibility/race-failed-true","race-failed-true","","",null,true,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","failed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:04.584305Z"},{"time":"2026-11-14T06:00:04.584305Z"}]],"sql":"SELECT \"repository\".\"id\", \"repository\".\"user_id\", \"repository\".\"path\", \"repository\".\"git_path\", \"repository\".\"name\", \"repository\".\"nickname\", \"repository\".\"description\", \"repository\".\"private\", \"repository\".\"pending_publish\", \"repository\".\"labels\", \"repository\".\"license\", \"repository\".\"compliance_status\", \"repository\".\"commercial_permission\", \"repository\".\"readme\", \"repository\".\"default_branch\", \"repository\".\"likes\", \"repository\".\"download_count\", \"repository\".\"repository_type\", \"repository\".\"http_clone_url\", \"repository\".\"ssh_clone_url\", \"repository\".\"source\", \"repository\".\"sync_status\", \"repository\".\"sensitive_check_status\", \"repository\".\"ms_path\", \"repository\".\"csg_path\", \"repository\".\"hf_path\", \"repository\".\"github_path\", \"repository\".\"lfs_objects_size\", \"repository\".\"star_count\", \"repository\".\"deleted_at\", \"repository\".\"migrated\", \"repository\".\"hashed\", \"repository\".\"org_inherit_blocked\", \"repository\".\"xnet_enabled\", \"repository\".\"current_xnet_migration_task_id\", \"repository\".\"xnet_migration_intent\", \"repository\".\"created_at\", \"repository\".\"updated_at\" FROM \"repositories\" AS \"repository\" WHERE (id = 187) AND \"repository\".\"deleted_at\" IS NULL FOR UPDATE","columns_ref":"repositoriesFields_acc79fa"},
 {"columns":["exists"],"rows":[[false]],"sql":"SELECT EXISTS (SELECT \"mirror\".\"id\", \"mirror\".\"interval\", \"mirror\".\"source_url\", \"mirror\".\"mirror_source_id\", \"mirror\".\"username\", \"mirror\".\"access_token\", \"mirror\".\"push_url\", \"mirror\".\"push_username\", \"mirror\".\"push_access_token\", \"mirror\".\"repository_id\", \"mirror\".\"repository_type\", \"mirror\".\"repository_creator_id\", \"mirror\".\"last_updated_at\", \"mirror\".\"source_repo_path\", \"mirror\".\"local_repo_path\", \"mirror\".\"last_message\", \"mirror\".\"mirror_task_id\", \"mirror\".\"push_mirror_created\", \"mirror\".\"status\", \"mirror\".\"progress\", \"mirror\".\"next_execution_timestamp\", \"mirror\".\"mirror_priority\", \"mirror\".\"retry_count\", \"mirror\".\"remote_updated_at\", \"mirror\".\"current_task_id\", \"mirror\".\"created_at\", \"mirror\".\"updated_at\" FROM \"mirrors\" AS \"mirror\" WHERE (repository_id = 187))"},
-{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'visibility/race-failed-true', \"git_path\" = 'race-failed-true', \"name\" = '', \"nickname\" = '', \"description\" = NULL, \"private\" = FALSE, \"pending_publish\" = FALSE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'failed', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 187)","bindings":[{"kind":"timestamp","value":"2026-11-14 06:00:04.584305+00:00"}]},
+` + legacyUploadGuardSQL(187) + `{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'visibility/race-failed-true', \"git_path\" = 'race-failed-true', \"name\" = '', \"nickname\" = '', \"description\" = NULL, \"private\" = FALSE, \"pending_publish\" = FALSE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'failed', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 187)","bindings":[{"kind":"timestamp","value":"2026-11-14 06:00:04.584305+00:00"}]},
 {"tx":"commit"},
 {"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET sensitive_check_status = -1, private = TRUE WHERE (id = 187) AND \"repository\".\"deleted_at\" IS NULL"},
 {"rows":[[187,0,"visibility/race-failed-true","race-failed-true","","",null,true,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","failed",-1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:04.584305Z"},{"time":"2026-11-14T06:00:04.584305Z"}]],"sql_ref":"selectRepositories_7e1f0ab","columns_ref":"repositoriesFields_acc79fa"}
@@ -11023,7 +11111,7 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"rows":[[673,"publication",355,"user",false,null,"fe77e67a-eb0f-5a8f-998a-5bc3df329a98",{"time":"2026-11-14T06:00:04.694004Z"},{"time":"2026-11-14T06:00:04.694004Z"}]],"sql_ref":"selectNamespaces_68ebd4e","columns_ref":"namespacesFields_8857af1"},
 {"rows":[[196,0,"publication/completion-race-0","models_publication/completion-race-0","completion-race-0","",null,true,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",0,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:04.694004Z"},{"time":"2026-11-14T06:00:04.694004Z"}]],"sql_ref":"selectRepositories_ed2fd54","columns_ref":"repositoriesFields_acc79fa"},
 {"columns":["exists"],"rows":[[false]],"sql":"SELECT EXISTS (SELECT \"mirror\".\"id\", \"mirror\".\"interval\", \"mirror\".\"source_url\", \"mirror\".\"mirror_source_id\", \"mirror\".\"username\", \"mirror\".\"access_token\", \"mirror\".\"push_url\", \"mirror\".\"push_username\", \"mirror\".\"push_access_token\", \"mirror\".\"repository_id\", \"mirror\".\"repository_type\", \"mirror\".\"repository_creator_id\", \"mirror\".\"last_updated_at\", \"mirror\".\"source_repo_path\", \"mirror\".\"local_repo_path\", \"mirror\".\"last_message\", \"mirror\".\"mirror_task_id\", \"mirror\".\"push_mirror_created\", \"mirror\".\"status\", \"mirror\".\"progress\", \"mirror\".\"next_execution_timestamp\", \"mirror\".\"mirror_priority\", \"mirror\".\"retry_count\", \"mirror\".\"remote_updated_at\", \"mirror\".\"current_task_id\", \"mirror\".\"created_at\", \"mirror\".\"updated_at\" FROM \"mirrors\" AS \"mirror\" LEFT JOIN mirror_tasks AS task ON task.id = mirror.current_task_id AND task.mirror_id = mirror.id WHERE (mirror.repository_id = 196) AND (task.id IS NULL OR task.status != 'finished'))"},
-{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/completion-race-0', \"git_path\" = 'models_publication/completion-race-0', \"name\" = 'completion-race-0', \"nickname\" = '', \"description\" = NULL, \"private\" = TRUE, \"pending_publish\" = TRUE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'completed', \"sensitive_check_status\" = 0, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 196)","bindings":[{"kind":"timestamp","value":"2026-11-14 06:00:04.694004+00:00"}]},
+` + legacyUploadGuardSQL(196) + `{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/completion-race-0', \"git_path\" = 'models_publication/completion-race-0', \"name\" = 'completion-race-0', \"nickname\" = '', \"description\" = NULL, \"private\" = TRUE, \"pending_publish\" = TRUE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'completed', \"sensitive_check_status\" = 0, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 196)","bindings":[{"kind":"timestamp","value":"2026-11-14 06:00:04.694004+00:00"}]},
 {"tx":"commit"},
 {"rows":[[196,0,"publication/completion-race-0","models_publication/completion-race-0","completion-race-0","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",0,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:04.694004Z"},{"time":"2026-11-14T06:00:04.694004Z"}]],"sql_ref":"selectRepositories_acc470f","columns_ref":"repositoriesFields_acc79fa"},
 {"tx":"begin"},
@@ -11080,7 +11168,7 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"rows":[[673,"publication",355,"user",false,null,"e77ef224-fdc7-51bd-8dd7-3a8387941dfb",{"time":"2026-11-14T06:00:04.694004Z"},{"time":"2026-11-14T06:00:04.694004Z"}]],"sql_ref":"selectNamespaces_68ebd4e","columns_ref":"namespacesFields_8857af1"},
 {"rows":[[197,0,"publication/completion-race-1","models_publication/completion-race-1","completion-race-1","",null,true,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:04.694004Z"},{"time":"2026-11-14T06:00:04.694004Z"}]],"sql_ref":"selectRepositories_7b47d23","columns_ref":"repositoriesFields_acc79fa"},
 {"columns":["exists"],"rows":[[false]],"sql":"SELECT EXISTS (SELECT \"mirror\".\"id\", \"mirror\".\"interval\", \"mirror\".\"source_url\", \"mirror\".\"mirror_source_id\", \"mirror\".\"username\", \"mirror\".\"access_token\", \"mirror\".\"push_url\", \"mirror\".\"push_username\", \"mirror\".\"push_access_token\", \"mirror\".\"repository_id\", \"mirror\".\"repository_type\", \"mirror\".\"repository_creator_id\", \"mirror\".\"last_updated_at\", \"mirror\".\"source_repo_path\", \"mirror\".\"local_repo_path\", \"mirror\".\"last_message\", \"mirror\".\"mirror_task_id\", \"mirror\".\"push_mirror_created\", \"mirror\".\"status\", \"mirror\".\"progress\", \"mirror\".\"next_execution_timestamp\", \"mirror\".\"mirror_priority\", \"mirror\".\"retry_count\", \"mirror\".\"remote_updated_at\", \"mirror\".\"current_task_id\", \"mirror\".\"created_at\", \"mirror\".\"updated_at\" FROM \"mirrors\" AS \"mirror\" LEFT JOIN mirror_tasks AS task ON task.id = mirror.current_task_id AND task.mirror_id = mirror.id WHERE (mirror.repository_id = 197) AND (task.id IS NULL OR task.status != 'finished'))"},
-{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/completion-race-1', \"git_path\" = 'models_publication/completion-race-1', \"name\" = 'completion-race-1', \"nickname\" = '', \"description\" = NULL, \"private\" = TRUE, \"pending_publish\" = TRUE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'completed', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 197)","bindings":[{"kind":"timestamp","value":"2026-11-14 06:00:04.694004+00:00"}]},
+` + legacyUploadGuardSQL(197) + `{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET \"user_id\" = 0, \"path\" = 'publication/completion-race-1', \"git_path\" = 'models_publication/completion-race-1', \"name\" = 'completion-race-1', \"nickname\" = '', \"description\" = NULL, \"private\" = TRUE, \"pending_publish\" = TRUE, \"labels\" = NULL, \"readme\" = NULL, \"default_branch\" = '', \"likes\" = NULL, \"download_count\" = NULL, \"repository_type\" = 'model', \"http_clone_url\" = NULL, \"ssh_clone_url\" = NULL, \"source\" = 'local', \"sync_status\" = 'completed', \"sensitive_check_status\" = 1, \"ms_path\" = NULL, \"csg_path\" = NULL, \"hf_path\" = NULL, \"github_path\" = NULL, \"lfs_objects_size\" = NULL, \"star_count\" = NULL, \"deleted_at\" = NULL, \"migrated\" = TRUE, \"hashed\" = TRUE, \"xnet_enabled\" = FALSE, \"current_xnet_migration_task_id\" = 0, \"updated_at\" = '{{timestamp}}' WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 197)","bindings":[{"kind":"timestamp","value":"2026-11-14 06:00:04.694004+00:00"}]},
 {"tx":"commit"},
 {"rows":[[197,0,"publication/completion-race-1","models_publication/completion-race-1","completion-race-1","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:04.694004Z"},{"time":"2026-11-14T06:00:04.694004Z"}]],"sql_ref":"selectRepositories_e45625f","columns_ref":"repositoriesFields_acc79fa"},
 {"tx":"begin"},
@@ -11088,8 +11176,8 @@ var sqlFixturesRepository = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"columns":["id","mirror_id"],"rows":[[36,24]],"sql_ref":"selectMirrorTasks_b4060cf"},
 {"rows":[[24,"","",0,null,null,null,null,null,197,null,null,null,null,null,null,null,false,"finished",null,null,3,null,null,36,{"time":"2026-11-14T06:00:04.694004Z"},{"time":"2026-11-14T06:00:04.709915Z"}]],"sql_ref":"selectMirrors_cd468f7","columns_ref":"mirrorsFields_31a33c0"},
 {"rows":[[197,0,"publication/completion-race-1","models_publication/completion-race-1","completion-race-1","",null,true,true,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:04.694004Z"},{"time":"2026-11-14T06:00:04.694004Z"}]],"sql_ref":"selectRepositories_5fbd44c","columns_ref":"repositoriesFields_acc79fa"},
-{"rows":[["",36,24,null,"finished",0,"",3,"","",789,null,0,false,{"time":"2026-11-14T06:00:04.711434Z"},{"time":"2026-11-14T06:00:04.71265Z"},{"time":"2026-11-14T06:00:04.694004Z"},{"time":"2026-11-14T06:00:04.712651Z"}]],"sql_ref":"selectMirrorTasks_e50b95b","columns_ref":"mirrorTasksFields_b15ec7a"},
-{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET private = FALSE, pending_publish = FALSE WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 197)"},
+{"rows":[["",36,24,null,"finished",0,"model-mirror-quarantine:v2:{\"branch\":\"main\",\"refs\":{\"refs/heads/main\":\"7ac924298f19437d5d25b9afa1fc2b647c86d5dc\"}}",3,"","7ac924298f19437d5d25b9afa1fc2b647c86d5dc",789,null,0,false,{"time":"2026-11-14T06:00:04.711434Z"},{"time":"2026-11-14T06:00:04.71265Z"},{"time":"2026-11-14T06:00:04.694004Z"},{"time":"2026-11-14T06:00:04.712651Z"}]],"sql_ref":"selectMirrorTasks_e50b95b","columns_ref":"mirrorTasksFields_b15ec7a"},
+` + legacyUploadGuardSQL(197) + `{"affected":1,"sql":"UPDATE \"repositories\" AS \"repository\" SET private = FALSE, pending_publish = FALSE WHERE \"repository\".\"deleted_at\" IS NULL AND (\"repository\".\"id\" = 197)"},
 {"tx":"commit"},
 {"rows":[[197,0,"publication/completion-race-1","models_publication/completion-race-1","completion-race-1","",null,false,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local","completed",1,null,null,null,null,null,null,null,true,true,false,false,0,"inactive",{"time":"2026-11-14T06:00:04.694004Z"},{"time":"2026-11-14T06:00:04.694004Z"}]],"sql_ref":"selectRepositories_e45625f","columns_ref":"repositoriesFields_acc79fa"}
 ]`,
@@ -11248,4 +11336,15 @@ func TestSQLFixtures_CredentialKeyIsolation(t *testing.T) {
 	command.Env = append(command.Env, "OPENCSG_CREDENTIAL_MASTER_KEY_BASE64="+base64.StdEncoding.EncodeToString([]byte(strings.Repeat("x", 32))))
 	output, err := command.CombinedOutput()
 	require.NoError(t, err, "%s", output)
+}
+
+// The same direct publication fixtures exercise all editions. Local SaaS
+// mirrors and legacy models must prove that no upload owns visibility.
+func legacyUploadGuardSQL(id int) string {
+	if config.Edition != "saas" {
+		return ""
+	}
+	return fmt.Sprintf(`{"sql":"SELECT EXISTS (SELECT * FROM \"repository_upload_pushes\" WHERE (repository_id = %d))","columns":["exists"],"rows":[[false]]},
+{"sql":"SELECT EXISTS (SELECT * FROM \"repository_upload_reviews\" WHERE (repository_id = %d))","columns":["exists"],"rows":[[false]]},
+`, id, id)
 }

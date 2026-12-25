@@ -11,6 +11,7 @@ import (
 )
 
 func TestMCPResource_CURD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesMcpResource)
 	ctx := context.TODO()
 

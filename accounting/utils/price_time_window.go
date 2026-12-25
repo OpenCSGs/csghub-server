@@ -26,29 +26,15 @@ type PriceTimeWindow struct {
 // for an unknown timezone or bounds outside a day, so a misconfigured rule
 // is never silently treated as matching.
 func (w PriceTimeWindow) Contains(at time.Time, defaultLoc *time.Location) (bool, error) {
-	if err := w.validateMinutes(); err != nil {
-		return false, err
-	}
-	loc, err := windowLocation(w.Timezone, defaultLoc)
+	dates, err := PriceTimeWindows{
+		Timezone: w.Timezone,
+		Weekdays: w.Weekdays,
+		Spans:    []TimeSpan{{StartMinute: w.StartMinute, EndMinute: w.EndMinute}},
+	}.MatchDates(at, defaultLoc)
 	if err != nil {
 		return false, err
 	}
-	local := at.In(loc)
-	minute := int16(local.Hour()*60 + local.Minute())
-	day := local.Weekday()
-
-	if w.StartMinute < w.EndMinute {
-		return w.onDay(day) && minute >= w.StartMinute && minute < w.EndMinute, nil
-	}
-	// crosses midnight: the evening part belongs to today, the early-morning
-	// part to the window that started yesterday
-	if minute >= w.StartMinute {
-		return w.onDay(day), nil
-	}
-	if minute < w.EndMinute {
-		return w.onDay((day + 6) % 7), nil
-	}
-	return false, nil
+	return len(dates) > 0, nil
 }
 
 // Validate reports whether the window can be stored: a non-empty weekday

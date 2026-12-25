@@ -418,6 +418,7 @@ func (c *promptComponentImpl) SetRelationModels(ctx context.Context, req types.R
 	readmeReq.RepoType = types.PromptRepo
 	readmeReq.Namespace = req.Namespace
 	readmeReq.Name = req.Name
+	readmeReq.UserId = user.ID
 	readmeReq.Username = req.CurrentUser
 	readmeReq.Email = user.Email
 	readmeReq.Content = base64.StdEncoding.EncodeToString([]byte(output))
@@ -518,6 +519,7 @@ func (c *promptComponentImpl) AddRelationModel(ctx context.Context, req types.Re
 	readmeReq.RepoType = types.PromptRepo
 	readmeReq.Namespace = req.Namespace
 	readmeReq.Name = req.Name
+	readmeReq.UserId = user.ID
 	readmeReq.Username = req.CurrentUser
 	readmeReq.Email = user.Email
 	readmeReq.Content = base64.StdEncoding.EncodeToString([]byte(output))
@@ -576,6 +578,7 @@ func (c *promptComponentImpl) DelRelationModel(ctx context.Context, req types.Re
 	readmeReq.RepoType = types.PromptRepo
 	readmeReq.Namespace = req.Namespace
 	readmeReq.Name = req.Name
+	readmeReq.UserId = user.ID
 	readmeReq.Username = req.CurrentUser
 	readmeReq.Email = user.Email
 	readmeReq.Content = base64.StdEncoding.EncodeToString([]byte(output))

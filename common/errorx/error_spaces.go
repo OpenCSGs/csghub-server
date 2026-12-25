@@ -6,6 +6,7 @@ const (
 	codeGetSpaceDockerTemplatePathFailedErr = iota
 	codeSpaceNameAlreadyExistErr
 	codeSpaceInitFailedErr
+	codeSpaceSecurityAdmissionBlocked
 )
 
 var (
@@ -42,3 +43,13 @@ var (
 	// zh-HK: 初始化空間失敗
 	ErrSpaceInitFailed error = CustomError{prefix: errSpacePrefix, code: codeSpaceInitFailedErr}
 )
+
+// ErrSpaceSecurityAdmissionBlocked indicates that this Space cannot be released.
+// en-US: This Space revision has not passed the security check.
+// zh-CN: 此空间版本未通过安全审核。
+// zh-HK: 此空間版本未通過安全審核。
+var ErrSpaceSecurityAdmissionBlocked = CustomError{prefix: errSpacePrefix, code: codeSpaceSecurityAdmissionBlocked}
+
+func SpaceSecurityAdmissionBlocked(ctx context) error {
+	return NewCustomError(errSpacePrefix, codeSpaceSecurityAdmissionBlocked, nil, ctx)
+}

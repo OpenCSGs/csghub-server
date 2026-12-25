@@ -24,6 +24,64 @@ func (_m *MockAccountingComponent) EXPECT() *MockAccountingComponent_Expecter {
 	return &MockAccountingComponent_Expecter{mock: &_m.Mock}
 }
 
+// AddHolidayCalendarDay provides a mock function with given fields: req
+func (_m *MockAccountingComponent) AddHolidayCalendarDay(req types.AcctHolidayDayReq) (interface{}, error) {
+	ret := _m.Called(req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for AddHolidayCalendarDay")
+	}
+
+	var r0 interface{}
+	var r1 error
+	if rf, ok := ret.Get(0).(func(types.AcctHolidayDayReq) (interface{}, error)); ok {
+		return rf(req)
+	}
+	if rf, ok := ret.Get(0).(func(types.AcctHolidayDayReq) interface{}); ok {
+		r0 = rf(req)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(interface{})
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(types.AcctHolidayDayReq) error); ok {
+		r1 = rf(req)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockAccountingComponent_AddHolidayCalendarDay_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'AddHolidayCalendarDay'
+type MockAccountingComponent_AddHolidayCalendarDay_Call struct {
+	*mock.Call
+}
+
+// AddHolidayCalendarDay is a helper method to define mock.On call
+//   - req types.AcctHolidayDayReq
+func (_e *MockAccountingComponent_Expecter) AddHolidayCalendarDay(req interface{}) *MockAccountingComponent_AddHolidayCalendarDay_Call {
+	return &MockAccountingComponent_AddHolidayCalendarDay_Call{Call: _e.mock.On("AddHolidayCalendarDay", req)}
+}
+
+func (_c *MockAccountingComponent_AddHolidayCalendarDay_Call) Run(run func(req types.AcctHolidayDayReq)) *MockAccountingComponent_AddHolidayCalendarDay_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(types.AcctHolidayDayReq))
+	})
+	return _c
+}
+
+func (_c *MockAccountingComponent_AddHolidayCalendarDay_Call) Return(_a0 interface{}, _a1 error) *MockAccountingComponent_AddHolidayCalendarDay_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockAccountingComponent_AddHolidayCalendarDay_Call) RunAndReturn(run func(types.AcctHolidayDayReq) (interface{}, error)) *MockAccountingComponent_AddHolidayCalendarDay_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // BatchCreatePrice provides a mock function with given fields: currentUser, req
 func (_m *MockAccountingComponent) BatchCreatePrice(currentUser string, req types.AcctPriceBatchCreateReq) (interface{}, error) {
 	ret := _m.Called(currentUser, req)
@@ -374,6 +432,184 @@ func (_c *MockAccountingComponent_CreateQuotaStatement_Call) Return(_a0 interfac
 }
 
 func (_c *MockAccountingComponent_CreateQuotaStatement_Call) RunAndReturn(run func(string, types.AcctQuotaStatementReq) (interface{}, error)) *MockAccountingComponent_CreateQuotaStatement_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// DeductBonusAccountingUser provides a mock function with given fields: ctx, UUID, req
+func (_m *MockAccountingComponent) DeductBonusAccountingUser(ctx context.Context, UUID string, req types.DeductBonusReq) (interface{}, error) {
+	ret := _m.Called(ctx, UUID, req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for DeductBonusAccountingUser")
+	}
+
+	var r0 interface{}
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, string, types.DeductBonusReq) (interface{}, error)); ok {
+		return rf(ctx, UUID, req)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, string, types.DeductBonusReq) interface{}); ok {
+		r0 = rf(ctx, UUID, req)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(interface{})
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, string, types.DeductBonusReq) error); ok {
+		r1 = rf(ctx, UUID, req)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockAccountingComponent_DeductBonusAccountingUser_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'DeductBonusAccountingUser'
+type MockAccountingComponent_DeductBonusAccountingUser_Call struct {
+	*mock.Call
+}
+
+// DeductBonusAccountingUser is a helper method to define mock.On call
+//   - ctx context.Context
+//   - UUID string
+//   - req types.DeductBonusReq
+func (_e *MockAccountingComponent_Expecter) DeductBonusAccountingUser(ctx interface{}, UUID interface{}, req interface{}) *MockAccountingComponent_DeductBonusAccountingUser_Call {
+	return &MockAccountingComponent_DeductBonusAccountingUser_Call{Call: _e.mock.On("DeductBonusAccountingUser", ctx, UUID, req)}
+}
+
+func (_c *MockAccountingComponent_DeductBonusAccountingUser_Call) Run(run func(ctx context.Context, UUID string, req types.DeductBonusReq)) *MockAccountingComponent_DeductBonusAccountingUser_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(string), args[2].(types.DeductBonusReq))
+	})
+	return _c
+}
+
+func (_c *MockAccountingComponent_DeductBonusAccountingUser_Call) Return(_a0 interface{}, _a1 error) *MockAccountingComponent_DeductBonusAccountingUser_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockAccountingComponent_DeductBonusAccountingUser_Call) RunAndReturn(run func(context.Context, string, types.DeductBonusReq) (interface{}, error)) *MockAccountingComponent_DeductBonusAccountingUser_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// DeductBonusUserForAdmin provides a mock function with given fields: ctx, UUID, req
+func (_m *MockAccountingComponent) DeductBonusUserForAdmin(ctx context.Context, UUID string, req types.DeductBonusReq) (interface{}, error) {
+	ret := _m.Called(ctx, UUID, req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for DeductBonusUserForAdmin")
+	}
+
+	var r0 interface{}
+	var r1 error
+	if rf, ok := ret.Get(0).(func(context.Context, string, types.DeductBonusReq) (interface{}, error)); ok {
+		return rf(ctx, UUID, req)
+	}
+	if rf, ok := ret.Get(0).(func(context.Context, string, types.DeductBonusReq) interface{}); ok {
+		r0 = rf(ctx, UUID, req)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(interface{})
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(context.Context, string, types.DeductBonusReq) error); ok {
+		r1 = rf(ctx, UUID, req)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockAccountingComponent_DeductBonusUserForAdmin_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'DeductBonusUserForAdmin'
+type MockAccountingComponent_DeductBonusUserForAdmin_Call struct {
+	*mock.Call
+}
+
+// DeductBonusUserForAdmin is a helper method to define mock.On call
+//   - ctx context.Context
+//   - UUID string
+//   - req types.DeductBonusReq
+func (_e *MockAccountingComponent_Expecter) DeductBonusUserForAdmin(ctx interface{}, UUID interface{}, req interface{}) *MockAccountingComponent_DeductBonusUserForAdmin_Call {
+	return &MockAccountingComponent_DeductBonusUserForAdmin_Call{Call: _e.mock.On("DeductBonusUserForAdmin", ctx, UUID, req)}
+}
+
+func (_c *MockAccountingComponent_DeductBonusUserForAdmin_Call) Run(run func(ctx context.Context, UUID string, req types.DeductBonusReq)) *MockAccountingComponent_DeductBonusUserForAdmin_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(string), args[2].(types.DeductBonusReq))
+	})
+	return _c
+}
+
+func (_c *MockAccountingComponent_DeductBonusUserForAdmin_Call) Return(_a0 interface{}, _a1 error) *MockAccountingComponent_DeductBonusUserForAdmin_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockAccountingComponent_DeductBonusUserForAdmin_Call) RunAndReturn(run func(context.Context, string, types.DeductBonusReq) (interface{}, error)) *MockAccountingComponent_DeductBonusUserForAdmin_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// DeleteHolidayCalendarDay provides a mock function with given fields: id
+func (_m *MockAccountingComponent) DeleteHolidayCalendarDay(id int64) (interface{}, error) {
+	ret := _m.Called(id)
+
+	if len(ret) == 0 {
+		panic("no return value specified for DeleteHolidayCalendarDay")
+	}
+
+	var r0 interface{}
+	var r1 error
+	if rf, ok := ret.Get(0).(func(int64) (interface{}, error)); ok {
+		return rf(id)
+	}
+	if rf, ok := ret.Get(0).(func(int64) interface{}); ok {
+		r0 = rf(id)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(interface{})
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(int64) error); ok {
+		r1 = rf(id)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockAccountingComponent_DeleteHolidayCalendarDay_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'DeleteHolidayCalendarDay'
+type MockAccountingComponent_DeleteHolidayCalendarDay_Call struct {
+	*mock.Call
+}
+
+// DeleteHolidayCalendarDay is a helper method to define mock.On call
+//   - id int64
+func (_e *MockAccountingComponent_Expecter) DeleteHolidayCalendarDay(id interface{}) *MockAccountingComponent_DeleteHolidayCalendarDay_Call {
+	return &MockAccountingComponent_DeleteHolidayCalendarDay_Call{Call: _e.mock.On("DeleteHolidayCalendarDay", id)}
+}
+
+func (_c *MockAccountingComponent_DeleteHolidayCalendarDay_Call) Run(run func(id int64)) *MockAccountingComponent_DeleteHolidayCalendarDay_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(int64))
+	})
+	return _c
+}
+
+func (_c *MockAccountingComponent_DeleteHolidayCalendarDay_Call) Return(_a0 interface{}, _a1 error) *MockAccountingComponent_DeleteHolidayCalendarDay_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockAccountingComponent_DeleteHolidayCalendarDay_Call) RunAndReturn(run func(int64) (interface{}, error)) *MockAccountingComponent_DeleteHolidayCalendarDay_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -968,6 +1204,64 @@ func (_c *MockAccountingComponent_GetVoucherDashboard_Call) RunAndReturn(run fun
 	return _c
 }
 
+// ImportHolidayCalendar provides a mock function with given fields: req
+func (_m *MockAccountingComponent) ImportHolidayCalendar(req types.AcctHolidayImportReq) (interface{}, error) {
+	ret := _m.Called(req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ImportHolidayCalendar")
+	}
+
+	var r0 interface{}
+	var r1 error
+	if rf, ok := ret.Get(0).(func(types.AcctHolidayImportReq) (interface{}, error)); ok {
+		return rf(req)
+	}
+	if rf, ok := ret.Get(0).(func(types.AcctHolidayImportReq) interface{}); ok {
+		r0 = rf(req)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(interface{})
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(types.AcctHolidayImportReq) error); ok {
+		r1 = rf(req)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockAccountingComponent_ImportHolidayCalendar_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ImportHolidayCalendar'
+type MockAccountingComponent_ImportHolidayCalendar_Call struct {
+	*mock.Call
+}
+
+// ImportHolidayCalendar is a helper method to define mock.On call
+//   - req types.AcctHolidayImportReq
+func (_e *MockAccountingComponent_Expecter) ImportHolidayCalendar(req interface{}) *MockAccountingComponent_ImportHolidayCalendar_Call {
+	return &MockAccountingComponent_ImportHolidayCalendar_Call{Call: _e.mock.On("ImportHolidayCalendar", req)}
+}
+
+func (_c *MockAccountingComponent_ImportHolidayCalendar_Call) Run(run func(req types.AcctHolidayImportReq)) *MockAccountingComponent_ImportHolidayCalendar_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(types.AcctHolidayImportReq))
+	})
+	return _c
+}
+
+func (_c *MockAccountingComponent_ImportHolidayCalendar_Call) Return(_a0 interface{}, _a1 error) *MockAccountingComponent_ImportHolidayCalendar_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockAccountingComponent_ImportHolidayCalendar_Call) RunAndReturn(run func(types.AcctHolidayImportReq) (interface{}, error)) *MockAccountingComponent_ImportHolidayCalendar_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // ListBillsByUserIDAndDate provides a mock function with given fields: ctx, req
 func (_m *MockAccountingComponent) ListBillsByUserIDAndDate(ctx context.Context, req types.ActStatementsReq) (interface{}, error) {
 	ret := _m.Called(ctx, req)
@@ -1082,6 +1376,65 @@ func (_c *MockAccountingComponent_ListBillsDetailByUserID_Call) Return(_a0 inter
 }
 
 func (_c *MockAccountingComponent_ListBillsDetailByUserID_Call) RunAndReturn(run func(context.Context, types.AcctBillsDetailReq) (interface{}, error)) *MockAccountingComponent_ListBillsDetailByUserID_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// ListHolidayCalendars provides a mock function with given fields: region, year
+func (_m *MockAccountingComponent) ListHolidayCalendars(region string, year int) (interface{}, error) {
+	ret := _m.Called(region, year)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ListHolidayCalendars")
+	}
+
+	var r0 interface{}
+	var r1 error
+	if rf, ok := ret.Get(0).(func(string, int) (interface{}, error)); ok {
+		return rf(region, year)
+	}
+	if rf, ok := ret.Get(0).(func(string, int) interface{}); ok {
+		r0 = rf(region, year)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(interface{})
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(string, int) error); ok {
+		r1 = rf(region, year)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockAccountingComponent_ListHolidayCalendars_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ListHolidayCalendars'
+type MockAccountingComponent_ListHolidayCalendars_Call struct {
+	*mock.Call
+}
+
+// ListHolidayCalendars is a helper method to define mock.On call
+//   - region string
+//   - year int
+func (_e *MockAccountingComponent_Expecter) ListHolidayCalendars(region interface{}, year interface{}) *MockAccountingComponent_ListHolidayCalendars_Call {
+	return &MockAccountingComponent_ListHolidayCalendars_Call{Call: _e.mock.On("ListHolidayCalendars", region, year)}
+}
+
+func (_c *MockAccountingComponent_ListHolidayCalendars_Call) Run(run func(region string, year int)) *MockAccountingComponent_ListHolidayCalendars_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(string), args[1].(int))
+	})
+	return _c
+}
+
+func (_c *MockAccountingComponent_ListHolidayCalendars_Call) Return(_a0 interface{}, _a1 error) *MockAccountingComponent_ListHolidayCalendars_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockAccountingComponent_ListHolidayCalendars_Call) RunAndReturn(run func(string, int) (interface{}, error)) *MockAccountingComponent_ListHolidayCalendars_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -2348,6 +2701,65 @@ func (_c *MockAccountingComponent_TokenReportIndex_Call) Return(_a0 *types.Token
 }
 
 func (_c *MockAccountingComponent_TokenReportIndex_Call) RunAndReturn(run func(context.Context, types.TokenReportReq) (*types.TokenReportResp, error)) *MockAccountingComponent_TokenReportIndex_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// UpdateHolidayCalendarDay provides a mock function with given fields: id, req
+func (_m *MockAccountingComponent) UpdateHolidayCalendarDay(id int64, req types.AcctHolidayDayReq) (interface{}, error) {
+	ret := _m.Called(id, req)
+
+	if len(ret) == 0 {
+		panic("no return value specified for UpdateHolidayCalendarDay")
+	}
+
+	var r0 interface{}
+	var r1 error
+	if rf, ok := ret.Get(0).(func(int64, types.AcctHolidayDayReq) (interface{}, error)); ok {
+		return rf(id, req)
+	}
+	if rf, ok := ret.Get(0).(func(int64, types.AcctHolidayDayReq) interface{}); ok {
+		r0 = rf(id, req)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(interface{})
+		}
+	}
+
+	if rf, ok := ret.Get(1).(func(int64, types.AcctHolidayDayReq) error); ok {
+		r1 = rf(id, req)
+	} else {
+		r1 = ret.Error(1)
+	}
+
+	return r0, r1
+}
+
+// MockAccountingComponent_UpdateHolidayCalendarDay_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'UpdateHolidayCalendarDay'
+type MockAccountingComponent_UpdateHolidayCalendarDay_Call struct {
+	*mock.Call
+}
+
+// UpdateHolidayCalendarDay is a helper method to define mock.On call
+//   - id int64
+//   - req types.AcctHolidayDayReq
+func (_e *MockAccountingComponent_Expecter) UpdateHolidayCalendarDay(id interface{}, req interface{}) *MockAccountingComponent_UpdateHolidayCalendarDay_Call {
+	return &MockAccountingComponent_UpdateHolidayCalendarDay_Call{Call: _e.mock.On("UpdateHolidayCalendarDay", id, req)}
+}
+
+func (_c *MockAccountingComponent_UpdateHolidayCalendarDay_Call) Run(run func(id int64, req types.AcctHolidayDayReq)) *MockAccountingComponent_UpdateHolidayCalendarDay_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(int64), args[1].(types.AcctHolidayDayReq))
+	})
+	return _c
+}
+
+func (_c *MockAccountingComponent_UpdateHolidayCalendarDay_Call) Return(_a0 interface{}, _a1 error) *MockAccountingComponent_UpdateHolidayCalendarDay_Call {
+	_c.Call.Return(_a0, _a1)
+	return _c
+}
+
+func (_c *MockAccountingComponent_UpdateHolidayCalendarDay_Call) RunAndReturn(run func(int64, types.AcctHolidayDayReq) (interface{}, error)) *MockAccountingComponent_UpdateHolidayCalendarDay_Call {
 	_c.Call.Return(run)
 	return _c
 }

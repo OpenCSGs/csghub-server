@@ -107,6 +107,7 @@ func (f *batchSQL) expectCreate(item database.MirrorBatchItem, id int64, failJob
 
 // SQL mocks assert atomic transaction boundaries, not PostgreSQL isolation or River persistence.
 func TestMirrorBatchAtomic(t *testing.T) {
+	t.Parallel()
 	for _, fail := range []bool{false, true} {
 		t.Run(fmt.Sprintf("enqueue_failure_%t", fail), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -155,6 +156,7 @@ func TestMirrorBatchAtomic(t *testing.T) {
 }
 
 func TestMirrorBatchLargeAndCanceled(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		f := newBatchSQL(t)
 		store := f.store(f.jobs)
@@ -180,6 +182,7 @@ func TestMirrorBatchLargeAndCanceled(t *testing.T) {
 }
 
 func TestMirrorBatchConflictClassification(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		constraint   string
 		wantConflict bool
@@ -212,6 +215,7 @@ func TestMirrorBatchConflictClassification(t *testing.T) {
 }
 
 func TestMirrorBatchNamespaceChanged(t *testing.T) {
+	t.Parallel()
 	for _, missing := range []bool{false, true} {
 		t.Run(fmt.Sprintf("missing_%t", missing), func(t *testing.T) {
 			f := newBatchSQL(t)
@@ -248,6 +252,7 @@ func (f *batchSQL) expectRetryLocks(private bool) {
 }
 
 func TestMirrorBatchRetryConflicts(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		change func(*database.MirrorBatchItem)
@@ -282,6 +287,7 @@ func (f *batchSQL) expectCurrentTask(live bool) {
 }
 
 func TestMirrorBatchActiveRetryCredentials(t *testing.T) {
+	t.Parallel()
 	for _, rollback := range []bool{false, true} {
 		t.Run(fmt.Sprintf("rollback_%t", rollback), func(t *testing.T) {
 			f := newBatchSQL(t)
@@ -316,6 +322,7 @@ func TestMirrorBatchActiveRetryCredentials(t *testing.T) {
 }
 
 func TestMirrorBatchReplacesOrphanedActiveTask(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		f := newBatchSQL(t)
 		core := f.db.Core
@@ -346,6 +353,7 @@ func TestMirrorBatchReplacesOrphanedActiveTask(t *testing.T) {
 
 // Task reads must project job liveness and retain the GitLab/code/ID filters.
 func TestMirrorBatchTaskLivenessStatus(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		status types.MirrorTaskStatus

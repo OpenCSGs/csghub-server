@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"database/sql"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -21,14 +22,16 @@ func NewNotebookHandler(config *config.Config) (*NotebookHandler, error) {
 		return nil, err
 	}
 	return &NotebookHandler{
-		nc:     nc,
-		config: config,
+		nc:                  nc,
+		config:              config,
+		statusCheckInterval: 5 * time.Second,
 	}, nil
 }
 
 type NotebookHandler struct {
-	nc     component.NotebookComponent
-	config *config.Config
+	nc                  component.NotebookComponent
+	config              *config.Config
+	statusCheckInterval time.Duration
 }
 
 // CreateNotebook godoc
@@ -92,6 +95,14 @@ func (h *NotebookHandler) Get(ctx *gin.Context) {
 
 	notebook, err := h.nc.GetNotebook(ctx.Request.Context(), req)
 	if err != nil {
+		if errors.Is(err, errorx.ErrForbidden) || errors.Is(err, errorx.ErrInstanceShareExpiredOrRevoked) {
+			httpbase.ForbiddenError(ctx, err)
+			return
+		}
+		if errors.Is(err, errorx.ErrDatabaseNoRows) || errors.Is(err, sql.ErrNoRows) {
+			httpbase.NotFoundError(ctx, err)
+			return
+		}
 		slog.ErrorContext(ctx.Request.Context(), "Failed to get notebook", slog.Any("error", err))
 		httpbase.ServerError(ctx, err)
 		return
@@ -249,6 +260,10 @@ func (h *NotebookHandler) Delete(ctx *gin.Context) {
 			httpbase.ForbiddenError(ctx, err)
 			return
 		}
+		if errors.Is(err, errorx.ErrDatabaseNoRows) || errors.Is(err, sql.ErrNoRows) {
+			httpbase.NotFoundError(ctx, err)
+			return
+		}
 		slog.ErrorContext(ctx.Request.Context(), "Failed to delete notebook", slog.Any("error", err))
 		httpbase.ServerError(ctx, err)
 		return
@@ -323,12 +338,33 @@ func (h *NotebookHandler) Status(ctx *gin.Context) {
 		CurrentUser: currentUser,
 		ID:          id,
 	}
+	initialStatus, err := h.nc.StatusNotebook(ctx.Request.Context(), req)
+	if err != nil {
+		if errors.Is(err, errorx.ErrForbidden) || errors.Is(err, errorx.ErrInstanceShareExpiredOrRevoked) {
+			httpbase.ForbiddenError(ctx, err)
+			return
+		}
+		if errors.Is(err, errorx.ErrUnauthorized) {
+			httpbase.UnauthorizedError(ctx, err)
+			return
+		}
+		if errors.Is(err, errorx.ErrDatabaseNoRows) || errors.Is(err, sql.ErrNoRows) {
+			httpbase.NotFoundError(ctx, err)
+			return
+		}
+		slog.ErrorContext(ctx.Request.Context(), "failed to get initial notebook status", slog.Any("error", err),
+			slog.String("notebook id", strconv.FormatInt(id, 10)))
+		httpbase.ServerError(ctx, err)
+		return
+	}
+
 	ctx.Writer.Header().Set("Content-Type", "text/event-stream")
 	ctx.Writer.Header().Set("Cache-Control", "no-cache")
 	ctx.Writer.Header().Set("Connection", "keep-alive")
 	ctx.Writer.Header().Set("Transfer-Encoding", "chunked")
 
 	ctx.Writer.WriteHeader(http.StatusOK)
+	ctx.SSEvent("status", initialStatus)
 	ctx.Writer.Flush()
 
 	for {
@@ -338,10 +374,18 @@ func (h *NotebookHandler) Status(ctx *gin.Context) {
 				slog.String("notebook id", strconv.FormatInt(id, 10)))
 			return
 		default:
-			time.Sleep(5 * time.Second)
+			time.Sleep(h.statusCheckInterval)
 			//user http request context instead of gin context, so that server knows the life cycle of the request
 			status, err := h.nc.StatusNotebook(ctx.Request.Context(), req)
 			if err != nil {
+				if isNotebookStatusTerminalError(err) {
+					slog.WarnContext(ctx.Request.Context(), "closing notebook status stream on access error",
+						slog.String("notebook id", strconv.FormatInt(id, 10)),
+						slog.Any("error", err))
+					ctx.SSEvent("error", notebookStatusTerminalErrorMessage(err))
+					ctx.Writer.Flush()
+					return
+				}
 				if deadline, ok := ctx.Request.Context().Deadline(); ok {
 					slog.ErrorContext(ctx.Request.Context(), "failed to get notebook status in stream", slog.Any("error", err),
 						slog.String("notebook id", strconv.FormatInt(id, 10)),
@@ -350,12 +394,32 @@ func (h *NotebookHandler) Status(ctx *gin.Context) {
 					slog.ErrorContext(ctx.Request.Context(), "failed to get notebook status in stream", slog.Any("error", err),
 						slog.String("notebook id", strconv.FormatInt(id, 10)))
 				}
-				ctx.SSEvent("error", err.Error())
-			} else {
-				ctx.SSEvent("status", status)
+				continue
 			}
+			ctx.SSEvent("status", status)
 			ctx.Writer.Flush()
 		}
+	}
+}
+
+func isNotebookStatusTerminalError(err error) bool {
+	return errors.Is(err, errorx.ErrForbidden) ||
+		errors.Is(err, errorx.ErrUnauthorized) ||
+		errors.Is(err, errorx.ErrInstanceShareExpiredOrRevoked) ||
+		errors.Is(err, errorx.ErrDatabaseNoRows) ||
+		errors.Is(err, sql.ErrNoRows)
+}
+
+func notebookStatusTerminalErrorMessage(err error) string {
+	switch {
+	case errors.Is(err, errorx.ErrInstanceShareExpiredOrRevoked):
+		return errorx.ErrInstanceShareExpiredOrRevoked.Error()
+	case errors.Is(err, errorx.ErrUnauthorized):
+		return errorx.ErrUnauthorized.Error()
+	case errors.Is(err, errorx.ErrDatabaseNoRows), errors.Is(err, sql.ErrNoRows):
+		return errorx.ErrDatabaseNoRows.Error()
+	default:
+		return errorx.ErrForbidden.Error()
 	}
 }
 
@@ -375,6 +439,10 @@ func (h *NotebookHandler) Logs(ctx *gin.Context) {
 
 	currentUser := httpbase.GetCurrentUser(ctx)
 	instance := ctx.Query("instance")
+	if instance != "" && !isValidLogLabelValue(instance) {
+		httpbase.BadRequest(ctx, "invalid instance format")
+		return
+	}
 
 	id, err := strconv.ParseInt(ctx.Param("id"), 10, 64)
 	if err != nil {

@@ -37,6 +37,7 @@ func createPublicLogicalAgent(t *testing.T, ctx context.Context, db *database.DB
 }
 
 func TestAgentCatalogStoreCreateLogical(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAgentCatalog)
 
@@ -56,6 +57,7 @@ func TestAgentCatalogStoreCreateLogical(t *testing.T) {
 
 // TestAgentDraftPublicationAndConcurrentUpdate verifies publication fencing and draft visibility without executing schema migrations.
 func TestAgentDraftPublicationAndConcurrentUpdate(t *testing.T) {
+	t.Parallel()
 	core, mock := testutil.NewMockBunDB(t, sqlmock.QueryMatcherEqual)
 	db := &database.DB{Operator: database.Operator{Core: core}, BunDB: core}
 	ctx := context.Background()
@@ -99,7 +101,9 @@ func TestAgentDraftPublicationAndConcurrentUpdate(t *testing.T) {
 
 	draft.Blueprint = map[string]any{"image_id": "image:tag"}
 	draft.BlueprintSHA256 = "blueprint-hash"
-	const publish = `UPDATE "agent_instances" AS "agent_instance" SET publication_state = 'deployed', public = TRUE, blueprint = '{"image_id":"image:tag"}', blueprint_sha256 = 'blueprint-hash', effective_mode = 'read_only', storage_policy = 'none', metadata = '{}', updated_at = CURRENT_TIMESTAMP WHERE (id = 1 AND user_uuid = 'owner' AND kind = 'logical' AND publication_state = 'undeployed' AND updated_at = '2026-01-01 00:00:01+00:00' AND deleted_at IS NULL) AND "agent_instance"."deleted_at" IS NULL`
+	provider := string(types.AgentSandboxProviderAgentSubstrate)
+	draft.SandboxProvider = &provider
+	const publish = `UPDATE "agent_instances" AS "agent_instance" SET publication_state = 'deployed', public = TRUE, blueprint = '{"image_id":"image:tag"}', blueprint_sha256 = 'blueprint-hash', effective_mode = 'read_only', storage_policy = 'none', metadata = '{}', sandbox_provider = 'agent_substrate', updated_at = CURRENT_TIMESTAMP WHERE (id = 1 AND user_uuid = 'owner' AND kind = 'logical' AND publication_state = 'undeployed' AND updated_at = '2026-01-01 00:00:01+00:00' AND deleted_at IS NULL) AND "agent_instance"."deleted_at" IS NULL`
 	mock.ExpectExec(publish).WillReturnResult(sqlmock.NewResult(0, 1))
 	require.NoError(t, catalog.PublishLogical(ctx, draft, revision.Add(time.Second)))
 	mock.ExpectExec(publish).WillReturnResult(sqlmock.NewResult(0, 0))
@@ -139,12 +143,13 @@ func TestAgentDraftPublicationAndConcurrentUpdate(t *testing.T) {
 	}
 	mock.ExpectExec(`UPDATE "agent_instances" AS "agent_instance" SET publication_state = 'deleting' WHERE (id = 2 AND user_uuid = 'owner' AND kind IN ('logical', 'runtime') AND publication_state IN ('undeployed', 'deleting') AND deleted_at IS NULL) AND "agent_instance"."deleted_at" IS NULL`).WillReturnResult(sqlmock.NewResult(0, 1))
 	require.NoError(t, catalog.BeginDraftDeletion(ctx, 2, "owner"))
-	mock.ExpectExec(`UPDATE "agent_instances" AS "agent_instance" SET publication_state = 'deployed', public = FALSE, blueprint = 'null', blueprint_sha256 = '', effective_mode = 'read_only', storage_policy = 'none', metadata = '{}', updated_at = CURRENT_TIMESTAMP WHERE (id = 2 AND user_uuid = 'owner' AND kind = 'logical' AND publication_state = 'undeployed' AND updated_at = '2026-01-01 00:00:00+00:00' AND deleted_at IS NULL) AND "agent_instance"."deleted_at" IS NULL`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`UPDATE "agent_instances" AS "agent_instance" SET publication_state = 'deployed', public = FALSE, blueprint = 'null', blueprint_sha256 = '', effective_mode = 'read_only', storage_policy = 'none', metadata = '{}', sandbox_provider = NULL, updated_at = CURRENT_TIMESTAMP WHERE (id = 2 AND user_uuid = 'owner' AND kind = 'logical' AND publication_state = 'undeployed' AND updated_at = '2026-01-01 00:00:00+00:00' AND deleted_at IS NULL) AND "agent_instance"."deleted_at" IS NULL`).WillReturnResult(sqlmock.NewResult(0, 0))
 	require.ErrorIs(t, catalog.PublishLogical(ctx, second, revision), errorx.ErrAgentAllocationLifecycleConflict)
 }
 
 // TestRuntimeDraftClaimAndUnknownOutcome checks claim conflicts, uncertain outcomes, quota exclusion and successful publication.
 func TestRuntimeDraftClaimAndUnknownOutcome(t *testing.T) {
+	t.Parallel()
 	core, mock := testutil.NewMockBunDB(t, sqlmock.QueryMatcherEqual)
 	db := &database.DB{Operator: database.Operator{Core: core}, BunDB: core}
 	ctx := context.Background()
@@ -171,7 +176,7 @@ func TestRuntimeDraftClaimAndUnknownOutcome(t *testing.T) {
 	mock.ExpectExec(claim).WillReturnResult(sqlmock.NewResult(0, 0))
 	require.ErrorIs(t, catalog.ClaimRuntimeDraft(ctx, 1, "owner", revision), errorx.ErrAgentAllocationLifecycleConflict)
 	mock.ExpectExec(`UPDATE "agent_instances" AS "agent_instance" SET publication_state = 'needs_reconciliation' WHERE (id = 1 AND user_uuid = 'owner' AND kind = 'runtime' AND publication_state = 'deploying' AND deleted_at IS NULL) AND "agent_instance"."deleted_at" IS NULL`).WillReturnResult(sqlmock.NewResult(0, 1))
-	require.NoError(t, catalog.FailRuntimeDraft(ctx, 1, "owner", true))
+	require.NoError(t, catalog.FailRuntimeDraft(ctx, 1, "owner", true, nil))
 	const find = `SELECT ai.*, (EXISTS(SELECT 1 FROM agent_shares ash WHERE ash.instance_id = ai.id)) AS is_shared FROM agent_instances AS ai WHERE (ai.deleted_at IS NULL) AND (ai.id = 1)`
 	mock.ExpectQuery(find).WillReturnRows(sqlmock.NewRows([]string{"id", "publication_state"}).AddRow(1, "needs_reconciliation"))
 	result, err := instances.FindByID(ctx, 1)
@@ -192,12 +197,15 @@ func TestRuntimeDraftClaimAndUnknownOutcome(t *testing.T) {
 	const secondFind = `SELECT ai.*, (EXISTS(SELECT 1 FROM agent_shares ash WHERE ash.instance_id = ai.id)) AS is_shared FROM agent_instances AS ai WHERE (ai.deleted_at IS NULL) AND (ai.id = 2)`
 	mock.ExpectExec(secondClaim).WillReturnResult(sqlmock.NewResult(0, 1))
 	require.NoError(t, catalog.ClaimRuntimeDraft(ctx, 2, "owner", revision))
-	mock.ExpectExec(`UPDATE "agent_instances" AS "agent_instance" SET publication_state = 'undeployed' WHERE (id = 2 AND user_uuid = 'owner' AND kind = 'runtime' AND publication_state = 'deploying' AND deleted_at IS NULL) AND "agent_instance"."deleted_at" IS NULL`).WillReturnResult(sqlmock.NewResult(0, 1))
-	require.NoError(t, catalog.FailRuntimeDraft(ctx, 2, "owner", false))
+	// A definite failure also drops any Substrate reference the run recorded
+	// and restores the draft's default provider.
+	mock.ExpectExec(`UPDATE "agent_instances" AS "agent_instance" SET publication_state = 'undeployed', metadata = metadata - 'substrate', sandbox_provider = 'agent_sandbox' WHERE (id = 2 AND user_uuid = 'owner' AND kind = 'runtime' AND publication_state = 'deploying' AND deleted_at IS NULL) AND "agent_instance"."deleted_at" IS NULL`).WillReturnResult(sqlmock.NewResult(0, 1))
+	draftProvider := string(types.AgentSandboxProviderAgentSandbox)
+	require.NoError(t, catalog.FailRuntimeDraft(ctx, 2, "owner", false, &draftProvider))
 	mock.ExpectExec(secondClaim).WillReturnResult(sqlmock.NewResult(0, 1))
 	require.NoError(t, catalog.ClaimRuntimeDraft(ctx, 2, "owner", revision))
-	mock.ExpectExec(`UPDATE "agent_instances" AS "agent_instance" SET publication_state = 'deployed', public = TRUE, metadata = '{"deploy_id":"22"}', updated_at = CURRENT_TIMESTAMP WHERE (id = 2 AND user_uuid = 'owner' AND kind = 'runtime' AND publication_state = 'deploying' AND deleted_at IS NULL) AND "agent_instance"."deleted_at" IS NULL`).WillReturnResult(sqlmock.NewResult(0, 1))
-	require.NoError(t, catalog.FinishRuntimeDraft(ctx, &database.AgentInstance{ID: 2, UserUUID: "owner", DraftPublic: true, Metadata: map[string]any{"deploy_id": "22"}}))
+	mock.ExpectExec(`UPDATE "agent_instances" AS "agent_instance" SET publication_state = 'deployed', public = TRUE, metadata = '{"deploy_id":"22"}', sandbox_provider = 'agent_sandbox', updated_at = CURRENT_TIMESTAMP WHERE (id = 2 AND user_uuid = 'owner' AND kind = 'runtime' AND publication_state = 'deploying' AND deleted_at IS NULL) AND "agent_instance"."deleted_at" IS NULL`).WillReturnResult(sqlmock.NewResult(0, 1))
+	require.NoError(t, catalog.FinishRuntimeDraft(ctx, &database.AgentInstance{ID: 2, UserUUID: "owner", DraftPublic: true, Metadata: map[string]any{"deploy_id": "22"}, SandboxProvider: &draftProvider}))
 	mock.ExpectQuery(secondFind).WillReturnRows(sqlmock.NewRows([]string{"id", "publication_state", "public", "metadata"}).AddRow(2, "deployed", true, `{"deploy_id":"22"}`))
 	result, err = instances.FindByID(ctx, 2)
 	require.NoError(t, err)
@@ -207,6 +215,7 @@ func TestRuntimeDraftClaimAndUnknownOutcome(t *testing.T) {
 }
 
 func TestAgentCatalogStoreUpdateLogicalIsLastWriteWins(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAgentCatalog)
 
@@ -231,6 +240,7 @@ func TestAgentCatalogStoreUpdateLogicalIsLastWriteWins(t *testing.T) {
 }
 
 func TestAgentCatalogStoreRejectsUpdateAfterDeletionStarts(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAgentCatalog)
 
@@ -252,6 +262,7 @@ func TestAgentCatalogStoreRejectsUpdateAfterDeletionStarts(t *testing.T) {
 }
 
 func TestAgentOrchestratorStoreDeleteLogicalWithoutAllocationsIsIdempotent(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAgentCatalog)
 
@@ -270,6 +281,7 @@ func TestAgentOrchestratorStoreDeleteLogicalWithoutAllocationsIsIdempotent(t *te
 }
 
 func TestAgentOrchestratorStoreDeleteLogicalRepairsMissingTombstone(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAgentCatalog)
 
@@ -297,6 +309,7 @@ func TestAgentOrchestratorStoreDeleteLogicalRepairsMissingTombstone(t *testing.T
 }
 
 func TestAgentInstanceStoreFindByIDWithDeletedReturnsTombstonedLogicalAgent(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	db := newFixtureStoreDB(t, sqlFixturesAgentCatalog)
 
@@ -322,6 +335,7 @@ func TestAgentInstanceStoreFindByIDWithDeletedReturnsTombstonedLogicalAgent(t *t
 
 // TestAgentCatalogStoreDuplicateNameErrorMapping verifies business decisions and ordered SQL calls without PostgreSQL.
 func TestAgentCatalogStoreDuplicateNameErrorMapping(t *testing.T) {
+	t.Parallel()
 	fixtureUUID := testutil.NewSQLFixtureUUID("TestAgentCatalogStoreCreateLogicalDuplicateNameIsFriendly")
 
 	db := newFixtureStoreDB(t, sqlFixturesAgentCatalog)
@@ -353,7 +367,7 @@ var sqlFixturesAgentCatalog = testutil.NewSharedSQLFixtures(testutil.SQLFixtureD
 		"selectAgentInstances_9aaba55":   `SELECT "agent_instance"."id", "agent_instance"."template_id", "agent_instance"."user_uuid", "agent_instance"."type", "agent_instance"."content_id", "agent_instance"."publication_state", "agent_instance"."draft_public", "agent_instance"."public", "agent_instance"."name", "agent_instance"."description", "agent_instance"."built_in", "agent_instance"."metadata", "agent_instance"."deleted_at", "agent_instance"."kind", "agent_instance"."source", "agent_instance"."relay_agent_id", "agent_instance"."deletion_started_at", "agent_instance"."effective_mode", "agent_instance"."storage_policy", "agent_instance"."blueprint", "agent_instance"."blueprint_sha256", "agent_instance"."sandbox_provider", "agent_instance"."created_at", "agent_instance"."updated_at" FROM "agent_instances" AS "agent_instance" WHERE (id = 7) AND "agent_instance"."deleted_at" IS NULL FOR UPDATE`,
 		"updateAgentInstances_9fdb864":   `UPDATE "agent_instances" AS "agent_instance" SET public = TRUE WHERE "agent_instance"."deleted_at" IS NULL AND ("agent_instance"."id" = 7) RETURNING *`,
 		"selectAgentInstances_4f31ee7":   `SELECT "agent_instance"."id", "agent_instance"."template_id", "agent_instance"."user_uuid", "agent_instance"."type", "agent_instance"."content_id", "agent_instance"."publication_state", "agent_instance"."draft_public", "agent_instance"."public", "agent_instance"."name", "agent_instance"."description", "agent_instance"."built_in", "agent_instance"."metadata", "agent_instance"."deleted_at", "agent_instance"."kind", "agent_instance"."source", "agent_instance"."relay_agent_id", "agent_instance"."deletion_started_at", "agent_instance"."effective_mode", "agent_instance"."storage_policy", "agent_instance"."blueprint", "agent_instance"."blueprint_sha256", "agent_instance"."sandbox_provider", "agent_instance"."created_at", "agent_instance"."updated_at" FROM "agent_instances" AS "agent_instance" WHERE (id = 7) FOR UPDATE`,
-		"selectAgentAllocations_834e8fe": `SELECT "agent_allocation"."id", "agent_allocation"."logical_instance_id", "agent_allocation"."actor_kind", "agent_allocation"."actor_id", "agent_allocation"."runtime_principal", "agent_allocation"."billing_owner", "agent_allocation"."resource_key", "agent_allocation"."deploy_id", "agent_allocation"."runtime_generation", "agent_allocation"."accepted_generation", "agent_allocation"."desired_state", "agent_allocation"."observed_state", "agent_allocation"."operation_sequence", "agent_allocation"."last_error", "agent_allocation"."idle_expires_at", "agent_allocation"."absolute_expires_at", "agent_allocation"."binding_ended_at", "agent_allocation"."resource_released_at", "agent_allocation"."created_at", "agent_allocation"."updated_at" FROM "agent_allocations" AS "agent_allocation" WHERE (logical_instance_id = 7 AND binding_ended_at IS NULL) ORDER BY agent_allocation.id ASC FOR UPDATE OF agent_allocation`,
+		"selectAgentAllocations_834e8fe": `SELECT "agent_allocation"."id", "agent_allocation"."logical_instance_id", "agent_allocation"."actor_kind", "agent_allocation"."actor_id", "agent_allocation"."runtime_principal", "agent_allocation"."billing_owner", "agent_allocation"."resource_key", "agent_allocation"."deploy_id", "agent_allocation"."runtime_ref", "agent_allocation"."runtime_generation", "agent_allocation"."accepted_generation", "agent_allocation"."desired_state", "agent_allocation"."observed_state", "agent_allocation"."operation_sequence", "agent_allocation"."last_error", "agent_allocation"."idle_expires_at", "agent_allocation"."absolute_expires_at", "agent_allocation"."binding_ended_at", "agent_allocation"."resource_released_at", "agent_allocation"."created_at", "agent_allocation"."updated_at" FROM "agent_allocations" AS "agent_allocation" WHERE (logical_instance_id = 7 AND binding_ended_at IS NULL) ORDER BY agent_allocation.id ASC FOR UPDATE OF agent_allocation`,
 		"updateAgentInstances_823398d":   `UPDATE "agent_instances" AS "agent_instance" SET public = FALSE, deletion_started_at = '{{timestamp}}', updated_at = '{{timestamp}}', deleted_at = '{{timestamp}}' WHERE "agent_instance"."deleted_at" IS NULL AND ("agent_instance"."id" = 7)`,
 		"selectStatement_7827cd6":        `SELECT ai.*, (EXISTS(SELECT 1 FROM agent_shares ash WHERE ash.instance_id = ai.id)) AS is_shared FROM agent_instances AS ai WHERE (ai.deleted_at IS NULL) AND (ai.id = 7)`,
 	},
@@ -442,6 +456,7 @@ var sqlFixturesAgentCatalog = testutil.NewSharedSQLFixtures(testutil.SQLFixtureD
 // TestAgentCatalogStoreUpdateLogicalSwapsBlueprint checks the definition swap is written with the
 // metadata only for a deployed agent that has not changed since the definition was resolved.
 func TestAgentCatalogStoreUpdateLogicalSwapsBlueprint(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	revision := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	metadata := map[string]any{"template_name": "publisher/private"}
@@ -499,4 +514,232 @@ func TestAgentCatalogStoreUpdateLogicalSwapsBlueprint(t *testing.T) {
 		require.ErrorIs(t, err, errorx.ErrAgentAllocationLifecycleConflict)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
+}
+
+// TestBeginSubstrateRuntimeDeletion checks that only a deployed, or already
+// deleting, runtime agent on Agent Substrate of the owner is marked deleting,
+// and that it becomes private at once: only a deployed row may be public.
+func TestBeginSubstrateRuntimeDeletion(t *testing.T) {
+	t.Parallel()
+	core, mock := testutil.NewMockBunDB(t, sqlmock.QueryMatcherEqual)
+	db := &database.DB{Operator: database.Operator{Core: core}, BunDB: core}
+	ctx := context.Background()
+	catalog := database.NewAgentCatalogStoreWithDB(db)
+	const begin = `UPDATE "agent_instances" AS "agent_instance" SET publication_state = 'deleting', public = FALSE, updated_at = CURRENT_TIMESTAMP WHERE (id = 7 AND user_uuid = 'owner' AND kind = 'runtime' AND sandbox_provider = 'agent_substrate' AND publication_state IN ('deployed', 'deleting') AND deleted_at IS NULL) AND "agent_instance"."deleted_at" IS NULL`
+	mock.ExpectExec(begin).WillReturnResult(sqlmock.NewResult(0, 1))
+	require.NoError(t, catalog.BeginSubstrateRuntimeDeletion(ctx, 7, "owner"))
+	mock.ExpectExec(begin).WillReturnResult(sqlmock.NewResult(0, 0))
+	require.ErrorIs(t, catalog.BeginSubstrateRuntimeDeletion(ctx, 7, "owner"), errorx.ErrAgentAllocationLifecycleConflict)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// TestListStaleSubstrateRuntimeDeletions checks the sweeper's query: deleting
+// Agent Substrate runtime rows older than the cutoff with a recorded actor,
+// paged by id.
+func TestListStaleSubstrateRuntimeDeletions(t *testing.T) {
+	t.Parallel()
+	core, mock := testutil.NewMockBunDB(t, sqlmock.QueryMatcherEqual)
+	db := &database.DB{Operator: database.Operator{Core: core}, BunDB: core}
+	ctx := context.Background()
+	catalog := database.NewAgentCatalogStoreWithDB(db)
+	cutoff := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	mock.ExpectQuery(`SELECT "agent_instance"."id", "agent_instance"."template_id", "agent_instance"."user_uuid", "agent_instance"."type", "agent_instance"."content_id", "agent_instance"."publication_state", "agent_instance"."draft_public", "agent_instance"."public", "agent_instance"."name", "agent_instance"."description", "agent_instance"."built_in", "agent_instance"."metadata", "agent_instance"."deleted_at", "agent_instance"."kind", "agent_instance"."source", "agent_instance"."relay_agent_id", "agent_instance"."deletion_started_at", "agent_instance"."effective_mode", "agent_instance"."storage_policy", "agent_instance"."blueprint", "agent_instance"."blueprint_sha256", "agent_instance"."sandbox_provider", "agent_instance"."created_at", "agent_instance"."updated_at" FROM "agent_instances" AS "agent_instance" WHERE (kind = 'runtime' AND sandbox_provider = 'agent_substrate' AND publication_state = 'deleting' AND updated_at < '2026-01-01 00:00:00+00:00') AND (metadata -> 'substrate' IS NOT NULL) AND "agent_instance"."deleted_at" IS NULL ORDER BY "updated_at" ASC, "id" ASC LIMIT 50`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "publication_state"}).AddRow(11, "deleting"))
+	rows, err := catalog.ListStaleSubstrateRuntimeDeletions(ctx, cutoff, 50)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, int64(11), rows[0].ID)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// TestClaimSubstrateRuntimeDeletion checks that only a deleting row not
+// attempted since the cutoff is claimed.
+func TestClaimSubstrateRuntimeDeletion(t *testing.T) {
+	t.Parallel()
+	core, mock := testutil.NewMockBunDB(t, sqlmock.QueryMatcherEqual)
+	db := &database.DB{Operator: database.Operator{Core: core}, BunDB: core}
+	catalog := database.NewAgentCatalogStoreWithDB(db)
+	cutoff := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	const claim = `UPDATE "agent_instances" AS "agent_instance" SET updated_at = '2026-01-01 00:05:00+00:00' WHERE (id = 7 AND kind = 'runtime' AND sandbox_provider = 'agent_substrate' AND publication_state = 'deleting' AND updated_at < '2026-01-01 00:00:00+00:00' AND deleted_at IS NULL) AND "agent_instance"."deleted_at" IS NULL`
+	for _, affected := range []int64{1, 0} {
+		mock.ExpectExec(claim).WillReturnResult(sqlmock.NewResult(0, affected))
+		claimed, err := catalog.ClaimSubstrateRuntimeDeletion(context.Background(), 7, cutoff, cutoff.Add(5*time.Minute))
+		require.NoError(t, err)
+		require.Equal(t, affected == 1, claimed)
+	}
+	mock.ExpectExec(claim).WillReturnError(errors.New("database unavailable"))
+	_, err := catalog.ClaimSubstrateRuntimeDeletion(context.Background(), 7, cutoff, cutoff.Add(5*time.Minute))
+	require.Error(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// TestAgentInstanceUpdateKeepsThePublicationState checks that a save matches
+// only the state the caller read and never writes it, so it cannot undo a
+// deletion that started meanwhile. A public save that lost to a delete is a
+// conflict: it neither publishes the deleting row nor hits the check that only
+// deployed rows are public.
+func TestAgentInstanceUpdateKeepsThePublicationState(t *testing.T) {
+	t.Parallel()
+	for state, where := range map[types.AgentPublicationState]string{
+		types.AgentPublicationStateDeployed: "deployed",
+		"":                                  "deployed",
+	} {
+		for _, affected := range []int64{1, 0} {
+			core, mock := testutil.NewMockBunDB(t, sqlmock.QueryMatcherFunc(func(expected, actual string) error {
+				set, _, _ := strings.Cut(actual, " WHERE ")
+				if strings.Contains(set, "publication_state") || !strings.Contains(actual, expected) {
+					return errors.New(actual)
+				}
+				return nil
+			}))
+			db := &database.DB{Operator: database.Operator{Core: core}, BunDB: core}
+			mock.ExpectExec("publication_state = '" + where + "'").WillReturnResult(sqlmock.NewResult(0, affected))
+			err := database.NewAgentInstanceStoreWithDB(db).Update(context.Background(), &database.AgentInstance{ID: 7, Name: "n", Public: true, PublicationState: state})
+			if affected == 1 {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, errorx.ErrAgentAllocationLifecycleConflict)
+			}
+			require.NoError(t, mock.ExpectationsWereMet())
+		}
+	}
+}
+
+func TestFinishSubstrateCreate(t *testing.T) {
+	t.Parallel()
+	const update = `UPDATE "agent_instances" AS "agent_instance" SET name = 'n', description = 'd', public = TRUE, metadata = '{"a":"b"}', template_id = 3, built_in = FALSE, effective_mode = 'read_write', storage_policy = 'rw', publication_state = 'deployed', updated_at = CURRENT_TIMESTAMP WHERE (id = 7 AND user_uuid = 'u1' AND kind = 'runtime' AND sandbox_provider = 'agent_substrate' AND publication_state = 'deploying' AND deleted_at IS NULL) AND "agent_instance"."deleted_at" IS NULL`
+	mode, policy := "read_write", "rw"
+	row := func() *database.AgentInstance {
+		return &database.AgentInstance{ID: 7, UserUUID: "u1", Name: "n", Description: "d", Public: true, Metadata: map[string]any{"a": "b"}, TemplateID: 3, EffectiveMode: &mode, StoragePolicy: &policy}
+	}
+	for _, tc := range []struct {
+		name     string
+		affected int64
+		check    func(*testing.T, error)
+	}{
+		{name: "saves the reserved row", affected: 1, check: func(t *testing.T, err error) { require.NoError(t, err) }},
+		{name: "an abandoned create conflicts", affected: 0, check: func(t *testing.T, err error) {
+			require.True(t, errors.Is(err, errorx.ErrAgentAllocationLifecycleConflict), "err = %v", err)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			core, mock := testutil.NewMockBunDB(t, sqlmock.QueryMatcherEqual)
+			db := &database.DB{Operator: database.Operator{Core: core}, BunDB: core}
+			mock.ExpectExec(update).WillReturnResult(sqlmock.NewResult(0, tc.affected))
+			tc.check(t, database.NewAgentCatalogStoreWithDB(db).FinishSubstrateCreate(context.Background(), row()))
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestAbandonSubstrateCreate(t *testing.T) {
+	t.Parallel()
+	const update = `UPDATE "agent_instances" AS "agent_instance" SET publication_state = 'deleting', name = NULL, updated_at = CURRENT_TIMESTAMP WHERE (id = 7 AND kind = 'runtime' AND sandbox_provider = 'agent_substrate' AND publication_state = 'deploying' AND deleted_at IS NULL) AND (COALESCE(metadata -> 'substrate' ->> 'uid', '') = '' AND COALESCE(metadata -> 'substrate' ->> 'create_id', '') <> '') AND (NOT (COALESCE(metadata -> 'substrate' ->> 'draft_run', '') = 'true')) AND "agent_instance"."deleted_at" IS NULL`
+	for _, tc := range []struct {
+		name     string
+		affected int64
+		wantErr  bool
+	}{
+		{name: "marks the pending create deleting", affected: 1},
+		{name: "a finished create conflicts", affected: 0, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			core, mock := testutil.NewMockBunDB(t, sqlmock.QueryMatcherEqual)
+			db := &database.DB{Operator: database.Operator{Core: core}, BunDB: core}
+			mock.ExpectExec(update).WillReturnResult(sqlmock.NewResult(0, tc.affected))
+			err := database.NewAgentCatalogStoreWithDB(db).AbandonSubstrateCreate(context.Background(), 7)
+			if tc.wantErr {
+				require.True(t, errors.Is(err, errorx.ErrAgentAllocationLifecycleConflict), "err = %v", err)
+			} else {
+				require.NoError(t, err)
+			}
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestListStaleSubstrateCreates(t *testing.T) {
+	t.Parallel()
+	core, mock := testutil.NewMockBunDB(t, sqlmock.QueryMatcherEqual)
+	db := &database.DB{Operator: database.Operator{Core: core}, BunDB: core}
+	cutoff := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	mock.ExpectQuery(`SELECT "agent_instance"."id", "agent_instance"."template_id", "agent_instance"."user_uuid", "agent_instance"."type", "agent_instance"."content_id", "agent_instance"."publication_state", "agent_instance"."draft_public", "agent_instance"."public", "agent_instance"."name", "agent_instance"."description", "agent_instance"."built_in", "agent_instance"."metadata", "agent_instance"."deleted_at", "agent_instance"."kind", "agent_instance"."source", "agent_instance"."relay_agent_id", "agent_instance"."deletion_started_at", "agent_instance"."effective_mode", "agent_instance"."storage_policy", "agent_instance"."blueprint", "agent_instance"."blueprint_sha256", "agent_instance"."sandbox_provider", "agent_instance"."created_at", "agent_instance"."updated_at" FROM "agent_instances" AS "agent_instance" WHERE (id > 10 AND kind = 'runtime' AND sandbox_provider = 'agent_substrate' AND publication_state = 'deploying' AND updated_at < '2026-01-01 00:00:00+00:00') AND (COALESCE(metadata -> 'substrate' ->> 'uid', '') = '' AND COALESCE(metadata -> 'substrate' ->> 'create_id', '') <> '') AND "agent_instance"."deleted_at" IS NULL ORDER BY "id" ASC LIMIT 50`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "publication_state"}).AddRow(11, "deploying"))
+	rows, err := database.NewAgentCatalogStoreWithDB(db).ListStaleSubstrateCreates(context.Background(), 10, cutoff, 50)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, int64(11), rows[0].ID)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// A draft run records its Agent Substrate create on the claimed draft row;
+// a draft changed meanwhile conflicts.
+func TestRecordSubstrateDraftCreate(t *testing.T) {
+	t.Parallel()
+	const update = `UPDATE "agent_instances" AS "agent_instance" SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{substrate}', '{"actor_name":"box","create_id":"c-1","draft_run":true}'::jsonb), sandbox_provider = 'agent_substrate', updated_at = CURRENT_TIMESTAMP WHERE (id = 7 AND user_uuid = 'u1' AND kind = 'runtime' AND content_id = 'box' AND publication_state = 'deploying' AND deleted_at IS NULL) AND "agent_instance"."deleted_at" IS NULL`
+	ref := map[string]any{"actor_name": "box", "create_id": "c-1", "draft_run": true}
+	for _, tc := range []struct {
+		name     string
+		affected int64
+		wantErr  bool
+	}{
+		{name: "records the pending create", affected: 1},
+		{name: "a changed draft conflicts", affected: 0, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			core, mock := testutil.NewMockBunDB(t, sqlmock.QueryMatcherEqual)
+			db := &database.DB{Operator: database.Operator{Core: core}, BunDB: core}
+			mock.ExpectExec(update).WillReturnResult(sqlmock.NewResult(0, tc.affected))
+			err := database.NewAgentCatalogStoreWithDB(db).RecordSubstrateDraftCreate(context.Background(), 7, "u1", "box", ref)
+			if tc.wantErr {
+				require.True(t, errors.Is(err, errorx.ErrAgentAllocationLifecycleConflict), "err = %v", err)
+			} else {
+				require.NoError(t, err)
+			}
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+// A draft run's cleaned up create returns the draft to undeployed with its
+// default provider; a run that finished meanwhile conflicts.
+func TestReturnSubstrateDraft(t *testing.T) {
+	t.Parallel()
+	const update = `UPDATE "agent_instances" AS "agent_instance" SET publication_state = 'undeployed', metadata = metadata - 'substrate', sandbox_provider = 'agent_sandbox', updated_at = CURRENT_TIMESTAMP WHERE (id = 7 AND kind = 'runtime' AND sandbox_provider = 'agent_substrate' AND publication_state IN ('deploying', 'needs_reconciliation') AND deleted_at IS NULL) AND (COALESCE(metadata -> 'substrate' ->> 'uid', '') = '' AND COALESCE(metadata -> 'substrate' ->> 'create_id', '') <> '') AND (COALESCE(metadata -> 'substrate' ->> 'draft_run', '') = 'true') AND "agent_instance"."deleted_at" IS NULL`
+	provider := string(types.AgentSandboxProviderAgentSandbox)
+	for _, tc := range []struct {
+		name     string
+		affected int64
+		wantErr  bool
+	}{
+		{name: "returns the draft", affected: 1},
+		{name: "a finished run conflicts", affected: 0, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			core, mock := testutil.NewMockBunDB(t, sqlmock.QueryMatcherEqual)
+			db := &database.DB{Operator: database.Operator{Core: core}, BunDB: core}
+			mock.ExpectExec(update).WillReturnResult(sqlmock.NewResult(0, tc.affected))
+			err := database.NewAgentCatalogStoreWithDB(db).ReturnSubstrateDraft(context.Background(), 7, &provider)
+			if tc.wantErr {
+				require.True(t, errors.Is(err, errorx.ErrAgentAllocationLifecycleConflict), "err = %v", err)
+			} else {
+				require.NoError(t, err)
+			}
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestListSubstrateDraftReconciliations(t *testing.T) {
+	t.Parallel()
+	core, mock := testutil.NewMockBunDB(t, sqlmock.QueryMatcherEqual)
+	db := &database.DB{Operator: database.Operator{Core: core}, BunDB: core}
+	cutoff := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	mock.ExpectQuery(`SELECT "agent_instance"."id", "agent_instance"."template_id", "agent_instance"."user_uuid", "agent_instance"."type", "agent_instance"."content_id", "agent_instance"."publication_state", "agent_instance"."draft_public", "agent_instance"."public", "agent_instance"."name", "agent_instance"."description", "agent_instance"."built_in", "agent_instance"."metadata", "agent_instance"."deleted_at", "agent_instance"."kind", "agent_instance"."source", "agent_instance"."relay_agent_id", "agent_instance"."deletion_started_at", "agent_instance"."effective_mode", "agent_instance"."storage_policy", "agent_instance"."blueprint", "agent_instance"."blueprint_sha256", "agent_instance"."sandbox_provider", "agent_instance"."created_at", "agent_instance"."updated_at" FROM "agent_instances" AS "agent_instance" WHERE (id > 10 AND kind = 'runtime' AND sandbox_provider = 'agent_substrate' AND publication_state = 'needs_reconciliation' AND updated_at < '2026-01-01 00:00:00+00:00') AND (COALESCE(metadata -> 'substrate' ->> 'uid', '') = '' AND COALESCE(metadata -> 'substrate' ->> 'create_id', '') <> '') AND (COALESCE(metadata -> 'substrate' ->> 'draft_run', '') = 'true') AND "agent_instance"."deleted_at" IS NULL ORDER BY "id" ASC LIMIT 50`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "publication_state"}).AddRow(11, "needs_reconciliation"))
+	rows, err := database.NewAgentCatalogStoreWithDB(db).ListSubstrateDraftReconciliations(context.Background(), 10, cutoff, 50)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, int64(11), rows[0].ID)
+	require.NoError(t, mock.ExpectationsWereMet())
 }

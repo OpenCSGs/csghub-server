@@ -20,6 +20,7 @@ import (
 	"opencsg.com/csghub-server/builder/store/cache"
 	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/errorx"
+	commonlog "opencsg.com/csghub-server/common/log"
 )
 
 // porticoNonceLen is the fixed length in hex chars of the nonce prefix in the
@@ -116,7 +117,7 @@ func (p *porticoClientImpl) BuildAuthorizationURL(ctx context.Context, routingSt
 func (p *porticoClientImpl) GetOAuthToken(ctx context.Context, code, state string) (*oauth2.Token, error) {
 	nonce, _, ok := SplitPorticoSigninState(state)
 	if !ok {
-		return nil, fmt.Errorf("invalid portico signin state: %s", state)
+		return nil, errors.New("invalid portico signin state")
 	}
 	verifier, err := p.cache.GetDel(ctx, porticoSigninStateKey(nonce))
 	if errors.Is(err, redis.Nil) {
@@ -125,7 +126,7 @@ func (p *porticoClientImpl) GetOAuthToken(ctx context.Context, code, state strin
 	if err != nil {
 		return nil, errorx.RemoteSvcFail(err,
 			errorx.Ctx().Set("service", "portico").
-				Set("state", state),
+				Set("state_fingerprint", commonlog.CredentialFingerprint("oauth_state", state)),
 		)
 	}
 
@@ -141,14 +142,33 @@ func (p *porticoClientImpl) GetOAuthToken(ctx context.Context, code, state strin
 	}
 	token, err := conf.Exchange(ctx, code, oauth2.SetAuthURLParam("code_verifier", verifier))
 	if err != nil {
-		slog.Error("GetOAuthToken failed from portico", slog.Any("error", err))
-		return nil, errorx.RemoteSvcFail(err,
+		codeFingerprint := commonlog.CredentialFingerprint("oauth_code", code)
+		safeErr := safePorticoOAuthError(err)
+		slog.Error("GetOAuthToken failed from portico", slog.Any("error", safeErr), slog.String("code_fingerprint", codeFingerprint))
+		return nil, errorx.RemoteSvcFail(safeErr,
 			errorx.Ctx().Set("service", "portico").
-				Set("code", code),
+				Set("code_fingerprint", codeFingerprint),
 		)
 	}
 
 	return token, nil
+}
+
+func safePorticoOAuthError(err error) error {
+	var retrieveErr *oauth2.RetrieveError
+	if !errors.As(err, &retrieveErr) {
+		return commonlog.SafeError(err)
+	}
+	safe := &oauth2.RetrieveError{Response: &http.Response{Status: "unknown"}}
+	if retrieveErr.Response != nil {
+		status := retrieveErr.Response.StatusCode
+		safe.Response = &http.Response{StatusCode: status, Status: fmt.Sprintf("%d %s", status, http.StatusText(status))}
+	}
+	switch retrieveErr.ErrorCode {
+	case "invalid_request", "invalid_client", "invalid_grant", "unauthorized_client", "unsupported_grant_type", "invalid_scope", "server_error", "temporarily_unavailable":
+		safe.ErrorCode = retrieveErr.ErrorCode
+	}
+	return safe
 }
 
 // GetUserInfo fetches the OIDC userinfo claims for the given access token and
@@ -160,25 +180,28 @@ func (p *porticoClientImpl) GetUserInfo(ctx context.Context, accessToken string)
 	}
 	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", accessToken))
 
+	tokenFingerprint := commonlog.CredentialFingerprint("access_token", accessToken)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		slog.Error("GetUserInfo failed from portico", slog.Any("error", err))
-		return nil, errorx.RemoteSvcFail(err,
+		safeErr := commonlog.SafeError(err)
+		slog.Error("GetUserInfo failed from portico", slog.Any("error", safeErr), slog.String("token_fingerprint", tokenFingerprint))
+		return nil, errorx.RemoteSvcFail(safeErr,
 			errorx.Ctx().Set("service", "portico").
-				Set("access_token", accessToken),
+				Set("token_fingerprint", tokenFingerprint),
 		)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, err := io.ReadAll(resp.Body)
+		_, err := io.ReadAll(resp.Body)
 		if err != nil {
 			return nil, err
 		}
-		slog.Error("GetUserInfo failed from portico", slog.Any("status_code", resp.StatusCode), slog.Any("body", string(body)))
+		slog.Error("GetUserInfo failed from portico", slog.Any("status_code", resp.StatusCode), slog.String("token_fingerprint", tokenFingerprint))
 		return nil, errorx.RemoteSvcFail(fmt.Errorf("unexpected status code %d from portico userinfo", resp.StatusCode),
 			errorx.Ctx().Set("service", "portico").
-				Set("access_token", accessToken),
+				Set("status_code", resp.StatusCode).
+				Set("token_fingerprint", tokenFingerprint),
 		)
 	}
 

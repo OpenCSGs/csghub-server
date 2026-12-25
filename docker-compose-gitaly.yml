@@ -53,7 +53,7 @@ services:
   gitaly:
     image: opencsg-registry.cn-beijing.cr.aliyuncs.com/opencsg_public/gitaly:v16.4.6
     command:
-      ["bash", "-c", "mkdir -p /home/git/repositories && rm -rf /srv/gitlab-shell/hooks/* && touch /srv/gitlab-shell/.gitlab_shell_secret && exec /bin/sh /etc/csghub/direct-egress.sh /scripts/process-wrapper"]
+      ["bash", "-c", "mkdir -p /home/git/repositories && rm -rf /srv/gitlab-shell/hooks/* && exec /bin/sh /etc/csghub/direct-egress.sh /scripts/process-wrapper"]
     environment:
       - GITALY_CONFIG_FILE=/home/gitaly.config.toml
       # Git must connect directly so resolved-address pinning cannot be bypassed
@@ -68,6 +68,7 @@ services:
       - ./data/gitaly/git/repositories:/home/git/repositories
       - ./data/gitaly/git/hooks:/home/git/hooks
       - ./data/gitaly/gitaly.config.toml:/home/gitaly.config.toml
+      - ./data/gitlab-shell/config/.gitlab_shell_secret:/srv/gitlab-shell/.gitlab_shell_secret:ro
       - ./data/gitaly/log:/var/log/gitaly
     networks:
       - my_network
@@ -79,6 +80,7 @@ services:
       - gitaly
       - gitlab-shell
     environment:
+      STARHUB_SERVER_GITALY_JWT_SECRET: ${STARHUB_SERVER_GITALY_JWT_SECRET:-}
       STARHUB_DATABASE_DSN: postgresql://postgres:postgres@postgres:5432/starhub_server?sslmode=disable
       GIN_MODE: release
       STARHUB_SERVER_API_TOKEN: ${STARHUB_SERVER_API_TOKEN}
@@ -191,7 +193,7 @@ services:
       - '2223:2222'
     volumes:
       - ./data/gitlab-shell/config/config.yml:/srv/gitlab-shell/config.yml
-      - ./data/gitlab-shell/config/.gitlab_shell_secret:/srv/gitlab-shell/.gitlab_shell_secret
+      - ./data/gitlab-shell/config/.gitlab_shell_secret:/srv/gitlab-shell/.gitlab_shell_secret:ro
       - ./data/gitlab-shell/config/keys:/srv/gitlab-shell/keys
       - ./data/gitlab-shell/logs:/srv/gitlab-shell/logs
     networks:
@@ -357,7 +359,6 @@ services:
       STARHUB_SERVER_GITALY_SERVER_SOCKET: tcp://gitaly:8075
       STARHUB_SERVER_GITALY_STORGE: default
       STARHUB_SERVER_GITALY_TOKEN: abc123secret
-      STARHUB_SERVER_GITALY_JWT_SECRET: signing-key
       # workflow
       OPENCSG_WORKFLOW_SERVER_ENDPOINT: temporal:7233
     restart: always

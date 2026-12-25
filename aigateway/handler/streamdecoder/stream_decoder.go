@@ -3,6 +3,7 @@ package streamdecoder
 import (
 	"bytes"
 	"errors"
+	"sync"
 )
 
 type Event struct {
@@ -23,27 +24,33 @@ type Decoder interface {
 	Write(p []byte) ([]*Event, error)
 }
 
-func NewSSE() Decoder {
-	return &eventStreamDecoder{}
+func NewSSE() *SSEDecoder {
+	return &SSEDecoder{}
 }
 
 func NewNDJSON() Decoder {
 	return &ndjsonStreamDecoder{}
 }
 
-type eventStreamDecoder struct {
+// SSEDecoder buffers incomplete events between writes.
+type SSEDecoder struct {
 	buf bytes.Buffer
 }
 
-func (d *eventStreamDecoder) Format() Format {
+func (d *SSEDecoder) Format() Format {
 	return FormatSSE
+}
+
+// HasPendingEvent reports whether EOF would discard an unterminated SSE event.
+func (d *SSEDecoder) HasPendingEvent() bool {
+	return len(bytes.TrimSpace(d.buf.Bytes())) > 0
 }
 
 func normalizeSSEBytes(data []byte) []byte {
 	return bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
 }
 
-func (d *eventStreamDecoder) Write(p []byte) ([]*Event, error) {
+func (d *SSEDecoder) Write(p []byte) ([]*Event, error) {
 	d.buf.Write(p)
 
 	data := normalizeSSEBytes(d.buf.Bytes())
@@ -75,31 +82,83 @@ func (d *eventStreamDecoder) Write(p []byte) ([]*Event, error) {
 	return events, nil
 }
 
-func (d *eventStreamDecoder) parseEvent(data []byte) *Event {
-	var event Event
-	event.Raw = data
-	// Drop the SSE event terminator before parsing individual fields.
-	data = data[:len(data)-2]
+var sseScratch = sync.Pool{New: func() any { return new(bytes.Buffer) }}
 
-	lines := bytes.Split(data, []byte("\n"))
-	var dataLines [][]byte
-
-	for _, line := range lines {
-		if len(line) == 0 {
-			continue
+// Visit calls visit with each complete event. Event slices borrow the current
+// input or scratch storage and remain valid only for the callback. Returning
+// false discards the rest of the batch.
+func (d *SSEDecoder) Visit(p []byte, visit func(Event) bool) {
+	if d.buf.Len() != 0 {
+		d.buf.Write(p)
+		p = d.buf.Bytes()
+	}
+	if bytes.Contains(p, []byte("\r\n")) {
+		scratch := sseScratch.Get().(*bytes.Buffer)
+		defer func() {
+			if scratch.Cap() <= 64*1024 {
+				scratch.Reset()
+				sseScratch.Put(scratch)
+			}
+		}()
+		for len(p) > 0 {
+			idx := bytes.Index(p, []byte("\r\n"))
+			if idx < 0 {
+				scratch.Write(p)
+				break
+			}
+			scratch.Write(p[:idx])
+			scratch.WriteByte('\n')
+			p = p[idx+2:]
 		}
+		p = scratch.Bytes()
+	}
+	for {
+		idx := bytes.Index(p, []byte("\n\n"))
+		if idx < 0 {
+			break
+		}
+		if !visit(parseSSEEvent(p[:idx+2])) {
+			d.buf.Reset()
+			return
+		}
+		p = p[idx+2:]
+	}
+	d.buf.Reset()
+	d.buf.Write(p)
+}
+
+func (d *SSEDecoder) parseEvent(data []byte) *Event {
+	event := parseSSEEvent(data)
+	return &event
+}
+
+func parseSSEEvent(data []byte) Event {
+	event := Event{Raw: data}
+	data = data[:len(data)-2]
+	var dataLines [][]byte
+	sawData := false
+	for len(data) > 0 {
+		line, remainder, _ := bytes.Cut(data, []byte("\n"))
+		data = remainder
 		if bytes.HasPrefix(line, []byte("event:")) {
 			event.Type = string(bytes.TrimSpace(line[6:]))
 		} else if bytes.HasPrefix(line, []byte("data:")) {
-			dataLines = append(dataLines, bytes.TrimSpace(line[5:]))
+			field := bytes.TrimSpace(line[5:])
+			if !sawData {
+				event.Data = field
+				sawData = true
+			} else {
+				if dataLines == nil {
+					dataLines = append(dataLines, event.Data)
+				}
+				dataLines = append(dataLines, field)
+			}
 		}
 	}
-
-	if len(dataLines) > 0 {
+	if dataLines != nil {
 		event.Data = bytes.Join(dataLines, []byte("\n"))
 	}
-
-	return &event
+	return event
 }
 
 type ndjsonStreamDecoder struct {

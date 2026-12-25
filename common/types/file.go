@@ -26,12 +26,15 @@ type File struct {
 
 type CreateFileReq struct {
 	//will use login username, ignore username from http request body
-	Username  string `json:"-"`
-	Email     string `json:"-"`
-	Message   string `json:"message" form:"message"`
-	Branch    string `json:"branch" form:"branch"`
-	Content   string `json:"content"`
-	NewBranch string `json:"new_branch"`
+	Username         string `json:"-"`
+	Email            string `json:"-"`
+	Message          string `json:"message" form:"message"`
+	Branch           string `json:"branch" form:"branch"`
+	Content          string `json:"content"`
+	NewBranch        string `json:"new_branch"`
+	RequireNewBranch bool   `json:"require_new_branch,omitempty"`
+	ExpectedOldOID   string `json:"-"`
+	ExpectedRepoID   int64  `json:"-"`
 	// Use for lfs file
 	OriginalContent []byte   `json:"original_content"`
 	Pointer         *Pointer `json:"pointer"`
@@ -41,6 +44,8 @@ type CreateFileReq struct {
 	FilePath    string         `json:"-"`
 	RepoType    RepositoryType `json:"-"`
 	CurrentUser string         `json:"current_user"`
+	// UserId identifies the real Git actor for hook authorization.
+	UserId int64 `json:"-"`
 
 	StartRepoType  RepositoryType `json:"start_repo_type"`
 	StartNamespace string         `json:"start_namespace"`
@@ -53,14 +58,17 @@ type CreateFileResp struct{}
 
 type UpdateFileReq struct {
 	//will use login username, ignore username from http request body
-	Username   string `json:"-"`
-	Email      string `json:"-"`
-	Message    string `json:"message"`
-	Branch     string `json:"branch"`
-	Content    string `json:"content"`
-	NewBranch  string `json:"new_branch"`
-	OriginPath string `json:"origin_path"`
-	SHA        string `json:"sha"`
+	Username         string `json:"-"`
+	Email            string `json:"-"`
+	Message          string `json:"message"`
+	Branch           string `json:"branch"`
+	Content          string `json:"content"`
+	NewBranch        string `json:"new_branch"`
+	OriginPath       string `json:"origin_path"`
+	SHA              string `json:"sha"`
+	RequireNewBranch bool   `json:"require_new_branch,omitempty"`
+	ExpectedOldOID   string `json:"-"`
+	ExpectedRepoID   int64  `json:"-"`
 
 	// Use for lfs file
 	OriginalContent []byte   `json:"original_content"`
@@ -72,6 +80,8 @@ type UpdateFileReq struct {
 	FilePath    string `json:"-"`
 	RepoType    RepositoryType
 	CurrentUser string `json:"-"`
+	// UserId identifies the real Git actor for hook authorization.
+	UserId int64 `json:"-"`
 
 	StartRepoType  RepositoryType `json:"start_repo_type"`
 	StartNamespace string         `json:"start_namespace"`
@@ -100,6 +110,8 @@ type DeleteFileReq struct {
 	FilePath    string `json:"-"`
 	RepoType    RepositoryType
 	CurrentUser string `json:"-"`
+	// UserId identifies the real Git actor for hook authorization.
+	UserId int64 `json:"-"`
 }
 
 type GetCommitsReq struct {
@@ -130,15 +142,18 @@ type GetFileReq struct {
 }
 
 type GetTreeRequest struct {
-	Namespace   string         `json:"namespace"`
-	Name        string         `json:"name"`
-	Ref         string         `json:"ref"`
-	Path        string         `json:"path"`
-	RepoType    RepositoryType `json:"repo_type"`
-	Limit       int            `json:"limit"`
-	Cursor      string         `json:"cursor"`
-	CurrentUser string         `json:"current_user"`
-	Recursive   bool           `json:"-"`
+	// RequireComplete rejects missing blob metadata for revision-sensitive callers.
+	RequireComplete bool           `json:"-"`
+	ExpectedRepoID  int64          `json:"-" form:"-"`
+	Namespace       string         `json:"namespace"`
+	Name            string         `json:"name"`
+	Ref             string         `json:"ref"`
+	Path            string         `json:"path"`
+	RepoType        RepositoryType `json:"repo_type"`
+	Limit           int            `json:"limit"`
+	Cursor          string         `json:"cursor"`
+	CurrentUser     string         `json:"current_user"`
+	Recursive       bool           `json:"-"`
 	// Unpaged requests a single tree enumeration without a backend page limit.
 	Unpaged bool `json:"-"`
 }
@@ -295,13 +310,18 @@ const (
 )
 
 type CommitFilesReq struct {
-	Namespace   string          `json:"-"`
-	Name        string          `json:"-"`
-	RepoType    RepositoryType  `json:"-"`
-	Revision    string          `json:"-"`
-	CurrentUser string          `json:"-"`
-	Message     string          `json:"message"`
-	Files       []CommitFileReq `json:"files"`
+	NewBranch   string         `json:"-"`
+	Namespace   string         `json:"-"`
+	Name        string         `json:"-"`
+	RepoType    RepositoryType `json:"-"`
+	Revision    string         `json:"-"`
+	CurrentUser string         `json:"-"`
+	// UserId identifies the real Git actor for hook authorization.
+	UserId int64 `json:"-"`
+	// StartSha, when set, must still be the target branch tip for the commit to succeed.
+	StartSha string          `json:"-"`
+	Message  string          `json:"message"`
+	Files    []CommitFileReq `json:"files"`
 }
 
 type CommitFileReq struct {

@@ -248,12 +248,15 @@ func newTestLfsSyncWorker(t *testing.T, serverURL string) (*LfsSyncWorker, *test
 		ossClient:          mocks.ossClient,
 		ossCore:            mocks.ossCore,
 		config:             cfg,
-		syncCache:          mocks.syncCache,
-		msgSender:          mocks.msgSender,
-		git:                mocks.git,
-		httpClient:         httpClient,
-		workflowClient:     mocks.workflowClient,
-		mu:                 sync.Mutex{},
+		scanModel: func(context.Context, types.ModelSafetyRequest) (types.ModelSafetyResult, error) {
+			return types.ModelSafetyResult{Decision: types.ModelSafetyPass}, nil
+		},
+		syncCache:      mocks.syncCache,
+		msgSender:      mocks.msgSender,
+		git:            mocks.git,
+		httpClient:     httpClient,
+		workflowClient: mocks.workflowClient,
+		mu:             sync.Mutex{},
 	}
 
 	return worker, mocks
@@ -307,6 +310,7 @@ func (suite *LfsSyncWorkerTestSuite) SetupTest() {
 
 func (suite *LfsSyncWorkerTestSuite) TestRefreshLfsMetaObjectsScansAllRefs() {
 	repo := createTestRepository()
+	repo.RepositoryType = types.DatasetRepo
 	mirror := createTestMirror(repo, "http://example.com/test/repo.git")
 	task := createTestMirrorTask(mirror, types.MirrorLfsSyncStart)
 
@@ -314,6 +318,7 @@ func (suite *LfsSyncWorkerTestSuite) TestRefreshLfsMetaObjectsScansAllRefs() {
 		return req.Namespace == "test" &&
 			req.Name == "repo" &&
 			req.Ref == "" &&
+			len(req.LFSRevisions) == 0 &&
 			req.RepoType == repo.RepositoryType &&
 			req.RelativePath == repo.GitalyPath()
 	})).Return([]*types.LFSPointer{
@@ -333,15 +338,17 @@ func (suite *LfsSyncWorkerTestSuite) TestRefreshLfsMetaObjectsScansAllRefs() {
 			!input[1].Existing
 	})).Return(nil)
 
-	err := suite.worker.refreshLfsMetaObjects(suite.ctx, task)
+	objects, err := suite.worker.refreshLfsMetaObjects(suite.ctx, task)
 
 	require.NoError(suite.T(), err)
+	require.Nil(suite.T(), objects)
 	require.Equal(suite.T(), int64(300), repo.LFSObjectsSize)
 }
 
 // TestSyncLfsUsesRepositoryRelativePath verifies commit publication and callback Git calls avoid path lookup.
 func (suite *LfsSyncWorkerTestSuite) TestSyncLfsUsesRepositoryRelativePath() {
 	repo := createTestRepository()
+	repo.RepositoryType = types.DatasetRepo
 	mirror := createTestMirror(repo, "http://example.com/test/repo.git")
 	task := createTestMirrorTask(mirror, types.MirrorLfsSyncStart)
 	expectedRelativePath := repo.GitalyPath()
@@ -467,7 +474,7 @@ func (suite *LfsSyncWorkerTestSuite) TestGetSyncPointers() {
 				}
 			}
 
-			pointers, err := worker.getSyncPointers(ctx, task)
+			pointers, err := worker.getSyncPointers(ctx, task, nil)
 
 			if tt.expectedError {
 				assert.Error(t, err)

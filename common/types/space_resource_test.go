@@ -30,3 +30,17 @@ func TestScenarioName(t *testing.T) {
 		})
 	}
 }
+
+func TestScenarioActorMasks(t *testing.T) {
+	for _, tc := range []struct {
+		mask                 ScenarioType
+		exclusive, protected bool
+	}{
+		{ScenarioSubstrateActor, true, true},
+		{ScenarioSandbox | ScenarioSubstrateActor, false, true},
+		{ScenarioAll, false, false}, {ScenarioSandbox, false, false}, {0, false, false},
+	} {
+		assert.Equal(t, tc.exclusive, IsExclusiveActorScenario(int64(tc.mask)))
+		assert.Equal(t, tc.protected, ContainsActorScenario(int64(tc.mask)))
+	}
+}

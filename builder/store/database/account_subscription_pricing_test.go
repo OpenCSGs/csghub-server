@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/types"
 )
 
@@ -80,6 +81,42 @@ func TestSubscriptionPeriodEndTimeCalendarBoundaries(t *testing.T) {
 			got, err := calculatePeriodEndTime(start, &AccountPrice{SkuUnit: tc.months, SkuUnitType: types.UnitMonth}, start, 0)
 			require.NoError(t, err)
 			require.True(t, want.Equal(got), "period end: got %s, want %s", got, want)
+		})
+	}
+}
+
+// Existing subscriptions can have UTC and local timestamps in the same row
+// while the historical migration is being resumed.
+func TestSubscriptionPeriodEndTimeMixedTimestampTypes(t *testing.T) {
+	loc, err := time.LoadLocation("Asia/Shanghai")
+	require.NoError(t, err)
+	previous := config.GetGlobalTimeZone()
+	config.SetGlobalTimeZone(loc)
+	t.Cleanup(func() { config.SetGlobalTimeZone(previous) })
+	price := &AccountPrice{SkuUnit: 1, SkuUnitType: types.UnitMonth}
+	for _, tc := range []struct {
+		name, start, current, want string
+	}{
+		{"first of month", "2026-03-01 01:00", "2026-05-01 01:00", "2026-06-01 01:00"},
+		{"leap day", "2028-01-31 01:00", "2028-01-31 01:00", "2028-02-29 01:00"},
+		{"restore day after February", "2028-01-31 01:00", "2028-02-29 01:00", "2028-03-31 01:00"},
+		{"month gap across year", "2026-12-01 01:00", "2027-01-01 01:00", "2027-02-01 01:00"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parse := func(s string) time.Time {
+				t.Helper()
+				v, err := time.ParseInLocation("2006-01-02 15:04", s, loc)
+				require.NoError(t, err)
+				return v
+			}
+			start, current, want := parse(tc.start), parse(tc.current), parse(tc.want)
+			for _, anchor := range []time.Time{start, start.UTC()} {
+				for _, period := range []time.Time{current, current.UTC()} {
+					got, err := calculatePeriodEndTime(period, price, anchor, monthDiff(anchor, period))
+					require.NoError(t, err)
+					require.True(t, want.Equal(got), "anchor %v, period %v: got %v, want %v", anchor, period, got, want)
+				}
+			}
 		})
 	}
 }

@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -48,6 +49,12 @@ func (a *ArgoHandler) CreateWorkflow(ctx *gin.Context) {
 	}
 	wf, err := a.wfc.CreateWorkflow(ctx, req)
 	if err != nil {
+		if errors.Is(err, component.ErrWorkflowNotRetryable) {
+			// A finished task id cannot be reused for a new Argo object.
+			slog.WarnContext(ctx, "refuse retry of a finished workflow", slog.Any("error", err), slog.Any("req", req))
+			ctx.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+			return
+		}
 		slog.ErrorContext(ctx, "failed to create workflow", slog.Any("error", err), slog.Any("req", req))
 		ctx.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return

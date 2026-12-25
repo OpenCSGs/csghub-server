@@ -11,6 +11,7 @@ import (
 )
 
 func TestAgentFirstRunSuccessStoreClaimAndRelease(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentFirstRunSuccess)
 
 	store := database.NewAgentFirstRunSuccessStoreWithDB(db)
@@ -32,6 +33,7 @@ func TestAgentFirstRunSuccessStoreClaimAndRelease(t *testing.T) {
 
 // TestAgentFirstRunSuccessStoreClaimIsIdempotent checks business outcomes and ordered SQL calls with mocks.
 func TestAgentFirstRunSuccessStoreClaimIsIdempotent(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentFirstRunSuccess)
 	store := database.NewAgentFirstRunSuccessStoreWithDB(db)
 	ctx := context.Background()
@@ -47,6 +49,7 @@ func TestAgentFirstRunSuccessStoreClaimIsIdempotent(t *testing.T) {
 }
 
 func TestWorkspaceFirstRunReceipts(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesAgentFirstRunSuccess)
 	ctx := t.Context()
 	const instanceID int64 = 42
@@ -73,6 +76,7 @@ func TestWorkspaceFirstRunReceipts(t *testing.T) {
 }
 
 func TestOpenClawFirstRunReceiptOwner(t *testing.T) {
+	t.Parallel()
 	store := database.NewAgentFirstRunReceipts(newFixtureStoreDB(t, sqlFixturesAgentFirstRunSuccess), "openclaw")
 	id, confirmed, err := store.Lookup(t.Context(), "owner", "sandbox-a")
 	require.NoError(t, err)

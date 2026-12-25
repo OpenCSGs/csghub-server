@@ -14,6 +14,7 @@ import (
 )
 
 func TestCustomerLicenseStoreOwnershipAndValidity(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesCustomerLicense)
 	fixtureUUID := testutil.NewSQLFixtureUUID(t.Name())
 	ctx := context.Background()
@@ -50,6 +51,7 @@ func TestCustomerLicenseStoreOwnershipAndValidity(t *testing.T) {
 
 // TestCustomerLicenseStoreLatestAndLookup checks customer License Store Latest And Lookup with isolated SQL expectations.
 func TestCustomerLicenseStoreLatestAndLookup(t *testing.T) {
+	t.Parallel()
 	db := tests.InitSQLMockDB(t, sqlFixturesCustomerLicense)
 	ctx := context.Background()
 	now := time.Now()
@@ -87,6 +89,7 @@ func TestCustomerLicenseStoreLatestAndLookup(t *testing.T) {
 
 // TestCustomerLicenseStoreUsableLicenseWins checks customer License Store Usable License Wins with isolated SQL expectations.
 func TestCustomerLicenseStoreUsableLicenseWins(t *testing.T) {
+	t.Parallel()
 	sqlFixturesCustomerLicense.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -128,6 +131,7 @@ func TestCustomerLicenseStoreUsableLicenseWins(t *testing.T) {
 
 // TestCustomerLicenseStoreExcludesOtherProductsAndDeleted checks customer License Store Excludes Other Products And Deleted with isolated SQL expectations.
 func TestCustomerLicenseStoreExcludesOtherProductsAndDeleted(t *testing.T) {
+	t.Parallel()
 	db := tests.InitSQLMockDB(t, sqlFixturesCustomerLicense)
 	ctx := context.Background()
 	now := time.Now()

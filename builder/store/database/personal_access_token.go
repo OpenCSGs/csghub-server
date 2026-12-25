@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/uptrace/bun"
+	"github.com/uptrace/bun/dialect"
 	"opencsg.com/csghub-server/common/errorx"
 	"opencsg.com/csghub-server/common/types"
 )
@@ -17,8 +18,8 @@ type PersonalAccessTokenStore interface {
 	ListPersonal(ctx context.Context, userID int64) ([]AccessToken, error)
 	EditPersonal(ctx context.Context, userID, id int64, edit types.PersonalAccessTokenEdit) error
 	SetPersonalActive(ctx context.Context, userID, id int64, active bool) error
-	RotatePersonal(ctx context.Context, userID, id int64, value string) error
-	RefreshActivePersonalByName(ctx context.Context, userID int64, name, value string, expiresAt time.Time) (*AccessToken, error)
+	RotatePersonal(ctx context.Context, userID, id int64, rotation types.PersonalTokenRotation) error
+	RefreshActivePersonalByName(ctx context.Context, userID int64, name string, rotation types.PersonalTokenRotation) (*AccessToken, error)
 	DeletePersonal(ctx context.Context, userID, id int64) error
 }
 
@@ -48,10 +49,31 @@ func (s *accessTokenStoreImpl) ListPersonal(ctx context.Context, userID int64) (
 	return tokens, errorx.HandleDBError(err, nil)
 }
 
-// lockPersonalTokenOwner serializes creation and renames even when the user has no tokens.
-func lockPersonalTokenOwner(ctx context.Context, tx bun.Tx, userID int64) error {
-	var user User
-	return tx.NewSelect().Model(&user).Column("id").Where("id = ?", userID).For("UPDATE").Scan(ctx)
+// Personal API keys belong to the namespace owner, including keys provisioned
+// by an administrator. Acquire the user lock before any namespace/token locks.
+func lockPersonalTokenOwner(ctx context.Context, tx bun.Tx, userID int64, namespace string) error {
+	var owner User
+	q := tx.NewSelect().Model(&owner).Column("id")
+	if namespace == "" {
+		q.Where("id = ?", userID)
+	} else {
+		q.Where("id = (SELECT user_id FROM namespaces WHERE uuid = ? AND namespace_type = ? AND deleted_at IS NULL)", namespace, UserNamespace)
+	}
+	q.Where("NOT login_frozen AND account_status <> ?", types.AccountStatusBanned)
+	if tx.Dialect().Name() != dialect.SQLite {
+		q.For("UPDATE")
+	}
+	return q.Scan(ctx)
+}
+
+func lockIssuingAccount(ctx context.Context, tx bun.Tx, token *AccessToken) error {
+	if token.Application == types.AccessTokenAppAIGateway {
+		if token.CredentialKind == "organization-api-key" {
+			return nil
+		}
+		return lockPersonalTokenOwner(ctx, tx, token.UserID, token.NsUUID)
+	}
+	return lockPersonalTokenOwner(ctx, tx, token.UserID, "")
 }
 
 // checkPersonalTokenName tests name uniqueness across enabled and disabled personal tokens.
@@ -74,9 +96,6 @@ func checkPersonalTokenCreation(ctx context.Context, tx bun.Tx, token *AccessTok
 	if limit == 0 {
 		return errorx.ErrAccessTokenLimitReached
 	}
-	if err := lockPersonalTokenOwner(ctx, tx, token.UserID); err != nil {
-		return fmt.Errorf("lock personal access token owner: %w", err)
-	}
 	tokens := tx.NewSelect().Model((*AccessToken)(nil)).ColumnExpr("1").
 		Where(personalTokenPredicate, personalTokenArgs(token.UserID)...)
 	count, err := tx.NewSelect().TableExpr("(? LIMIT ?) AS limited_tokens", tokens, limit).Count(ctx)
@@ -91,10 +110,13 @@ func checkPersonalTokenCreation(ctx context.Context, tx bun.Tx, token *AccessTok
 
 // EditPersonal updates only supplied columns and serializes renames with creation.
 func (s *accessTokenStoreImpl) EditPersonal(ctx context.Context, userID, id int64, edit types.PersonalAccessTokenEdit) error {
+	if edit.ExpirationProvided && edit.ExpiredAt != nil && edit.ExpiredAt.IsZero() {
+		return errorx.ErrReqParamInvalid
+	}
 	err := s.db.Core.RunInTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, func(ctx context.Context, tx bun.Tx) error {
 		query := personalTokenUpdate(tx, userID, id)
 		if edit.Name != nil {
-			if err := lockPersonalTokenOwner(ctx, tx, userID); err != nil {
+			if err := lockPersonalTokenOwner(ctx, tx, userID, ""); err != nil {
 				return err
 			}
 			if err := checkPersonalTokenName(ctx, tx, userID, id, *edit.Name); err != nil {
@@ -103,6 +125,15 @@ func (s *accessTokenStoreImpl) EditPersonal(ctx context.Context, userID, id int6
 			query.Set("name = ?", *edit.Name)
 		}
 		if edit.ExpirationProvided {
+			row := tx.NewSelect().Model((*AccessToken)(nil)).
+				Where(personalTokenPredicate, personalTokenArgs(userID)...).Where("id = ?", id)
+			var next time.Time
+			if edit.ExpiredAt != nil {
+				next = *edit.ExpiredAt
+			}
+			if err := checkExpirationEdit(ctx, row, next); err != nil {
+				return err
+			}
 			query.Set("expired_at = ?", edit.ExpiredAt)
 		}
 		return execPersonalTokenChange(ctx, query)
@@ -116,10 +147,13 @@ func (s *accessTokenStoreImpl) SetPersonalActive(ctx context.Context, userID, id
 		Set("is_active = ?", active).Set("token_type = ?", types.AccessTokenTypePersonal))
 }
 
-// RotatePersonal replaces only the secret and its index, keeping the existing metadata and state.
-func (s *accessTokenStoreImpl) RotatePersonal(ctx context.Context, userID, id int64, value string) error {
-	token := &AccessToken{UserID: userID, Application: types.AccessTokenAppGit, Token: value}
-	return rotatePersonalToken(ctx, personalTokenUpdate(s.db.Core, userID, id), token)
+// RotatePersonal preserves permanent and future deadlines. Only the new
+// secret may replace an expired one with a permanent credential.
+func (s *accessTokenStoreImpl) RotatePersonal(ctx context.Context, userID, id int64, rotation types.PersonalTokenRotation) error {
+	token := &AccessToken{UserID: userID, Application: types.AccessTokenAppGit, Token: rotation.Value}
+	query := personalTokenUpdate(s.db.Core, userID, id).
+		Set("expired_at = CASE WHEN expired_at > ? THEN expired_at ELSE NULL END", time.Now())
+	return rotatePersonalToken(ctx, query, token)
 }
 
 // DeletePersonal soft-deletes the selected token and immediately removes it from authentication.
@@ -170,7 +204,7 @@ func personalTokenError(err error) error {
 	switch {
 	case errors.Is(err, sql.ErrNoRows), errors.Is(err, errorx.ErrNotFound):
 		return errorx.ErrNotFound
-	case errors.Is(err, errorx.ErrAccessTokenNameExists):
+	case errors.Is(err, errorx.ErrAccessTokenNameExists), errors.Is(err, errorx.ErrReqParamInvalid):
 		return err
 	default:
 		return errorx.HandleDBError(err, nil)
@@ -179,10 +213,10 @@ func personalTokenError(err error) error {
 
 // RefreshActivePersonalByName rotates the newest active matching credential and
 // revokes older active credentials with the same name in the same transaction.
-func (s *accessTokenStoreImpl) RefreshActivePersonalByName(ctx context.Context, userID int64, name, value string, expiresAt time.Time) (*AccessToken, error) {
+func (s *accessTokenStoreImpl) RefreshActivePersonalByName(ctx context.Context, userID int64, name string, rotation types.PersonalTokenRotation) (*AccessToken, error) {
 	var token AccessToken
 	err := s.db.Core.RunInTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted}, func(ctx context.Context, tx bun.Tx) error {
-		if err := lockPersonalTokenOwner(ctx, tx, userID); err != nil {
+		if err := lockPersonalTokenOwner(ctx, tx, userID, ""); err != nil {
 			return err
 		}
 		if err := tx.NewSelect().Model(&token).
@@ -191,13 +225,17 @@ func (s *accessTokenStoreImpl) RefreshActivePersonalByName(ctx context.Context, 
 			Order("id DESC").Limit(1).For("UPDATE").Scan(ctx); err != nil {
 			return err
 		}
-		token.Token = value
+		token.Token = rotation.Value
 		token.UpdatedAt = time.Now()
-		query := personalTokenUpdate(tx, userID, token.ID)
-		if expiresAt.After(token.UpdatedAt) {
-			token.ExpiredAt = expiresAt
-			query.Set("expired_at = ?", expiresAt)
+		if !rotation.RequestedExpiry.IsZero() {
+			if !rotation.RequestedExpiry.After(token.UpdatedAt) {
+				return errorx.ErrReqParamInvalid
+			}
+			token.ExpiredAt = rotation.RequestedExpiry
+		} else if rotation.ClearExpiration || !token.ExpiredAt.After(token.UpdatedAt) {
+			token.ExpiredAt = time.Time{}
 		}
+		query := personalTokenUpdate(tx, userID, token.ID).Set("expired_at = ?", bun.NullZero(token.ExpiredAt))
 		if err := rotatePersonalToken(ctx, query, &token); err != nil {
 			return err
 		}

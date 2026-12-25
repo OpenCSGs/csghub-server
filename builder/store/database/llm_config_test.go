@@ -18,6 +18,7 @@ import (
 )
 
 func TestLLMConfigStore_GetOptimization(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLlmConfig)
 	ctx := context.TODO()
 	config, err := config.LoadConfig()
@@ -54,6 +55,7 @@ func TestLLMConfigStore_GetOptimization(t *testing.T) {
 // must load Upstreams.HealthState; otherwise an unhealthy upstream would
 // still be picked first.
 func TestLLMConfigStore_GetOptimization_LoadsUpstreamHealthState(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLlmConfig)
 	ctx := context.TODO()
 	config, err := config.LoadConfig()
@@ -94,6 +96,7 @@ func TestLLMConfigStore_GetOptimization_LoadsUpstreamHealthState(t *testing.T) {
 }
 
 func TestLLMConfigStore_GetModelForSummaryReadme(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLlmConfig)
 	ctx := context.TODO()
 	config, err := config.LoadConfig()
@@ -129,6 +132,7 @@ func TestLLMConfigStore_GetModelForSummaryReadme(t *testing.T) {
 }
 
 func TestLLMConfigStore_GetByID(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLlmConfig)
 	ctx := context.TODO()
 	config, err := config.LoadConfig()
@@ -152,6 +156,7 @@ func TestLLMConfigStore_GetByID(t *testing.T) {
 }
 
 func TestLLMConfigStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLlmConfig)
 	ctx := context.TODO()
 	config, err := config.LoadConfig()
@@ -198,6 +203,7 @@ func TestLLMConfigStore_CRUD(t *testing.T) {
 }
 
 func TestLLMConfigStore_Index_MultiType(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLlmConfig)
 	ctx := context.TODO()
 	config, err := config.LoadConfig()
@@ -248,6 +254,7 @@ func TestLLMConfigStore_Index_MultiType(t *testing.T) {
 }
 
 func TestLLMConfigStore_Search(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLlmConfig)
 	ctx := context.TODO()
 	config, err := config.LoadConfig()
@@ -334,6 +341,7 @@ func TestLLMConfigStore_Search(t *testing.T) {
 }
 
 func TestLLMConfigStore_Index_EnabledFilter(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLlmConfig)
 	ctx := context.TODO()
 	config, err := config.LoadConfig()
@@ -398,6 +406,7 @@ func TestLLMConfigStore_Index_EnabledFilter(t *testing.T) {
 }
 
 func TestLLMConfigStore_IndexWithRepo(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLlmConfig)
 	ctx := context.TODO()
 	config, err := config.LoadConfig()
@@ -484,6 +493,7 @@ func TestLLMConfigStore_IndexWithRepo(t *testing.T) {
 }
 
 func TestLLMConfigStore_IndexWithRepo_Empty(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLlmConfig)
 	ctx := context.TODO()
 	config, err := config.LoadConfig()
@@ -501,6 +511,7 @@ func TestLLMConfigStore_IndexWithRepo_Empty(t *testing.T) {
 }
 
 func TestLLMConfigStore_Index_SortByModelSizeB(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLlmConfig)
 	ctx := context.TODO()
 	config, err := config.LoadConfig()
@@ -554,6 +565,7 @@ func TestLLMConfigStore_Index_SortByModelSizeB(t *testing.T) {
 }
 
 func TestLLMConfigStore_Index_PagesFollowATotalOrder(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLlmConfig)
 
 	ctx := context.TODO()
@@ -612,6 +624,7 @@ func TestLLMConfigStore_Index_PagesFollowATotalOrder(t *testing.T) {
 }
 
 func TestLLMConfig_PopulateDerivedFields_NoUpstreams(t *testing.T) {
+	t.Parallel()
 	cfg := &database.LLMConfig{
 		ModelName:   "original-model",
 		ApiEndpoint: "original-endpoint",
@@ -626,6 +639,7 @@ func TestLLMConfig_PopulateDerivedFields_NoUpstreams(t *testing.T) {
 }
 
 func TestLLMConfig_PopulateDerivedFields_HealthyUpstream(t *testing.T) {
+	t.Parallel()
 	cfg := &database.LLMConfig{
 		ModelName:   "original-model",
 		ApiEndpoint: "original-endpoint",
@@ -659,6 +673,7 @@ func TestLLMConfig_PopulateDerivedFields_HealthyUpstream(t *testing.T) {
 }
 
 func TestLLMConfig_PopulateDerivedFields_UnhealthyUpstream(t *testing.T) {
+	t.Parallel()
 	cfg := &database.LLMConfig{
 		ModelName:   "original-model",
 		ApiEndpoint: "original-endpoint",
@@ -690,6 +705,7 @@ func TestLLMConfig_PopulateDerivedFields_UnhealthyUpstream(t *testing.T) {
 }
 
 func TestLLMConfig_PopulateDerivedFields_DegradedIsHealthy(t *testing.T) {
+	t.Parallel()
 	cfg := &database.LLMConfig{
 		ModelName: "original-model",
 		Upstreams: []database.Upstream{
@@ -712,6 +728,7 @@ func TestLLMConfig_PopulateDerivedFields_DegradedIsHealthy(t *testing.T) {
 }
 
 func TestLLMConfig_PopulateDerivedFields_OverridesModelName(t *testing.T) {
+	t.Parallel()
 	cfg := &database.LLMConfig{
 		ModelName: "config-model",
 		Upstreams: []database.Upstream{
@@ -729,6 +746,7 @@ func TestLLMConfig_PopulateDerivedFields_OverridesModelName(t *testing.T) {
 }
 
 func TestLLMConfig_PopulateDerivedFields_EmptyUpstreamModelName(t *testing.T) {
+	t.Parallel()
 	cfg := &database.LLMConfig{
 		ModelName: "config-model",
 		Upstreams: []database.Upstream{
@@ -747,6 +765,7 @@ func TestLLMConfig_PopulateDerivedFields_EmptyUpstreamModelName(t *testing.T) {
 }
 
 func TestLLMConfig_Tasks(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name   string
 		config *database.LLMConfig
@@ -776,6 +795,7 @@ func TestLLMConfig_Tasks(t *testing.T) {
 }
 
 func TestResolveLLMTasks(t *testing.T) {
+	t.Parallel()
 	ctx := context.TODO()
 
 	t.Run("nil store", func(t *testing.T) {
@@ -804,6 +824,7 @@ func TestResolveLLMTasks(t *testing.T) {
 }
 
 func TestLLMConfigStore_Index_AvailableFirst(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLlmConfig)
 	ctx := context.TODO()
 	config, err := config.LoadConfig()
@@ -1031,6 +1052,7 @@ func modelNames(configs []*database.LLMConfig) []string {
 }
 
 func TestLLMConfigStore_ListGatewayModels_Visibility(t *testing.T) {
+	t.Parallel()
 	phase4DB := newFixtureStoreDB(t, sqlFixturesLlmConfig)
 	phase4InsertConfig := newGatewayConfigFixture(1)
 	f := newGatewayListFixtureWithDB(t, phase4DB, phase4InsertConfig)
@@ -1050,6 +1072,7 @@ func TestLLMConfigStore_ListGatewayModels_Visibility(t *testing.T) {
 }
 
 func TestLLMConfigStore_ListGatewayModels_KeywordMatchesPublicModelID(t *testing.T) {
+	t.Parallel()
 	phase4DB := newFixtureStoreDB(t, sqlFixturesLlmConfig)
 	phase4InsertConfig := newGatewayConfigFixture(3)
 	f := newGatewayListFixtureWithDB(t, phase4DB, phase4InsertConfig)
@@ -1074,6 +1097,7 @@ func TestLLMConfigStore_ListGatewayModels_KeywordMatchesPublicModelID(t *testing
 }
 
 func TestLLMConfigStore_ListGatewayModels_LLMTypes(t *testing.T) {
+	t.Parallel()
 	phase4DB := newFixtureStoreDB(t, sqlFixturesLlmConfig)
 	phase4InsertConfig := newGatewayConfigFixture(5)
 	f := newGatewayListFixtureWithDB(t, phase4DB, phase4InsertConfig)
@@ -1100,6 +1124,7 @@ func TestLLMConfigStore_ListGatewayModels_LLMTypes(t *testing.T) {
 }
 
 func TestLLMConfigStore_ListGatewayModels_Task(t *testing.T) {
+	t.Parallel()
 	phase4DB := newFixtureStoreDB(t, sqlFixturesLlmConfig)
 	phase4InsertConfig := newGatewayConfigFixture(7)
 	f := newGatewayListFixtureWithDB(t, phase4DB, phase4InsertConfig)
@@ -1122,6 +1147,7 @@ func TestLLMConfigStore_ListGatewayModels_Task(t *testing.T) {
 // image-text-to-text plus text-generation) must surface under both labels,
 // while a legacy row carrying only the raw single task must not.
 func TestLLMConfigStore_ListGatewayModels_InternalModelTaskLabels(t *testing.T) {
+	t.Parallel()
 	phase4DB := newFixtureStoreDB(t, sqlFixturesLlmConfig)
 	phase4InsertConfig := newGatewayConfigFixture(9)
 	f := newGatewayListFixtureWithDB(t, phase4DB, phase4InsertConfig)
@@ -1197,6 +1223,7 @@ func TestLLMConfigStore_ListGatewayModels_InternalModelTaskLabels(t *testing.T) 
 }
 
 func TestLLMConfigStore_ListGatewayModels_HasAssociatedModel(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLlmConfig)
 	insertConfig := newGatewayConfigFixture(1)
 	ctx := context.TODO()
@@ -1239,6 +1266,7 @@ func TestLLMConfigStore_ListGatewayModels_HasAssociatedModel(t *testing.T) {
 // deleted_at IS NULL for the belongs-to relation, so the model then reports
 // no repo_path either.
 func TestLLMConfigStore_ListGatewayModels_SoftDeletedRepo(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLlmConfig)
 	insertConfig := newGatewayConfigFixture(3)
 	ctx := context.TODO()
@@ -1279,6 +1307,7 @@ func TestLLMConfigStore_ListGatewayModels_SoftDeletedRepo(t *testing.T) {
 }
 
 func TestLLMConfigStore_ListGatewayModels_Availability(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLlmConfig)
 	insertConfig := newGatewayConfigFixture(4)
 	ctx := context.TODO()
@@ -1347,6 +1376,7 @@ func TestLLMConfigStore_ListGatewayModels_Availability(t *testing.T) {
 }
 
 func TestLLMConfigStore_ListGatewayModels_PinnedFirst(t *testing.T) {
+	t.Parallel()
 	phase4DB := newFixtureStoreDB(t, sqlFixturesLlmConfig)
 	phase4InsertConfig := newGatewayConfigFixture(13)
 	f := newGatewayListFixtureWithDB(t, phase4DB, phase4InsertConfig)
@@ -1409,6 +1439,7 @@ func TestLLMConfigStore_ListGatewayModels_PinnedFirst(t *testing.T) {
 // price-configured filter against real account_prices rows through the
 // v_aigateway_model_prices view.
 func TestLLMConfigStore_ListGatewayModels_PricedFilter(t *testing.T) {
+	t.Parallel()
 	phase4DB := newFixtureStoreDB(t, sqlFixturesLlmConfig)
 	phase4InsertConfig := newGatewayConfigFixture(15)
 	f := newGatewayListFixtureWithDB(t, phase4DB, phase4InsertConfig)
@@ -1467,6 +1498,7 @@ func TestLLMConfigStore_ListGatewayModels_PricedFilter(t *testing.T) {
 }
 
 func TestLLMConfigStore_ListGatewayModels_PaginationAndCount(t *testing.T) {
+	t.Parallel()
 	phase4DB := newFixtureStoreDB(t, sqlFixturesLlmConfig)
 	phase4InsertConfig := newGatewayConfigFixture(17)
 	f := newGatewayListFixtureWithDB(t, phase4DB, phase4InsertConfig)
@@ -1496,6 +1528,7 @@ func TestLLMConfigStore_ListGatewayModels_PaginationAndCount(t *testing.T) {
 }
 
 func TestLLMConfigStore_ListGatewayModels_SkipsConfigWithoutInternalInfo(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLlmConfig)
 	insertConfig := newGatewayConfigFixture(9)
 	ctx := context.TODO()
@@ -1527,6 +1560,7 @@ func TestLLMConfigStore_ListGatewayModels_SkipsConfigWithoutInternalInfo(t *test
 // the previous Go conversion did; they neither break the query nor leak into
 // the task string.
 func TestLLMConfigStore_ListGatewayModels_NonStringTaskElementsSkipped(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLlmConfig)
 	insertConfig := newGatewayConfigFixture(11)
 	ctx := context.TODO()
@@ -1556,6 +1590,7 @@ func TestLLMConfigStore_ListGatewayModels_NonStringTaskElementsSkipped(t *testin
 // linked repository must not flip the verdict for it (branch alignment with
 // the response conversion).
 func TestLLMConfigStore_ListGatewayModels_HasAssociated_InternalBranchOnly(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLlmConfig)
 	insertConfig := newGatewayConfigFixture(12)
 	ctx := context.TODO()
@@ -1599,6 +1634,7 @@ func TestLLMConfigStore_ListGatewayModels_HasAssociated_InternalBranchOnly(t *te
 }
 
 func TestLLMConfigStore_Index_SourceFilter(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesLlmConfig)
 	ctx := context.TODO()
 	cfg, err := config.LoadConfig()
@@ -1665,6 +1701,7 @@ func TestLLMConfigStore_Index_SourceFilter(t *testing.T) {
 // TestCredentialExplicitLLMReads covers every public LLM query, including
 // has-many upstreams, the extended catalogue row and legacy plaintext storage.
 func TestCredentialExplicitLLMReads(t *testing.T) {
+	t.Parallel()
 	sqlFixturesLlmConfig.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -1789,7 +1826,7 @@ var sqlFixturesLlmConfig = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefi
 		"selectLlmConfigs_73fb3d1":         `SELECT "llm_config"."id", "llm_config"."model_name", "llm_config"."official_name", "llm_config"."api_endpoint", "llm_config"."auth_header", "llm_config"."type", "llm_config"."enabled", "llm_config"."provider", "llm_config"."routing_policy", "llm_config"."metadata", "llm_config"."need_sensitive_check", "llm_config"."repo_id", "llm_config"."model_size_b", "llm_config"."access_policy", "llm_config"."rate_limit", "llm_config"."created_at", "llm_config"."updated_at" FROM "llm_configs" AS "llm_config" WHERE (id = 156) LIMIT 1`,
 		"selectAiGatewayUpstreams_b7d9c67": `SELECT "upstream"."reasoning_config", "upstream"."id", "upstream"."llm_config_id", "upstream"."url", "upstream"."weight", "upstream"."enabled", "upstream"."model_name", "upstream"."auth_header", "upstream"."credential_version", "upstream"."provider", "upstream"."health_check_enabled", "upstream"."circuit_breaker_enabled", "upstream"."source", "upstream"."source_id", "upstream"."is_full_url", "upstream"."priority", "upstream"."supported_endpoints", "upstream"."tags", "upstream"."metadata", "upstream"."capacity_policy", "upstream"."created_at", "upstream"."updated_at", "health_state"."id" AS "health_state__id", "health_state"."upstream_id" AS "health_state__upstream_id", "health_state"."health_state" AS "health_state__health_state", "health_state"."last_check_at" AS "health_state__last_check_at", "health_state"."last_error" AS "health_state__last_error", "health_state"."consecutive_failures" AS "health_state__consecutive_failures", "health_state"."latency_ms" AS "health_state__latency_ms", "health_state"."metadata" AS "health_state__metadata", "health_state"."created_at" AS "health_state__created_at", "health_state"."updated_at" AS "health_state__updated_at", "circuit_state"."id" AS "circuit_state__id", "circuit_state"."upstream_id" AS "circuit_state__upstream_id", "circuit_state"."circuit_state" AS "circuit_state__circuit_state", "circuit_state"."failure_count" AS "circuit_state__failure_count", "circuit_state"."success_count" AS "circuit_state__success_count", "circuit_state"."last_state_change" AS "circuit_state__last_state_change", "circuit_state"."next_retry_at" AS "circuit_state__next_retry_at", "circuit_state"."metadata" AS "circuit_state__metadata", "circuit_state"."created_at" AS "circuit_state__created_at", "circuit_state"."updated_at" AS "circuit_state__updated_at" FROM "ai_gateway_upstreams" AS "upstream" LEFT JOIN "ai_gateway_upstream_health_states" AS "health_state" ON ("health_state"."upstream_id" = "upstream"."id") LEFT JOIN "ai_gateway_upstream_circuit_states" AS "circuit_state" ON ("circuit_state"."upstream_id" = "upstream"."id") WHERE ("upstream"."llm_config_id" IN (156))`,
 		"selectLlmConfigs_a1b7a77":         `SELECT "llm_config"."id", "llm_config"."model_name", "llm_config"."official_name", "llm_config"."api_endpoint", "llm_config"."auth_header", "llm_config"."type", "llm_config"."enabled", "llm_config"."provider", "llm_config"."routing_policy", "llm_config"."metadata", "llm_config"."need_sensitive_check", "llm_config"."repo_id", "llm_config"."model_size_b", "llm_config"."access_policy", "llm_config"."rate_limit", "llm_config"."created_at", "llm_config"."updated_at", "repo"."id" AS "repo__id", "repo"."user_id" AS "repo__user_id", "repo"."path" AS "repo__path", "repo"."git_path" AS "repo__git_path", "repo"."name" AS "repo__name", "repo"."nickname" AS "repo__nickname", "repo"."description" AS "repo__description", "repo"."private" AS "repo__private", "repo"."pending_publish" AS "repo__pending_publish", "repo"."labels" AS "repo__labels", "repo"."license" AS "repo__license", "repo"."compliance_status" AS "repo__compliance_status", "repo"."commercial_permission" AS "repo__commercial_permission", "repo"."readme" AS "repo__readme", "repo"."default_branch" AS "repo__default_branch", "repo"."likes" AS "repo__likes", "repo"."download_count" AS "repo__download_count", "repo"."repository_type" AS "repo__repository_type", "repo"."http_clone_url" AS "repo__http_clone_url", "repo"."ssh_clone_url" AS "repo__ssh_clone_url", "repo"."source" AS "repo__source", "repo"."sync_status" AS "repo__sync_status", "repo"."sensitive_check_status" AS "repo__sensitive_check_status", "repo"."ms_path" AS "repo__ms_path", "repo"."csg_path" AS "repo__csg_path", "repo"."hf_path" AS "repo__hf_path", "repo"."github_path" AS "repo__github_path", "repo"."lfs_objects_size" AS "repo__lfs_objects_size", "repo"."star_count" AS "repo__star_count", "repo"."deleted_at" AS "repo__deleted_at", "repo"."migrated" AS "repo__migrated", "repo"."hashed" AS "repo__hashed", "repo"."org_inherit_blocked" AS "repo__org_inherit_blocked", "repo"."xnet_enabled" AS "repo__xnet_enabled", "repo"."current_xnet_migration_task_id" AS "repo__current_xnet_migration_task_id", "repo"."xnet_migration_intent" AS "repo__xnet_migration_intent", "repo"."created_at" AS "repo__created_at", "repo"."updated_at" AS "repo__updated_at" FROM "llm_configs" AS "llm_config" LEFT JOIN "repositories" AS "repo" ON ("repo"."id" = "llm_config"."repo_id") AND "repo"."deleted_at" IS NULL WHERE (model_name = 'explicit-llm') LIMIT 1`,
-		"selectLlmConfigs_0a6437c":         `SELECT "llm_config"."id", "llm_config"."model_name", "llm_config"."official_name", "llm_config"."api_endpoint", "llm_config"."auth_header", "llm_config"."type", "llm_config"."enabled", "llm_config"."provider", "llm_config"."routing_policy", "llm_config"."metadata", "llm_config"."need_sensitive_check", "llm_config"."repo_id", "llm_config"."model_size_b", "llm_config"."access_policy", "llm_config"."rate_limit", "llm_config"."created_at", "llm_config"."updated_at", "repo"."id" AS "repo__id", "repo"."user_id" AS "repo__user_id", "repo"."path" AS "repo__path", "repo"."git_path" AS "repo__git_path", "repo"."name" AS "repo__name", "repo"."nickname" AS "repo__nickname", "repo"."description" AS "repo__description", "repo"."private" AS "repo__private", "repo"."pending_publish" AS "repo__pending_publish", "repo"."labels" AS "repo__labels", "repo"."license" AS "repo__license", "repo"."compliance_status" AS "repo__compliance_status", "repo"."commercial_permission" AS "repo__commercial_permission", "repo"."readme" AS "repo__readme", "repo"."default_branch" AS "repo__default_branch", "repo"."likes" AS "repo__likes", "repo"."download_count" AS "repo__download_count", "repo"."repository_type" AS "repo__repository_type", "repo"."http_clone_url" AS "repo__http_clone_url", "repo"."ssh_clone_url" AS "repo__ssh_clone_url", "repo"."source" AS "repo__source", "repo"."sync_status" AS "repo__sync_status", "repo"."sensitive_check_status" AS "repo__sensitive_check_status", "repo"."ms_path" AS "repo__ms_path", "repo"."csg_path" AS "repo__csg_path", "repo"."hf_path" AS "repo__hf_path", "repo"."github_path" AS "repo__github_path", "repo"."lfs_objects_size" AS "repo__lfs_objects_size", "repo"."star_count" AS "repo__star_count", "repo"."deleted_at" AS "repo__deleted_at", "repo"."migrated" AS "repo__migrated", "repo"."hashed" AS "repo__hashed", "repo"."org_inherit_blocked" AS "repo__org_inherit_blocked", "repo"."xnet_enabled" AS "repo__xnet_enabled", "repo"."current_xnet_migration_task_id" AS "repo__current_xnet_migration_task_id", "repo"."xnet_migration_intent" AS "repo__xnet_migration_intent", "repo"."created_at" AS "repo__created_at", "repo"."updated_at" AS "repo__updated_at" FROM "llm_configs" AS "llm_config" LEFT JOIN "repositories" AS "repo" ON ("repo"."id" = "llm_config"."repo_id") AND "repo"."deleted_at" IS NULL WHERE (model_name = 'explicit-llm') AND (NOT COALESCE(jsonb_exists(llm_config.metadata, 'auto_routing'), false)) AND (access_policy <> 'whitelist') LIMIT 1`,
+		"selectLlmConfigs_0a6437c":         `SELECT "llm_config"."id", "llm_config"."model_name", "llm_config"."official_name", "llm_config"."api_endpoint", "llm_config"."auth_header", "llm_config"."type", "llm_config"."enabled", "llm_config"."provider", "llm_config"."routing_policy", "llm_config"."metadata", "llm_config"."need_sensitive_check", "llm_config"."repo_id", "llm_config"."model_size_b", "llm_config"."access_policy", "llm_config"."rate_limit", "llm_config"."created_at", "llm_config"."updated_at", "repo"."id" AS "repo__id", "repo"."path" AS "repo__path" FROM "llm_configs" AS "llm_config" LEFT JOIN "repositories" AS "repo" ON ("repo"."id" = "llm_config"."repo_id") AND "repo"."deleted_at" IS NULL WHERE (model_name = 'explicit-llm') AND (NOT COALESCE(jsonb_exists(llm_config.metadata, 'auto_routing'), false)) AND (access_policy <> 'whitelist') LIMIT 1`,
 		"selectLlmConfigs_031f9a2":         `SELECT "llm_config"."id", "llm_config"."model_name", "llm_config"."official_name", "llm_config"."api_endpoint", "llm_config"."auth_header", "llm_config"."type", "llm_config"."enabled", "llm_config"."provider", "llm_config"."routing_policy", "llm_config"."metadata", "llm_config"."need_sensitive_check", "llm_config"."repo_id", "llm_config"."model_size_b", "llm_config"."access_policy", "llm_config"."rate_limit", "llm_config"."created_at", "llm_config"."updated_at" FROM "llm_configs" AS "llm_config" JOIN repositories r ON r.id = llm_config.repo_id WHERE (r.path = 'credential-owner/llm') LIMIT 1`,
 		"selectLLMConfigCredentialPage":    `SELECT llm_config.*, (llm_config.enabled AND ( NOT EXISTS (SELECT 1 FROM ai_gateway_upstreams u0 WHERE u0.llm_config_id = llm_config.id) OR EXISTS ( SELECT 1 FROM ai_gateway_upstreams u LEFT JOIN ai_gateway_upstream_health_states h ON h.upstream_id = u.id LEFT JOIN ai_gateway_upstream_circuit_states c ON c.upstream_id = u.id WHERE u.llm_config_id = llm_config.id AND u.enabled AND (NOT u.health_check_enabled OR COALESCE(h.health_state, 'unknown') <> 'unhealthy') AND (NOT u.circuit_breaker_enabled OR COALESCE(c.circuit_state, 'unknown') <> 'open')))) AS is_available, COUNT(*) OVER() AS total_count FROM "llm_configs" AS "llm_config" LIMIT 10`,
 		"selectLlmConfigs_8535db3":         `SELECT "llm_config"."id", "llm_config"."model_name", "llm_config"."official_name", "llm_config"."api_endpoint", "llm_config"."auth_header", "llm_config"."type", "llm_config"."enabled", "llm_config"."provider", "llm_config"."routing_policy", "llm_config"."metadata", "llm_config"."need_sensitive_check", "llm_config"."repo_id", "llm_config"."model_size_b", "llm_config"."access_policy", "llm_config"."rate_limit", "llm_config"."created_at", "llm_config"."updated_at", "repo"."id" AS "repo__id", "repo"."user_id" AS "repo__user_id", "repo"."path" AS "repo__path", "repo"."git_path" AS "repo__git_path", "repo"."name" AS "repo__name", "repo"."nickname" AS "repo__nickname", "repo"."description" AS "repo__description", "repo"."private" AS "repo__private", "repo"."pending_publish" AS "repo__pending_publish", "repo"."labels" AS "repo__labels", "repo"."license" AS "repo__license", "repo"."compliance_status" AS "repo__compliance_status", "repo"."commercial_permission" AS "repo__commercial_permission", "repo"."readme" AS "repo__readme", "repo"."default_branch" AS "repo__default_branch", "repo"."likes" AS "repo__likes", "repo"."download_count" AS "repo__download_count", "repo"."repository_type" AS "repo__repository_type", "repo"."http_clone_url" AS "repo__http_clone_url", "repo"."ssh_clone_url" AS "repo__ssh_clone_url", "repo"."source" AS "repo__source", "repo"."sync_status" AS "repo__sync_status", "repo"."sensitive_check_status" AS "repo__sensitive_check_status", "repo"."ms_path" AS "repo__ms_path", "repo"."csg_path" AS "repo__csg_path", "repo"."hf_path" AS "repo__hf_path", "repo"."github_path" AS "repo__github_path", "repo"."lfs_objects_size" AS "repo__lfs_objects_size", "repo"."star_count" AS "repo__star_count", "repo"."deleted_at" AS "repo__deleted_at", "repo"."migrated" AS "repo__migrated", "repo"."hashed" AS "repo__hashed", "repo"."org_inherit_blocked" AS "repo__org_inherit_blocked", "repo"."xnet_enabled" AS "repo__xnet_enabled", "repo"."current_xnet_migration_task_id" AS "repo__current_xnet_migration_task_id", "repo"."xnet_migration_intent" AS "repo__xnet_migration_intent", "repo"."created_at" AS "repo__created_at", "repo"."updated_at" AS "repo__updated_at" FROM "llm_configs" AS "llm_config" LEFT JOIN "repositories" AS "repo" ON ("repo"."id" = "llm_config"."repo_id") AND "repo"."deleted_at" IS NULL LIMIT 10`,
@@ -1807,6 +1844,7 @@ var sqlFixturesLlmConfig = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefi
 		"selectStatement_cb88f91":          `SELECT llm_config.*, COUNT(*) OVER() AS total_count FROM ((SELECT lc.*, CASE WHEN cu.id IS NULL THEN 'external_llm' WHEN cu.metadata->'internal_model_info'->>'svc_type' = '3' THEN 'serverless' ELSE 'inference' END AS provider_type, CASE WHEN cu.id IS NULL THEN lc.model_name ELSE cu.metadata->'internal_model_info'->>'legacy_model_id' END AS public_model_id, cu.metadata->'internal_model_info'->>'csghub_model_id' AS csghub_model_id, CASE WHEN cu.id IS NOT NULL THEN COALESCE( (SELECT string_agg(elem #>> '{}', ',') FROM jsonb_array_elements( CASE WHEN jsonb_typeof(cu.metadata->'internal_model_info'->'tasks') = 'array' THEN cu.metadata->'internal_model_info'->'tasks' ELSE '[]'::jsonb END ) AS elem WHERE jsonb_typeof(elem) = 'string'), COALESCE(cu.metadata->'internal_model_info'->>'task', '')) ELSE (SELECT string_agg(elem #>> '{}', ',') FROM jsonb_array_elements( CASE WHEN jsonb_typeof(lc.metadata->'tasks') = 'array' THEN lc.metadata->'tasks' ELSE '[]'::jsonb END ) AS elem WHERE jsonb_typeof(elem) = 'string') END AS tasks, cu.metadata->'internal_model_info'->>'svc_type' AS svc_type, cu.metadata->'internal_model_info'->>'secure_level' AS secure_level, cu.metadata->'internal_model_info'->>'owner_uuid' AS owner_uuid, (cu.id IS NOT NULL) AS is_internal, (cu.id IS NULL OR cu.metadata->'internal_model_info' IS NOT NULL) AS is_convertible, EXISTS ( SELECT 1 FROM ai_gateway_upstreams u LEFT JOIN ai_gateway_upstream_health_states h ON h.upstream_id = u.id LEFT JOIN ai_gateway_upstream_circuit_states c ON c.upstream_id = u.id WHERE u.llm_config_id = lc.id AND u.enabled AND (NOT u.health_check_enabled OR COALESCE(h.health_state, 'unknown') <> 'unhealthy') AND (NOT u.circuit_breaker_enabled OR COALESCE(c.circuit_state, 'unknown') <> 'open') ) AS is_available, EXISTS ( SELECT 1 FROM ((SELECT DISTINCT ON (resource_id, sku_kind) resource_id, sku_kind, sku_price, sku_unit, sku_price_currency, sku_cached_price, sku_unit_type, resolution, sku_desc FROM account_prices WHERE sku_type = 1 AND sku_kind IN (4, 5) AND sku_status = 1 AND time_rule_id = 0 ORDER BY resource_id, sku_kind, created_at DESC) UNION ALL (SELECT DISTINCT ON (resource_id, COALESCE(sku_unit_type, ''), COALESCE(resolution, '')) resource_id, sku_kind, sku_price, sku_unit, sku_price_currency, sku_cached_price, sku_unit_type, resolution, sku_desc FROM account_prices WHERE sku_type = 1 AND sku_kind = 7 AND sku_status = 1 AND time_rule_id = 0 ORDER BY resource_id, COALESCE(sku_unit_type, ''), COALESCE(resolution, ''), created_at DESC)) vp WHERE vp.resource_id = CASE WHEN cu.id IS NOT NULL AND cu.metadata->'internal_model_info'->>'svc_type' = '3' THEN 'csghub://serverless/' || (cu.metadata->'internal_model_info'->>'csghub_model_id') WHEN cu.id IS NULL THEN 'thirdparty://' || lc.model_name ELSE NULL END AND vp.sku_unit > 0 ) AS is_priced FROM llm_configs lc LEFT JOIN LATERAL ( SELECT u.* FROM ai_gateway_upstreams u WHERE u.llm_config_id = lc.id AND u.source = 'csghub' ORDER BY u.id LIMIT 1 ) cu ON true WHERE lc.enabled AND NOT COALESCE(jsonb_exists(lc.metadata, 'auto_routing'), false) AND (cu.id IS NULL OR cu.metadata->'internal_model_info' IS NOT NULL))) AS llm_config WHERE ((provider_type = 'external_llm' OR svc_type = '3' OR secure_level = '1' OR owner_uuid = 'owner-uuid-1')) AND (access_policy <> 'whitelist') AND (is_available) ORDER BY llm_config.model_size_b DESC, llm_config.id ASC`,
 	},
 	Columns: map[string][]string{
+		"llmConfigsFields_repo_id_path":               {"id", "model_name", "official_name", "api_endpoint", "auth_header", "type", "enabled", "provider", "routing_policy", "metadata", "need_sensitive_check", "repo_id", "model_size_b", "access_policy", "rate_limit", "created_at", "updated_at", "repo__id", "repo__path"},
 		"llmConfigCredentialPageFields":               {"id", "model_name", "official_name", "api_endpoint", "auth_header", "type", "enabled", "provider", "routing_policy", "metadata", "need_sensitive_check", "repo_id", "model_size_b", "access_policy", "rate_limit", "created_at", "updated_at", "is_available", "total_count"},
 		"llmConfigsFields_3796d77":                    {"id", "official_name", "repo_id", "model_size_b", "access_policy", "rate_limit", "created_at", "updated_at"},
 		"llmConfigsFields_ce65b8f":                    {"id", "model_name", "official_name", "api_endpoint", "auth_header", "type", "enabled", "provider", "routing_policy", "metadata", "need_sensitive_check", "repo_id", "model_size_b", "access_policy", "rate_limit", "created_at", "updated_at"},
@@ -2067,7 +2105,7 @@ var sqlFixturesLlmConfig = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefi
 {"sql":"INSERT INTO \"ai_gateway_upstreams\" (\"reasoning_config\", \"id\", \"llm_config_id\", \"url\", \"weight\", \"enabled\", \"model_name\", \"auth_header\", \"credential_version\", \"provider\", \"health_check_enabled\", \"circuit_breaker_enabled\", \"source\", \"source_id\", \"is_full_url\", \"priority\", \"supported_endpoints\", \"tags\", \"metadata\", \"capacity_policy\", \"created_at\", \"updated_at\") VALUES (DEFAULT, DEFAULT, 156, 'https://explicit-0.example', DEFAULT, TRUE, DEFAULT, '{{ciphertext}}', 1, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 1, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"reasoning_config\", \"id\", \"weight\", \"model_name\", \"provider\", \"health_check_enabled\", \"circuit_breaker_enabled\", \"source\", \"is_full_url\", \"priority\", \"supported_endpoints\", \"tags\", \"metadata\", \"capacity_policy\", \"created_at\", \"updated_at\"","rows":[[37,1,null,null,false,false,"external",false,0,null,null,null,null,{"time":"2026-11-04T17:38:17.541605Z"},{"time":"2026-11-04T17:38:17.541605Z"}]],"columns_ref":"aiGatewayUpstreamsFields_f6ade47"},
 {"sql":"SELECT profile - 'provider' - 'model' FROM aigateway_reasoning_profiles WHERE jsonb_typeof(profile) = 'object' AND btrim(model) <> '' AND starts_with( lower(COALESCE(NULLIF(btrim(''), ''), (SELECT btrim(model_name) FROM llm_configs WHERE id = 156), '')), lower(btrim(model))) ORDER BY length(btrim(model)) DESC, (lower(btrim(provider)) = lower(btrim(''))) DESC, id LIMIT 1","columns":["?column?"]},
 {"sql":"INSERT INTO \"ai_gateway_upstreams\" (\"reasoning_config\", \"id\", \"llm_config_id\", \"url\", \"weight\", \"enabled\", \"model_name\", \"auth_header\", \"credential_version\", \"provider\", \"health_check_enabled\", \"circuit_breaker_enabled\", \"source\", \"source_id\", \"is_full_url\", \"priority\", \"supported_endpoints\", \"tags\", \"metadata\", \"capacity_policy\", \"created_at\", \"updated_at\") VALUES (DEFAULT, DEFAULT, 156, 'https://explicit-1.example', DEFAULT, TRUE, DEFAULT, '{{ciphertext}}', 1, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 2, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"reasoning_config\", \"id\", \"weight\", \"model_name\", \"provider\", \"health_check_enabled\", \"circuit_breaker_enabled\", \"source\", \"is_full_url\", \"priority\", \"supported_endpoints\", \"tags\", \"metadata\", \"capacity_policy\", \"created_at\", \"updated_at\"","rows":[[38,1,null,null,false,false,"external",false,0,null,null,null,null,{"time":"2026-11-04T17:38:17.541605Z"},{"time":"2026-11-04T17:38:17.541605Z"}]],"columns_ref":"aiGatewayUpstreamsFields_f6ade47"},
-{"rows":[[156,"explicit-llm","","","legacy-config-secret",21,true,"",{"text":"{\"strategy\": \"\"}"},null,false,20,{"float":0},"public",null,{"time":"2026-11-04T17:38:17.541605Z"},{"time":"2026-11-04T17:38:17.541605Z"},20,1,"credential-owner/llm","","llm","",null,false,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local",null,0,null,null,null,null,null,null,null,false,false,false,false,0,"inactive",{"time":"2026-11-04T17:38:17.541605Z"},{"time":"2026-11-04T17:38:17.541605Z"}]],"sql_ref":"selectLlmConfigs_0a6437c","columns_ref":"llmConfigsFields_756593a"},
+{"rows":[[156,"explicit-llm","","","legacy-config-secret",21,true,"",{"text":"{\"strategy\": \"\"}"},null,false,20,{"float":0},"public",null,{"time":"2026-11-04T17:38:17.541605Z"},{"time":"2026-11-04T17:38:17.541605Z"},20,"credential-owner/llm"]],"sql_ref":"selectLlmConfigs_0a6437c","columns_ref":"llmConfigsFields_repo_id_path"},
 {"sql_ref":"selectAiGatewayUpstreams_b7d9c67","columns_ref":"aiGatewayUpstreamsFields_bf5991c","rows":[[37,156,"https://explicit-0.example",1,true,null,"v1:OtnZMvTIxpixCVwZ2t7KhmPcDHbvymD7uKSq0tjBCo1eHiT2I-_TX5jgYslb",1,null,false,false,"external",1,false,0,null,null,null,null,{"time":"2026-11-04T17:38:17.541605Z"},{"time":"2026-11-04T17:38:17.541605Z"},null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null],[38,156,"https://explicit-1.example",1,true,null,"v1:VYr0NM6DrfB0Gs6yjvnlNB5ROoh2kwE8RzpnkLbcNzFYj9kK8kG52Y9j4eGd",1,null,false,false,"external",2,false,0,null,null,null,null,{"time":"2026-11-04T17:38:17.541605Z"},{"time":"2026-11-04T17:38:17.541605Z"},null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null]]}
 ]`,
 		},
@@ -2213,7 +2251,7 @@ var sqlFixturesLlmConfig = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefi
 {"sql":"INSERT INTO \"ai_gateway_upstreams\" (\"reasoning_config\", \"id\", \"llm_config_id\", \"url\", \"weight\", \"enabled\", \"model_name\", \"auth_header\", \"credential_version\", \"provider\", \"health_check_enabled\", \"circuit_breaker_enabled\", \"source\", \"source_id\", \"is_full_url\", \"priority\", \"supported_endpoints\", \"tags\", \"metadata\", \"capacity_policy\", \"created_at\", \"updated_at\") VALUES (DEFAULT, DEFAULT, 156, 'https://explicit-1.example', DEFAULT, TRUE, DEFAULT, '{{ciphertext}}', 1, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 2, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"reasoning_config\", \"id\", \"weight\", \"model_name\", \"provider\", \"health_check_enabled\", \"circuit_breaker_enabled\", \"source\", \"is_full_url\", \"priority\", \"supported_endpoints\", \"tags\", \"metadata\", \"capacity_policy\", \"created_at\", \"updated_at\"","rows":[[38,1,null,null,false,false,"external",false,0,null,null,null,null,{"time":"2026-11-04T17:38:17.541605Z"},{"time":"2026-11-04T17:38:17.541605Z"}]],"columns_ref":"aiGatewayUpstreamsFields_f6ade47"},
 {"sql":"UPDATE ai_gateway_upstreams SET auth_header=$1,credential_version=0 WHERE source_id=$2","args":["upstream-secret-0",1],"affected":1},
 {"sql":"UPDATE ai_gateway_upstreams SET auth_header=$1,credential_version=0 WHERE source_id=$2","args":["upstream-secret-1",2],"affected":1},
-{"rows":[[156,"explicit-llm","","","legacy-config-secret",21,true,"",{"text":"{\"strategy\": \"\"}"},null,false,20,{"float":0},"public",null,{"time":"2026-11-04T17:38:17.541605Z"},{"time":"2026-11-04T17:38:17.541605Z"},20,1,"credential-owner/llm","","llm","",null,false,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local",null,0,null,null,null,null,null,null,null,false,false,false,false,0,"inactive",{"time":"2026-11-04T17:38:17.541605Z"},{"time":"2026-11-04T17:38:17.541605Z"}]],"sql_ref":"selectLlmConfigs_0a6437c","columns_ref":"llmConfigsFields_756593a"},
+{"rows":[[156,"explicit-llm","","","legacy-config-secret",21,true,"",{"text":"{\"strategy\": \"\"}"},null,false,20,{"float":0},"public",null,{"time":"2026-11-04T17:38:17.541605Z"},{"time":"2026-11-04T17:38:17.541605Z"},20,"credential-owner/llm"]],"sql_ref":"selectLlmConfigs_0a6437c","columns_ref":"llmConfigsFields_repo_id_path"},
 {"sql_ref":"selectAiGatewayUpstreams_b7d9c67","columns_ref":"aiGatewayUpstreamsFields_bf5991c","rows":[[37,156,"https://explicit-0.example",1,true,null,"upstream-secret-0",0,null,false,false,"external",1,false,0,null,null,null,null,{"time":"2026-11-04T17:38:17.541605Z"},{"time":"2026-11-04T17:38:17.541605Z"},null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null],[38,156,"https://explicit-1.example",1,true,null,"upstream-secret-1",0,null,false,false,"external",2,false,0,null,null,null,null,{"time":"2026-11-04T17:38:17.541605Z"},{"time":"2026-11-04T17:38:17.541605Z"},null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null]]}
 ]`,
 		},
@@ -2363,7 +2401,7 @@ var sqlFixturesLlmConfig = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDefi
 {"sql":"SELECT profile - 'provider' - 'model' FROM aigateway_reasoning_profiles WHERE jsonb_typeof(profile) = 'object' AND btrim(model) <> '' AND starts_with( lower(COALESCE(NULLIF(btrim(''), ''), (SELECT btrim(model_name) FROM llm_configs WHERE id = 156), '')), lower(btrim(model))) ORDER BY length(btrim(model)) DESC, (lower(btrim(provider)) = lower(btrim(''))) DESC, id LIMIT 1","columns":["?column?"]},
 {"sql":"INSERT INTO \"ai_gateway_upstreams\" (\"reasoning_config\", \"id\", \"llm_config_id\", \"url\", \"weight\", \"enabled\", \"model_name\", \"auth_header\", \"credential_version\", \"provider\", \"health_check_enabled\", \"circuit_breaker_enabled\", \"source\", \"source_id\", \"is_full_url\", \"priority\", \"supported_endpoints\", \"tags\", \"metadata\", \"capacity_policy\", \"created_at\", \"updated_at\") VALUES (DEFAULT, DEFAULT, 156, 'https://explicit-1.example', DEFAULT, TRUE, DEFAULT, '{{ciphertext}}', 1, DEFAULT, DEFAULT, DEFAULT, DEFAULT, 2, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT) RETURNING \"reasoning_config\", \"id\", \"weight\", \"model_name\", \"provider\", \"health_check_enabled\", \"circuit_breaker_enabled\", \"source\", \"is_full_url\", \"priority\", \"supported_endpoints\", \"tags\", \"metadata\", \"capacity_policy\", \"created_at\", \"updated_at\"","rows":[[38,1,null,null,false,false,"external",false,0,null,null,null,null,{"time":"2026-11-04T17:38:17.541605Z"},{"time":"2026-11-04T17:38:17.541605Z"}]],"columns_ref":"aiGatewayUpstreamsFields_f6ade47"},
 {"sql":"UPDATE ai_gateway_upstreams SET auth_header='broken',credential_version=1 WHERE llm_config_id=$1","args":[156],"affected":2},
-{"rows":[[156,"explicit-llm","","","legacy-config-secret",21,true,"",{"text":"{\"strategy\": \"\"}"},null,false,20,{"float":0},"public",null,{"time":"2026-11-04T17:38:17.541605Z"},{"time":"2026-11-04T17:38:17.541605Z"},20,1,"credential-owner/llm","","llm","",null,false,false,null,null,"pending_review","custom_terms",null,"",null,null,"model",null,null,"local",null,0,null,null,null,null,null,null,null,false,false,false,false,0,"inactive",{"time":"2026-11-04T17:38:17.541605Z"},{"time":"2026-11-04T17:38:17.541605Z"}]],"sql_ref":"selectLlmConfigs_0a6437c","columns_ref":"llmConfigsFields_756593a"},
+{"rows":[[156,"explicit-llm","","","legacy-config-secret",21,true,"",{"text":"{\"strategy\": \"\"}"},null,false,20,{"float":0},"public",null,{"time":"2026-11-04T17:38:17.541605Z"},{"time":"2026-11-04T17:38:17.541605Z"},20,"credential-owner/llm"]],"sql_ref":"selectLlmConfigs_0a6437c","columns_ref":"llmConfigsFields_repo_id_path"},
 {"sql_ref":"selectAiGatewayUpstreams_b7d9c67","columns_ref":"aiGatewayUpstreamsFields_bf5991c","rows":[[38,156,"https://explicit-1.example",1,true,null,"broken",1,null,false,false,"external",2,false,0,null,null,null,null,{"time":"2026-11-04T17:38:17.541605Z"},{"time":"2026-11-04T17:38:17.541605Z"},null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null],[37,156,"https://explicit-0.example",1,true,null,"broken",1,null,false,false,"external",1,false,0,null,null,null,null,{"time":"2026-11-04T17:38:17.541605Z"},{"time":"2026-11-04T17:38:17.541605Z"},null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null,null]]}
 ]`,
 		},

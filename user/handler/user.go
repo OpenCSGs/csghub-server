@@ -2,7 +2,10 @@ package handler
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,14 +63,29 @@ const (
 	// same-site subdomain can therefore no longer forge this cookie with a
 	// Domain=<apex> attribute and replay a login into a victim's browser.
 	porticoSigninCookieName = "__Host-portico_signin_state"
+
+	// casdoorSigninCookieName binds a Casdoor sign-in transaction initiated
+	// via GET /api/v1/signin/casdoor to the browser that started it.
+	casdoorSigninCookieName   = "__Host-casdoor_signin_state"
+	casdoorSigninCookieMaxAge = 600
 )
 
 func NewUserHandler(config *config.Config) (*UserHandler, error) {
+	return NewUserHandlerWithComponents(config, nil, nil)
+}
+
+// NewUserHandlerWithComponents constructs UserHandler reusing pre-built user
+// and access token components when provided.
+func NewUserHandlerWithComponents(config *config.Config, userComp component.UserComponent, accessTokenComp component.AccessTokenComponent) (*UserHandler, error) {
 	h := &UserHandler{}
 	var err error
-	h.c, err = component.NewUserComponent(config)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create user component: %w", err)
+	if userComp != nil {
+		h.c = userComp
+	} else {
+		h.c, err = component.NewUserComponent(config)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create user component: %w", err)
+		}
 	}
 	sc, err := apicomponent.NewSensitiveComponent(config)
 	if err != nil {
@@ -78,9 +96,13 @@ func NewUserHandler(config *config.Config) (*UserHandler, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse public domain '%s': %w", config.APIServer.PublicDomain, err)
 	}
-	h.atc, err = component.NewAccessTokenComponent(config)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create access token component: %w", err)
+	if accessTokenComp != nil {
+		h.atc = accessTokenComp
+	} else {
+		h.atc, err = component.NewAccessTokenComponent(config)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create access token component: %w", err)
+		}
 	}
 	h.publicDomain = domainParsedUrl.Hostname()
 	h.signinSuccessRedirectURL = config.User.SigninSuccessRedirectURL
@@ -154,6 +176,7 @@ func (h *UserHandler) initUserVerification(cfg *config.Config) error {
 // @Param        body   body  types.UpdateUserRequest true "body"
 // @Success      200  {object}  types.Response{} "OK"
 // @Failure      400  {object}  types.APIBadRequest "Bad request"
+// @Failure      429  {object}  types.APITooManyRequests "Too many email verification attempts"
 // @Failure      500  {object}  types.APIInternalServerError "Internal server error"
 // @Router       /user/{id} [put]
 func (h *UserHandler) Update(ctx *gin.Context) {
@@ -176,9 +199,10 @@ func (h *UserHandler) Update(ctx *gin.Context) {
 	id := ctx.Param("id")
 	req.UUID = &id
 	req.OpUser = currentUser
-	err = h.c.UpdateByUUID(ctx.Request.Context(), req)
+	requestCtx := ctx.Request.Context()
+	err = h.c.UpdateByUUID(requestCtx, req)
 	if err != nil {
-		slog.ErrorContext(ctx.Request.Context(), "Failed to update user by uuid", slog.Any("error", err), slog.String("uuid", *req.UUID), slog.String("current_user", currentUser), slog.Any("req", *req))
+		slog.ErrorContext(requestCtx, "Failed to update user by uuid", slog.String("uuid", id), slog.String("current_user", currentUser))
 		if errors.Is(err, errorx.ErrForbidden) {
 			httpbase.ForbiddenError(ctx, err)
 			return
@@ -348,14 +372,15 @@ func (h *UserHandler) Get(ctx *gin.Context) {
 // @Tags         User
 // @Accept       json
 // @Produce      json
-// @Param        verify_status  query  string true "verify_status"
+// @Param        verify_status  query  string false "Verification status" Enums(none, pending, approved, rejected)
 // @Param        search  query  string true "search"
-// @Param        labels  query  []string false "labels, such as ['vip', 'basic']"
+// @Param        labels  query  []string false "labels, such as ['vip', 'basic']" collectionFormat(multi)
 // @Param        sort_by query string false "Sort field; defaults to id" Enums(id, last_login_at)
 // @Param        sort_order query string false "Sort direction, case-insensitive; defaults to asc" Enums(asc, desc)
 // @Param        exact_match  query  bool false "exact_match, default is false"
 // @Success      200  {object}  types.Response{data=[]types.User,total=int} "OK"
-// @Param        exact_match  query  bool false "exact_match, default is false"
+// @Failure      401  {object} types.APIUnauthorized
+// @Failure      403  {object} types.APIForbidden
 // @Failure      400  {object}  types.APIBadRequest "Bad request"
 // @Failure      500  {object}  types.APIInternalServerError "Internal server error"
 // @Router       /users [get]
@@ -378,6 +403,29 @@ func (h *UserHandler) Index(ctx *gin.Context) {
 
 	slog.InfoContext(ctx.Request.Context(), "Get users succeed")
 	httpbase.OK(ctx, respData)
+}
+
+// IndexAll returns all retained users for administrators.
+func (h *UserHandler) IndexAll(ctx *gin.Context) {
+	req, err := parseUserListRequest(ctx)
+	if err != nil {
+		httpbase.BadRequestWithExt(ctx, err)
+		return
+	}
+
+	users, count, err := h.c.IndexAll(ctx.Request.Context(), req)
+	if err != nil {
+		if errors.Is(err, errorx.ErrForbidden) {
+			httpbase.ForbiddenError(ctx, err)
+			return
+		}
+		slog.ErrorContext(ctx.Request.Context(), "Failed to get all users", slog.Any("error", err))
+		httpbase.ServerError(ctx, err)
+		return
+	}
+
+	slog.InfoContext(ctx.Request.Context(), "Get all users succeed")
+	httpbase.OK(ctx, types.AdminUserList{Data: users, Total: count})
 }
 
 // AdminCandidateUsers searches users after independent administrator-assignment authorization.
@@ -483,16 +531,144 @@ func parseUserListRequest(ctx *gin.Context) (types.UserListReq, error) {
 		SortOrder:    sortOrder,
 		ExactMatch:   exactMatch,
 	}
+	if err := req.ValidateVerifyStatus(); err != nil {
+		ext := errorx.Ctx().Set("query", "verify_status")
+		return types.UserListReq{}, errorx.ReqParamInvalid(err, ext)
+	}
 	if err := req.NormalizeSort(); err != nil {
 		return types.UserListReq{}, errorx.ReqParamInvalid(err, nil)
 	}
 	return req, nil
 }
 
+// CasdoorSignin starts the backend-initiated Casdoor sign-in flow via the
+// configured SSO client, binds a SHA-256 digest of the versioned OAuth state
+// to a __Host-casdoor_signin_state cookie, and redirects the browser to the
+// Casdoor authorization page.
+func (h *UserHandler) CasdoorSignin(ctx *gin.Context) {
+	routingState := ctx.Query("state")
+	if routingState == "" {
+		routingState = CASDOOR
+	}
+	slog.DebugContext(ctx.Request.Context(), "start casdoor signin", slog.String("state_fingerprint", commonlog.CredentialFingerprint("oauth_state", routingState)))
+
+	if h.config == nil || strings.TrimSpace(h.config.SSOType) != rpc.SSOTypeCasdoor {
+		slog.ErrorContext(ctx.Request.Context(), "casdoor signin rejected: active sso provider is not casdoor",
+			slog.String("sso_type", configuredSSOType(h.config)),
+		)
+		h.redirectToSigninFailure(ctx, "failed to signin: casdoor sso is not enabled")
+		return
+	}
+
+	if !h.isAllowedCasdoorRoutingState(routingState) {
+		errMsg := "untrusted signin callback target"
+		slog.ErrorContext(ctx.Request.Context(), errMsg, slog.String("state_fingerprint", commonlog.CredentialFingerprint("oauth_state", routingState)))
+		h.redirectToSigninFailure(ctx, errMsg)
+		return
+	}
+
+	if h.c == nil {
+		slog.ErrorContext(ctx.Request.Context(), "Failed to start casdoor signin: user component is not configured")
+		h.redirectToSigninFailure(ctx, "failed to signin: casdoor sso is not configured")
+		return
+	}
+
+	redirectURL, oauthState, err := h.c.BuildSigninRedirect(ctx.Request.Context(), routingState)
+	if err != nil {
+		slog.ErrorContext(ctx.Request.Context(), "Failed to start casdoor signin", slog.Any("error", commonlog.SafeError(err)), slog.String("state_fingerprint", commonlog.CredentialFingerprint("oauth_state", routingState)))
+		h.redirectToSigninFailure(ctx, fmt.Sprintf("failed to signin: %v", commonlog.SafeError(err)))
+		return
+	}
+	if _, parsedRoutingState, ok := rpc.SplitCasdoorSigninState(oauthState); !ok || parsedRoutingState != routingState {
+		slog.ErrorContext(ctx.Request.Context(), "casdoor signin rejected: unexpected oauth state from sso client",
+			slog.String("state_fingerprint", commonlog.CredentialFingerprint("oauth_state", oauthState)),
+		)
+		h.redirectToSigninFailure(ctx, "failed to signin: invalid casdoor signin state")
+		return
+	}
+
+	http.SetCookie(ctx.Writer, &http.Cookie{
+		Name:     casdoorSigninCookieName,
+		Value:    casdoorSigninStateDigest(oauthState),
+		Path:     "/",
+		MaxAge:   casdoorSigninCookieMaxAge,
+		HttpOnly: true,
+		Secure:   true,
+		SameSite: http.SameSiteLaxMode,
+	})
+
+	slog.InfoContext(ctx.Request.Context(), "redirecting to casdoor authorization page",
+		slog.String("authorize_target", safeAuthorizeLogTarget(redirectURL)),
+		slog.String("state_fingerprint", commonlog.CredentialFingerprint("oauth_state", oauthState)),
+	)
+	redirectWithoutBody(ctx, http.StatusFound, redirectURL)
+}
+
 func (h *UserHandler) Casdoor(ctx *gin.Context) {
 	code := ctx.Query("code")
 	state := ctx.Query("state")
 	slog.DebugContext(ctx.Request.Context(), "get casdoor callback", slog.String("code_fingerprint", commonlog.CredentialFingerprint("oauth_code", code)), slog.String("state_fingerprint", commonlog.CredentialFingerprint("oauth_state", state)))
+
+	boundDigest, cookieErr := ctx.Cookie(casdoorSigninCookieName)
+	strict := h.config != nil && h.config.User.CasdoorStrictStateBinding
+
+	if cookieErr == nil {
+		_, routingState, ok := rpc.SplitCasdoorSigninState(state)
+		expectedDigest := casdoorSigninStateDigest(state)
+		if !ok || boundDigest == "" || subtle.ConstantTimeCompare([]byte(boundDigest), []byte(expectedDigest)) != 1 {
+			slog.ErrorContext(ctx.Request.Context(), "casdoor callback rejected: sign-in state is not bound to this browser",
+				slog.String("code_fingerprint", commonlog.CredentialFingerprint("oauth_code", code)),
+				slog.String("state_fingerprint", commonlog.CredentialFingerprint("oauth_state", state)),
+			)
+			h.redirectToSigninFailure(ctx, "failed to signin: casdoor sign-in state is not bound to this browser")
+			return
+		}
+		if !h.isAllowedCasdoorRoutingState(routingState) {
+			errMsg := "untrusted signin callback target"
+			slog.ErrorContext(ctx.Request.Context(), errMsg,
+				slog.String("code_fingerprint", commonlog.CredentialFingerprint("oauth_code", code)),
+				slog.String("state_fingerprint", commonlog.CredentialFingerprint("oauth_state", routingState)),
+			)
+			h.redirectToSigninFailure(ctx, errMsg)
+			return
+		}
+		clearCasdoorSigninCookie(ctx.Writer)
+		h.handleSigninCallback(ctx, code, state, routingState)
+		return
+	}
+
+	if strict {
+		slog.ErrorContext(ctx.Request.Context(), "casdoor callback rejected: sign-in state cookie is required",
+			slog.String("code_fingerprint", commonlog.CredentialFingerprint("oauth_code", code)),
+			slog.String("state_fingerprint", commonlog.CredentialFingerprint("oauth_state", state)),
+		)
+		h.redirectToSigninFailure(ctx, "failed to signin: casdoor sign-in state is not bound to this browser")
+		return
+	}
+
+	// Compatibility mode: check exact registered FlowRedirects flow names before
+	// classifying the state as a versioned bound state, so legacy flow names
+	// (including 32-lowercase-hex names) are preserved without false rejections.
+	if _, isRegisteredFlowName := h.flowRedirects[state]; !isRegisteredFlowName {
+		if _, _, isBoundState := rpc.SplitCasdoorSigninState(state); isBoundState {
+			slog.ErrorContext(ctx.Request.Context(), "casdoor callback rejected: bound state missing browser binding cookie",
+				slog.String("code_fingerprint", commonlog.CredentialFingerprint("oauth_code", code)),
+				slog.String("state_fingerprint", commonlog.CredentialFingerprint("oauth_state", state)),
+			)
+			h.redirectToSigninFailure(ctx, "failed to signin: casdoor sign-in state is not bound to this browser")
+			return
+		}
+	}
+
+	if !h.isAllowedCasdoorRoutingState(state) {
+		errMsg := "untrusted signin callback target"
+		slog.ErrorContext(ctx.Request.Context(), errMsg,
+			slog.String("code_fingerprint", commonlog.CredentialFingerprint("oauth_code", code)),
+			slog.String("state_fingerprint", commonlog.CredentialFingerprint("oauth_state", state)),
+		)
+		h.redirectToSigninFailure(ctx, errMsg)
+		return
+	}
 
 	h.handleSigninCallback(ctx, code, state, state)
 }
@@ -507,10 +683,18 @@ func (h *UserHandler) PorticoSignin(ctx *gin.Context) {
 	}
 	slog.DebugContext(ctx.Request.Context(), "start portico signin", slog.String("state_fingerprint", commonlog.CredentialFingerprint("oauth_state", state)))
 
+	if ssoType := configuredSSOType(h.config); ssoType != "" && ssoType != rpc.SSOTypePortico {
+		slog.ErrorContext(ctx.Request.Context(), "portico signin rejected: active sso provider is not portico",
+			slog.String("sso_type", ssoType),
+		)
+		h.redirectToSigninFailure(ctx, "failed to signin: portico sso is not enabled")
+		return
+	}
+
 	redirectURL, oauthState, err := h.c.BuildSigninRedirect(ctx.Request.Context(), state)
 	if err != nil {
 		slog.ErrorContext(ctx.Request.Context(), "Failed to start portico signin", slog.Any("error", commonlog.SafeError(err)), slog.String("state_fingerprint", commonlog.CredentialFingerprint("oauth_state", state)))
-		h.redirectToSigninFailure(ctx, fmt.Sprintf("failed to signin: %v", err))
+		h.redirectToSigninFailure(ctx, fmt.Sprintf("failed to signin: %v", commonlog.SafeError(err)))
 		return
 	}
 
@@ -529,7 +713,10 @@ func (h *UserHandler) PorticoSignin(ctx *gin.Context) {
 		SameSite: http.SameSiteLaxMode,
 	})
 
-	slog.InfoContext(ctx.Request.Context(), "redirecting to portico authorization page", slog.String("url", redirectURL))
+	slog.InfoContext(ctx.Request.Context(), "redirecting to portico authorization page",
+		slog.String("authorize_target", safeAuthorizeLogTarget(redirectURL)),
+		slog.String("state_fingerprint", commonlog.CredentialFingerprint("oauth_state", oauthState)),
+	)
 	redirectWithoutBody(ctx, http.StatusFound, redirectURL)
 }
 
@@ -543,8 +730,11 @@ func (h *UserHandler) Portico(ctx *gin.Context) {
 
 	_, routingState, ok := rpc.SplitPorticoSigninState(state)
 	if !ok {
-		errMsg := fmt.Sprintf("invalid portico signin state: %s", state)
-		slog.ErrorContext(ctx.Request.Context(), errMsg, slog.String("code_fingerprint", commonlog.CredentialFingerprint("oauth_code", code)))
+		errMsg := "invalid portico signin state"
+		slog.ErrorContext(ctx.Request.Context(), errMsg,
+			slog.String("code_fingerprint", commonlog.CredentialFingerprint("oauth_code", code)),
+			slog.String("state_fingerprint", commonlog.CredentialFingerprint("oauth_state", state)),
+		)
 		h.redirectToSigninFailure(ctx, "failed to signin: "+errMsg)
 		return
 	}
@@ -599,7 +789,7 @@ func (h *UserHandler) handleSigninCallback(ctx *gin.Context, code, oauthState, r
 			}
 		}
 
-		h.redirectToSigninFailure(ctx, fmt.Sprintf("failed to signin: %v", err))
+		h.redirectToSigninFailure(ctx, fmt.Sprintf("failed to signin: %v", commonlog.SafeError(err)))
 		return
 	}
 
@@ -665,22 +855,79 @@ func (h *UserHandler) redirectToSigninFailure(ctx *gin.Context, errMsg string) {
 // host-confusion forms like "https://trusted@evil.com" are rejected or
 // discarded by construction.
 func (h *UserHandler) resolveFlowRedirectURL(ctx context.Context, state, signed string) (string, bool) {
-	if registered, ok := h.flowRedirects[state]; ok {
-		return flowCallbackWithJWT(registered, nil, signed), true
+	if registered, extra, ok := h.matchFlowRedirect(state); ok {
+		return flowCallbackWithJWT(registered, extra, signed), true
 	}
 	stateURL, err := url.Parse(state)
 	if err != nil || stateURL.User != nil || stateURL.Host == "" {
 		return "", false
 	}
-	for _, registered := range h.flowRedirects {
-		if sameCallbackTarget(stateURL, registered) {
-			return flowCallbackWithJWT(registered, stateURL.Query(), signed), true
-		}
-	}
 	if target, ok := h.agentCustomUIRedirectURL(ctx, stateURL, signed); ok {
 		return target, true
 	}
 	return "", false
+}
+
+func (h *UserHandler) matchFlowRedirect(state string) (*url.URL, url.Values, bool) {
+	if registered, ok := h.flowRedirects[state]; ok {
+		return registered, nil, true
+	}
+	stateURL, err := url.Parse(state)
+	if err != nil || stateURL.User != nil || stateURL.Host == "" {
+		return nil, nil, false
+	}
+	for _, registered := range h.flowRedirects {
+		if sameCallbackTarget(stateURL, registered) {
+			return registered, stateURL.Query(), true
+		}
+	}
+	return nil, nil, false
+}
+
+func (h *UserHandler) isAllowedCasdoorRoutingState(routingState string) bool {
+	switch routingState {
+	case CASDOOR, VSCODE, JETBRAINS, LITE:
+		return true
+	}
+	_, _, ok := h.matchFlowRedirect(routingState)
+	return ok
+}
+
+func casdoorSigninStateDigest(state string) string {
+	sum := sha256.Sum256([]byte(state))
+	return hex.EncodeToString(sum[:])
+}
+
+func clearCasdoorSigninCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     casdoorSigninCookieName,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   true,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func configuredSSOType(cfg *config.Config) string {
+	if cfg == nil {
+		return ""
+	}
+	return strings.TrimSpace(cfg.SSOType)
+}
+
+func safeAuthorizeLogTarget(rawURL string) string {
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return "[REDACTED]"
+	}
+	sanitized := &url.URL{
+		Scheme: parsed.Scheme,
+		Host:   parsed.Host,
+		Path:   parsed.Path,
+	}
+	return commonlog.SafeURL(sanitized).String()
 }
 
 // sameCallbackTarget reports whether candidate points at the registered
@@ -1168,13 +1415,13 @@ func (h *UserHandler) GetAdminEmails(ctx *gin.Context) {
 func (h *UserHandler) GenerateVerificationCodeAndSendEmail(ctx *gin.Context) {
 	uid := httpbase.GetCurrentUserUUID(ctx)
 	email := ctx.Param("email")
-	err := h.c.GenerateVerificationCodeAndSendEmail(ctx, uid, email)
+	err := h.c.GenerateVerificationCodeAndSendEmail(ctx.Request.Context(), uid, email)
 	if err != nil {
 		if errors.Is(err, errorx.ErrUserNotFound) || errors.Is(err, errorx.ErrForbidden) || errors.Is(err, errorx.ErrContactBlocked) {
 			httpbase.ForbiddenError(ctx, err)
 			return
 		}
-		slog.ErrorContext(ctx.Request.Context(), "GenerateVerificationCodeAndSendEmail failed", slog.Any("err", err))
+		slog.ErrorContext(ctx.Request.Context(), "GenerateVerificationCodeAndSendEmail failed", slog.String("uid", uid))
 		httpbase.ServerError(ctx, err)
 		return
 	}
@@ -1402,7 +1649,7 @@ func redirectWithoutBody(ctx *gin.Context, code int, url string) {
 // @Security ApiKey
 // @Summary Ban a user account
 // @Description EE/SaaS only. Requires account/user:ban permission. Asynchronously stops or deletes captured personal runtime resources and may delete owned Agent definitions.
-// @Description A new ban atomically commits the account restriction, bound organization API key revocation, and applicable shutdown jobs. Resource shutdown runs asynchronously.
+// @Description A new ban atomically commits the restriction, JWT cutoff, personal credential retirement, bound organization API key revocation, and applicable shutdown jobs. Resource shutdown runs asynchronously.
 // @Description Banning an already banned account does not rescan resources or enqueue duplicate jobs. Unbanning does not restore stopped or deleted resources or cancel queued shutdown jobs.
 // @Tags Admin account user
 // @Accept json
@@ -1430,7 +1677,7 @@ func (h *UserHandler) BanAccount(ctx *gin.Context) {
 // @Security ApiKey
 // @Summary Unban a user account
 // @Description EE/SaaS only. Requires account/user:ban permission. Retains the revoked audit record.
-// @Description Revoked organization API keys stay revoked. Stopped or deleted resources and Agent definitions stay stopped or deleted, and queued shutdown jobs continue.
+// @Description Revoked personal credentials, JWTs and organization keys stay revoked. Stopped or deleted resources and Agent definitions stay stopped or deleted, and queued shutdown jobs continue.
 // @Tags Admin account user
 // @Accept json
 // @Produce json

@@ -11,6 +11,7 @@ import (
 )
 
 func TestRecomStore_All(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesRecom)
 	ctx := context.TODO()
 
@@ -71,6 +72,7 @@ func TestRecomStore_All(t *testing.T) {
 
 // TestRecomStore_UpsetOpWeights owns setup and SQL expectations for each selected scenario.
 func TestRecomStore_UpsetOpWeights(t *testing.T) {
+	t.Parallel()
 	sqlFixturesRecom.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 

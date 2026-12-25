@@ -76,6 +76,21 @@ func responsesToChatRequest(ctx context.Context, req *types.ResponsesRequest, mo
 // they can restore original tool names and namespaces without parsing the tool
 // definitions a second time.
 func responsesToChatRequestResolved(ctx context.Context, req *types.ResponsesRequest, modelName string, upstreamMetadata *commontypes.UpstreamMetadata) (*types.ChatCompletionRequest, *responsesToolAliases, error) {
+	chatReq, toolAliases, err := responsesChatRequestForAdapter(ctx, req, modelName)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := applyResponsesChatAdapterReasoning(ctx, req, chatReq, upstreamMetadata); err != nil {
+		return nil, nil, err
+	}
+	return chatReq, toolAliases, nil
+}
+
+// responsesChatRequestForAdapter converts the request for a target model.
+// Candidate filtering reuses the conversion verdict for models with the same
+// developer-instruction merge behavior. applyResponsesChatAdapterReasoning
+// separately applies the target's reasoning configuration.
+func responsesChatRequestForAdapter(ctx context.Context, req *types.ResponsesRequest, modelName string) (*types.ChatCompletionRequest, *responsesToolAliases, error) {
 	toolAliases := newResponsesToolAliases()
 	chatReq := &types.ChatCompletionRequest{
 		Model:       modelName,
@@ -175,14 +190,20 @@ func responsesToChatRequestResolved(ctx context.Context, req *types.ResponsesReq
 			}
 		}
 	}
-	decision := types.AutoRouteDecisionFromContext(ctx)
-	if len(req.Reasoning) > 0 && (decision == nil || decision.RewriteReasoning == nil) {
-		cfg := loadReasoningRequestConfig(upstreamMetadata)
-		if err := applyAdapterReasoningRequest(ctx, chatReq, cfg, req.Reasoning); err != nil {
-			return nil, nil, err
-		}
-	}
 	return chatReq, toolAliases, nil
+}
+
+// applyResponsesChatAdapterReasoning applies the reasoning request settings of
+// one upstream. The adapter configuration lives in the upstream metadata, so
+// this check is target-specific and must run for every candidate; it is kept
+// out of responsesChatRequestForAdapter so a request-wide conversion verdict
+// is not contaminated by one target's reasoning configuration.
+func applyResponsesChatAdapterReasoning(ctx context.Context, req *types.ResponsesRequest, chatReq *types.ChatCompletionRequest, upstreamMetadata *commontypes.UpstreamMetadata) error {
+	decision := types.AutoRouteDecisionFromContext(ctx)
+	if len(req.Reasoning) == 0 || (decision != nil && decision.RewriteReasoning != nil) {
+		return nil
+	}
+	return applyAdapterReasoningRequest(ctx, chatReq, loadReasoningRequestConfig(upstreamMetadata), req.Reasoning)
 }
 
 // responsesTextFormatToChatResponseFormat nests the fields of a flat Responses

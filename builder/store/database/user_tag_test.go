@@ -18,6 +18,7 @@ import (
 
 // TestUserTagStoreImpl_ResetUserTags owns setup and SQL expectations for each selected scenario.
 func TestUserTagStoreImpl_ResetUserTags(t *testing.T) {
+	t.Parallel()
 	sqlFixturesUserTag.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -39,6 +40,7 @@ func TestUserTagStoreImpl_ResetUserTags(t *testing.T) {
 }
 
 func TestUserTagStoreImpl_GetUserRoutingTagsByUUID(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	testDB := newFixtureStoreDB(t, sqlFixturesUserTag)
 
@@ -125,6 +127,7 @@ func TestUserTagStoreImpl_GetUserRoutingTagsByUUID(t *testing.T) {
 // user cannot lift their own upstream isolation by clearing or overriding
 // their tags.
 func TestUserTagStoreImpl_ResetUserTagsPreservesRoutingTags(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	testDB := newFixtureStoreDB(t, sqlFixturesUserTag)
 
@@ -255,6 +258,7 @@ func TestUserTagStoreImpl_ResetUserTagsPreservesRoutingTags(t *testing.T) {
 
 // TestUserTagStoreImpl_OperatorResetReplacesPreviousTags checks business outcomes and ordered SQL calls with mocks.
 func TestUserTagStoreImpl_OperatorResetReplacesPreviousTags(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	testDB := newFixtureStoreDB(t, sqlFixturesUserTag)
 	userTagStore := database.NewUserTagStoreWithDB(testDB)
@@ -302,7 +306,9 @@ func TestUserTagStoreImpl_AuditFailureAndOperatorAttribution(t *testing.T) {
 	ctx := context.Background()
 	cfg, err := config.LoadConfig()
 	require.NoError(t, err)
+	prevAuditEnabled := cfg.AuditLog.Enabled
 	cfg.AuditLog.Enabled = true
+	t.Cleanup(func() { cfg.AuditLog.Enabled = prevAuditEnabled })
 	testDB := newFixtureStoreDB(t, sqlFixturesUserTag)
 	userTagStore := database.NewUserTagStoreWithDB(testDB)
 

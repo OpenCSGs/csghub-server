@@ -1,13 +1,17 @@
 package workflows
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/testsuite"
 	"opencsg.com/csghub-server/common/types"
 	dvCom "opencsg.com/csghub-server/dataviewer/common"
 )
@@ -193,4 +197,84 @@ func TestUtils_CopyJsonArray(t *testing.T) {
 		require.Equal(t, "[{\"a\":1}\n]", string(data))
 	})
 
+}
+
+func TestUtils_WorkflowCacheRoots(t *testing.T) {
+	type workflowCacheRootsResult struct {
+		Current string
+		Legacy  string
+	}
+	req := types.UpdateViewerReq{
+		Namespace: "testns",
+		Name:      "testname",
+		RepoType:  types.DatasetRepo,
+	}
+
+	runRoots := func(t *testing.T, cacheDir string, req types.UpdateViewerReq) (string, string, error) {
+		t.Helper()
+		suite := &testsuite.WorkflowTestSuite{}
+		env := suite.NewTestActivityEnvironment()
+		fn := func(ctx context.Context, cacheDir string, req types.UpdateViewerReq) (workflowCacheRootsResult, error) {
+			roots, err := getWorkflowCacheRoots(ctx, cacheDir, req)
+			return workflowCacheRootsResult{Current: roots.current, Legacy: roots.legacy}, err
+		}
+		env.RegisterActivity(fn)
+		value, err := env.ExecuteActivity(fn, cacheDir, req)
+		if err != nil {
+			return "", "", err
+		}
+		var result workflowCacheRootsResult
+		require.NoError(t, value.Get(&result))
+		return result.Current, result.Legacy, nil
+	}
+
+	t.Run("requires activity context", func(t *testing.T) {
+		_, err := getWorkflowCacheRoot(context.Background(), t.TempDir(), req)
+		require.ErrorContains(t, err, "activity context")
+
+		_, err = getLegacyWorkflowCacheRoot(context.Background(), t.TempDir(), req)
+		require.ErrorContains(t, err, "activity context")
+	})
+
+	t.Run("returns current and legacy roots", func(t *testing.T) {
+		cacheDir, err := filepath.EvalSymlinks(t.TempDir())
+		require.NoError(t, err)
+		current, legacy, err := runRoots(t, cacheDir, req)
+		require.NoError(t, err)
+		require.NotEmpty(t, current)
+		require.NotEmpty(t, legacy)
+		require.True(t, strings.HasPrefix(current, cacheDir))
+		require.True(t, strings.HasPrefix(legacy, cacheDir))
+	})
+
+	t.Run("rejects a symlink below the resolved root", func(t *testing.T) {
+		cacheDir := t.TempDir()
+		require.NoError(t, os.Symlink(t.TempDir(), filepath.Join(cacheDir, string(req.RepoType))))
+
+		_, _, err := runRoots(t, cacheDir, req)
+		require.ErrorContains(t, err, "symbolic links")
+		requireNonRetryable(t, err)
+	})
+
+	t.Run("rejects glob metacharacters in the workflow cache path", func(t *testing.T) {
+		badReq := req
+		badReq.Namespace = "bad*name"
+
+		_, _, err := runRoots(t, t.TempDir(), badReq)
+		require.ErrorContains(t, err, "glob metacharacters")
+		requireNonRetryable(t, err)
+	})
+
+	t.Run("rejects an empty cache dir", func(t *testing.T) {
+		_, _, err := runRoots(t, "", req)
+		require.ErrorContains(t, err, "must not be empty")
+		requireNonRetryable(t, err)
+	})
+}
+
+func requireNonRetryable(t *testing.T, err error) {
+	t.Helper()
+	var appErr *temporal.ApplicationError
+	require.ErrorAs(t, err, &appErr)
+	require.True(t, appErr.NonRetryable())
 }

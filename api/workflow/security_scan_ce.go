@@ -8,3 +8,5 @@ import (
 )
 
 func submitSecurityScanFromPush(_ workflow.Context, _ *types.GiteaCallbackPushReq) error { return nil }
+
+func scanSpaceFirst(workflow.Context, *types.GiteaCallbackPushReq) bool { return false }

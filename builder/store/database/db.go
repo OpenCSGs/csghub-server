@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
-	"github.com/uptrace/bun/dialect/pgdialect"
 	"github.com/uptrace/bun/dialect/sqlitedialect"
 	"github.com/uptrace/bun/driver/sqliteshim"
 	"github.com/uptrace/bun/extra/bundebug"
@@ -40,6 +39,10 @@ type DBConfig struct {
 	// DisableAuditHook prevents this connection from recording automatic audit logs.
 	// It is intended for process-local databases that do not own an audit_logs table.
 	DisableAuditHook bool `json:"-"`
+	// SkipGlobalCredentialKeyInit avoids populating the process-wide storageKeys cache.
+	// It is intended for short-lived maintenance commands (such as key rotation) that
+	// validate, own, and explicitly zero their own keyring lifecycle.
+	SkipGlobalCredentialKeyInit bool `json:"-"`
 }
 
 // DB is where all database operation lives
@@ -88,8 +91,10 @@ func InitDB(config DBConfig) error {
 
 // NewDB initializes a DB via config
 func NewDB(ctx context.Context, config DBConfig) (db *DB, err error) {
-	if _, _, keyErr := storageCipher(); keyErr != nil {
-		return nil, fmt.Errorf("initialize credential encryption: %w", keyErr)
+	if !config.SkipGlobalCredentialKeyInit {
+		if _, _, keyErr := storageCipher(); keyErr != nil {
+			return nil, fmt.Errorf("initialize credential encryption: %w", keyErr)
+		}
 	}
 	db = &DB{}
 	var bunDB *bun.DB
@@ -103,11 +108,14 @@ func NewDB(ctx context.Context, config DBConfig) (db *DB, err error) {
 		if err := configureAuditPGPool(poolConfig, config.DisableAuditHook); err != nil {
 			return nil, err
 		}
+		if err := ConfigureUTCPostgresSession(poolConfig); err != nil {
+			return nil, err
+		}
 		db.pgxPool, err = pgxpool.NewWithConfig(ctx, poolConfig)
 		if err != nil {
 			return nil, fmt.Errorf("failed to initialize database error: %w", err)
 		}
-		bunDB = bun.NewDB(stdlib.OpenDBFromPool(db.pgxPool), pgdialect.New(), bun.WithDiscardUnknownColumns())
+		bunDB = bun.NewDB(stdlib.OpenDBFromPool(db.pgxPool), newUTCPostgresDialect(), bun.WithDiscardUnknownColumns())
 	case DialectSQLite:
 		var sqlDB *sql.DB
 		sqlDB, err = sql.Open(sqliteshim.ShimName, config.DSN)
@@ -143,7 +151,6 @@ func NewDB(ctx context.Context, config DBConfig) (db *DB, err error) {
 	))
 	bunDB.AddQueryHook(bunotel.NewQueryHook(
 		bunotel.WithDBName("csghub"),
-		bunotel.WithFormattedQueries(true),
 	))
 	registerDatabaseHooks(bunDB, config.DisableAuditHook)
 	if config.QueryTimeout > 0 {

@@ -2,9 +2,11 @@ package component
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 
+	deploycommon "opencsg.com/csghub-server/builder/deploy/common"
 	"opencsg.com/csghub-server/builder/rebac"
 	"opencsg.com/csghub-server/builder/store/database"
 	"opencsg.com/csghub-server/common/errorx"
@@ -27,14 +29,32 @@ func (c *repoComponentImpl) checkDeployReadAccess(ctx context.Context, currentUs
 	if err != nil {
 		return nil, nil, fmt.Errorf("deploy access check user failed, %w", err)
 	}
+	dp, err := c.checkDeployReadAccessForUser(ctx, currentUser, user, deploy)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &user, dp, nil
+}
+
+func (c *repoComponentImpl) checkDeployReadAccessForUser(ctx context.Context, currentUser string, user database.User, deploy *database.Deploy) (*database.Deploy, error) {
 	if deploy.UserID == user.ID {
-		return &user, deploy, nil
+		return deploy, nil
+	}
+	// Serverless deployments are platform-managed: an authorized platform
+	// administrator may read any of them without namespace access.
+	if deploy.Type == types.ServerlessType && types.IsAdminAuthorized(ctx) {
+		return deploy, nil
 	}
 	if deploy.OwnerNamespace == "" {
 		if deploy.SpaceID > 0 && c.IsInSameOrg(ctx, user.ID, deploy.UserID) {
-			return &user, deploy, nil
+			return deploy, nil
 		}
-		return nil, nil, errorx.ErrForbiddenMsg("deploy was not created by user")
+		return nil, errorx.ErrForbiddenMsg("deploy was not created by user")
+	}
+	// Dedicated instances keep the documented policy: administrators have no
+	// implicit access to other users' deployments.
+	if deploy.Type != types.ServerlessType && types.IsAdminAuthorized(ctx) {
+		ctx = types.WithoutAdminAuthorization(ctx)
 	}
 	allowed, err := c.checkDeployNamespacePermission(ctx, currentUser, user, deploy, rebac.NamespaceCanRead)
 	slog.InfoContext(ctx, "check deploy read access",
@@ -42,12 +62,12 @@ func (c *repoComponentImpl) checkDeployReadAccess(ctx context.Context, currentUs
 		slog.Any("currentUser", currentUser),
 		slog.Bool("allowed", allowed), slog.Any("err", err))
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to check namespace read permission, %w", err)
+		return nil, fmt.Errorf("failed to check namespace read permission, %w", err)
 	}
 	if !allowed {
-		return nil, nil, errorx.ErrForbiddenMsg("deploy was not created by user")
+		return nil, errorx.ErrForbiddenMsg("deploy was not created by user")
 	}
-	return &user, deploy, nil
+	return deploy, nil
 }
 
 // checkDeployOperateAccess returns the deploy when currentUser may operate it
@@ -133,4 +153,58 @@ func (c *repoComponentImpl) CheckDeployReadAccess(ctx context.Context, deployReq
 // (start/stop/delete/public switch).
 func (c *repoComponentImpl) CheckDeployOperateAccess(ctx context.Context, deployReq types.DeployActReq) (*database.User, *database.Deploy, error) {
 	return c.getDeployForAccess(ctx, deployReq.CurrentUser, deployReq.DeployID, types.DeployAccessOperate)
+}
+
+// resolveSharedDeployAccess checks personal private instance sharing for eligible deploy types.
+func (c *repoComponentImpl) resolveSharedDeployAccess(ctx context.Context, currentUser string, deploy *database.Deploy) (types.InstanceShareResolveResult, error) {
+	if c.instanceShare == nil || currentUser == "" || deploy == nil || deploy.Status == deploycommon.Deleted {
+		return types.InstanceShareResolveResult{}, nil
+	}
+	shareType, ok := types.InstanceShareTypeFromDeployType(deploy.Type)
+	if !ok {
+		return types.InstanceShareResolveResult{}, nil
+	}
+	return c.instanceShare.ResolveAccess(ctx, shareType, deploy.ID, currentUser)
+}
+
+// getDeployReadAccessWithShare runs the standard read access check and, only when denied with
+// ErrForbidden on an allowlisted deploy type, verifies repository ownership match and falls back
+// to personal instance sharing.
+func (c *repoComponentImpl) getDeployReadAccessWithShare(
+	ctx context.Context,
+	req types.DeployActReq,
+	allowShared func(deployType int) bool,
+) (*database.User, *database.Deploy, *types.InstanceShareAccess, error) {
+	deploy, err := c.deployTaskStore.GetDeployByID(ctx, req.DeployID)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("failed to get user deploy %v, %w", req.DeployID, err)
+	}
+	if deploy == nil || deploy.Status == deploycommon.Deleted {
+		return nil, nil, nil, errorx.ErrDatabaseNoRows
+	}
+	user, err := c.userStore.FindByUsername(ctx, req.CurrentUser)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("deploy access check user failed, %w", err)
+	}
+	dp, err := c.checkDeployReadAccessForUser(ctx, req.CurrentUser, user, deploy)
+	if err == nil {
+		return &user, dp, nil, nil
+	}
+	if !errors.Is(err, errorx.ErrForbidden) || !isInstanceShareEnabled(c.instanceShare) || allowShared == nil || !allowShared(deploy.Type) {
+		return nil, nil, nil, err
+	}
+	if err := c.verifySharedDeployRepoMatch(ctx, req, deploy); err != nil {
+		return nil, nil, nil, err
+	}
+	shareRes, shareErr := c.resolveSharedDeployAccess(ctx, req.CurrentUser, deploy)
+	if shareErr != nil {
+		return nil, nil, nil, fmt.Errorf("failed to check deploy share permission, %w", shareErr)
+	}
+	if shareRes.Allowed {
+		return &user, deploy, shareRes.Access, nil
+	}
+	if shareRes.ExpiredOrRevoked {
+		return nil, nil, nil, errorx.ErrInstanceShareExpiredOrRevoked
+	}
+	return nil, nil, nil, err
 }

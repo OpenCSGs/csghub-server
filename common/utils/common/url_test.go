@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -824,5 +825,310 @@ func TestValidatePublicURL(t *testing.T) {
 		"https://93.184.216.34:6443/a.png",
 	} {
 		require.Error(t, ValidatePublicURL(invalid), invalid)
+	}
+}
+
+func TestStripQueryParams_ValidAndMalformed(t *testing.T) {
+	tests := []struct {
+		name     string
+		rawQuery string
+		want     string
+	}{
+		{
+			name:     "empty query",
+			rawQuery: "",
+			want:     "",
+		},
+		{
+			name:     "unrelated valid query preserves original encoding",
+			rawQuery: "page=2&search=a%2Fb",
+			want:     "page=2&search=a%2Fb",
+		},
+		{
+			name:     "strips jwt and jwt_token from valid query",
+			rawQuery: "jwt=secret&keep=1&jwt_token=secret2",
+			want:     "keep=1",
+		},
+		{
+			name:     "strips uppercase and percent-encoded auth keys",
+			rawQuery: "JWT=secret&%6Awt_token=secret2&keep=1",
+			want:     "keep=1",
+		},
+		{
+			name:     "malformed percent escape in sibling param fails closed without leaking jwt",
+			rawQuery: "jwt=secret&x=%ZZ&keep=1",
+			want:     "keep=1",
+		},
+		{
+			name:     "malformed percent escape inside jwt value fails closed",
+			rawQuery: "jwt=secret%&keep=1",
+			want:     "keep=1",
+		},
+		{
+			name:     "malformed bare percent in key drops ambiguous segment and strips jwt",
+			rawQuery: "jwt%ZZ=secret&jwt_token=secret2&keep=1",
+			want:     "keep=1",
+		},
+		{
+			name:     "semicolon separator strips jwt before semicolon",
+			rawQuery: "jwt=secret;keep=1",
+			want:     "keep=1",
+		},
+		{
+			name:     "semicolon separator strips jwt_token after semicolon",
+			rawQuery: "keep=1;jwt_token=secret2",
+			want:     "keep=1",
+		},
+		{
+			name:     "mixed ampersand semicolon and percent-encoded key",
+			rawQuery: "a=1;%6awt=secret&bad=100%;jwt_token=secret2&b=2",
+			want:     "a=1&b=2",
+		},
+		{
+			name:     "completely malformed query fails closed to empty",
+			rawQuery: "jwt=secret&%",
+			want:     "",
+		},
+		{
+			name:     "malformed unrelated query never passes raw unvalidated query through",
+			rawQuery: "x=%ZZ",
+			want:     "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := StripQueryParams(tt.rawQuery, "jwt", "jwt_token")
+			require.Equal(t, tt.want, got)
+			require.NotContains(t, got, "secret")
+
+			u := &url.URL{Path: "/callback", RawQuery: tt.rawQuery}
+			StripAuthQueryParams(u)
+			require.Equal(t, tt.want, u.RawQuery)
+			require.NotContains(t, u.RawQuery, "secret")
+		})
+	}
+}
+
+func TestStripAuthAndUntrustedIdentityHeaders(t *testing.T) {
+	header := http.Header{
+		"Authorization":            []string{"Bearer caller-jwt"},
+		"Proxy-Authorization":      []string{"Basic secret"},
+		"Cookie":                   []string{"opencsg_jwt_session=secret"},
+		"X-Api-Key":                []string{"x-key"},
+		"Api-Key":                  []string{"api-key"},
+		"authorization":            []string{"Bearer non-canonical"},
+		"User-Id":                  []string{"1"},
+		"User-Name":                []string{"forged"},
+		"User-Token":               []string{"forged-tok"},
+		"User-Email":               []string{"forged@example.com"},
+		"User-Uuid":                []string{"forged-uuid"},
+		"X-Academy-User-Uuid":      []string{"forged-academy"},
+		"Isadmin":                  []string{"true"},
+		"X-Admin":                  []string{"true"},
+		"X-Admin-Authorized":       []string{"true"},
+		"X-Admin-Role":             []string{"superadmin"},
+		"X-Admin-User":             []string{"root"},
+		"X-Csg-User-Uuid":          []string{"forged-csg-uuid"},
+		"X-Csg-User-Name":          []string{"forged-csg-name"},
+		"X-Csg-User-Token":         []string{"forged-csg-token"},
+		"X-Csg-User-Role":          []string{"superadmin"},
+		"X-Csg-Acp-User":           []string{"forged-acp"},
+		"X-Csg-Desktop-Credential": []string{"forged-desktop"},
+		"X-Csg-Access-Token":       []string{"forged-access"},
+		"X-Csghub-Actor-Id":        []string{"forged-actor"},
+		"X-Csghub-Actor-Name":      []string{"forged-actor-name"},
+		"X-Csghub-Decision-Id":     []string{"forged-decision"},
+		"X-Csghub-Policy-Version":  []string{"forged-policy"},
+		"X-Csghub-Role":            []string{"forged-role"},
+		"X-Csghub-Agent-Auth-Mode": []string{"user-token"},
+		"X-Opencsg-User-Uuid":      []string{"forged-opencsg"},
+		"X-User-Token":             []string{"forged-x-user"},
+		"X-Csg-Agent-Name":         []string{"client-selected-agent"},
+		"X-Csg-Session-Id":         []string{"client-session-1"},
+		"User-Agent":               []string{"csghub-test-agent/1.0"},
+		"X-Csg-Request-Id":         []string{"req-123"},
+		"X-Csg-Client-Id":          []string{"client-123"},
+		"Content-Type":             []string{"application/json"},
+	}
+
+	StripAuthHeaders(header)
+	StripUntrustedIdentityHeaders(header)
+
+	for _, stripped := range []string{
+		"Authorization", "Proxy-Authorization", "Cookie", "X-Api-Key", "Api-Key",
+		"User-Id", "User-Name", "User-Token", "User-Email", "User-UUID",
+		"X-Academy-User-Uuid", "isadmin", "X-Admin", "X-Admin-Authorized", "X-Admin-Role", "X-Admin-User",
+		"X-CSG-User-UUID", "X-CSG-User-Name", "X-CSG-User-Token", "X-CSG-User-Role",
+		"X-CSG-ACP-User", "X-CSG-Desktop-Credential", "X-CSG-Access-Token",
+		"X-CSGHub-Actor-ID", "X-CSGHub-Actor-Name", "X-CSGHub-Decision-ID", "X-CSGHub-Policy-Version",
+		"X-CSGHub-Role", "X-CSGHub-Agent-Auth-Mode",
+		"X-Opencsg-User-Uuid", "X-User-Token",
+	} {
+		require.Empty(t, header.Get(stripped), stripped)
+	}
+	require.Empty(t, map[string][]string(header)["authorization"])
+
+	// CodeAdapter reads client-selected X-CSG-Agent-Name and X-CSG-Session-Id
+	// after StripUntrustedIdentityHeaders, so they must survive it.
+	require.Equal(t, "client-selected-agent", header.Get("X-CSG-Agent-Name"))
+	require.Equal(t, "client-session-1", header.Get("X-CSG-Session-Id"))
+	require.Equal(t, "csghub-test-agent/1.0", header.Get("User-Agent"))
+	require.Equal(t, "req-123", header.Get("X-CSG-Request-Id"))
+	require.Equal(t, "client-123", header.Get("X-CSG-Client-ID"))
+	require.Equal(t, "application/json", header.Get("Content-Type"))
+}
+
+func TestStripAgentContextHeaders(t *testing.T) {
+	header := http.Header{
+		"X-Csg-Agent-Name":               []string{"forged-agent"},
+		"X-Csg-Agent-Protocol":           []string{"2"},
+		"X-Csg-Agent-Execution-Id":       []string{"exec-1"},
+		"X-Csg-Agent-Runtime-Id":         []string{"rt-1"},
+		"X-Csg-Agent-Runtime-Generation": []string{"7"},
+		"X-Csg-Agent-Request-Hash":       []string{"hash-1"},
+		"X-Csg-Session-Id":               []string{"sess-1"},
+		"X-Csghub-Role":                  []string{"admin"},
+		"X-Csghub-Agent-Auth-Mode":       []string{"user-token"},
+		"X-Csghub-Base-Url":              []string{"https://evil.example"},
+		"User-Agent":                     []string{"csghub-test-agent/1.0"},
+		"X-Csg-Request-Id":               []string{"req-123"},
+		"X-Csg-Client-Id":                []string{"client-123"},
+		"Content-Type":                   []string{"application/json"},
+	}
+
+	StripAgentContextHeaders(header)
+
+	for _, stripped := range []string{
+		"X-CSG-Agent-Name",
+		"X-CSG-Agent-Protocol",
+		"X-CSG-Agent-Execution-ID",
+		"X-CSG-Agent-Runtime-ID",
+		"X-CSG-Agent-Runtime-Generation",
+		"X-CSG-Agent-Request-Hash",
+		"X-CSG-Session-Id",
+		"X-CSGHub-Role",
+		"X-CSGHub-Agent-Auth-Mode",
+		"X-CSGHub-Base-URL",
+	} {
+		require.Empty(t, header.Get(stripped), stripped)
+	}
+	require.Equal(t, "csghub-test-agent/1.0", header.Get("User-Agent"))
+	require.Equal(t, "req-123", header.Get("X-CSG-Request-Id"))
+	require.Equal(t, "client-123", header.Get("X-CSG-Client-ID"))
+	require.Equal(t, "application/json", header.Get("Content-Type"))
+}
+
+func TestExtractQueryParamFold(t *testing.T) {
+	tests := []struct {
+		name          string
+		rawQuery      string
+		key           string
+		wantValue     string
+		wantPresent   bool
+		wantMalformed bool
+	}{
+		{
+			name:     "empty query",
+			rawQuery: "",
+			key:      "jwt",
+		},
+		{
+			name:     "empty key",
+			rawQuery: "jwt=tok",
+			key:      "   ",
+		},
+		{
+			name:     "unrelated query and jwt_token does not match jwt",
+			rawQuery: "jwt_token=cb&keep=1",
+			key:      "jwt",
+		},
+		{
+			name:        "exact lowercase",
+			rawQuery:    "jwt=tok1&keep=1",
+			key:         "jwt",
+			wantValue:   "tok1",
+			wantPresent: true,
+		},
+		{
+			name:        "uppercase key",
+			rawQuery:    "JWT=tok-upper&keep=1",
+			key:         "jwt",
+			wantValue:   "tok-upper",
+			wantPresent: true,
+		},
+		{
+			name:        "mixed-case key with percent-encoded value",
+			rawQuery:    "Jwt=a%2Bb%3Dc&keep=1",
+			key:         "jwt",
+			wantValue:   "a+b=c",
+			wantPresent: true,
+		},
+		{
+			name:        "percent-encoded key",
+			rawQuery:    "%6a%77%74=tok-encoded&keep=1",
+			key:         "jwt",
+			wantValue:   "tok-encoded",
+			wantPresent: true,
+		},
+		{
+			name:        "semicolon separator",
+			rawQuery:    "keep=1;JWT=tok-semi",
+			key:         "jwt",
+			wantValue:   "tok-semi",
+			wantPresent: true,
+		},
+		{
+			name:        "malformed sibling parameter does not block extraction",
+			rawQuery:    "bad=%ZZ&bad%ZZ=1&JWT=tok-sibling&keep=1",
+			key:         "jwt",
+			wantValue:   "tok-sibling",
+			wantPresent: true,
+		},
+		{
+			name:        "duplicate empty then valid closes empty-first bypass",
+			rawQuery:    "jwt=&JWT=tok-second&keep=1",
+			key:         "jwt",
+			wantValue:   "tok-second",
+			wantPresent: true,
+		},
+		{
+			name:        "explicit empty value",
+			rawQuery:    "JWT=&keep=1",
+			key:         "jwt",
+			wantValue:   "",
+			wantPresent: true,
+		},
+		{
+			name:        "bare key without equals",
+			rawQuery:    "jwt&keep=1",
+			key:         "jwt",
+			wantValue:   "",
+			wantPresent: true,
+		},
+		{
+			name:          "malformed value fails closed",
+			rawQuery:      "jwt=%ZZ&keep=1",
+			key:           "jwt",
+			wantPresent:   true,
+			wantMalformed: true,
+		},
+		{
+			name:          "valid first then malformed second still marks malformed",
+			rawQuery:      "jwt=tok-ok&JWT=%ZZ",
+			key:           "jwt",
+			wantValue:     "tok-ok",
+			wantPresent:   true,
+			wantMalformed: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotVal, gotPresent, gotMalformed := ExtractQueryParamFold(tt.rawQuery, tt.key)
+			require.Equal(t, tt.wantValue, gotVal)
+			require.Equal(t, tt.wantPresent, gotPresent)
+			require.Equal(t, tt.wantMalformed, gotMalformed)
+		})
 	}
 }

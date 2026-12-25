@@ -70,6 +70,10 @@ func (h *PlatformDataflowHandler) CreateJob(ctx *gin.Context) {
 			httpbase.BadRequestWithExt(ctx, errorx.ErrAccessTokenLimitReached)
 			return
 		}
+		if errors.Is(err, errorx.ErrInvalidJobPriority) {
+			httpbase.BadRequestWithExt(ctx, err)
+			return
+		}
 		slog.ErrorContext(ctx.Request.Context(), "failed to create dataflow workflow job",
 			slog.Any("error", err), slog.Any("req", req))
 		httpbase.ServerError(ctx, err)
@@ -161,6 +165,14 @@ func (h *PlatformDataflowHandler) GetLogs(ctx *gin.Context) {
 	if len(taskID) < 1 {
 		err := fmt.Errorf("task_id is required")
 		httpbase.BadRequest(ctx, err.Error())
+		return
+	}
+	if !isValidLogLabelValue(taskID) {
+		httpbase.BadRequest(ctx, "invalid task_id format")
+		return
+	}
+	if dagTaskID != "" && !isValidLogLabelValue(dagTaskID) {
+		httpbase.BadRequest(ctx, "invalid dag_task_id format")
 		return
 	}
 

@@ -2,7 +2,6 @@ package component
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -112,19 +111,8 @@ func (w *lfsWorker) work(ctx context.Context, args workhub.LFSArgs, retryCount i
 				mirrorTaskSlogArgs(args.MirrorArgs, task, slog.String("error", err.Error()))...)
 			return task, err
 		}
-		action := database.MirrorFail
-		slog.ErrorContext(ctx, "failed to sync mirror LFS task", mirrorTaskSlogArgs(args.MirrorArgs, task,
-			slog.String("action", action),
-			slog.String("error", err.Error()),
-		)...)
-		task.ErrorMessage = err.Error()
-		if _, updateErr := w.mirrorTaskStore.UpdateStatusAndRepoSyncStatus(ctx, *task, action); updateErr != nil {
-			slog.ErrorContext(ctx, "failed to update status of mirror LFS task",
-				mirrorTaskSlogArgs(args.MirrorArgs, task, slog.String("error", updateErr.Error()))...)
-			// Preserve the sync failure so a canceled status update cannot turn it into a pure pause.
-			return task, errors.Join(err, fmt.Errorf("mark LFS sync failed: %w", updateErr))
-		}
-		return task, err
+		slog.ErrorContext(ctx, "failed to sync mirror LFS task", mirrorTaskSlogArgs(args.MirrorArgs, task, slog.String("error", err.Error()))...)
+		return recordMirrorSyncFailure(ctx, w.mirrorTaskStore, "LFS", task, err)
 	}
 
 	if err := ctx.Err(); err != nil {

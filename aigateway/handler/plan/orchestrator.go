@@ -4,6 +4,7 @@ import (
 	"log/slog"
 
 	"github.com/gin-gonic/gin"
+	oteltrace "go.opentelemetry.io/otel/trace"
 	"opencsg.com/csghub-server/aigateway/types"
 	"opencsg.com/csghub-server/api/httpbase"
 	commontrace "opencsg.com/csghub-server/common/utils/trace"
@@ -47,6 +48,7 @@ func (o *Orchestrator) preProcess(c *gin.Context) {
 	}
 	nsUUID := httpbase.GetCurrentNamespaceUUID(c)
 	requestID := commontrace.GetTraceIDInGinContext(c)
+	setPreflightParentSpan(c, oteltrace.SpanFromContext(c.Request.Context()))
 	ctx, tracer := o.preflightStarter.StartTrace(c.Request.Context(), c.FullPath(), requestID, nsUUID)
 	c.Request = c.Request.WithContext(ctx)
 	SetPreflightTracer(c, tracer)
@@ -77,7 +79,14 @@ func (o *Orchestrator) Dispatch(c *gin.Context, extractor MetadataExtractor, han
 		defer pt.End()
 	}
 
-	meta, err := extractor.Extract(c)
+	var (
+		meta *types.RequestMetadata
+		err  error
+	)
+	_ = WithGinStageSpan(c, "extract", func() error {
+		meta, err = extractor.Extract(c)
+		return err
+	})
 	if err != nil {
 		// The extractor has already rendered the protocol-specific error
 		// response.  Record the error on the preflight span so it is not

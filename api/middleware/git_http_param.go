@@ -1,11 +1,10 @@
 package middleware
 
 import (
-	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/base64"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -120,25 +119,22 @@ func gitAccountAuthenticator(store database.UserStore) gin.HandlerFunc {
 			return
 		}
 		user, err := store.FindByGitAccessToken(c.Request.Context(), token)
+		if errors.Is(err, errorx.ErrDatabaseNoRows) {
+			c.Next()
+			return
+		}
 		if err != nil {
-			if err := checkGitUserLookupError(c.Request.Context(), err); err != nil {
-				abortAuthentication(c, err)
-				return
-			}
-			c.Next()
-			return
-		}
-		if user == nil || (username != "" && username != user.Username) {
-			c.Next()
-			return
-		}
-		if err := checkGitUserAccount(user); err != nil {
 			abortAuthentication(c, err)
+			return
+		}
+		if user == nil || user.LoginFrozen || user.CheckAccountStatus() != nil || (username != "" && username != user.Username) {
+			abortAuthentication(c, errorx.ErrInvalidAuthHeader)
 			return
 		}
 		httpbase.SetCurrentUser(c, user.Username)
 		httpbase.SetCurrentUserUUID(c, user.UUID)
 		httpbase.SetAuthType(c, httpbase.AuthTypeGitAccessToken)
+		httpbase.SetCurrentTokenPermission(c, user.MatchedTokenPermission)
 		c.Next()
 	}
 }
@@ -151,11 +147,28 @@ func GitJWTAuthenticator(cfg *config.Config) (gin.HandlerFunc, error) {
 	if err != nil {
 		return nil, fmt.Errorf("initialize Git JWT revocation store: %w", err)
 	}
-	return gitJWTAuthenticator(cfg.JWT.SigningKey, database.NewUserStore(), rc), nil
+	return gitJWTAuthenticator(cfg, database.NewUserStore(), rc), nil
+}
+
+type gitJWTClaimsIdentity struct {
+	userUUID   string
+	issuedAt   int64
+	sessionID  string
+	repository string
 }
 
 // gitJWTAuthenticator revalidates the immutable user identity on every Git/LFS request.
-func gitJWTAuthenticator(key string, users database.UserStore, rc cache.RedisClient) gin.HandlerFunc {
+func gitJWTAuthenticator(cfg *config.Config, users database.UserStore, rc cache.RedisClient) gin.HandlerFunc {
+	return gitJWTStores{users: users, keys: database.NewSSHKeyStore(), repos: database.NewRepoStore()}.authenticator(cfg, rc)
+}
+
+type gitJWTStores struct {
+	users database.UserStore
+	keys  database.SSHKeyStore
+	repos database.RepoStore
+}
+
+func (s gitJWTStores) authenticator(cfg *config.Config, rc cache.RedisClient) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		header := c.GetHeader(types.HeaderAuthorization)
 		token := strings.TrimPrefix(header, types.HeaderBearerPrefix)
@@ -167,63 +180,76 @@ func gitJWTAuthenticator(key string, users database.UserStore, rc cache.RedisCli
 			c.Next()
 			return
 		}
-		if rc == nil {
-			httpbase.ServerError(c, fmt.Errorf("Git JWT revocation store unavailable"))
-			c.Abort()
+		if err := checkJWTBlacklist(c.Request.Context(), rc, nil, token); err != nil {
+			abortAuthentication(c, err)
 			return
 		}
-		revoked, err := rc.SIsMember(c.Request.Context(), jwtBlacklistKey, token)
+		identity, user, err := s.authenticate(c, cfg, token)
 		if err != nil {
 			abortAuthentication(c, err)
 			return
 		}
-		if revoked {
+		if user == nil || user.LoginFrozen || user.CheckAccountStatus() != nil || (basic && (username == "" || username != user.Username)) {
 			abortAuthentication(c, errorx.ErrInvalidAuthHeader)
 			return
 		}
-		uuid, repository, err := gitJWTIdentity(key, token)
-		if err != nil {
-			abortAuthentication(c, errorx.ErrInvalidAuthHeader)
+		if err := s.users.CheckTokenIdentity(c.Request.Context(), identity.userUUID, identity.issuedAt); err != nil {
+			abortAuthentication(c, err)
 			return
 		}
-		if repository != "" {
-			if err := authorizeGitReadRequest(c, repository); err != nil {
-				httpbase.ForbiddenError(c, err)
-				c.Abort()
+		if identity.repository == "" {
+			if err := checkGitAdminSessionIdle(c.Request.Context(), cfg, rc, user, identity.sessionID); err != nil {
+				abortAuthentication(c, err)
 				return
 			}
 		}
-		user, err := users.FindByUUID(c.Request.Context(), uuid)
-		if err != nil {
-			abortAuthentication(c, err)
-			return
-		}
-		if user == nil || user.LoginFrozen || (basic && (username == "" || username != user.Username)) {
-			abortAuthentication(c, errorx.ErrInvalidAuthHeader)
-			return
-		}
-		if err := checkGitUserAccount(user); err != nil {
-			abortAuthentication(c, err)
-			return
-		}
 		httpbase.SetCurrentUser(c, user.Username)
 		httpbase.SetCurrentUserUUID(c, user.UUID)
+		if identity.sessionID != "" {
+			httpbase.SetCurrentJWTSessionID(c, identity.sessionID)
+		}
 		httpbase.SetAuthType(c, httpbase.AuthTypeJwt)
 		c.Next()
 	}
 }
 
+// authenticate resolves the account only after validating each credential's scope.
+func (s gitJWTStores) authenticate(c *gin.Context, cfg *config.Config, token string) (gitJWTClaimsIdentity, *database.User, error) {
+	if cfg == nil {
+		return gitJWTClaimsIdentity{}, nil, errorx.ErrInvalidAuthHeader
+	}
+	identity, err := gitJWTIdentity(cfg.JWT.SigningKey, token)
+	if err != nil {
+		return s.authenticateLFS(c, cfg, token)
+	}
+	if identity.repository != "" {
+		if err := authorizeGitReadRequest(c, identity.repository); err != nil {
+			return identity, nil, err
+		}
+	}
+	user, err := s.users.FindByUUID(c.Request.Context(), identity.userUUID, gitJWTUserQueryOptions(identity.repository == "")...)
+	return identity, user, err
+}
+
 // gitJWTIdentity accepts login JWTs and the separately scoped Git read JWT format.
-func gitJWTIdentity(key, token string) (string, string, error) {
+func gitJWTIdentity(key, token string) (gitJWTClaimsIdentity, error) {
 	if claims, err := parseGitReadJWT(key, token); err == nil {
-		return claims.Subject, claims.Repository, nil
+		return gitJWTClaimsIdentity{
+			userUUID:   claims.Subject,
+			issuedAt:   issuedAtUnix(claims.IssuedAt),
+			repository: claims.Repository,
+		}, nil
 	}
 	claims := new(types.JWTClaims)
-	_, err := jwt.ParseWithClaims(token, claims, func(*jwt.Token) (interface{}, error) { return []byte(key), nil }, jwt.WithValidMethods([]string{"HS256"}), jwt.WithIssuer("OpenCSG"), jwt.WithExpirationRequired())
+	_, err := jwt.ParseWithClaims(token, claims, func(*jwt.Token) (interface{}, error) { return []byte(key), nil }, jwt.WithValidMethods([]string{"HS256"}), jwt.WithIssuer("OpenCSG"), jwt.WithExpirationRequired(), jwt.WithIssuedAt(), jwt.WithStrictDecoding())
 	if err != nil || claims.UUID == "" || len(claims.Audience) != 0 {
-		return "", "", errorx.ErrInvalidAuthHeader
+		return gitJWTClaimsIdentity{}, errorx.ErrInvalidAuthHeader
 	}
-	return claims.UUID, "", nil
+	return gitJWTClaimsIdentity{
+		userUUID:  claims.UUID,
+		issuedAt:  claims.IssuedAtUnix(),
+		sessionID: claims.ID,
+	}, nil
 }
 
 // authorizeGitReadRequest limits Git read JWTs to upload-pack and LFS downloads for one repo.
@@ -241,16 +267,7 @@ func authorizeGitReadRequest(c *gin.Context, repository string) error {
 		return nil
 	}
 	if c.Request.Method == "POST" && suffix == "/info/lfs/objects/batch" {
-		const limit = 4 << 20
-		body, err := io.ReadAll(io.LimitReader(c.Request.Body, limit+1))
-		c.Request.Body = io.NopCloser(bytes.NewReader(body))
-		if err != nil || len(body) > limit {
-			return errorx.ErrForbidden
-		}
-		var batch struct {
-			Operation string `json:"operation"`
-		}
-		if json.Unmarshal(body, &batch) == nil && batch.Operation == "download" {
+		if isReadOnlyLFSBatchBody(c) {
 			return nil
 		}
 	}

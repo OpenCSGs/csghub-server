@@ -179,6 +179,8 @@ var (
 	SceneDatasetSaleIncome SceneType = 41 // dataset sale income for seller
 
 	SceneExpiredNewUserPresent SceneType = 98 // auto expire registration present credit
+	// administrator deduction of a non-cash (bonus) balance
+	SceneAdminDeductBonus SceneType = 97
 	// unknow
 	SceneUnknow SceneType = 99 // unknow
 )
@@ -195,6 +197,26 @@ const (
 func (p RechargePurpose) IsValid() bool {
 	switch p {
 	case RechargePurposeMarket, RechargePurposeEmployeeCost, RechargePurposeCustomerPOC, RechargePurposeOther:
+		return true
+	default:
+		return false
+	}
+}
+
+// DeductBonusPurpose classifies an administrator's non-cash balance deduction so
+// the statement audit trail stays filterable, mirroring RechargePurpose.
+type DeductBonusPurpose string
+
+const (
+	DeductBonusPurposeAbnormalAccount     DeductBonusPurpose = "abnormal_account"
+	DeductBonusPurposeAccountCancellation DeductBonusPurpose = "account_cancellation"
+	DeductBonusPurposeRechargeError       DeductBonusPurpose = "recharge_error"
+	DeductBonusPurposeOther               DeductBonusPurpose = "other"
+)
+
+func (p DeductBonusPurpose) IsValid() bool {
+	switch p {
+	case DeductBonusPurposeAbnormalAccount, DeductBonusPurposeAccountCancellation, DeductBonusPurposeRechargeError, DeductBonusPurposeOther:
 		return true
 	default:
 		return false
@@ -241,7 +263,8 @@ type AcctEventReq struct {
 	SkuPriceCurrency  string          `json:"sku_price_currency"`
 	Quota             float64         `json:"quota"`
 	SubBillID         int64           `json:"sub_bill_id"`
-	Discount          float64         `json:"discount"`
+	Discount          float64         `json:"discount"`           // subscription price discount rate
+	NamespaceDiscount float64         `json:"namespace_discount"` // account-level (namespace) discount rate
 	DiscountNo        string          `json:"discount_no"`
 	RegularValue      float64         `json:"regular_value"`
 	PromptToken       float64         `json:"prompt_token"`
@@ -392,6 +415,21 @@ type RechargeReq struct {
 	Scene       SceneType       `json:"scene"`
 	Purpose     RechargePurpose `json:"purpose"`
 	PurposeDesc string          `json:"purpose_desc"`
+}
+
+// DeductBonusReq carries an administrator deduction of a non-cash (bonus)
+// balance and the server-bound operator identity. Value is positive; the
+// deduction statement is written with the negated value.
+type DeductBonusReq struct {
+	CurrentUser string  `json:"-"`
+	Value       float64 `json:"value" binding:"min=1"`
+	OpUID       string  `json:"op_uid"`
+	// EventUUID is a caller-generated idempotency key: retrying the same
+	// logical deduction with the same UUID hits the store's duplicate-event
+	// guard instead of deducting twice.
+	EventUUID   string             `json:"event_uuid"`
+	Purpose     DeductBonusPurpose `json:"purpose"`
+	PurposeDesc string             `json:"purpose_desc"`
 }
 
 type AcctQuotaReq struct {
@@ -683,22 +721,60 @@ type AcctPriceTimeRuleReq struct {
 	Description string `json:"description"`
 	Timezone    string `json:"timezone" binding:"max=64"`
 	Weekdays    int16  `json:"weekdays" binding:"required,min=1,max=127"`
-	StartMinute int16  `json:"start_minute" binding:"min=0,max=1439"`
-	EndMinute   int16  `json:"end_minute" binding:"min=0,max=1440"`
-	Priority    int    `json:"priority"`
+	// Windows are the spans of the day the rule applies to. When it is empty,
+	// StartMinute and EndMinute form the single window, as older clients send.
+	Windows         []AcctPriceTimeRuleWindow `json:"windows"`
+	StartMinute     int16                     `json:"start_minute" binding:"min=0,max=1439"`
+	EndMinute       int16                     `json:"end_minute" binding:"min=0,max=1440"`
+	ExcludeHolidays bool                      `json:"exclude_holidays"`
+	HolidayRegion   string                    `json:"holiday_region" binding:"max=32"`
+	Priority        int                       `json:"priority"`
+}
+
+// AcctPriceTimeRuleWindow is one span of the day: StartMinute inclusive and
+// EndMinute exclusive, in minutes of the local day of the rule's timezone.
+type AcctPriceTimeRuleWindow struct {
+	StartMinute int16 `json:"start_minute"`
+	EndMinute   int16 `json:"end_minute"`
 }
 
 type AcctPriceTimeRuleResp struct {
-	ID          int64     `json:"id"`
-	Name        string    `json:"name"`
-	Description string    `json:"description"`
-	Timezone    string    `json:"timezone"`
-	Weekdays    int16     `json:"weekdays"`
-	StartMinute int16     `json:"start_minute"`
-	EndMinute   int16     `json:"end_minute"`
-	Priority    int       `json:"priority"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID              int64                     `json:"id"`
+	Name            string                    `json:"name"`
+	Description     string                    `json:"description"`
+	Timezone        string                    `json:"timezone"`
+	Weekdays        int16                     `json:"weekdays"`
+	Windows         []AcctPriceTimeRuleWindow `json:"windows"`
+	StartMinute     int16                     `json:"start_minute"`
+	EndMinute       int16                     `json:"end_minute"`
+	ExcludeHolidays bool                      `json:"exclude_holidays"`
+	HolidayRegion   string                    `json:"holiday_region"`
+	Priority        int                       `json:"priority"`
+	CreatedAt       time.Time                 `json:"created_at"`
+	UpdatedAt       time.Time                 `json:"updated_at"`
+}
+
+// AcctHolidayDay is one public holiday of a region. Date is YYYY-MM-DD.
+type AcctHolidayDay struct {
+	ID     int64  `json:"id"`
+	Region string `json:"region"`
+	Date   string `json:"date"`
+	Name   string `json:"name"`
+}
+
+// AcctHolidayImportReq replaces every holiday of a region in one year with
+// Items. Each item's date must fall in Year.
+type AcctHolidayImportReq struct {
+	Region string           `json:"region" binding:"required,max=32"`
+	Year   int              `json:"year" binding:"required,min=1970,max=9999"`
+	Items  []AcctHolidayDay `json:"items"`
+}
+
+// AcctHolidayDayReq adds or replaces one holiday of a region.
+type AcctHolidayDayReq struct {
+	Region string `json:"region" binding:"required,max=32"`
+	Date   string `json:"date" binding:"required"`
+	Name   string `json:"name" binding:"max=128"`
 }
 
 // AcctTimedPriceReq selects the model API prices of a resource that apply at

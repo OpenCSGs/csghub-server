@@ -78,12 +78,13 @@ type OpenAIComponent interface {
 }
 
 type openaiComponentImpl struct {
-	userStore      database.UserStore
-	organStore     database.OrgStore
-	deployStore    database.DeployTaskStore
-	eventPub       *event.EventPublisher
-	extllmStore    database.LLMConfigStore
-	modelListCache cache.RedisClient
+	userStore       database.UserStore
+	organStore      database.OrgStore
+	deployStore     database.DeployTaskStore
+	eventPub        *event.EventPublisher
+	extllmStore     database.LLMConfigStore
+	modelListCache  cache.RedisClient
+	inferenceModels *inferenceModelCache
 	extendOpenai
 	modelIDBuilder         upstream.ModelIDBuilder
 	capacityPolicyDefaults commontypes.CapacityPolicy
@@ -751,6 +752,10 @@ func (m *openaiComponentImpl) buildExternalModel(ctx context.Context, cfg *datab
 //     not public (SecureLevel != EndpointPublic) and whose OwnerUUID does
 //     not match callerUUID are skipped.
 func (m *openaiComponentImpl) llmConfigToModel(ctx context.Context, cfg *database.LLMConfig, callerUUID string) (types.Model, bool) {
+	return m.convertLLMConfigToModel(ctx, cfg, callerUUID, false)
+}
+
+func (m *openaiComponentImpl) convertLLMConfigToModel(ctx context.Context, cfg *database.LLMConfig, callerUUID string, allowShared bool) (types.Model, bool) {
 	if commontypes.IsAutoRoutingConfig(cfg.Metadata) {
 		return types.Model{}, false
 	}
@@ -769,9 +774,9 @@ func (m *openaiComponentImpl) llmConfigToModel(ctx context.Context, cfg *databas
 
 		// Visibility: public (SecureLevel == EndpointPublic) internal models
 		// are visible to any caller; private (and legacy zero-value) models
-		// are owner-only. Serverless models are always public.
-		if info.SvcType != commontypes.ServerlessType &&
-			info.SecureLevel != commontypes.EndpointPublic && info.OwnerUUID != callerUUID {
+		// are owner-only (or active personal-share recipients on direct lookup).
+		// Serverless models are always public.
+		if !deploymentVisible(info, callerUUID) && (!allowShared || !m.hasSharedEndpointAccess(ctx, info, callerUUID)) {
 			return types.Model{}, false
 		}
 
@@ -780,6 +785,11 @@ func (m *openaiComponentImpl) llmConfigToModel(ctx context.Context, cfg *databas
 
 	// No csghub upstream found — external model.
 	return m.buildExternalModel(ctx, cfg, upstreams), true
+}
+
+func deploymentVisible(info *commontypes.InternalModelInfo, caller string) bool {
+	return info.SvcType == commontypes.ServerlessType || info.SecureLevel == commontypes.EndpointPublic ||
+		(info.OwnerUUID != "" && info.OwnerUUID == caller)
 }
 
 // getModelsFromLLMConfig reads all enabled llm_configs from the database
@@ -839,8 +849,12 @@ func (m *openaiComponentImpl) getModelsFromLLMConfig(ctx context.Context, req *t
 func (m *openaiComponentImpl) GetModelByID(c context.Context, req *types.GetModelByIDReq) (*types.Model, error) {
 	c, cancel := context.WithTimeout(c, types.LookupTimeout)
 	defer cancel()
-	req.Caller = m.resolveNamespaceSelection(c, callerOrDefault(req.Caller))
-	cfg, err := m.extllmStore.GetByModelNameForCaller(c, req.ModelID, req.Caller)
+	caller := m.resolveNamespaceSelection(c, callerOrDefault(req.Caller))
+	if m.inferenceModels != nil && !req.IncludeTimePrices &&
+		!commontypes.IsAutoRoutingModelID(m.AutoModelID(), strings.TrimSpace(req.ModelID)) {
+		return m.inferenceModels.resolve(c, req.ModelID, caller)
+	}
+	cfg, err := m.extllmStore.GetByModelNameForCaller(c, req.ModelID, caller)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get llm config by model name %q: %w", req.ModelID, err)
 	}
@@ -849,10 +863,18 @@ func (m *openaiComponentImpl) GetModelByID(c context.Context, req *types.GetMode
 		return nil, context.DeadlineExceeded
 	}
 	if cfg != nil && cfg.Enabled {
-		if model, ok := m.llmConfigToModel(c, cfg, req.Caller.NsUUID); ok {
+		if model, ok := m.convertLLMConfigToModel(c, cfg, caller.NsUUID, true); ok {
 			// Soft-fail: a price read error returns the model flagged as
 			// unconfigured, like the single-model path always did.
-			models, priceErr := m.enrichModelsWithPrice(c, []types.Model{model})
+			var (
+				models   []types.Model
+				priceErr error
+			)
+			if req.IncludeTimePrices {
+				models, priceErr = m.enrichModelsWithPrice(c, []types.Model{model})
+			} else {
+				models, priceErr = m.enrichModelsWithBasePrice(c, []types.Model{model})
+			}
 			if priceErr != nil {
 				slog.WarnContext(c, "failed to enrich model with prices", slog.Any("error", priceErr))
 			}

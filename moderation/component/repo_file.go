@@ -14,15 +14,20 @@ import (
 )
 
 type repoFileComponentImpl struct {
-	rfs database.RepoFileStore
-	rs  database.RepoStore
-	gs  gitserver.GitServer
+	upload *database.Repository
+	rfs    database.RepoFileStore
+	rs     database.RepoStore
+	gs     gitserver.GitServer
 }
 
 func NewRepoFileComponent(conf *config.Config) (RepoFileComponent, error) {
-	c := &repoFileComponentImpl{
-		rfs: database.NewRepoFileStore(),
-		rs:  database.NewRepoStore(),
+	return NewRepoFileComponentForCheck(conf, nil)
+}
+func NewRepoFileComponentForCheck(conf *config.Config, repo *database.Repository) (RepoFileComponent, error) {
+	rs, rfs := checkStores(repo)
+	c := &repoFileComponentImpl{rs: rs, rfs: rfs}
+	if repo != nil && repo.UploadCheck != nil && repo.UploadCheck.Commit != "" {
+		c.upload = repo
 	}
 	gs, err := git.NewGitServer(conf)
 	if err != nil {
@@ -83,28 +88,45 @@ func (c *repoFileComponentImpl) GenRepoFileRecordsBatch(ctx context.Context, rep
 	return nil
 }
 
-func (c *repoFileComponentImpl) createRepoFileRecords(ctx context.Context, repo database.Repository) error {
+func (c *repoFileComponentImpl) listRepoFiles(ctx context.Context, repo database.Repository) ([]*types.File, error) {
 	namespace, name := repo.NamespaceAndName()
+	var commit string
+	var expectedID int64
+	if repo.UploadCheck != nil {
+		commit = repo.UploadCheck.Commit
+		expectedID = repo.ID
+		if repo.UploadCheck.RepositoryID != 0 && repo.UploadCheck.RepositoryID != expectedID {
+			return nil, fmt.Errorf("upload does not belong to repository %d", repo.ID)
+		}
+	}
+	ref := repo.DefaultBranch
+	if commit != "" {
+		ref = commit
+	}
 	var (
 		files  []*types.File
 		cursor string
 	)
 	for {
 		resp, err := c.gs.GetTree(ctx, types.GetTreeRequest{
-			Namespace: namespace,
-			Name:      name,
-			RepoType:  repo.RepositoryType,
-			Ref:       repo.DefaultBranch,
-			Recursive: true,
-			Limit:     types.MaxFileTreeSize,
-			Cursor:    cursor,
+			ExpectedRepoID: expectedID,
+			Namespace:      namespace,
+			Name:           name,
+			RepoType:       repo.RepositoryType,
+			Ref:            ref,
+			Recursive:      true,
+			Limit:          types.MaxFileTreeSize,
+			Cursor:         cursor,
 		})
 		if resp == nil {
+			if commit != "" {
+				return nil, fmt.Errorf("missing tree at upload commit %s: %v", commit, err)
+			}
 			break
 		}
 
 		if err != nil {
-			return fmt.Errorf("failed to get repo %s/%s/%s file tree,%w", repo.RepositoryType, namespace, name, err)
+			return nil, fmt.Errorf("failed to get repo %s/%s/%s file tree,%w", repo.RepositoryType, namespace, name, err)
 		}
 		cursor = resp.Cursor
 
@@ -119,10 +141,23 @@ func (c *repoFileComponentImpl) createRepoFileRecords(ctx context.Context, repo 
 			break
 		}
 	}
-	//get all files
+	return files, nil
+}
+
+func (c *repoFileComponentImpl) createRepoFileRecords(ctx context.Context, repo database.Repository) error {
+	files, err := c.listRepoFiles(ctx, repo)
+	if err != nil {
+		return err
+	}
+	var commit, version string
+	if repo.UploadCheck != nil {
+		commit, version = repo.UploadCheck.Commit, repo.UploadCheck.Version
+	}
 	for _, file := range files {
 		// save repo files into db
 		rf := database.RepositoryFile{
+			UploadCommit:    commit,
+			UploadVersion:   version,
 			RepositoryID:    repo.ID,
 			Path:            file.Path,
 			FileType:        file.Type,
@@ -135,6 +170,9 @@ func (c *repoFileComponentImpl) createRepoFileRecords(ctx context.Context, repo 
 		var exists bool
 		var err error
 		if exists, err = c.rfs.Exists(ctx, rf); err != nil {
+			if commit != "" {
+				return err
+			}
 			slog.ErrorContext(ctx, "failed to check repository file exists", slog.Any("repo_id", repo.ID),
 				slog.String("file_path", rf.Path), slog.String("error", err.Error()))
 			continue
@@ -173,6 +211,38 @@ func (c *repoFileComponentImpl) DetectRepoSensitiveCheckStatus(ctx context.Conte
 		return status, c.rs.UpdateRepoSensitiveCheckStatus(ctx, repoId, status)
 	}
 
+	if c.upload != nil {
+		if err := c.verifyUploadFiles(ctx, repoId, branch); err != nil {
+			return status, err
+		}
+	}
 	status = types.SensitiveCheckPass
 	return status, c.rs.UpdateRepoSensitiveCheckStatus(ctx, repoId, status)
+}
+
+func (c *repoFileComponentImpl) verifyUploadFiles(ctx context.Context, repoID int64, branch string) error {
+	if c.upload.ID != repoID || c.upload.DefaultBranch != branch {
+		return fmt.Errorf("upload does not match repository or branch")
+	}
+	pending, err := c.rfs.BatchGetUnchcked(ctx, repoID, 0, 1)
+	if err != nil {
+		return err
+	}
+	if len(pending) > 0 {
+		return fmt.Errorf("model still has unchecked files")
+	}
+	files, err := c.rfs.BatchGet(ctx, repoID, 0, 1)
+	if err != nil || len(files) > 0 {
+		return err
+	}
+	// A pre-upgrade activity may have persisted only unversioned records.
+	// Let a fresh workflow rebuild them unless the pinned tree really is empty.
+	tree, err := c.listRepoFiles(ctx, *c.upload)
+	if err != nil {
+		return err
+	}
+	if len(tree) > 0 {
+		return fmt.Errorf("missing file records for upload version %s", c.upload.UploadCheck.Version)
+	}
+	return nil
 }

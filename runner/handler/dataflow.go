@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -48,6 +49,12 @@ func (h *DataflowHandler) CreateDataflowWorkflow(ctx *gin.Context) {
 		// The request carries object storage credentials in the template env and
 		// a user access token, so never log it verbatim.
 		slog.ErrorContext(ctx, "failed to create dataflow workflow", slog.Any("error", err), slog.Any("req", redactDataflowJobReq(&req)))
+		if errors.Is(err, component.ErrDataflowWorkflowNotCreated) {
+			// Definitively not created: tell the caller so it can drop the
+			// creation reservation instead of keeping it until reconciliation.
+			ctx.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
 		ctx.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}

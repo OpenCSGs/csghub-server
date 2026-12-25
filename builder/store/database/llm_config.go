@@ -498,13 +498,62 @@ func (s *lLMConfigStoreImpl) routableLLMConfigPredicate() string {
 // query. An unauthorized model surfaces as sql.ErrNoRows, i.e. (nil, nil),
 // exactly like a nonexistent one.
 func (s *lLMConfigStoreImpl) GetByModelNameForCaller(ctx context.Context, modelName string, caller *types.GatewayWhitelistCaller) (*LLMConfig, error) {
+	return s.lookupGatewayModel(ctx, modelName, caller, true)
+}
+
+// GetInferenceModelConfig loads only static inference configuration. Callers
+// must enforce whitelist grants and deployment ownership before exposing it.
+func (s *lLMConfigStoreImpl) GetInferenceModelConfig(ctx context.Context, modelName string) (*LLMConfig, error) {
+	return s.lookupGatewayModel(ctx, modelName, &types.GatewayWhitelistCaller{Bypass: true}, false)
+}
+
+// InferenceModelAccess returns nil for denied access and an empty map for
+// external models. Read deployment policy and grants in one database snapshot.
+func (s *lLMConfigStoreImpl) InferenceModelAccess(ctx context.Context, id int64, caller *types.GatewayWhitelistCaller) (map[int64]types.InferenceDeploymentAccess, error) {
+	var rows []struct {
+		ID      int64
+		Enabled bool
+		Info    *types.InternalModelInfo `bun:",type:jsonb"`
+	}
+	query := s.db.Operator.Core.NewSelect().Model((*LLMConfig)(nil)).
+		ColumnExpr("u.id, u.enabled, u.metadata->'internal_model_info' AS info").
+		Join("LEFT JOIN ai_gateway_upstreams u ON u.llm_config_id = llm_config.id AND u.source = ?", types.UpstreamSourceCSGHubDeploy).
+		Where("llm_config.id = ?", id).Where("llm_config.enabled")
+	if join, args := gatewayWhitelistJoin(caller); join != "" {
+		query = query.Join(join, args...)
+	}
+	if predicate := gatewayWhitelistPredicate(caller); predicate != "" {
+		query = query.Where(predicate)
+	}
+	if err := query.Scan(ctx, &rows); err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	deployments := make(map[int64]types.InferenceDeploymentAccess)
+	for _, row := range rows {
+		if row.ID == 0 {
+			continue // No deployment in the left join.
+		}
+		if row.Info == nil {
+			return nil, nil
+		}
+		deployments[row.ID] = types.InferenceDeploymentAccess{Enabled: row.Enabled, Info: *row.Info}
+	}
+	return deployments, nil
+}
+
+func (s *lLMConfigStoreImpl) lookupGatewayModel(ctx context.Context, modelName string, caller *types.GatewayWhitelistCaller, withAvailability bool) (*LLMConfig, error) {
 	var config LLMConfig
 	query := s.db.Operator.Core.NewSelect().Model(&config).
-		Relation("Repo").
-		Relation("Upstreams.HealthState").
-		Relation("Upstreams.CircuitState").
+		Relation("Repo", func(q *bun.SelectQuery) *bun.SelectQuery {
+			return q.Column("id", "path")
+		}).
 		Where("model_name = ?", modelName).
 		Where(s.routableLLMConfigPredicate())
+	if withAvailability {
+		query.Relation("Upstreams.HealthState").Relation("Upstreams.CircuitState")
+	} else {
+		query.Relation("Upstreams")
+	}
 	if join, joinArgs := gatewayWhitelistJoin(caller); join != "" {
 		query = query.Join(join, joinArgs...)
 	}

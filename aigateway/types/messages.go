@@ -252,9 +252,13 @@ type AnthropicStreamMessage struct {
 // AnthropicMessageContentText extracts the text content from a message's content field.
 // Handles both string content and []ContentBlock content.
 func AnthropicMessageContentText(raw json.RawMessage) string {
+	return strings.Join(anthropicMessageContentParts(raw), "\n")
+}
+
+func anthropicMessageContentParts(raw json.RawMessage) []string {
 	var asString string
 	if err := json.Unmarshal(raw, &asString); err == nil {
-		return asString
+		return []string{asString}
 	}
 	var blocks []AnthropicContentBlock
 	if err := json.Unmarshal(raw, &blocks); err == nil {
@@ -268,8 +272,10 @@ func AnthropicMessageContentText(raw json.RawMessage) string {
 			case "tool_result":
 				// tool_result content is user-supplied and should be checked
 				// by moderation.  It can be a string or an array of text blocks.
-				if text := AnthropicMessageContentText(b.Content); text != "" {
-					parts = append(parts, text)
+				for _, text := range anthropicMessageContentParts(b.Content) {
+					if text != "" {
+						parts = append(parts, text)
+					}
 				}
 			case "tool_use":
 				// tool_use input is model-generated but may contain user-influenced
@@ -279,9 +285,9 @@ func AnthropicMessageContentText(raw json.RawMessage) string {
 				}
 			}
 		}
-		return strings.Join(parts, "\n")
+		return parts
 	}
-	return ""
+	return nil
 }
 
 // ParseAnthropicContentBlocks parses a message content field (string or []block)

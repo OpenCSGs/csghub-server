@@ -9,8 +9,12 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
+	mockcluster "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/builder/deploy/cluster"
 	mockcom "opencsg.com/csghub-server/_mocks/opencsg.com/csghub-server/runner/component"
+	"opencsg.com/csghub-server/builder/deploy/cluster"
 	"opencsg.com/csghub-server/builder/testutil"
+	"opencsg.com/csghub-server/common/config"
 	"opencsg.com/csghub-server/common/types"
 )
 
@@ -91,4 +95,19 @@ func TestImagebuilderHandler_Build(t *testing.T) {
 			"error": "fail to imagebuilder build:some error",
 		})
 	})
+}
+
+func TestNewImagebuilderHandlerRejectsUnavailableClusterPool(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Cluster.SpaceNamespace = "spaces"
+
+	h, err := NewImagebuilderHandler(t.Context(), cfg, nil, nil)
+	require.Error(t, err)
+	require.Nil(t, h)
+
+	pool := mockcluster.NewMockPool(t)
+	pool.EXPECT().GetAllCluster().Return([]*cluster.Cluster{}).Once()
+	h, err = NewImagebuilderHandler(t.Context(), cfg, pool, nil)
+	require.Error(t, err)
+	require.Nil(t, h)
 }

@@ -55,6 +55,8 @@ func (s *fakeRepoTaskStore) UpdateStatusAndRepoSyncStatus(ctx context.Context, t
 		task.Status = types.MirrorRepoSyncFailed
 	case database.MirrorPause:
 		task.Status = types.MirrorQueued
+	case database.MirrorFatal:
+		task.Status = types.MirrorRepoSyncFatal
 	}
 	s.task = &task
 	return task, nil

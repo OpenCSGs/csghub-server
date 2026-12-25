@@ -11,6 +11,7 @@ import (
 )
 
 func TestScenarioConstraintStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesScenarioConstraint)
 	ctx := context.TODO()
 

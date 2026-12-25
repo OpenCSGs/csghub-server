@@ -12,7 +12,7 @@ import (
 // addDirectOrganizationMemberRoute leaves member binding search unavailable in CE.
 func addDirectOrganizationMemberRoute(_ *gin.RouterGroup, _ gin.HandlerFunc) {}
 
-func extendRoutes(api *gin.RouterGroup, _ middleware.MiddlewareCollection, _ *config.Config, h *handler.UserHandler) error {
+func extendRoutes(_ *gin.Engine, api *gin.RouterGroup, _ middleware.MiddlewareCollection, _ *config.Config, h *handler.UserHandler) error {
 	api.DELETE("/user/:username/close_account", h.CloseAccount)
 	return nil
 }

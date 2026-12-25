@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -170,4 +171,112 @@ func TestContentSafetyAdapter_Check(t *testing.T) {
 		assert.False(t, sensitive)
 		assert.Empty(t, reason)
 	})
+}
+
+func TestContentSafetyAdapter_CheckDetailedClassification(t *testing.T) {
+	ctx := context.Background()
+	model := &types.Model{
+		BaseModel:         types.BaseModel{ID: "guard-model"},
+		ExternalModelInfo: types.ExternalModelInfo{NeedSensitiveCheck: true},
+	}
+	baseReq := plan.ContentSafetyCheckRequest{
+		Task:       "messages",
+		Model:      model,
+		PromptText: "prompt text",
+		TenantID:   "tenant",
+		Streaming:  false,
+		Provider:   "prov-a",
+	}
+
+	t.Run("nil policy returns not_required", func(t *testing.T) {
+		adapter := &contentSafetyAdapter{}
+		verdict, reason, err := adapter.CheckDetailed(ctx, baseReq)
+		assert.NoError(t, err)
+		assert.Equal(t, types.InputSafetyVerdictNotRequired, verdict)
+		assert.Empty(t, reason)
+	})
+
+	t.Run("speech task returns not_required without calling policy", func(t *testing.T) {
+		policy := mockcomp.NewMockSensitivePolicy(t)
+		adapter := &contentSafetyAdapter{policy: policy}
+		req := baseReq
+		req.Task = "speech"
+		verdict, reason, err := adapter.CheckDetailed(ctx, req)
+		assert.NoError(t, err)
+		assert.Equal(t, types.InputSafetyVerdictNotRequired, verdict)
+		assert.Empty(t, reason)
+	})
+
+	cases := []struct {
+		name        string
+		shouldCheck bool
+		result      *rpc.CheckResult
+		policyErr   error
+		wantVerdict types.InputSafetyVerdict
+		wantReason  string
+	}{
+		{
+			name:        "policy explicitly exempts returns not_required",
+			shouldCheck: false,
+			result:      nil,
+			wantVerdict: types.InputSafetyVerdictNotRequired,
+		},
+		{
+			name:        "required check with explicit clean result returns allow",
+			shouldCheck: true,
+			result:      &rpc.CheckResult{IsSensitive: false},
+			wantVerdict: types.InputSafetyVerdictAllow,
+		},
+		{
+			name:        "required check with sensitive result returns block",
+			shouldCheck: true,
+			result:      &rpc.CheckResult{IsSensitive: true, Reason: "blocked"},
+			wantVerdict: types.InputSafetyVerdictBlock,
+			wantReason:  "blocked",
+		},
+		{
+			name:        "required check with pending result returns pending",
+			shouldCheck: true,
+			result:      &rpc.CheckResult{Pending: true},
+			wantVerdict: types.InputSafetyVerdictPending,
+		},
+		{
+			name:        "required check with nil result returns unavailable",
+			shouldCheck: true,
+			result:      nil,
+			wantVerdict: types.InputSafetyVerdictUnavailable,
+		},
+		{
+			name:        "required check with skipped result returns unavailable",
+			shouldCheck: true,
+			result:      &rpc.CheckResult{IsSensitive: false, Skipped: true},
+			wantVerdict: types.InputSafetyVerdictUnavailable,
+		},
+		{
+			name:        "policy error returns unavailable",
+			shouldCheck: false,
+			result:      nil,
+			policyErr:   errors.New("moderation rpc error"),
+			wantVerdict: types.InputSafetyVerdictUnavailable,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := mockcomp.NewMockSensitivePolicy(t)
+			policy.EXPECT().
+				CheckResponsesSensitive(mock.Anything, mock.Anything).
+				Return(tc.shouldCheck, tc.result, tc.policyErr).Once()
+
+			adapter := &contentSafetyAdapter{policy: policy}
+			verdict, reason, err := adapter.CheckDetailed(ctx, baseReq)
+			if tc.policyErr != nil {
+				assert.ErrorIs(t, err, tc.policyErr)
+			} else {
+				assert.NoError(t, err)
+			}
+			assert.Equal(t, tc.wantVerdict, verdict)
+			assert.Equal(t, tc.wantReason, reason)
+		})
+	}
 }

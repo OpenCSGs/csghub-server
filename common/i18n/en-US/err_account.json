@@ -25,5 +25,8 @@
     },
     "error.ACT-ERR-8": {
         "other": "The user or organization already has a discount in the selected time range"
+    },
+    "error.ACT-ERR-9": {
+        "other": "Invalid holiday calendar"
     }
 }

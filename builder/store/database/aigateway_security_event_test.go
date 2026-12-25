@@ -12,6 +12,7 @@ import (
 )
 
 func TestAIGatewaySecurityEventStore_Create(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewAIGatewaySecurityEventStoreWithDB(db)
 	mock.ExpectQuery(mockSQLPattern("INSERT INTO", "aigateway_security_events", "RETURNING", `"created_at"`)).
@@ -30,6 +31,7 @@ func TestAIGatewaySecurityEventStore_Create(t *testing.T) {
 }
 
 func TestAIGatewaySecurityEventStore_ListByRequestIDs(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewAIGatewaySecurityEventStoreWithDB(db)
 
@@ -52,6 +54,7 @@ func TestAIGatewaySecurityEventStore_ListByRequestIDs(t *testing.T) {
 }
 
 func TestAIGatewaySecurityEventStore_PurgeBefore(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewAIGatewaySecurityEventStoreWithDB(db)
 	cutoff := time.Now().Add(-24 * time.Hour)

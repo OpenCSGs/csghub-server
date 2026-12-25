@@ -1,10 +1,19 @@
 package types
 
 import (
+	"context"
 	"net/http"
 
 	commonType "opencsg.com/csghub-server/common/types"
 )
+
+// UpstreamCandidateFilter checks whether a candidate can serve this request.
+type UpstreamCandidateFilter func(context.Context, Model, commonType.UpstreamConfig) error
+
+// UpstreamFilterProvider supplies a request-local compatibility check.
+type UpstreamFilterProvider interface {
+	UpstreamCandidateFilter() UpstreamCandidateFilter
+}
 
 // RequestMetadata describes "what this request is" via lightweight parsing.
 // It is produced by the ExtractMetadata phase and does not involve any
@@ -12,6 +21,8 @@ import (
 type RequestMetadata struct {
 	// Protocol identifies the client protocol: "chat", "messages", "responses", ...
 	Protocol string
+	// EdgeFormat names the concrete HTTP operation approved for a Lite upstream.
+	EdgeFormat commonType.ApiFormat
 	// Task is the high-level task type: "chat", "messages", "text-to-image", ...
 	Task string
 	// Model is the model field being planned.  It starts as the raw model
@@ -52,6 +63,8 @@ type RequestMetadata struct {
 	// (e.g. *AnthropicMessagesRequest).  The Planner and Execute phase
 	// type-assert this field to access protocol-specific fields.
 	ParsedBody any
+	// CandidateFilter optionally validates upstream compatibility before selection.
+	CandidateFilter UpstreamCandidateFilter
 	// RequiredUpstreamID, when non-zero, forces the Planner's model
 	// resolver to select the upstream with this ID.  Used by the
 	// Responses protocol when the client supplies a previous_response_id
@@ -128,12 +141,27 @@ type RequestPlan struct {
 	// Safety holds the sensitive-content check result.  nil means no check
 	// was performed.
 	Safety *SafetyDecision
+	// InputSafetyVerdict records the explicit outcome of the planner's input
+	// content-safety check (not_required, allow, pending, block, unavailable).
+	// Empty means unproven/unknown.
+	InputSafetyVerdict InputSafetyVerdict
 	// Admission holds the capacity-admission decision (nil when admission
 	// did not apply, e.g. no upstream has an enabled CapacityPolicy). When
 	// present, Decision.Lease identifies the acquired Redis lease; the
 	// lease is released/finalized by the Orchestrator's safety-net defer and
 	// the per-protocol usage commit path.
 	Admission *AdmissionDecision
+	// CandidateFilter carries the request-local compatibility filter resolved
+	// during planning (including wire-protocol reachability) so execution-time
+	// alternate model resolution applies the exact same Phase 1 constraints.
+	CandidateFilter UpstreamCandidateFilter
+	// EdgeFormat preserves the Lite/Edge operation approved for this request so
+	// execution-time alternate model resolution enforces the same gate.
+	EdgeFormat commonType.ApiFormat
+	// RequiredUpstreamID preserves any upstream binding (such as Responses
+	// previous_response_id) so execution-time fallback knows switching is
+	// disallowed even when only RequestPlan is available.
+	RequiredUpstreamID int64
 	// ErrorCode categorizes a Plan-phase error so the protocol handler can
 	// choose the appropriate error response format.  It is only meaningful
 	// when Plan returns an error.  See PlanErrorCategory constants.
@@ -198,6 +226,29 @@ type ModelTarget struct {
 	AttemptTargets []commonType.UpstreamConfig
 }
 
+// InputSafetyVerdict records the explicit outcome of the planner's input
+// content-safety check so downstream executors (notably Messages, which has no
+// response-side moderation gate) never mistake a fail-open planner error or an
+// unfinished async check for an explicit allow.
+type InputSafetyVerdict string
+
+const (
+	// InputSafetyVerdictNotRequired marks a request explicitly exempted by
+	// policy (model not enrolled, whitelist match, empty prompt, or speech).
+	InputSafetyVerdictNotRequired InputSafetyVerdict = "not_required"
+	// InputSafetyVerdictAllow marks an authoritative clean verdict returned by
+	// moderation.
+	InputSafetyVerdictAllow InputSafetyVerdict = "allow"
+	// InputSafetyVerdictPending marks an asynchronous prompt check still in
+	// flight under the request's moderation session ID.
+	InputSafetyVerdictPending InputSafetyVerdict = "pending"
+	// InputSafetyVerdictBlock marks an authoritative sensitive-content block.
+	InputSafetyVerdictBlock InputSafetyVerdict = "block"
+	// InputSafetyVerdictUnavailable marks a required check that did not yield
+	// an authoritative verdict (RPC/policy error, nil CheckResult, or Skipped).
+	InputSafetyVerdictUnavailable InputSafetyVerdict = "unavailable"
+)
+
 // SafetyDecision describes the result of a sensitive-content check.
 type SafetyDecision struct {
 	// IsSensitive is true when the input was flagged by the moderation policy.
@@ -227,6 +278,15 @@ type HTTPResponseWriter interface {
 	http.Flusher
 }
 
+// IsBound reports whether this request is pinned to a specific upstream or
+// conversation target and must not switch upstream or model on failure.
+func (p *RequestPlan) IsBound() bool {
+	if p == nil {
+		return false
+	}
+	return p.RequiredUpstreamID != 0 || (p.AutoRoute != nil && p.AutoRoute.Pinned)
+}
+
 // AutoRouteAlternatesRemaining reports how many ranked models are still
 // held in reserve for this request.  The attempt loop consumes them as it
 // tries them, so this is the live remaining budget rather than what the
@@ -247,4 +307,17 @@ func (p *RequestPlan) TakeAutoRouteAlternate() *AutoRouteCandidate {
 	next := p.AutoRoute.Alternates[0]
 	p.AutoRoute.Alternates = p.AutoRoute.Alternates[1:]
 	return &next
+}
+
+// TakeSuccessfulAdmissionLease transfers completion to the usage worker
+// after Execute has received a successful upstream response. On failed or
+// cancelled requests the Orchestrator still owns release. Call only from
+// the synchronous Execute path before starting the usage worker.
+func (p *RequestPlan) TakeSuccessfulAdmissionLease(ctx context.Context, status int) *AdmissionLease {
+	if p == nil || p.Admission == nil || status < 200 || status >= 300 || ctx.Err() != nil {
+		return nil
+	}
+	lease := p.Admission.Lease
+	p.Admission.Lease = nil
+	return lease
 }

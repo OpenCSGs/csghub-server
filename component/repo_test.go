@@ -229,7 +229,7 @@ func TestRepoComponentCreateForkWritesOwnerTuple(t *testing.T) {
 		Object:   rebac.NamespaceObject("alice-namespace-uuid"),
 	}).Return(rebac.Decision{Allowed: true}, nil).Once()
 	createdRepo := &database.Repository{ID: 100, RepositoryType: types.ModelRepo}
-	repo.mocks.stores.RepoMock().EXPECT().CreateRepo(ctx, mock.MatchedBy(func(got database.Repository) bool { return !got.Private })).Return(createdRepo, nil).Once()
+	repo.mocks.stores.RepoMock().EXPECT().CreateRepo(ctx, mock.MatchedBy(func(got database.Repository) bool { return got.Private == (got.NewUploadReview != nil) })).Return(createdRepo, nil).Once()
 
 	repo.mocks.stores.RecomMock().EXPECT().UpsertScore(ctx, mock.Anything).Return(nil).Once()
 	repo.mocks.gitServer.EXPECT().CreateFork(ctx, mock.AnythingOfType("gitserver.CreateForkReq")).Return(nil).Once()
@@ -535,7 +535,7 @@ func TestRepoComponent_PublicToUser(t *testing.T) {
 		ObjectType:  rebac.ObjectTypeRepository,
 		Consistency: rebac.ConsistencyHigher,
 	}).Return(rebac.ListObjectsResult{Objects: []rebac.Object{rebac.RepositoryObject(42)}}, nil)
-	repo.mocks.stores.RepoMock().On("PublicToUserWithAccess", ctx, types.ModelRepo, mock.Anything, filter, 10, 1).Return(mrepos, 100, nil)
+	repo.mocks.stores.RepoMock().On("PublicToUserWithAccess", ctx, types.ModelRepo, mock.Anything, filter, 10, 1).Return(mrepos, &types.RepoPageMeta{Total: 100, TotalExact: true}, nil)
 
 	repos, count, err := repo.PublicToUser(ctx, types.ModelRepo, "user", &types.RepoFilter{}, 10, 1)
 	require.Equal(t, mrepos, repos)
@@ -591,7 +591,7 @@ func TestRepoComponent_AdminAuthorizedReadScope(t *testing.T) {
 	repositories := []*database.Repository{{ID: 42, Private: true}}
 	repo.mocks.stores.RepoMock().EXPECT().PublicToUserWithAccess(ctx, types.ModelRepo,
 		database.NewRepositoryAccessScope(database.RepositoryAccessAdmin, nil), filter, 10, 2).
-		Return(repositories, 1, nil).Once()
+		Return(repositories, &types.RepoPageMeta{Total: 1, TotalExact: true}, nil).Once()
 
 	result, total, err := repo.PublicToUser(ctx, types.ModelRepo, "module-admin", filter, 10, 2)
 	require.NoError(t, err)
@@ -790,6 +790,7 @@ func TestRepoComponent_CreateFile(t *testing.T) {
 
 			mockedRepo := &database.Repository{ID: 123, DefaultBranch: "main"}
 			repo.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").Return(mockedRepo, nil)
+			repo.mocks.stores.ProtectedBranchMock().EXPECT().ListByRepoID(ctx, mockedRepo.ID).Return(nil, nil).Once()
 			mockUserRepoAdminPermission(ctx, repo.mocks.stores, "user")
 			expectReBACCheck(repo, true)
 			repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "un").Return(database.User{
@@ -895,6 +896,7 @@ func TestRepoComponent_UpdateFile(t *testing.T) {
 
 			mockedRepo := &database.Repository{ID: 123, DefaultBranch: "main"}
 			repo.mocks.stores.RepoMock().EXPECT().FindByPath(ctx, types.ModelRepo, "ns", "n").Return(mockedRepo, nil)
+			repo.mocks.stores.ProtectedBranchMock().EXPECT().ListByRepoID(ctx, mockedRepo.ID).Return(nil, nil).Once()
 			mockUserRepoAdminPermission(ctx, repo.mocks.stores, "user")
 			expectReBACCheck(repo, true)
 			repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, "un").Return(database.User{
@@ -1050,6 +1052,7 @@ func TestRepoComponent_CreateFileIgnoresPackageSyncFailure(t *testing.T) {
 	ctx := context.TODO()
 	repo := initializeTestRepoComponent(ctx, t)
 	dbRepo := setupSkillFileWrite(t, repo, ctx, true)
+	repo.mocks.stores.ProtectedBranchMock().EXPECT().ListByRepoID(ctx, dbRepo.ID).Return(nil, nil).Once()
 	syncDone := expectAsyncPackageBranchResolveFailure(t, repo, types.SkillRepo, "ns", "n", "main")
 
 	req := &types.CreateFileReq{
@@ -1074,7 +1077,8 @@ func TestRepoComponent_CreateFileIgnoresPackageSyncFailure(t *testing.T) {
 func TestRepoComponent_UpdateFileIgnoresPackageSyncFailure(t *testing.T) {
 	ctx := context.TODO()
 	repo := initializeTestRepoComponent(ctx, t)
-	setupSkillFileWrite(t, repo, ctx, true)
+	dbRepo := setupSkillFileWrite(t, repo, ctx, true)
+	repo.mocks.stores.ProtectedBranchMock().EXPECT().ListByRepoID(ctx, dbRepo.ID).Return(nil, nil).Once()
 	syncDone := expectAsyncPackageBranchResolveFailure(t, repo, types.SkillRepo, "ns", "n", "main")
 
 	req := &types.UpdateFileReq{
@@ -5117,6 +5121,7 @@ func TestRepoComponent_CommitFiles(t *testing.T) {
 
 	user := database.User{}
 	user.Username = "user_name"
+	user.ID = 37
 	repoComp.mocks.stores.UserMock().EXPECT().FindByUsername(mock.Anything, user.Username).Return(user, nil).Twice()
 	expectReBACCheck(repoComp, true)
 
@@ -5139,6 +5144,7 @@ func TestRepoComponent_CommitFiles(t *testing.T) {
 		Revision:    "main",
 		CurrentUser: user.Username,
 		Message:     "msg",
+		StartSha:    "base",
 		Files: []types.CommitFileReq{
 			{
 				Path:    "a.go",
@@ -5157,6 +5163,8 @@ func TestRepoComponent_CommitFiles(t *testing.T) {
 		Username:  user.Username,
 		Email:     user.Email,
 		Message:   req.Message,
+		UserId:    user.ID,
+		StartSha:  req.StartSha,
 		Files: []gitserver.CommitFile{
 			{
 				Path:    "a.go",
@@ -6319,7 +6327,7 @@ func TestRepoComponent_UpdateRepoAdminAuthorized(t *testing.T) {
 		t.Run(string(repoType), func(t *testing.T) {
 			ctx := types.WithAdminAuthorization(context.Background())
 			repo := initializeTestRepoComponent(ctx, t)
-			repository := &database.Repository{ID: 42, Private: true, DefaultBranch: "main", RepositoryType: repoType}
+			repository := &database.Repository{ID: 42, Path: "organization/repository", Private: true, DefaultBranch: "main", RepositoryType: repoType}
 			req := types.UpdateRepoReq{
 				Username: "module-admin", Namespace: "organization", Name: "repository", RepoType: repoType,
 				Private: tea.Bool(false), XnetEnabled: tea.Bool(true),
@@ -6335,12 +6343,18 @@ func TestRepoComponent_UpdateRepoAdminAuthorized(t *testing.T) {
 				Return(database.Namespace{NamespaceType: database.OrgNamespace}, nil).Once()
 			repo.mocks.stores.UserMock().EXPECT().FindByUsername(ctx, req.Username).
 				Return(database.User{Username: req.Username}, nil).Once()
-			repo.mocks.gitServer.EXPECT().UpdateRepo(ctx, mock.MatchedBy(func(request gitserver.UpdateRepoReq) bool {
-				return request.RepoType == repoType && request.Namespace == req.Namespace && request.Name == req.Name && !request.Private
-			})).Return(&gitserver.CreateRepoResp{}, nil).Once()
+			var enable *types.ModelXnetEnableOptions
 			var visibilitySetting []interface{}
 			if repoType == types.ModelRepo {
-				visibilitySetting = append(visibilitySetting, types.RepositoryUpdateOptions{Private: new(false)})
+				enable = expectModelXnetEnableReadiness(t, repo, repository)
+				repo.mocks.stores.RepoMock().EXPECT().
+					VerifyModelXnetUpdateReady(ctx, repository.ID).Return(nil).Once()
+				visibilitySetting = append(visibilitySetting, types.RepositoryUpdateOptions{Private: new(false), ModelXnetEnable: enable})
+			}
+			if enable == nil {
+				repo.mocks.gitServer.EXPECT().UpdateRepo(ctx, mock.MatchedBy(func(request gitserver.UpdateRepoReq) bool {
+					return request.RepoType == repoType && request.Namespace == req.Namespace && request.Name == req.Name && !request.Private
+				})).Return(&gitserver.CreateRepoResp{}, nil).Once()
 			}
 			repo.mocks.stores.RepoMock().EXPECT().UpdateRepo(ctx, mock.MatchedBy(func(updated database.Repository) bool {
 				return !updated.Private && updated.XnetEnabled
@@ -6556,6 +6570,7 @@ func TestRepoComponent_UpdateRepoPendingPublish(t *testing.T) {
 				ctx = types.WithAdminAuthorization(ctx)
 			}
 			comp := initializeTestRepoComponent(ctx, t)
+			comp.config.SensitiveCheck.Enable = true
 			repo := &database.Repository{ID: 1, Path: "ns/model", RepositoryType: types.ModelRepo,
 				Private: tc.private, PendingPublish: tc.pending, SyncStatus: tc.syncStatus, SensitiveCheckStatus: tc.sensitive}
 			comp.mocks.stores.RepoMock().EXPECT().Find(ctx, "ns", "model", "model").Return(repo, nil)

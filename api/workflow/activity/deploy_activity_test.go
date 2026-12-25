@@ -468,7 +468,7 @@ func TestBuildFailed(t *testing.T) {
 		TaskType: 0,
 		Status:   0,
 		Message:  "",
-		DeployID: 0,
+		DeployID: deploy.ID,
 		Deploy:   deploy,
 	}
 
@@ -482,14 +482,14 @@ func TestBuildFailed(t *testing.T) {
 
 	tester.mockClusterStore.EXPECT().ByClusterID(mock.Anything, mock.Anything).Return(database.ClusterInfo{}, nil)
 
-	tester.mockGitServer.EXPECT().GetRepoLastCommit(mock.Anything, mock.Anything).Return(&types.Commit{}, nil)
+	prepareSpaceActivity(t, tester, buildTask, types.DOCKER.Name)
 	tester.mockDeployTaskStore.EXPECT().UpdateDeployTask(mock.Anything, mock.Anything).Return(nil).Maybe()
 	tester.mockDeployTaskStore.EXPECT().GetLastTaskByType(mock.Anything, mock.Anything, mock.Anything).Return(buildTask, nil)
 	tester.mockDeployTaskStore.EXPECT().UpdateInTx(mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 	tester.mockSpaceStore.EXPECT().ByID(mock.Anything, mock.Anything).Return(&database.Space{
 		Repository:   deploy.Repository,
 		ID:           1,
-		Sdk:          "gradio",
+		Sdk:          "docker",
 		RepositoryID: deploy.Repository.ID,
 	}, nil)
 	tester.expectDispatch()
@@ -548,10 +548,10 @@ func TestDeploy(t *testing.T) {
 
 	runTask := &database.DeployTask{
 		ID:       1,
-		TaskType: 0,
+		TaskType: common.TaskTypeDeploy,
 		Status:   0,
 		Message:  "",
-		DeployID: 0,
+		DeployID: deploy.ID,
 		Deploy:   deploy,
 	}
 
@@ -580,14 +580,12 @@ func TestDeploy(t *testing.T) {
 		}
 		return req.DeployExtend.Tolerations[0].Key == "foo"
 	})).Return(&types.RunResponse{
-		DeployID: 0,
+		DeployID: deploy.ID,
 		Code:     0,
 		Message:  "",
 	}, nil)
 	tester.mockLogReporter.EXPECT().Report(mock.Anything).Return().Maybe()
-	tester.mockGitServer.EXPECT().GetRepoLastCommit(mock.Anything, mock.Anything).Return(&types.Commit{
-		ID: "1234567",
-	}, nil)
+	prepareSpaceActivity(t, tester, runTask, types.GRADIO.Name)
 	tester.ctx = context.WithValue(tester.ctx, "test", "test")
 
 	tester.mockClusterStore.EXPECT().FindNodeByClusterID(mock.Anything, runTask.Deploy.ClusterID).Return([]database.ClusterNode{

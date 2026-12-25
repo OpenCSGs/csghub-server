@@ -13,6 +13,7 @@ import (
 
 // TestSyncVersionStore_CRUD checks inserts, batch affected rows, and path/type lookup predicates.
 func TestSyncVersionStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	store := database.NewSyncVersionStoreWithDB(db)
 	ctx := context.Background()
@@ -40,6 +41,7 @@ func TestSyncVersionStore_CRUD(t *testing.T) {
 
 // TestSyncVersionStore_BatchDeleteOthers checks retained paths and repository-type scope.
 func TestSyncVersionStore_BatchDeleteOthers(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	mock.ExpectExec(mockSQLPattern(`DELETE FROM "sync_versions" AS "sync_version" WHERE (repo_path not in ('foo/bar', 'foo/baz') and repo_type = 'model')`)).
 		WillReturnResult(sqlmock.NewResult(0, 2))
@@ -48,6 +50,7 @@ func TestSyncVersionStore_BatchDeleteOthers(t *testing.T) {
 
 // TestSyncVersionStore_FindWithBatch checks zero-based batch offsets and version ordering.
 func TestSyncVersionStore_FindWithBatch(t *testing.T) {
+	t.Parallel()
 	db, mock := newMockStoreDB(t)
 	mock.ExpectQuery(mockSQLPattern(
 		"SELECT",
@@ -63,6 +66,7 @@ func TestSyncVersionStore_FindWithBatch(t *testing.T) {
 
 // TestSyncVersionStore_DeleteOldVersions checks the latest-version subquery and propagates delete failures.
 func TestSyncVersionStore_DeleteOldVersions(t *testing.T) {
+	t.Parallel()
 	for _, fail := range []bool{false, true} {
 		db, mock := newMockStoreDB(t)
 		q := mock.ExpectExec(mockSQLPattern(`DELETE FROM "sync_versions" WHERE ((repo_path, repo_type, version) NOT IN (SELECT DISTINCT ON (repo_path, repo_type) "repo_path", "repo_type", "version" FROM "sync_versions" ORDER BY "repo_path", "repo_type", "version" DESC))`))
@@ -82,6 +86,7 @@ func TestSyncVersionStore_DeleteOldVersions(t *testing.T) {
 
 // TestSyncVersionStore_Complete checks the inclusive version boundary and all repository identity fields.
 func TestSyncVersionStore_Complete(t *testing.T) {
+	t.Parallel()
 	for _, affected := range []int64{2, 0} {
 		db, mock := newMockStoreDB(t)
 		mock.ExpectExec(mockSQLPattern(`UPDATE "sync_versions" AS "sync_version" SET completed = TRUE WHERE (source_id = 123 AND repo_path = 'foo/bar' AND repo_type = 'model' AND version <= 110)`)).

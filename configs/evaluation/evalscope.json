@@ -19,6 +19,11 @@
       "image": "opencsghq/evalscope:1.11.1-npu-310p",
       "driver_version": "9.0.1",
       "engine_version": "1.11.1"
+    },
+    {
+      "compute_type": "gpgpu",
+      "image": "opencsghq/evalscope:1.11.1-metax",
+      "engine_version": "1.11.1"
     }
   ],
   "supported_archs": [

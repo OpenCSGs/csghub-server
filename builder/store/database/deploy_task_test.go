@@ -15,6 +15,7 @@ import (
 
 // TestDeployTaskStore_CRUD verifies deployment lifecycle queries with deterministic creation order.
 func TestDeployTaskStore_CRUD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDeployTask)
 
 	ctx := context.TODO()
@@ -100,6 +101,7 @@ func TestDeployTaskStore_CRUD(t *testing.T) {
 
 // TestDeployTaskStore_StopDeploy covers optional repository links and repeated stops.
 func TestDeployTaskStore_StopDeploy(t *testing.T) {
+	t.Parallel()
 	sqlFixturesDeployTask.RunCases(t, func(t *testing.T) []testutil.SQLFixtureCase {
 		var fixtureCases []testutil.SQLFixtureCase
 
@@ -163,6 +165,7 @@ func TestDeployTaskStore_StopDeploy(t *testing.T) {
 }
 
 func TestDeployTaskStore_GetLatestDeployBySvcNameReturnsLatest(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDeployTask)
 	ctx := context.TODO()
 
@@ -180,6 +183,7 @@ func TestDeployTaskStore_GetLatestDeployBySvcNameReturnsLatest(t *testing.T) {
 }
 
 func TestDeployTaskStore_DeleteNow(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDeployTask)
 
 	ctx := context.TODO()
@@ -217,6 +221,7 @@ func TestDeployTaskStore_DeleteNow(t *testing.T) {
 }
 
 func TestDeployTaskStore_DeployTaskCRUD(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDeployTask)
 
 	ctx := context.TODO()
@@ -254,6 +259,7 @@ func TestDeployTaskStore_DeployTaskCRUD(t *testing.T) {
 }
 
 func TestDeployTaskStore_GetNewTaskAfter(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDeployTask)
 
 	ctx := context.TODO()
@@ -313,6 +319,7 @@ func TestDeployTaskStore_GetNewTaskAfter(t *testing.T) {
 }
 
 func TestDeployTaskStore_UpdateInTx(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDeployTask)
 
 	ctx := context.TODO()
@@ -374,6 +381,7 @@ func TestDeployTaskStore_UpdateInTx(t *testing.T) {
 }
 
 func TestDeployTaskStore_GetRunningDeployByUserUUID(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDeployTask)
 	ctx := context.TODO()
 
@@ -407,6 +415,7 @@ func TestDeployTaskStore_GetRunningDeployByUserUUID(t *testing.T) {
 }
 
 func TestDeployTaskStore_RunningVisibleToUser(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDeployTask)
 	ctx := context.TODO()
 
@@ -567,6 +576,7 @@ func TestDeployTaskStore_RunningVisibleToUser(t *testing.T) {
 }
 
 func TestDeployTaskStore_ListAllDeploys(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDeployTask)
 	ctx := context.TODO()
 
@@ -661,6 +671,7 @@ func TestDeployTaskStore_ListAllDeploys(t *testing.T) {
 }
 
 func TestDeployTaskStore_ListAllRunningDeploys(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDeployTask)
 	ctx := context.TODO()
 
@@ -670,7 +681,7 @@ func TestDeployTaskStore_ListAllRunningDeploys(t *testing.T) {
 		{UserID: 111, Type: 1, Status: common.Running, DeployName: "running1"},
 		{UserID: 111, Type: 2, Status: common.Stopped, DeployName: "stopped1"},
 		{UserID: 222, Type: 1, Status: common.Running, DeployName: "running2"},
-		{UserID: 222, Type: 2, Status: common.Deploying, DeployName: "deploy1"},
+		{UserID: 222, Type: 2, Status: common.Sleeping, DeployName: "sleeping1"},
 	}
 
 	for _, dp := range deploys {
@@ -692,6 +703,7 @@ func TestDeployTaskStore_ListAllRunningDeploys(t *testing.T) {
 }
 
 func TestDeployTaskStore_ListDeployBytype(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDeployTask)
 	ctx := context.TODO()
 
@@ -755,6 +767,7 @@ func TestDeployTaskStore_ListDeployBytype(t *testing.T) {
 }
 
 func TestDeployTaskStore_ListFinetunesByOwnerNamespace(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDeployTask)
 	ctx := context.TODO()
 	store := database.NewDeployTaskStoreWithDB(db)
@@ -809,6 +822,7 @@ func TestDeployTaskStore_ListFinetunesByOwnerNamespace(t *testing.T) {
 }
 
 func TestDeployTaskStore_ListDeployByOwnerNamespace(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDeployTask)
 	ctx := context.TODO()
 	store := database.NewDeployTaskStoreWithDB(db)
@@ -854,6 +868,7 @@ func TestDeployTaskStore_ListDeployByOwnerNamespace(t *testing.T) {
 }
 
 func TestDeployTaskStore_DeleteDeployByID(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDeployTask)
 
 	ctx := context.TODO()
@@ -894,6 +909,7 @@ func TestDeployTaskStore_DeleteDeployByID(t *testing.T) {
 }
 
 func TestDeployTaskStore_GetLatestDeploysBySpaceIDs(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDeployTask)
 	ctx := context.TODO()
 	store := database.NewDeployTaskStoreWithDB(db)
@@ -990,6 +1006,7 @@ func TestDeployTaskStore_GetLatestDeploysBySpaceIDs(t *testing.T) {
 }
 
 func TestDeployTaskStore_ListServerless_Search(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDeployTask)
 	ctx := context.TODO()
 
@@ -1253,6 +1270,7 @@ func TestDeployTaskStore_ListServerless_Search(t *testing.T) {
 }
 
 func TestDeployTaskStore_GetClusterDeploys(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDeployTask)
 	ctx := context.TODO()
 
@@ -1522,6 +1540,7 @@ func TestDeployTaskStore_GetClusterDeploys(t *testing.T) {
 }
 
 func TestDeployTaskStore_CountRunningDeploysByNodeName(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDeployTask)
 	ctx := context.TODO()
 
@@ -1634,6 +1653,7 @@ func TestDeployTaskStore_CountRunningDeploysByNodeName(t *testing.T) {
 }
 
 func TestDeployTaskStore_ListDeploysByTimeRange(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDeployTask)
 	ctx := context.TODO()
 
@@ -1755,6 +1775,7 @@ func TestDeployTaskStore_ListDeploysByTimeRange(t *testing.T) {
 }
 
 func TestDeployTaskStore_CountByRepoID(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDeployTask)
 	ctx := context.TODO()
 
@@ -1785,6 +1806,7 @@ func TestDeployTaskStore_CountByRepoID(t *testing.T) {
 }
 
 func TestDeployTaskStore_FindActiveDeployByNameAndType(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDeployTask)
 	ctx := context.TODO()
 
@@ -1842,6 +1864,7 @@ func TestDeployTaskStore_FindActiveDeployByNameAndType(t *testing.T) {
 }
 
 func TestDeployTaskStore_FindActiveDeployByName(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDeployTask)
 	ctx := context.TODO()
 	store := database.NewDeployTaskStoreWithDB(db)
@@ -1866,6 +1889,7 @@ func TestDeployTaskStore_FindActiveDeployByName(t *testing.T) {
 }
 
 func TestDeployTaskStore_UpdateDeployStatusCAS(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDeployTask)
 
 	ctx := context.TODO()
@@ -1931,6 +1955,7 @@ func TestDeployTaskStore_UpdateDeployStatusCAS(t *testing.T) {
 }
 
 func TestDeployTaskStore_UpdateDeploySpec(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDeployTask)
 
 	ctx := context.TODO()
@@ -1975,6 +2000,7 @@ func TestDeployTaskStore_UpdateDeploySpec(t *testing.T) {
 }
 
 func TestDeployTaskStore_UpdateDeployColumnsIfNotDeleted(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDeployTask)
 	ctx := context.TODO()
 
@@ -2023,6 +2049,7 @@ func TestDeployTaskStore_UpdateDeployColumnsIfNotDeleted(t *testing.T) {
 }
 
 func TestDeployTaskStore_UpdateInTxSkipsDeletedDeploy(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesDeployTask)
 
 	ctx := context.TODO()
@@ -2224,7 +2251,10 @@ var sqlFixturesDeployTask = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"rows":[[86,321,26,"","",null,null,"","",null,"foo",456,0,123,null,0,null,0,0,"s1","","",0,3,null,"","",0,"",null,null,null,"","","",{"bytes":"W10="},null,{"bytes":"bnVsbA=="},null,null,null,0,{"time":"2026-11-13T15:47:07.166828Z"},{"time":"2026-11-13T15:47:07.166828Z"},{"time":"2026-11-13T15:47:07.166828Z"}]],"sql_ref":"selectDeploys_a60eaad","columns_ref":"deploysFields_d81a837"},
 {"columns":["count"],"rows":[[1]],"sql_ref":"selectDeploys_e17b6de"},
 {"rows":[[86,321,26,"","",null,null,"","",null,"foo",456,0,123,null,0,null,0,0,"s1","","",0,3,null,"","",0,"",null,null,null,"","","",{"bytes":"W10="},null,{"bytes":"bnVsbA=="},null,null,null,0,{"time":"2026-11-13T15:47:07.166828Z"},{"time":"2026-11-13T15:47:07.166828Z"},{"time":"2026-11-13T15:47:07.166828Z"}]],"sql_ref":"selectDeploys_02919da","columns_ref":"deploysFields_d81a837"},
-{"affected":1,"sql":"Update deploys set status = 27 where id = 86 and repo_id = 123"},
+{"tx":"begin"},
+{"sql":"SELECT \"deploy\".\"type\" FROM \"deploys\" AS \"deploy\" WHERE (id = 86) AND (repo_id = 123) FOR UPDATE","columns":["type"],"rows":[[3]]},
+{"sql":"UPDATE \"deploys\" AS \"deploy\" SET status = 27 WHERE (id = 86) AND (repo_id = 123)","affected":1},
+{"tx":"commit"},
 {"rows":[[86,321,27,"","",null,null,"","",null,"foo",456,0,123,null,0,null,0,0,"s1","","",0,3,null,"","",0,"",null,null,null,"","","",{"bytes":"W10="},null,{"bytes":"bnVsbA=="},null,null,null,0,{"time":"2026-11-13T15:47:07.166828Z"},{"time":"2026-11-13T15:47:07.166828Z"},{"time":"2026-11-13T15:47:07.166828Z"}]],"sql_ref":"selectDeploys_e3c56b5","columns_ref":"deploysFields_d81a837"}
 ]`,
 			"ee": `[
@@ -2253,7 +2283,10 @@ var sqlFixturesDeployTask = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"rows":[[88,321,26,"","",null,null,"","",null,"foo",456,0,123,null,0,null,0,0,"s1","","",0,3,null,"","",0,"",null,null,null,"","","",{"bytes":"W10="},null,{"bytes":"bnVsbA=="},null,null,null,0,{"time":"2026-11-13T15:47:20.759692Z"},{"time":"2026-11-13T15:47:20.759692Z"},{"time":"2026-11-13T15:47:20.759692Z"}]],"sql_ref":"selectDeploys_a60eaad","columns_ref":"deploysFields_d81a837"},
 {"columns":["count"],"rows":[[1]],"sql_ref":"selectDeploys_e17b6de"},
 {"rows":[[88,321,26,"","",null,null,"","",null,"foo",456,0,123,null,0,null,0,0,"s1","","",0,3,null,"","",0,"",null,null,null,"","","",{"bytes":"W10="},null,{"bytes":"bnVsbA=="},null,null,null,0,{"time":"2026-11-13T15:47:20.759692Z"},{"time":"2026-11-13T15:47:20.759692Z"},{"time":"2026-11-13T15:47:20.759692Z"}]],"sql_ref":"selectDeploys_02919da","columns_ref":"deploysFields_d81a837"},
-{"affected":1,"sql":"Update deploys set status = 27 where id = 88 and repo_id = 123"},
+{"tx":"begin"},
+{"sql":"SELECT \"deploy\".\"type\" FROM \"deploys\" AS \"deploy\" WHERE (id = 88) AND (repo_id = 123) FOR UPDATE","columns":["type"],"rows":[[3]]},
+{"sql":"UPDATE \"deploys\" AS \"deploy\" SET status = 27 WHERE (id = 88) AND (repo_id = 123)","affected":1},
+{"tx":"commit"},
 {"rows":[[88,321,27,"","",null,null,"","",null,"foo",456,0,123,null,0,null,0,0,"s1","","",0,3,null,"","",0,"",null,null,null,"","","",{"bytes":"W10="},null,{"bytes":"bnVsbA=="},null,null,null,0,{"time":"2026-11-13T15:47:20.759692Z"},{"time":"2026-11-13T15:47:20.759692Z"},{"time":"2026-11-13T15:47:20.759692Z"}]],"sql_ref":"selectDeploys_4175751","columns_ref":"deploysFields_d81a837"}
 ]`,
 			"saas": `[
@@ -2282,7 +2315,10 @@ var sqlFixturesDeployTask = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"rows":[[127,321,26,"","",null,null,"","",null,"foo",456,0,123,null,0,null,0,0,"s1","","",0,3,null,"","",0,"",null,null,null,"","","",{"bytes":"W10="},null,{"bytes":"bnVsbA=="},null,null,null,0,{"time":"2026-11-13T15:50:33.055974Z"},{"time":"2026-11-13T15:50:33.055974Z"},{"time":"2026-11-13T15:50:33.055974Z"}]],"sql_ref":"selectDeploys_a60eaad","columns_ref":"deploysFields_d81a837"},
 {"columns":["count"],"rows":[[1]],"sql_ref":"selectDeploys_e17b6de"},
 {"rows":[[127,321,26,"","",null,null,"","",null,"foo",456,0,123,null,0,null,0,0,"s1","","",0,3,null,"","",0,"",null,null,null,"","","",{"bytes":"W10="},null,{"bytes":"bnVsbA=="},null,null,null,0,{"time":"2026-11-13T15:50:33.055974Z"},{"time":"2026-11-13T15:50:33.055974Z"},{"time":"2026-11-13T15:50:33.055974Z"}]],"sql_ref":"selectDeploys_02919da","columns_ref":"deploysFields_d81a837"},
-{"affected":1,"sql":"Update deploys set status = 27 where id = 127 and repo_id = 123"},
+{"tx":"begin"},
+{"sql":"SELECT \"deploy\".\"type\" FROM \"deploys\" AS \"deploy\" WHERE (id = 127) AND (repo_id = 123) FOR UPDATE","columns":["type"],"rows":[[3]]},
+{"sql":"UPDATE \"deploys\" AS \"deploy\" SET status = 27 WHERE (id = 127) AND (repo_id = 123)","affected":1},
+{"tx":"commit"},
 {"rows":[[127,321,27,"","",null,null,"","",null,"foo",456,0,123,null,0,null,0,0,"s1","","",0,3,null,"","",0,"",null,null,null,"","","",{"bytes":"W10="},null,{"bytes":"bnVsbA=="},null,null,null,0,{"time":"2026-11-13T15:50:33.055974Z"},{"time":"2026-11-13T15:50:33.055974Z"},{"time":"2026-11-13T15:50:33.055974Z"}]],"sql_ref":"selectDeploys_18527fe","columns_ref":"deploysFields_d81a837"}
 ]`,
 		},
@@ -2290,9 +2326,14 @@ var sqlFixturesDeployTask = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 			"default": `[
 {"rows":[[17,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:38:15.113948Z"},{"time":"2026-11-04T17:38:15.113948Z"},{"time":"2026-11-04T17:38:15.113948Z"}]],"sql_ref":"insertDeploys_bc7417b","columns_ref":"deploysFields_37cd377"},
 {"rows":[[17,0,23,"","",null,null,"","",null,"delete-by-id",100,0,1001,null,0,null,0,0,"svc-delete","","",0,3,null,"","",0,"",null,null,null,"","","",{"text":"null"},null,{"text":"null"},null,null,null,0,{"time":"2026-11-04T17:38:15.113948Z"},{"time":"2026-11-04T17:38:15.113948Z"},{"time":"2026-11-04T17:38:15.113948Z"}]],"sql_ref":"selectDeploys_68e6e5e","columns_ref":"deploysFields_d81a837"},
-{"sql":"Update deploys set status = 27 where id = 17","affected":1},
+{"tx":"begin"},
+{"sql":"SELECT \"deploy\".\"type\" FROM \"deploys\" AS \"deploy\" WHERE (id = 17) FOR UPDATE","columns":["type"],"rows":[[3]]},
+{"sql":"UPDATE \"deploys\" AS \"deploy\" SET status = 27 WHERE (id = 17)","affected":1},
+{"tx":"commit"},
 {"rows":[[17,0,27,"","",null,null,"","",null,"delete-by-id",100,0,1001,null,0,null,0,0,"svc-delete","","",0,3,null,"","",0,"",null,null,null,"","","",{"text":"null"},null,{"text":"null"},null,null,null,0,{"time":"2026-11-04T17:38:15.113948Z"},{"time":"2026-11-04T17:38:15.113948Z"},{"time":"2026-11-04T17:38:15.113948Z"}]],"sql_ref":"selectDeploys_c085fc4","columns_ref":"deploysFields_d81a837"},
-{"sql":"Update deploys set status = 27 where id = 999999","affected":0}
+{"tx":"begin"},
+{"sql":"SELECT \"deploy\".\"type\" FROM \"deploys\" AS \"deploy\" WHERE (id = 999999) FOR UPDATE","columns":["type"],"rows":[]},
+{"tx":"rollback"}
 ]`,
 			"ee": `[
 {"tx":"begin"},
@@ -2301,9 +2342,14 @@ var sqlFixturesDeployTask = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_df73cd7"},
 {"tx":"commit"},
 {"rows":[[17,0,23,"","",null,null,"","",null,"delete-by-id",100,0,1001,null,0,null,0,0,"svc-delete","","",0,3,null,"","",0,"",null,null,null,"","","",{"text":"null"},null,{"text":"null"},null,null,null,0,{"time":"2026-11-04T17:38:42.080288Z"},{"time":"2026-11-04T17:38:42.080288Z"},{"time":"2026-11-04T17:38:42.080288Z"}]],"sql_ref":"selectDeploys_68e6e5e","columns_ref":"deploysFields_d81a837"},
-{"sql":"Update deploys set status = 27 where id = 17","affected":1},
+{"tx":"begin"},
+{"sql":"SELECT \"deploy\".\"type\" FROM \"deploys\" AS \"deploy\" WHERE (id = 17) FOR UPDATE","columns":["type"],"rows":[[3]]},
+{"sql":"UPDATE \"deploys\" AS \"deploy\" SET status = 27 WHERE (id = 17)","affected":1},
+{"tx":"commit"},
 {"rows":[[17,0,27,"","",null,null,"","",null,"delete-by-id",100,0,1001,null,0,null,0,0,"svc-delete","","",0,3,null,"","",0,"",null,null,null,"","","",{"text":"null"},null,{"text":"null"},null,null,null,0,{"time":"2026-11-04T17:38:42.080288Z"},{"time":"2026-11-04T17:38:42.080288Z"},{"time":"2026-11-04T17:38:42.080288Z"}]],"sql_ref":"selectDeploys_c085fc4","columns_ref":"deploysFields_d81a837"},
-{"sql":"Update deploys set status = 27 where id = 999999","affected":0}
+{"tx":"begin"},
+{"sql":"SELECT \"deploy\".\"type\" FROM \"deploys\" AS \"deploy\" WHERE (id = 999999) FOR UPDATE","columns":["type"],"rows":[]},
+{"tx":"rollback"}
 ]`,
 			"saas": `[
 {"tx":"begin"},
@@ -2312,9 +2358,14 @@ var sqlFixturesDeployTask = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"columns":["exists"],"rows":[[false]],"sql_ref":"selectNamespaces_df73cd7"},
 {"tx":"commit"},
 {"rows":[[17,0,23,"","",null,null,"","",null,"delete-by-id",100,0,1001,null,0,null,0,0,"svc-delete","","",0,3,null,"","",0,"",null,null,null,"","","",{"text":"null"},null,{"text":"null"},null,null,null,0,{"time":"2026-11-04T17:39:10.785031Z"},{"time":"2026-11-04T17:39:10.785031Z"},{"time":"2026-11-04T17:39:10.785031Z"}]],"sql_ref":"selectDeploys_68e6e5e","columns_ref":"deploysFields_d81a837"},
-{"sql":"Update deploys set status = 27 where id = 17","affected":1},
+{"tx":"begin"},
+{"sql":"SELECT \"deploy\".\"type\" FROM \"deploys\" AS \"deploy\" WHERE (id = 17) FOR UPDATE","columns":["type"],"rows":[[3]]},
+{"sql":"UPDATE \"deploys\" AS \"deploy\" SET status = 27 WHERE (id = 17)","affected":1},
+{"tx":"commit"},
 {"rows":[[17,0,27,"","",null,null,"","",null,"delete-by-id",100,0,1001,null,0,null,0,0,"svc-delete","","",0,3,null,"","",0,"",null,null,null,"","","",{"text":"null"},null,{"text":"null"},null,null,null,0,{"time":"2026-11-04T17:39:10.785031Z"},{"time":"2026-11-04T17:39:10.785031Z"},{"time":"2026-11-04T17:39:10.785031Z"}]],"sql_ref":"selectDeploys_c085fc4","columns_ref":"deploysFields_d81a837"},
-{"sql":"Update deploys set status = 27 where id = 999999","affected":0}
+{"tx":"begin"},
+{"sql":"SELECT \"deploy\".\"type\" FROM \"deploys\" AS \"deploy\" WHERE (id = 999999) FOR UPDATE","columns":["type"],"rows":[]},
+{"tx":"rollback"}
 ]`,
 		},
 		"TestDeployTaskStore_DeleteNow": {
@@ -2928,8 +2979,8 @@ var sqlFixturesDeployTask = testutil.NewSharedSQLFixtures(testutil.SQLFixtureDef
 {"rows":[[27,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:18:42.189997Z"},{"time":"2026-11-04T17:18:42.189997Z"},{"time":"2026-11-04T17:18:42.189997Z"}]],"sql_ref":"insertDeploys_7e58db7","columns_ref":"deploysFields_37cd377"},
 {"rows":[[28,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:18:42.189997Z"},{"time":"2026-11-04T17:18:42.189997Z"},{"time":"2026-11-04T17:18:42.189997Z"}]],"sql_ref":"insertDeploys_ef04fff","columns_ref":"deploysFields_37cd377"},
 {"rows":[[29,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:18:42.189997Z"},{"time":"2026-11-04T17:18:42.189997Z"},{"time":"2026-11-04T17:18:42.189997Z"}]],"sql_ref":"insertDeploys_daf5552","columns_ref":"deploysFields_37cd377"},
-{"rows":[[30,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:18:42.189997Z"},{"time":"2026-11-04T17:18:42.189997Z"},{"time":"2026-11-04T17:18:42.189997Z"}]],"sql_ref":"insertDeploys_9133412","columns_ref":"deploysFields_37cd377"},
-{"sql":"SELECT \"deploy\".\"id\", \"deploy\".\"space_id\", \"deploy\".\"status\", \"deploy\".\"git_path\", \"deploy\".\"git_branch\", \"deploy\".\"env\", \"deploy\".\"secret\", \"deploy\".\"template\", \"deploy\".\"hardware\", \"deploy\".\"image_id\", \"deploy\".\"deploy_name\", \"deploy\".\"user_id\", \"deploy\".\"model_id\", \"deploy\".\"repo_id\", \"deploy\".\"runtime_framework\", \"deploy\".\"container_port\", \"deploy\".\"annotation\", \"deploy\".\"min_replica\", \"deploy\".\"max_replica\", \"deploy\".\"svc_name\", \"deploy\".\"endpoint\", \"deploy\".\"cluster_id\", \"deploy\".\"secure_level\", \"deploy\".\"type\", \"deploy\".\"task\", \"deploy\".\"user_uuid\", \"deploy\".\"sku\", \"deploy\".\"order_detail_id\", \"deploy\".\"engine_args\", \"deploy\".\"variables\", \"deploy\".\"message\", \"deploy\".\"reason\", \"deploy\".\"cluster_node\", \"deploy\".\"queue_name\", \"deploy\".\"owner_namespace\", \"deploy\".\"instances\", \"deploy\".\"node_affinity\", \"deploy\".\"tolerations\", \"deploy\".\"pd\", \"deploy\".\"volume_mounts\", \"deploy\".\"readiness_probe\", \"deploy\".\"timeout\", \"deploy\".\"status_update_at\", \"deploy\".\"created_at\", \"deploy\".\"updated_at\" FROM \"deploys\" AS \"deploy\" WHERE (status IN (23, 25))","columns_ref":"deploysFields_d81a837","rows":[
+{"rows":[[30,null,null,null,null,null,null,null,null,null,null,null,null,null,{"time":"2026-11-04T17:18:42.189997Z"},{"time":"2026-11-04T17:18:42.189997Z"},{"time":"2026-11-04T17:18:42.189997Z"}]],"sql":"INSERT INTO \"deploys\" (\"id\", \"space_id\", \"status\", \"git_path\", \"git_branch\", \"env\", \"secret\", \"template\", \"hardware\", \"image_id\", \"deploy_name\", \"user_id\", \"model_id\", \"repo_id\", \"runtime_framework\", \"container_port\", \"annotation\", \"min_replica\", \"max_replica\", \"svc_name\", \"endpoint\", \"cluster_id\", \"secure_level\", \"type\", \"task\", \"user_uuid\", \"sku\", \"order_detail_id\", \"engine_args\", \"variables\", \"message\", \"reason\", \"cluster_node\", \"queue_name\", \"owner_namespace\", \"instances\", \"node_affinity\", \"tolerations\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"timeout\", \"status_update_at\", \"created_at\", \"updated_at\") VALUES (DEFAULT, 0, 25, '', '', DEFAULT, DEFAULT, '', '', DEFAULT, 'sleeping1', 222, 0, 0, DEFAULT, 0, DEFAULT, 0, 0, '', '', '', 0, 2, DEFAULT, '', '', 0, '', DEFAULT, DEFAULT, DEFAULT, '', '', '', 'null', DEFAULT, 'null', DEFAULT, DEFAULT, DEFAULT, 0, DEFAULT, DEFAULT, DEFAULT) RETURNING \"id\", \"env\", \"secret\", \"image_id\", \"runtime_framework\", \"annotation\", \"task\", \"variables\", \"message\", \"reason\", \"node_affinity\", \"pd\", \"volume_mounts\", \"readiness_probe\", \"status_update_at\", \"created_at\", \"updated_at\"","columns_ref":"deploysFields_37cd377"},
+{"sql":"SELECT \"deploy\".\"id\", \"deploy\".\"space_id\", \"deploy\".\"status\", \"deploy\".\"git_path\", \"deploy\".\"git_branch\", \"deploy\".\"env\", \"deploy\".\"secret\", \"deploy\".\"template\", \"deploy\".\"hardware\", \"deploy\".\"image_id\", \"deploy\".\"deploy_name\", \"deploy\".\"user_id\", \"deploy\".\"model_id\", \"deploy\".\"repo_id\", \"deploy\".\"runtime_framework\", \"deploy\".\"container_port\", \"deploy\".\"annotation\", \"deploy\".\"min_replica\", \"deploy\".\"max_replica\", \"deploy\".\"svc_name\", \"deploy\".\"endpoint\", \"deploy\".\"cluster_id\", \"deploy\".\"secure_level\", \"deploy\".\"type\", \"deploy\".\"task\", \"deploy\".\"user_uuid\", \"deploy\".\"sku\", \"deploy\".\"order_detail_id\", \"deploy\".\"engine_args\", \"deploy\".\"variables\", \"deploy\".\"message\", \"deploy\".\"reason\", \"deploy\".\"cluster_node\", \"deploy\".\"queue_name\", \"deploy\".\"owner_namespace\", \"deploy\".\"instances\", \"deploy\".\"node_affinity\", \"deploy\".\"tolerations\", \"deploy\".\"pd\", \"deploy\".\"volume_mounts\", \"deploy\".\"readiness_probe\", \"deploy\".\"timeout\", \"deploy\".\"status_update_at\", \"deploy\".\"created_at\", \"deploy\".\"updated_at\" FROM \"deploys\" AS \"deploy\" WHERE (status = 23)","columns_ref":"deploysFields_d81a837","rows":[
   [27,0,23,"","",null,null,"","",null,"running1",111,0,0,null,0,null,0,0,"","","",0,1,null,"","",0,"",null,null,null,"","","",{"text":"null"},null,{"text":"null"},null,null,null,0,{"time":"2026-11-04T17:18:42.189997Z"},{"time":"2026-11-04T17:18:42.189997Z"},{"time":"2026-11-04T17:18:42.189997Z"}],
   [29,0,23,"","",null,null,"","",null,"running2",222,0,0,null,0,null,0,0,"","","",0,1,null,"","",0,"",null,null,null,"","","",{"text":"null"},null,{"text":"null"},null,null,null,0,{"time":"2026-11-04T17:18:42.189997Z"},{"time":"2026-11-04T17:18:42.189997Z"},{"time":"2026-11-04T17:18:42.189997Z"}]
 ]}

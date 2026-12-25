@@ -56,26 +56,34 @@ parse_arguments() {
 
 process_repo_url() {
     case "$fullrepourl" in
-        https://*)
-            modified_repourl=$(echo "$fullrepourl" | sed 's/https:\/\///')
-            space_respository="https://${username}:${gittoken}@${modified_repourl}"
-            ;;
-        http://*)
-            modified_repourl=$(echo "$fullrepourl" | sed 's/http:\/\///')
-            space_respository="http://${username}:${gittoken}@${modified_repourl}"
-            ;;
+        https://*|http://*) ;;
         *)
-            log "ERROR" "Invalid Git URL format: $fullrepourl (must be http/https)"
+            log "ERROR" "Invalid Git URL format (must be http/https)"
             exit 1
             ;;
     esac
+
+    # Keep credentials out of the clone URL, the build context and git logs.
+    export USER_NAME="$username" SECRET="$gittoken" GIT_TERMINAL_PROMPT=0
+    GIT_ASKPASS=$(mktemp)
+    export GIT_ASKPASS
+    trap 'rm -f "$GIT_ASKPASS"' EXIT
+    cat > "$GIT_ASKPASS" <<'ASKPASS'
+#!/bin/sh
+case "$1" in
+    Username*) printf '%s\n' "$USER_NAME" ;;
+    Password*) printf '%s\n' "$SECRET" ;;
+    *) exit 1 ;;
+esac
+ASKPASS
+    chmod 700 "$GIT_ASKPASS"
 
     repo="${datafolder}/${reponame}"
 }
 
 clone_repository() {
     log "INFO" "Starting repository clone: ${reponame} -> ${repo}"
-    
+
     if [ -d "$repo" ]; then
         log "INFO" "Removing existing directory: ${repo}"
         rm -rf "$repo" || {
@@ -84,10 +92,7 @@ clone_repository() {
         }
     fi
 
-    # log "INFO" "Configured Git LFS (GIT_LFS_SKIP_SMUDGE=1)"
-    # export GIT_LFS_SKIP_SMUDGE=1
-
-    if ! git clone "$space_respository" "$repo"; then
+    if ! git clone --no-checkout "$fullrepourl" "$repo" >/dev/null 2>&1; then
         log "ERROR" "Failed to clone repository (check URL/credentials)"
         exit 1
     fi
@@ -96,13 +101,20 @@ clone_repository() {
         log "ERROR" "Cannot enter repository directory: ${repo}"
         exit 1
     }
-    if ! git checkout "$gitref"; then
-        log "ERROR" "Failed to checkout Git ref: ${gitref} (does it exist?)"
+    if [ "${CSGHUB_PINNED_BUILD:-}" = 1 ]; then
+        if ! git checkout --detach "$gitref" >/dev/null 2>&1 ||
+           [ "$(git rev-parse --verify HEAD)" != "$gitref" ]; then
+            log "ERROR" "Failed to check out the approved commit"
+            exit 1
+        fi
+        git rev-parse --verify HEAD > "$datafolder/.checked-out-commit"
+    elif ! git checkout "$gitref" >/dev/null 2>&1; then
+        log "ERROR" "Failed to checkout Git ref"
         exit 1
     fi
 
     log "INFO" "Pulling LFS files (this may take time for large files)..."
-    if ! git lfs pull; then
+    if ! git lfs pull >/dev/null 2>&1; then
         log "ERROR" "Failed to pull LFS files. Ensure Git LFS is installed and repository has valid LFS tracking."
         exit 1
     fi
@@ -113,7 +125,7 @@ clone_repository() {
 
 generate_dockerfile() {
     log "INFO" "Generating Dockerfile for SDK: ${sdk}"
-    
+
     if [ "$sdk" = "$SDK_DOCKER" ]; then
         if [ ! -f "${repo}/Dockerfile" ]; then
             log "ERROR" "Dockerfile not found at: ${repo}/Dockerfile"
@@ -124,7 +136,7 @@ generate_dockerfile() {
     fi
 
     local file="Dockerfile-python${python_version}"
-    
+
     if [ "$device" = "gpu" ]; then
         if [ -z "$driver_version" ]; then
             driver_version="11.8.0"
@@ -157,7 +169,7 @@ generate_dockerfile() {
 generate_start_script() {
     log "INFO" "Generating start script for SDK: ${sdk}"
     local script_path="${repo}/start_entrypoint.sh"
-    
+
     case "$sdk" in
         "$SDK_GRADIO" | "$SDK_MCPSERVER")
             cat > "$script_path" <<EOF
@@ -190,7 +202,7 @@ EOF
 
 generate_dependency_files() {
     log "INFO" "Checking dependency files for SDK: ${sdk}"
-    
+
     if [ "$sdk" != "$SDK_GRADIO" ] && [ "$sdk" != "$SDK_STREAMLIT" ] && [ "$sdk" != "$SDK_MCPSERVER" ]; then
         log "INFO" "No dependency files needed for SDK: ${sdk}"
         return 0
@@ -201,13 +213,13 @@ generate_dependency_files() {
         log "ERROR" "Failed to create requirements.txt: ${requirementsfile}"
         exit 1
     }
-    
+
     local packagefile="${repo}/packages.txt"
     [ -f "$packagefile" ] || touch "$packagefile" || {
         log "ERROR" "Failed to create packages.txt: ${packagefile}"
         exit 1
     }
-    
+
     local prerequirementsfile="${repo}/pre-requirements.txt"
     [ -f "$prerequirementsfile" ] || touch "$prerequirementsfile" || {
         log "ERROR" "Failed to create pre-requirements.txt: ${prerequirementsfile}"
@@ -218,17 +230,18 @@ generate_dependency_files() {
 
 finalize() {
     log "INFO" "Finalizing repository setup"
-    
-    echo "$space_respository" > "${repo}/SPACE_REPOSITORY" || {
+
+    rm -f "${repo}/SPACE_REPOSITORY"
+    printf '%s\n' "$fullrepourl" > "${repo}/SPACE_REPOSITORY" || {
         log "ERROR" "Failed to save repository URL to: ${repo}/SPACE_REPOSITORY"
         exit 1
     }
-    
+
     rm -rf "${repo}/.git" || {
         log "ERROR" "Failed to clean Git directory: ${repo}/.git"
         exit 1
     }
-    
+
     log "INFO" "All operations completed successfully"
 }
 

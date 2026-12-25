@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -78,6 +79,13 @@ func (e *modelTargetError) Error() string {
 	return e.APIError.Message
 }
 
+// Unwrap exposes the underlying resolution or candidate-filter cause so
+// protocol handlers can identify typed rejections (for example the Responses
+// chat-adapter rejection) without depending on this private wrapper type.
+func (e *modelTargetError) Unwrap() error {
+	return e.Cause
+}
+
 // ModelErrorCode returns the structured error code so the plan-package
 // Planner can categorize the error via errors.As(CodedError) without
 // depending on this private type.
@@ -109,6 +117,8 @@ type endpointTargetResolveInput struct {
 	TargetReq          *commonType.EndpointReq
 	RequiredUpstreamID int64
 	ClientProtocol     commonType.ApiFormat
+	EdgeFormat         commonType.ApiFormat
+	CandidateFilter    types.UpstreamCandidateFilter
 	// Caller is the authenticated caller identity; its UserPriority decides
 	// the eligible upstream channel. May be nil for legacy callers.
 	Caller *commonType.GatewayWhitelistCaller
@@ -212,15 +222,18 @@ type resolveModelTargetWithOptionsReq struct {
 	// When set, upstream selection prefers candidates that natively support
 	// it. Empty for callers that do not do protocol-aware resolution (e.g.
 	// multimodal tasks).
-	ClientProtocol commonType.ApiFormat
+	ClientProtocol  commonType.ApiFormat
+	EdgeFormat      commonType.ApiFormat
+	CandidateFilter types.UpstreamCandidateFilter
 }
 
 func (h *OpenAIHandlerImpl) resolveModelTarget(req resolveModelTargetReq) (*resolvedModelTarget, error) {
 	return h.resolveModelTargetWithOptions(resolveModelTargetWithOptionsReq{
-		Ctx:     req.C.Request.Context(),
-		Caller:  plan.ModelCallerFromGin(req.C),
-		ModelID: req.ModelID,
-		Headers: req.Headers,
+		Ctx:        req.C.Request.Context(),
+		Caller:     plan.ModelCallerFromGin(req.C),
+		ModelID:    req.ModelID,
+		Headers:    req.Headers,
+		EdgeFormat: commonType.EdgeInferenceFormat(req.C.Request),
 	})
 }
 
@@ -247,13 +260,32 @@ func (h *OpenAIHandlerImpl) resolveModelTargetWithOptions(req resolveModelTarget
 			modelTargetErrorOptions{Model: model},
 		)
 	}
-	if decision := types.AutoRouteDecisionFromContext(ctx); decision != nil && decision.EligibleUpstreams != nil {
+	decision := types.AutoRouteDecisionFromContext(ctx)
+	if req.CandidateFilter != nil || decision != nil && decision.EligibleUpstreams != nil {
 		copyModel := *model
-		copyModel.Upstreams = autoReasoningUpstreams(model, decision, req.ClientProtocol)
-		if len(copyModel.Upstreams) == 0 {
+		model = &copyModel
+	}
+	if req.CandidateFilter != nil && decision != nil && decision.EligibleUpstreams != nil && !decision.Pinned {
+		validate := req.CandidateFilter
+		accepted := autoReasoningUpstreams(model, decision, req.ClientProtocol)
+		eligibleIDs := make(map[int64]bool, len(accepted))
+		for _, upstream := range accepted {
+			eligibleIDs[upstream.ID] = true
+		}
+		req.CandidateFilter = func(ctx context.Context, model types.Model, upstream commonType.UpstreamConfig) error {
+			if err := validate(ctx, model, upstream); err != nil {
+				return err
+			}
+			if !eligibleIDs[upstream.ID] {
+				return fmt.Errorf("unsupported_feature:reasoning")
+			}
+			return nil
+		}
+	} else if decision != nil && decision.EligibleUpstreams != nil {
+		model.Upstreams = autoReasoningUpstreams(model, decision, req.ClientProtocol)
+		if len(model.Upstreams) == 0 {
 			return nil, newInvalidRequestModelTargetError(types.ErrCodeModelNotFound, "no upstream satisfies auto reasoning requirement", modelTargetErrorOptions{})
 		}
-		model = &copyModel
 	}
 	requiresSKUPrice, hasConfiguredSKUPrice := modelSKUPriceStatus(model)
 	if requiresSKUPrice && !hasConfiguredSKUPrice {
@@ -282,6 +314,12 @@ func (h *OpenAIHandlerImpl) resolveModelTargetWithOptions(req resolveModelTarget
 	// endpoint/upstream routing path. Only fall back to the legacy CSGHub
 	// cluster-deploy path for models that have SvcName but no upstreams.
 	if len(model.SvcName) > 0 && len(model.Upstreams) == 0 {
+		if req.CandidateFilter != nil {
+			legacy := commonType.UpstreamConfig{URL: model.Endpoint}
+			if err := req.CandidateFilter(ctx, *model, legacy); err != nil {
+				return nil, &plan.CandidateFailure{Err: unsupportedUpstream(model, err)}
+			}
+		}
 		resolved.Target, resolved.Host, resolved.ModelName, err = h.resolveCSGHubModelTarget(ctx, model, targetReq)
 		if err != nil {
 			return nil, err
@@ -295,6 +333,8 @@ func (h *OpenAIHandlerImpl) resolveModelTargetWithOptions(req resolveModelTarget
 			TargetReq:          &targetReq,
 			RequiredUpstreamID: req.RequiredUpstreamID,
 			ClientProtocol:     req.ClientProtocol,
+			EdgeFormat:         req.EdgeFormat,
+			CandidateFilter:    req.CandidateFilter,
 			Caller:             req.Caller,
 		})
 		if err != nil {
@@ -337,32 +377,10 @@ func (h *OpenAIHandlerImpl) resolveEndpointModelTarget(
 	input endpointTargetResolveInput,
 ) (*endpointTargetResolveResult, error) {
 	sessionKey := extractSessionKeyForModel(input.Model, input.Headers, input.NsUUID)
-	// normalizedUpstreams filter enable upstream
-	normalizedUpstreams := router.NormalizeEnabledUpstreams(input.Model.Upstreams)
-	// filterAvailableUpstreams filter healthy statues upstream
-	availableUpstreams, availabilityErr := h.filterAvailableUpstreams(ctx, input.Model, normalizedUpstreams)
-	if availabilityErr != nil {
-		return nil, availabilityErr
-	}
-	// Enforce the caller's upstream channel priority (hard gate: a caller may
-	// never reach an upstream whose priority exceeds their own, e.g. a
-	// low-priority tagged user is confined to priority-0 upstreams) and sort
-	// the survivors by descending priority so higher-priority channels lead
-	// the candidate list handed to the session router (affinity semantics
-	// preserved; the order guides single/round-robin and fallback ordering).
 	userPriority := callerUserPriority(input.Caller)
-	eligibleUpstreams := router.EligibleUpstreamsForPriority(availableUpstreams, userPriority)
-	// An empty availableUpstreams list (no upstreams at all) falls through to
-	// the legacy "model_not_running" handling below; only a non-empty
-	// candidate set killed entirely by the priority gate is a denial.
-	if len(availableUpstreams) > 0 && len(eligibleUpstreams) == 0 {
-		return nil, newModelTargetError(modelTargetErrorParams{
-			Status:  http.StatusForbidden,
-			Code:    types.ErrCodeUpstreamPriorityDenied,
-			Message: fmt.Sprintf("caller priority does not admit any available upstream of model '%s'", input.ModelID),
-			Type:    types.ErrTypePermission,
-			Options: modelTargetErrorOptions{Model: input.Model},
-		})
+	eligibleUpstreams, err := h.resolveEligibleUpstreams(ctx, input, userPriority)
+	if err != nil {
+		return nil, err
 	}
 	// Keep the full eligible set on the model, ordered by descending priority
 	// tier with native-capable upstreams first WITHIN each tier, so downstream
@@ -376,6 +394,11 @@ func (h *OpenAIHandlerImpl) resolveEndpointModelTarget(
 		for _, upstream := range input.Model.Upstreams {
 			if upstream.ID != input.RequiredUpstreamID {
 				continue
+			}
+			if input.CandidateFilter != nil {
+				if err := input.CandidateFilter(ctx, *input.Model, upstream); err != nil {
+					return nil, unsupportedUpstream(input.Model, err)
+				}
 			}
 			target := upstream.URL
 			input.TargetReq.Target = target
@@ -409,7 +432,9 @@ func (h *OpenAIHandlerImpl) resolveEndpointModelTarget(
 	// that tier.
 	nativeCandidates := preferNativeUpstreams(router.TopPriorityTier(eligibleUpstreams), input.ClientProtocol)
 	// PickUpstream by router strategy
-	upstream, err := h.pickUpstreamForRequest(ctx, input, sessionKey, nativeCandidates)
+	pickCtx, endPick := plan.StartPreflightStage(ctx, "pick_upstream")
+	upstream, err := h.pickUpstreamForRequest(pickCtx, input, sessionKey, nativeCandidates)
+	endPick(err)
 	slog.InfoContext(
 		ctx,
 		"picked upstream",
@@ -462,6 +487,79 @@ func (h *OpenAIHandlerImpl) resolveEndpointModelTarget(
 		ModelName:      modelName,
 		AttemptTargets: attemptTargets,
 	}, nil
+}
+
+func (h *OpenAIHandlerImpl) resolveEligibleUpstreams(ctx context.Context, input endpointTargetResolveInput, priority int) ([]commonType.UpstreamConfig, error) {
+	// normalizedUpstreams filter enable upstream
+	normalizedUpstreams := router.NormalizeEnabledUpstreams(input.Model.Upstreams)
+	// Restrict Edge routing to the endpoints the application was approved for.
+	// This also excludes undeclared operations from admission and retries.
+	compatibleUpstreams := slices.DeleteFunc(normalizedUpstreams, func(upstream commonType.UpstreamConfig) bool {
+		return upstream.Source == commonType.UpstreamSourceLite && upstream.DeclaredProtocolEndpoint(input.EdgeFormat) == ""
+	})
+	if len(normalizedUpstreams) > 0 && len(compatibleUpstreams) == 0 {
+		err := newInvalidRequestModelTargetError(
+			types.ErrCodeModelTaskMismatch,
+			fmt.Sprintf("model '%s' does not serve the requested endpoint", input.ModelID),
+			modelTargetErrorOptions{Model: input.Model},
+		)
+		if input.CandidateFilter != nil && input.RequiredUpstreamID == 0 {
+			return nil, &plan.CandidateFailure{Err: err}
+		}
+		return nil, err
+	}
+	if input.CandidateFilter != nil && len(compatibleUpstreams) == 0 && input.RequiredUpstreamID == 0 {
+		err := newServerModelTargetError(types.ErrCodeModelUnavailable, fmt.Sprintf("model '%s' has no configured upstream endpoint", input.ModelID), modelTargetErrorOptions{Model: input.Model})
+		return nil, &plan.CandidateFailure{Err: err}
+	}
+	if input.CandidateFilter != nil && input.RequiredUpstreamID == 0 {
+		eligible := router.EligibleUpstreamsForPriority(compatibleUpstreams, priority)
+		if len(eligible) == 0 {
+			return nil, &plan.CandidateFailure{Err: upstreamPriorityDenied(input)}
+		}
+		var rejected error
+		var matching []commonType.UpstreamConfig
+		for _, upstream := range eligible {
+			if err := input.CandidateFilter(ctx, *input.Model, upstream); err != nil {
+				if rejected == nil {
+					rejected = err
+				}
+				continue
+			}
+			matching = append(matching, upstream)
+		}
+		if len(matching) == 0 {
+			return nil, &plan.CandidateFailure{Err: unsupportedUpstream(input.Model, rejected)}
+		}
+		available, err := h.filterAvailableUpstreams(ctx, input.Model, matching)
+		if err != nil {
+			return nil, &plan.CandidateFailure{Err: err}
+		}
+		return available, err
+	}
+	available, err := h.filterAvailableUpstreams(ctx, input.Model, compatibleUpstreams)
+	if err != nil {
+		return nil, err
+	}
+	eligible := router.EligibleUpstreamsForPriority(available, priority)
+	if len(available) > 0 && len(eligible) == 0 {
+		return nil, upstreamPriorityDenied(input)
+	}
+	return eligible, nil
+}
+
+func upstreamPriorityDenied(input endpointTargetResolveInput) error {
+	return newModelTargetError(modelTargetErrorParams{
+		Status:  http.StatusForbidden,
+		Code:    types.ErrCodeUpstreamPriorityDenied,
+		Message: fmt.Sprintf("caller priority does not admit any available upstream of model '%s'", input.ModelID),
+		Type:    types.ErrTypePermission,
+		Options: modelTargetErrorOptions{Model: input.Model},
+	})
+}
+
+func unsupportedUpstream(model *types.Model, reason error) error {
+	return newInvalidRequestModelTargetError(types.ErrCodeUnsupportedFeature, reason.Error(), modelTargetErrorOptions{Model: model, Cause: reason})
 }
 
 func (h *OpenAIHandlerImpl) filterAvailableUpstreams(

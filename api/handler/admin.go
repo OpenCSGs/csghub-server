@@ -189,10 +189,11 @@ func (h *AdminHandler) CurrentRoles(ctx *gin.Context) {
 // Users lists administrator users with their assigned administrator roles.
 // @Security ApiKey
 // @Summary List administrator users
-// @Description Requires account/admin:read permission. EE/SaaS retain all roles when filtering. CE accepts any global administrator role filter and returns only roles carrying *; filtering module-only roles is forbidden.
+// @Description Requires account/admin:read permission. EE/SaaS retain all roles when filtering. CE accepts any global administrator role filter and returns only roles carrying *; filtering module-only roles is forbidden. An optional search keyword matches administrator usernames or nicknames case-insensitively as a substring.
 // @Tags Admin Account Administrator
 // @Produce json
 // @Param role_code query string false "Administrator role code, at most 64 characters without surrounding whitespace"
+// @Param search query string false "Case-insensitive substring of username or nickname, at most 64 characters excluding surrounding whitespace"
 // @Param page query int false "Page number" default(1) minimum(1)
 // @Param per query int false "Page size" default(50) minimum(1) maximum(100)
 // @Success 200 {object} types.ResponseWithTotal{data=[]types.AdminUser}
@@ -218,8 +219,16 @@ func (h *AdminHandler) Users(ctx *gin.Context) {
 			return
 		}
 	}
+	search := ctx.Query("search")
+	if search != "" {
+		if err := validateAdminSearchKeyword(search); err != nil {
+			respondAdminError(ctx, err)
+			return
+		}
+	}
 	users, total, err := h.admin.Users(ctx.Request.Context(), types.AdminUserListRequest{
 		RoleCode: roleCode,
+		Search:   search,
 		Page:     page,
 		Per:      per,
 	})
@@ -363,6 +372,14 @@ func (h *AdminHandler) RemoveRole(ctx *gin.Context) {
 func validateAdminRoleCode(roleCode string) error {
 	if roleCode == "" || strings.TrimSpace(roleCode) != roleCode || utf8.RuneCountInString(roleCode) > 64 {
 		return errorx.ReqParamInvalid(errors.New("role_code must contain 1 to 64 characters without surrounding whitespace"), errorx.Ctx().Set("param", "role_code"))
+	}
+	return nil
+}
+
+// validateAdminSearchKeyword bounds the optional identity keyword by its trimmed length; surrounding whitespace is tolerated and the store applies the same trim.
+func validateAdminSearchKeyword(search string) error {
+	if utf8.RuneCountInString(strings.TrimSpace(search)) > 64 {
+		return errorx.ReqParamInvalid(errors.New("search must contain at most 64 characters"), errorx.Ctx().Set("param", "search"))
 	}
 	return nil
 }

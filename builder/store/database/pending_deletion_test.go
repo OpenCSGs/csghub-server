@@ -10,6 +10,7 @@ import (
 )
 
 func TestPendingDeletionCreate(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesPendingDeletion)
 	ctx := context.TODO()
 
@@ -23,6 +24,7 @@ func TestPendingDeletionCreate(t *testing.T) {
 }
 
 func TestPendingDeletionFindByTableName(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesPendingDeletion)
 	ctx := context.TODO()
 
@@ -41,6 +43,7 @@ func TestPendingDeletionFindByTableName(t *testing.T) {
 }
 
 func TestPendingDeletionDelete(t *testing.T) {
+	t.Parallel()
 	db := newFixtureStoreDB(t, sqlFixturesPendingDeletion)
 	ctx := context.TODO()
 

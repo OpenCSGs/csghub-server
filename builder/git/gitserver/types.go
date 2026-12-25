@@ -3,6 +3,7 @@ package gitserver
 import (
 	"net/http"
 
+	"opencsg.com/csghub-server/common/modelmirror"
 	"opencsg.com/csghub-server/common/types"
 )
 
@@ -113,6 +114,7 @@ type GetBranchesReq struct {
 type CreateBranchReq struct {
 	CreateOnly     bool                 `json:"-"`
 	ExpectedRepoID int64                `json:"-"`
+	OnlyIfAbsent   bool                 `json:"-"`
 	Namespace      string               `json:"namespace"`
 	Name           string               `json:"name"`
 	BranchName     string               `json:"branch_name"`
@@ -121,10 +123,12 @@ type CreateBranchReq struct {
 }
 
 type SetDefaultBranchReq struct {
-	Namespace  string               `json:"namespace"`
-	Name       string               `json:"name"`
-	BranchName string               `json:"branch_name"`
-	RepoType   types.RepositoryType `json:"repo_type"`
+	RelativePath   string               `json:"-" form:"-"`
+	ExpectedRepoID int64                `json:"-" form:"-"`
+	Namespace      string               `json:"namespace"`
+	Name           string               `json:"name"`
+	BranchName     string               `json:"branch_name"`
+	RepoType       types.RepositoryType `json:"repo_type"`
 }
 
 type GetBranchReq struct {
@@ -136,6 +140,7 @@ type GetBranchReq struct {
 }
 
 type DeleteBranchReq struct {
+	UserID         int64                `json:"-"`
 	ExpectedOldOID string               `json:"-"`
 	ExpectedRepoID int64                `json:"-"`
 	CommitSession  bool                 `json:"-"`
@@ -176,6 +181,9 @@ type GetArchiveReq struct {
 
 // GetDiffBetweenTwoCommitsReq identifies the repository and revisions used to build a push callback.
 type GetDiffBetweenTwoCommitsReq struct {
+	// RequireComplete fails when a changed path cannot be classified.
+	RequireComplete bool `json:"-"`
+
 	ExpectedRepoID int64                `json:"-"`
 	Namespace      string               `json:"namespace"`
 	Name           string               `json:"name"`
@@ -196,12 +204,13 @@ type RepoBasicReq struct {
 }
 
 type GetRepoInfoByPathReq struct {
-	Namespace string               `json:"namespace"`
-	Name      string               `json:"name"`
-	Ref       string               `json:"ref"`
-	Path      string               `json:"path"`
-	RepoType  types.RepositoryType `json:"repo_type"`
-	File      bool                 `json:"file"`
+	ExpectedRepoID int64                `json:"-"`
+	Namespace      string               `json:"namespace"`
+	Name           string               `json:"name"`
+	Ref            string               `json:"ref"`
+	Path           string               `json:"path"`
+	RepoType       types.RepositoryType `json:"repo_type"`
+	File           bool                 `json:"file"`
 	// limit file size, don't return file content if file size is greater than MaxFileSize
 	MaxFileSize int64 `json:"max_file_size"`
 	// Limit is the maximum number of bytes read from the beginning of the file; zero means unlimited.
@@ -219,6 +228,8 @@ type GetRepoAllFilesReq struct {
 	// RelativePath bypasses repository metadata lookup when the caller already knows the Gitaly path.
 	RelativePath string `json:"-"`
 	Limit        int32  `json:"-"`
+	// LFSRevisions limits discovery to objects reachable from the admitted snapshot.
+	LFSRevisions []string `json:"-"`
 }
 
 type CreateMirrorRepoReq struct {
@@ -243,7 +254,10 @@ type MirrorSyncReq struct {
 	AccessToken string `json:"access_token"`
 	MirrorToken string `json:"mirror_token"`
 	// RelativePath bypasses repository metadata lookup when the caller already knows the Gitaly path.
-	RelativePath string `json:"-"`
+	RelativePath string                  `json:"-"`
+	AdmitCommit  modelmirror.AdmitCommit `json:"-"`
+	// ModelSnapshot receives the admitted source HEAD and branch/tag object IDs.
+	ModelSnapshot *modelmirror.Snapshot `json:"-"`
 }
 
 type PublicGitTransferReq struct {
@@ -292,15 +306,18 @@ type GetRepoFilesReq struct {
 }
 
 type CommitFilesReq struct {
-	CommitSession bool                 `json:"-"`
-	Namespace     string               `json:"namespace"`
-	Name          string               `json:"name"`
-	RepoType      types.RepositoryType `json:"repo_type"`
-	Revision      string               `json:"revision"`
-	Username      string               `json:"username"`
-	Email         string               `json:"email"`
-	Message       string               `json:"message"`
-	Files         []CommitFile         `json:"files"`
+	ExpectedRepoID int64                `json:"-"`
+	CommitSession  bool                 `json:"-"`
+	Namespace      string               `json:"namespace"`
+	Name           string               `json:"name"`
+	RepoType       types.RepositoryType `json:"repo_type"`
+	Revision       string               `json:"revision"`
+	Username       string               `json:"username"`
+	Email          string               `json:"email"`
+	// UserId identifies the real Git actor for hook authorization.
+	UserId  int64        `json:"-"`
+	Message string       `json:"message"`
+	Files   []CommitFile `json:"files"`
 	// StartSha is the parent commit of the new commit. When set, the target
 	// reference must still point at StartSha, which makes the commit a
 	// compare-and-swap on that revision.
@@ -323,6 +340,7 @@ type SquashCommitReq struct {
 
 // FFBranchReq describes a fast-forward update of a branch.
 type FFBranchReq struct {
+	UserID int64
 	// Publish the target, consume staging and record the result in one transaction.
 	ResultBranch   string
 	StagingBranch  string
@@ -353,12 +371,13 @@ const (
 
 // UpdateRefReq describes one repository reference update.
 type UpdateRefReq struct {
-	Namespace   string               `json:"namespace"`
-	Name        string               `json:"name"`
-	RepoType    types.RepositoryType `json:"repo_type"`
-	Ref         string               `json:"ref"`
-	OldObjectId string               `json:"old_object_id"`
-	NewObjectId string               `json:"new_object_id"`
+	ModelSnapshot *modelmirror.Snapshot `json:"-"`
+	Namespace     string                `json:"namespace"`
+	Name          string                `json:"name"`
+	RepoType      types.RepositoryType  `json:"repo_type"`
+	Ref           string                `json:"ref"`
+	OldObjectId   string                `json:"old_object_id"`
+	NewObjectId   string                `json:"new_object_id"`
 	// RelativePath bypasses repository metadata lookup when the caller already knows the Gitaly path.
 	RelativePath string `json:"-"`
 }
@@ -376,6 +395,8 @@ type ReplicateRepositoryReq struct {
 }
 
 type GetFilesByRevisionAndPathsReq struct {
+	// TreeMetadata returns the same file types and LFS metadata as GetTree.
+	TreeMetadata bool
 	// PathsOnly skips LFS metadata when testing file existence.
 	PathsOnly bool
 	Namespace string               `json:"namespace"`
@@ -396,4 +417,90 @@ type CreateForkReq struct {
 	TargetName      string               `json:"target_name"`
 	// Revision to fork from (optional)
 	Revision string `json:"revision"`
+}
+
+// GetMergeBaseReq identifies two revisions whose best common ancestor is needed.
+type GetMergeBaseReq struct {
+	ExpectedRepoID int64                `json:"-"`
+	Namespace      string               `json:"namespace"`
+	Name           string               `json:"name"`
+	RepoType       types.RepositoryType `json:"repo_type"`
+	LeftCommitID   string               `json:"left_commit_id"`
+	RightCommitID  string               `json:"right_commit_id"`
+}
+
+// GetDiffStatsReq identifies the revisions used for per-path diff statistics.
+type GetDiffStatsReq struct {
+	ExpectedRepoID int64                `json:"-"`
+	Namespace      string               `json:"namespace"`
+	Name           string               `json:"name"`
+	RepoType       types.RepositoryType `json:"repo_type"`
+	LeftCommitID   string               `json:"left_commit_id"`
+	RightCommitID  string               `json:"right_commit_id"`
+}
+
+// DiffStat describes one changed path.
+type DiffStat struct {
+	Path      string `json:"path"`
+	OldPath   string `json:"old_path,omitempty"`
+	Additions int    `json:"additions"`
+	Deletions int    `json:"deletions"`
+}
+
+type GetFilePatchesReq struct {
+	GetDiffStatsReq
+	Paths []string
+}
+
+type FilePatch struct {
+	Text      string
+	Binary    bool
+	Truncated bool
+}
+
+// MergeBranchReq creates a merge commit for SourceCommitID on TargetBranch.
+type MergeBranchReq struct {
+	// BeforeApply persists the proposed commit before the target reference is updated.
+	BeforeApply    func(string) error   `json:"-"`
+	ExpectedRepoID int64                `json:"-"`
+	Namespace      string               `json:"namespace"`
+	Name           string               `json:"name"`
+	RepoType       types.RepositoryType `json:"repo_type"`
+	SourceCommitID string               `json:"source_commit_id"`
+	TargetBranch   string               `json:"target_branch"`
+	ExpectedOldOID string               `json:"expected_old_oid"`
+	Message        string               `json:"message"`
+	UserID         int64                `json:"-"`
+	Username       string               `json:"username"`
+	Email          string               `json:"email"`
+}
+
+// FastForwardBranchReq moves TargetBranch to SourceCommitID.
+type FastForwardBranchReq struct {
+	ExpectedRepoID int64                `json:"-"`
+	Namespace      string               `json:"namespace"`
+	Name           string               `json:"name"`
+	RepoType       types.RepositoryType `json:"repo_type"`
+	SourceCommitID string               `json:"source_commit_id"`
+	TargetBranch   string               `json:"target_branch"`
+	ExpectedOldOID string               `json:"expected_old_oid"`
+	UserID         int64                `json:"-"`
+	Username       string               `json:"username"`
+	Email          string               `json:"email"`
+}
+
+// SquashCommitsReq collapses StartSHA..EndSHA into one commit.
+type SquashCommitsReq struct {
+	ExpectedRepoID int64                `json:"-"`
+	Namespace      string               `json:"namespace"`
+	Name           string               `json:"name"`
+	RepoType       types.RepositoryType `json:"repo_type"`
+	StartSHA       string               `json:"start_sha"`
+	EndSHA         string               `json:"end_sha"`
+	Message        string               `json:"message"`
+	AuthorName     string               `json:"author_name"`
+	AuthorEmail    string               `json:"author_email"`
+	UserID         int64                `json:"-"`
+	Username       string               `json:"username"`
+	Email          string               `json:"email"`
 }

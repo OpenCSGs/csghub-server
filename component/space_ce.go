@@ -48,6 +48,10 @@ func NewSpaceComponent(config *config.Config) (SpaceComponent, error) {
 	c.templateStore = database.NewSpaceTemplateStore()
 	c.rfs = database.NewRuntimeFrameworksStore()
 	c.clusterInfoStore = database.NewClusterInfoStore()
+	c.instanceShare, err = NewInstanceShareComponent(config)
+	if err != nil {
+		return nil, err
+	}
 	return c, nil
 }
 
@@ -71,6 +75,7 @@ type spaceComponentImpl struct {
 	templateStore       database.SpaceTemplateStore
 	rfs                 database.RuntimeFrameworksStore
 	clusterInfoStore    database.ClusterInfoStore
+	instanceShare       InstanceShareComponent
 }
 
 func (c *spaceComponentImpl) checkResourcePurchasableForUpdate(ctx context.Context, req types.UpdateSpaceReq, resource *database.SpaceResource) error {

@@ -389,6 +389,7 @@ func TestPromptComponent_SetRelationModels(t *testing.T) {
 		Content: "LS0tCiB0aXRsZTogImFpIg==",
 	}, nil).Once()
 	pc.mocks.gitServer.EXPECT().UpdateRepoFile(&types.UpdateFileReq{
+		UserId:    123,
 		Branch:    types.MainBranch,
 		Message:   "update model relation tags",
 		FilePath:  types.REPOCARD_FILENAME,
@@ -431,6 +432,7 @@ func TestPromptComponent_AddRelationModel(t *testing.T) {
 		Content: "LS0tCiB0aXRsZTogImFpIg==",
 	}, nil).Once()
 	pc.mocks.gitServer.EXPECT().UpdateRepoFile(&types.UpdateFileReq{
+		UserId:    123,
 		Branch:    types.MainBranch,
 		Message:   "add relation model",
 		FilePath:  types.REPOCARD_FILENAME,
@@ -473,6 +475,7 @@ func TestPromptComponent_DelRelationModel(t *testing.T) {
 		Content: "LS0tCm1vZGVsczoKICAgIC0gbWEKdGl0bGU6IGFpCgotLS0=",
 	}, nil).Once()
 	pc.mocks.gitServer.EXPECT().UpdateRepoFile(&types.UpdateFileReq{
+		UserId:    123,
 		Branch:    types.MainBranch,
 		Message:   "delete relation model",
 		FilePath:  types.REPOCARD_FILENAME,

@@ -43,6 +43,11 @@ type AdminRolePermission struct {
 	CreatedAt      time.Time             `bun:",nullzero,notnull,default:current_timestamp" json:"created_at"`
 }
 
+// legacyAdminAssetResourcePrice is retained and dual-written in admin_role_permissions
+// during rolling upgrades so old and new replicas agree on custom-role resource
+// pricing authorization; new replicas normalize it to accounting/resource_price in listings.
+const legacyAdminAssetResourcePrice types.AdminPermission = "asset/resource_price"
+
 // AdminRoleStore reads role definitions and checks administrator membership and grants.
 type AdminRoleStore interface {
 	// DeleteDefinition deletes a removable role only when it has no active assignments.
@@ -121,10 +126,28 @@ func (s *adminRoleStoreImpl) list(ctx context.Context, query *bun.SelectQuery) (
 		Order("role_code ASC", "permission_code ASC").Scan(ctx); err != nil {
 		return nil, fmt.Errorf("list administrator role permissions: %w", err)
 	}
+	legacyResourcePriceRoles := make(map[int]struct{})
 	for _, grant := range grants {
-		if index, exists := indexes[grant.RoleCode]; exists {
-			result[index].Permissions = append(result[index].Permissions, grant.PermissionCode)
+		index, exists := indexes[grant.RoleCode]
+		if !exists {
+			continue
 		}
+		if grant.PermissionCode == legacyAdminAssetResourcePrice {
+			legacyResourcePriceRoles[index] = struct{}{}
+			continue
+		}
+		result[index].Permissions = append(result[index].Permissions, grant.PermissionCode)
+	}
+	for index := range legacyResourcePriceRoles {
+		perms := result[index].Permissions
+		if slices.Contains(perms, types.AdminAccountingResourcePrice) ||
+			slices.Contains(perms, types.AdminPermission("accounting/*")) ||
+			slices.Contains(perms, types.AdminPermissionAll) {
+			continue
+		}
+		perms = append(perms, types.AdminAccountingResourcePrice)
+		slices.Sort(perms)
+		result[index].Permissions = perms
 	}
 	return result, nil
 }
@@ -200,6 +223,10 @@ func adminPermissionCandidates(required ...types.AdminPermission) ([]string, err
 			continue
 		}
 		switch permission {
+		case types.AdminAccountingResourcePrice:
+			// Accept exact legacy asset/resource_price grants during rolling upgrades
+			// if an older replica rewrites a custom role, without expanding to asset/*.
+			add(string(legacyAdminAssetResourcePrice))
 		case types.AdminAPIGatewayCommercialLogs:
 			// Commercial API readers can view logs; logs-only grants do not imply config access.
 			add(string(types.AdminAPIGatewayCommercialAPIRead))

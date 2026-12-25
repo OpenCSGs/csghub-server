@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"opencsg.com/csghub-server/aigateway/handler/speech/dashscope"
 	"opencsg.com/csghub-server/aigateway/types"
 	"opencsg.com/csghub-server/api/httpbase"
 	"opencsg.com/csghub-server/builder/proxy"
@@ -36,6 +37,10 @@ func (h *OpenAIHandlerImpl) ListVoices(c *gin.Context) {
 	}
 	modelTarget, ok := h.resolveVoicesTarget(c, modelID, false)
 	if !ok {
+		return
+	}
+	if dashscope.Matches(dashScopeResolvedTarget(modelTarget)) {
+		c.JSON(http.StatusOK, dashscope.VoicesResponse())
 		return
 	}
 	h.proxyVoicesRequest(c, modelID, modelTarget, voicesProxyPath(c, modelTarget.Model.Endpoint))
@@ -130,6 +135,10 @@ func (h *OpenAIHandlerImpl) uploadOrUpdateVoice(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if dashscope.Matches(dashScopeResolvedTarget(modelTarget)) {
+		dashscope.RejectVoiceManagement(c)
+		return
+	}
 
 	body, contentType, err := rewriteMultipartModelStreamWithOptions(form, modelTarget.ModelName, multipartRewriteOptions{})
 	if err != nil {
@@ -181,6 +190,10 @@ func (h *OpenAIHandlerImpl) DeleteVoice(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if dashscope.Matches(dashScopeResolvedTarget(modelTarget)) {
+		dashscope.RejectVoiceManagement(c)
+		return
+	}
 
 	proxyToApi := voicesProxyPath(c, modelTarget.Model.Endpoint)
 	if proxyToApi != "" {
@@ -229,7 +242,7 @@ func (h *OpenAIHandlerImpl) proxyVoicesRequest(c *gin.Context, modelID string, m
 	username := httpbase.GetCurrentUser(c)
 	ctx := c.Request.Context()
 
-	if err := applyModelAuthHeaders(c.Request.Header, modelTarget.Model); err != nil {
+	if err := applyModelAuthHeadersToRequest(c.Request, modelTarget.Model); err != nil {
 		slog.ErrorContext(ctx, "invalid auth head", slog.String("model", modelTarget.ModelName), slog.Any("error", err))
 		c.JSON(http.StatusInternalServerError, gin.H{"error": types.Error{
 			Code: types.ErrCodeInternal, Message: types.MsgInternalError, Type: types.ErrTypeServer,

@@ -36,12 +36,14 @@ func TestDeprecatedUserEmails(t *testing.T) {
 	}
 }
 
-// downstreamTestGate records route requirements and stops requests before production dependencies.
-// PlatformAdmin's database matching and edition policy are covered by middleware tests.
+// downstreamTestGate records route requirements and applies the edition's route-level
+// permission mapping. Store-level grant expansion and the real database policy are
+// covered by middleware and store tests.
 func downstreamTestGate(t *testing.T) func(...types.AdminPermission) gin.HandlerFunc {
 	t.Helper()
 	return func(permissions ...types.AdminPermission) gin.HandlerFunc {
 		require.NotEmpty(t, permissions)
+		lookup := config.PlatformAdminPermissions(permissions)
 		codes := make([]string, len(permissions))
 		for i, permission := range permissions {
 			codes[i] = string(permission)
@@ -53,7 +55,7 @@ func downstreamTestGate(t *testing.T) func(...types.AdminPermission) gin.Handler
 				ctx.AbortWithStatus(http.StatusUnauthorized)
 				return
 			}
-			if !slices.Contains(permissions, types.AdminPermission(ctx.GetHeader("X-Test-Grant"))) {
+			if !slices.Contains(lookup, types.AdminPermission(ctx.GetHeader("X-Test-Grant"))) {
 				ctx.AbortWithStatus(http.StatusForbidden)
 				return
 			}
@@ -64,27 +66,28 @@ func downstreamTestGate(t *testing.T) func(...types.AdminPermission) gin.Handler
 }
 
 // assertDownstreamAdminGate verifies a caller cannot reuse an upstream assertion or an unrelated module grant.
+// Matching grants come from the edition's route-level mapping, so CE exercises the global wildcard
+// while EE and SaaS exercise the declared submodule permission.
 func assertDownstreamAdminGate(t *testing.T, engine *gin.Engine, method, path string, permissions ...types.AdminPermission) {
 	t.Helper()
 	codes := make([]string, len(permissions))
 	for i, permission := range permissions {
 		codes[i] = string(permission)
 	}
-	permission := permissions[0]
+	lookup := config.PlatformAdminPermissions(permissions)
 	cases := []struct {
 		name, username, grant string
 		status                int
 	}{
-		{"anonymous with forged flag", "", string(permission), http.StatusUnauthorized},
+		{"anonymous with forged flag", "", string(permissions[0]), http.StatusUnauthorized},
 		{"ordinary user with forged flag", "alice", "", http.StatusForbidden},
 		{"unrelated module", "alice", "system/dashboard", http.StatusForbidden},
-		{"matching module", "alice", string(permission), http.StatusNoContent},
 	}
-	for _, grant := range codes[1:] {
+	for _, grant := range lookup {
 		cases = append(cases, struct {
 			name, username, grant string
 			status                int
-		}{"matching " + grant, "alice", grant, http.StatusNoContent})
+		}{"matching " + string(grant), "alice", string(grant), http.StatusNoContent})
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -154,6 +157,7 @@ func TestDownstreamAdminUserRoutesAuthorization(t *testing.T) {
 		{http.MethodGet, "/users/stream-export", types.AdminAccountUser},
 		{http.MethodPut, "/user/verify/42", types.AdminAccountUser},
 		{http.MethodGet, "/admin/account/user/users", types.AdminAccountUserRead},
+		{http.MethodGet, "/admin/account/user/users/all", types.AdminAccountUserRead},
 		{http.MethodGet, "/admin/account/admin/users/search", types.AdminAccountAdminSetUser},
 		{http.MethodGet, "/admin/account/user/user/verify/alice-uuid", types.AdminAccountUser},
 		{http.MethodPut, "/organization/verify/42", types.AdminAccountOrganization},
@@ -221,6 +225,7 @@ func TestDownstreamAdminUserSearchUsesSubmodulePermission(t *testing.T) {
 		permission types.AdminPermission
 	}{
 		{"/admin/account/user/users", types.AdminAccountUserRead},
+		{"/admin/account/user/users/all", types.AdminAccountUserRead},
 		{"/admin/account/admin/users/search", types.AdminAccountAdminSetUser},
 	} {
 		assertDownstreamAdminGate(t, engine, http.MethodGet, "/api/v1"+route.path+"?search=alice&page=1&per=20", route.permission)
@@ -292,6 +297,7 @@ func TestDownstreamAdminOrganizationQueryRoutesAuthorization(t *testing.T) {
 // assertOrganizationQueryModuleIsolation rejects other organization selector grants even with an upstream context assertion.
 func assertOrganizationQueryModuleIsolation(t *testing.T, engine *gin.Engine, path string, permission types.AdminPermission) {
 	t.Helper()
+	lookup := config.PlatformAdminPermissions([]types.AdminPermission{permission})
 	for _, grant := range []types.AdminPermission{types.AdminAccountOrganization, types.AdminComputeNode, types.AdminAccountingComputeVoucher} {
 		request := httptest.NewRequest(http.MethodGet, path, nil).WithContext(types.WithAdminAuthorization(context.Background()))
 		request.Header.Set("X-Test-User", "operator")
@@ -299,7 +305,7 @@ func assertOrganizationQueryModuleIsolation(t *testing.T, engine *gin.Engine, pa
 		response := httptest.NewRecorder()
 		engine.ServeHTTP(response, request)
 		status := http.StatusForbidden
-		if grant == permission {
+		if slices.Contains(lookup, grant) {
 			status = http.StatusNoContent
 		}
 		require.Equal(t, status, response.Code, "path %s with grant %s", path, grant)
